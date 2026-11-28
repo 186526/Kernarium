@@ -90,6 +90,19 @@ public:
         return quiet;
     }
 
+    RequestGate::QuietHold holdRequestsWhenQuiet(
+        std::chrono::milliseconds quiet,
+        RequestGate::Clock::time_point deadline,
+        std::chrono::milliseconds drain) noexcept
+    {
+        const auto result = requestGate_->holdWhenQuiet(quiet, deadline, drain);
+        /* As for holdRequests(): a hold that lands after the guest said it
+         * is ending discards too. */
+        if (guestEnded_.load())
+            (void)requestGate_->discard();
+        return result;
+    }
+
     void releaseRequests() noexcept
     {
         requestGate_->release();
@@ -422,6 +435,14 @@ bool InProcessGpuService::holdRequests(
     std::chrono::milliseconds budget) noexcept
 {
     return implementation_->holdRequests(budget);
+}
+
+RequestGate::QuietHold InProcessGpuService::holdRequestsWhenQuiet(
+    std::chrono::milliseconds quiet,
+    RequestGate::Clock::time_point deadline,
+    std::chrono::milliseconds drain) noexcept
+{
+    return implementation_->holdRequestsWhenQuiet(quiet, deadline, drain);
 }
 
 void InProcessGpuService::releaseRequests() noexcept

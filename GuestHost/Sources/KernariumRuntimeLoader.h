@@ -76,6 +76,16 @@ void kernarium_runtime_loader_resume(void);
  * kernarium_runtime_set_gpu_hold_function. Returns the runtime's answer, or -1
  * when no runtime is loaded. */
 int kernarium_runtime_loader_set_gpu_hold(int held);
+/* Holds the guest's GPU requests once they have been quiet for `quiet_ms`, or
+ * `limit_ms` after the call, whichever comes first; see
+ * kernarium_runtime_hold_gpu_when_idle_function. `report` (nullable) says which
+ * and how long the call waited. Returns the runtime's answer, or -1 when no
+ * runtime is loaded (the report then says no guest runs); a report too small is
+ * refused with -EINVAL, loaded or not. */
+int kernarium_runtime_loader_hold_gpu_when_idle(
+    uint32_t quiet_ms,
+    uint32_t limit_ms,
+    kernarium_runtime_gpu_idle_hold* _Nullable report);
 /* Whether the guest's display is on; see
  * kernarium_runtime_guest_display_active_function. Returns the runtime's
  * answer, or -1 when no runtime is loaded. */

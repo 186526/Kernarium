@@ -218,6 +218,39 @@ void holdRequestsHoldsTheServicesRequests()
     service.stop();
 }
 
+/* The hold that waits for the guest's requests to be quiet closes the same gate:
+ * a service with no request in sight is held at once, and what the guest sent
+ * behind it runs after the release, as for any hold; a service that is held
+ * says so and is left as it is. */
+void holdRequestsWhenQuietHoldsTheServicesRequests()
+{
+    InProcessGpuOptions options;
+    options.vncPort = 0;
+    options.width = 64;
+    options.height = 64;
+    InProcessGpuService service {std::move(options)};
+    UniqueDescriptor transport {descriptorFromName(service.takeConnectionName())};
+    UniqueDescriptor input {descriptorFromName(service.takeInputConnectionName())};
+    const auto quiet = service.holdRequestsWhenQuiet(
+        std::chrono::milliseconds {20},
+        RequestGate::Clock::now() + std::chrono::milliseconds {2000},
+        std::chrono::milliseconds {100});
+    require(quiet.outcome == RequestGate::Quiet::idle && quiet.drained,
+        "a service with no request was not quiet");
+    require(service.requestsHeld());
+
+    heldRequestRunsAfterRelease(service, transport.get());
+
+    require(service.holdRequests(std::chrono::milliseconds {100}));
+    const auto held = service.holdRequestsWhenQuiet(
+        std::chrono::milliseconds {20},
+        RequestGate::Clock::now() + std::chrono::milliseconds {2000},
+        std::chrono::milliseconds {100});
+    require(held.outcome == RequestGate::Quiet::alreadyHeld, "a held service was waited on");
+    service.releaseRequests();
+    service.stop();
+}
+
 /* The display's frame counters are the display's own: the service has them
  * as soon as it has its display, whether or not its requests are held, and
  * none once it has let the display go. */
@@ -528,6 +561,38 @@ void aHoldAfterTheGuestEndedDiscards()
     require(descriptorCount() == before);
 }
 
+/* A hold of that kind that lands after the guest said it is ending discards, as
+ * the plain hold does. */
+void aQuietHoldAfterTheGuestEndedDiscards()
+{
+    InProcessGpuOptions options;
+    options.vncPort = 0;
+    options.width = 64;
+    options.height = 64;
+    InProcessGpuService service {std::move(options)};
+    UniqueDescriptor transport {descriptorFromName(service.takeConnectionName())};
+    UniqueDescriptor input {descriptorFromName(service.takeInputConnectionName())};
+    uml::device::notify_guest_end();
+    require(!service.requestsHeld());
+    const auto result = service.holdRequestsWhenQuiet(
+        std::chrono::milliseconds {20},
+        RequestGate::Clock::now() + std::chrono::milliseconds {2000},
+        std::chrono::milliseconds {100});
+    require(result.outcome == RequestGate::Quiet::idle && service.requestsHeld());
+
+    const SplitRing ring;
+    FencedRequests requests {ring};
+    requests.append(0x42);
+    negotiateProtocolFeatures(transport.get(), protocol::protocolFeatureReplyAck);
+    configureMemory(transport.get(), ring.descriptor());
+    const auto channels = startQueue(transport.get(), ring);
+    writeKick(channels.kick);
+    awaitCall(channels.call.readEnd.get());
+    require(ring.usedIndex() == 1, "the held guest's request was not completed by the discarding gate");
+    requests.requireAnswered(0, 0x42);
+    service.stop();
+}
+
 /* A connection that cannot be opened leaves the service as it says it does.
  * One that fails before the old connection is touched leaves that connection
  * in place; one that fails after leaves none, with its descriptors given
@@ -595,6 +660,8 @@ void failedNextConnectionLeavesTheServiceRecoverable()
 void runInProcessServiceTests()
 {
     holdRequestsHoldsTheServicesRequests();
+    holdRequestsWhenQuietHoldsTheServicesRequests();
+    aQuietHoldAfterTheGuestEndedDiscards();
     displayStatisticsBelongToTheDisplay();
     displayRefreshRateBelongsToTheDisplay();
     nextConnectionServesTheNextGuest();

@@ -146,6 +146,7 @@ private:
     /* Resets the device first when requestsAreHeld(): the caller is about to
      * change what the held requests refer to, or the guest is tearing down. */
     void retireHeldRequests() noexcept;
+    void changeDeferredOwed(std::size_t count) noexcept;
     /* Stops reading every ring that is disabled: the driver that disabled it
      * has ended and frees its memory. Only a SET_VRING_KICK or an in-band
      * VRING_KICK starts it again. */
@@ -256,6 +257,10 @@ private:
     std::vector<Mapping> mappings_;
     std::vector<Queue> queues_;
     std::unordered_map<std::uint64_t, PendingRequest> pendingRequests_;
+    /* How many requests the device deferred and has not completed: the ones
+     * of `pendingRequests_` that the device still owes an answer. The request
+     * gate is told each time it changes (`setOwed`). */
+    std::size_t deferredOwed_ {};
     std::deque<HeldCompletion> heldCompletions_;
     std::uint64_t nextRequestId_ {1};
     std::uint64_t negotiatedFeatures_ {};

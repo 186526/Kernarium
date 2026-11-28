@@ -6,8 +6,9 @@
 #include <stdint.h>
 
 /* The loader takes this number and no other: 49 reads every nonzero use_jit as
- * a request for the JIT, which 51 no longer does (KERNARIUM_RUNTIME_ENGINE_). */
-#define KERNARIUM_RUNTIME_API_VERSION 51U
+ * a request for the JIT, which 51 no longer does (KERNARIUM_RUNTIME_ENGINE_);
+ * 52 adds hold_gpu_when_idle at the end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 52U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -531,6 +532,59 @@ typedef int (*kernarium_runtime_send_console_input_function)(
  * Callers serialize their holds and releases: a release that overtakes a hold
  * still waiting for the camera is undone by that hold's close. */
 typedef int (*kernarium_runtime_set_gpu_hold_function)(int held);
+/* How hold_gpu_when_idle ended (runtime API 52). */
+enum {
+    /* No guest runs: the hold is asked for, applies when a guest starts, and
+     * nothing was waited for. */
+    KERNARIUM_RUNTIME_GPU_IDLE_NO_GUEST = 0,
+    /* The guest's GPU requests were quiet for the asked time and the hold was
+     * taken then. */
+    KERNARIUM_RUNTIME_GPU_IDLE_QUIET = 1,
+    /* They never were, and the hold was taken at the limit. */
+    KERNARIUM_RUNTIME_GPU_IDLE_LIMIT = 2,
+    /* The requests were held already, by the application's bound or an
+     * earlier hold: there was nothing to wait for. */
+    KERNARIUM_RUNTIME_GPU_IDLE_ALREADY_HELD = 3,
+};
+/* What hold_gpu_when_idle says of its wait. The caller sets struct_size to
+ * sizeof(kernarium_runtime_gpu_idle_hold); a smaller one is refused. */
+typedef struct kernarium_runtime_gpu_idle_hold {
+    uint32_t struct_size;
+    /* A KERNARIUM_RUNTIME_GPU_IDLE_ value. */
+    uint32_t outcome;
+    /* From the call to the hold taken, in milliseconds (the wait for a request
+     * that still runs once the hold is taken is not in it): the camera's wait
+     * of a hold of 1, the wait for the runtime's lock and the wait for quiet
+     * together. */
+    uint32_t waited_ms;
+} kernarium_runtime_gpu_idle_hold;
+/* Takes the hold of set_gpu_hold(1) once the guest's GPU requests have been
+ * quiet for `quiet_ms`, or `limit_ms` after the call, whichever comes first,
+ * and says which in `report` (nullable). The requests run as usual until the
+ * hold lands, so what the guest is finishing finishes. Quiet means no request
+ * running, no request the guest waits on behind a renderer fence and not yet
+ * answered, and none begun or ended for `quiet_ms`; one that begins or ends
+ * meanwhile starts the quiet time again. The decision and the hold are one
+ * step, so no request runs between them. The application calls it where it
+ * would hold, with the time its edge leaves as the limit: the limit also bounds
+ * the camera wait of a hold of 1 (a camera video that runs ends first, as there)
+ * and a hold at the limit waits one second for a request that is running, as
+ * set_gpu_hold does. The limit is a deadline fixed at the call: a wait for the
+ * runtime's own lock counts to it, and a call that gets the lock late holds at
+ * once. A `limit_ms` of 0 holds at once, and a camera video that runs is told to
+ * end all the same, with no wait for the guest to stop it. Like set_gpu_hold it keeps
+ * a guest that restarts from booting, from the moment of the call, until the
+ * requests are given back with set_gpu_hold(0).
+ *
+ * Returns what set_gpu_hold returns: 1 when the hold is in effect and no
+ * request was still running after one second, 0 when one was, and -1 when no
+ * guest is running (the hold applies when it starts); -EINVAL for a `report`
+ * whose struct_size is too small. The call waits on the caller's thread, as the
+ * hold does. */
+typedef int (*kernarium_runtime_hold_gpu_when_idle_function)(
+    uint32_t quiet_ms,
+    uint32_t limit_ms,
+    kernarium_runtime_gpu_idle_hold* report);
 /* Whether the guest's display is on: 1 while it has its primary scanout, 0
  * while it has none, as an Android screen that is off has not, and -1 when no
  * guest is running or its GPU has not started. A request the guest sent behind
@@ -1343,6 +1397,7 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_set_audio_background_function set_audio_background;
     kernarium_runtime_get_audio_activity_function get_audio_activity;
     kernarium_runtime_jit_matches_prepared_function jit_matches_prepared;
+    kernarium_runtime_hold_gpu_when_idle_function hold_gpu_when_idle;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

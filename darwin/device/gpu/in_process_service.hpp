@@ -4,6 +4,7 @@
 #include "context_memory_ledger.hpp"
 #include "display.hpp"
 #include "shared_memory_regions.hpp"
+#include "../vhost_user/request_gate.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -142,6 +143,18 @@ public:
      * runs none, until startNextConnection(). */
     [[nodiscard]] bool holdRequests(
         std::chrono::milliseconds budget) noexcept;
+    /* The same hold, taken once the guest's requests have been quiet for
+     * `quiet`, or at `deadline` whichever comes first, and reported as which
+     * (RequestGate::holdWhenQuiet). The gate stays open until then, so the
+     * work the guest is finishing finishes; "quiet" is no request running, no
+     * request deferred behind a fence and not yet answered, and none begun or
+     * ended for the quiet time. The decision and the closing are one step.
+     * `drain` is the wait for a running request that a hold at the limit
+     * makes, as `budget` is for holdRequests(). */
+    [[nodiscard]] RequestGate::QuietHold holdRequestsWhenQuiet(
+        std::chrono::milliseconds quiet,
+        RequestGate::Clock::time_point deadline,
+        std::chrono::milliseconds drain) noexcept;
     void releaseRequests() noexcept;
     [[nodiscard]] bool requestsHeld() const noexcept;
 

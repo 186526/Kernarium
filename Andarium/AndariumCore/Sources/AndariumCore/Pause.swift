@@ -471,6 +471,12 @@ public final class PauseController {
             return true
         case .holdGPU:
             effects.holdGuestGPU()
+        case .holdGPUWhenIdle(let quiet):
+            if let media {
+                media.effects.holdGuestGPUWhenIdle(quiet: quiet)
+            } else {
+                effects.holdGuestGPU()
+            }
         case .releaseGPU:
             effects.releaseGuestGPU()
         case .flush(let wait):

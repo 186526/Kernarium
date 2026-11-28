@@ -52,6 +52,7 @@ private final class ShellEffects: PauseEffects {
 private final class ShellMedia: MediaBackgroundEffects {
     var ops: [AndroidMediaOp] = []
     func armGuestGPUHold(after seconds: TimeInterval) {}
+    func holdGuestGPUWhenIdle(quiet: TimeInterval) {}
     var guestDisplayActive: Bool? { true }
     func pressPowerKey() {}
     func waitForGuestDisplayOff(until deadline: DispatchTime) -> Bool { true }

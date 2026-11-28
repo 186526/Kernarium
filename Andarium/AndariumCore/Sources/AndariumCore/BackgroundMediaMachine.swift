@@ -63,6 +63,14 @@ struct BackgroundMediaMachine {
     /// after the edge at the earliest, so the hold lands 1.5 s after it at the
     /// latest, whatever the main thread is doing.
     static let gpuHoldBound = 1.5
+    /// How long the guest's GPU requests must have been quiet, after Android's
+    /// screen is off, before the edge holds them (`holdGPUWhenIdle`): the
+    /// screen's windows tear down just after it goes off, and a hold that
+    /// lands in the middle leaves the application in front waiting on a
+    /// fence that cannot signal until the return, which Android ends with
+    /// its not-responding kill. The wait is inside `gpuHoldBound`, the limit
+    /// at which the hold lands whatever the guest is doing.
+    static let gpuIdleQuiet = 0.2
     /// How long a Play that woke a paused guest waits for the output to start
     /// before the guest is paused again.
     static let remoteStartWait = 8.0
@@ -430,6 +438,11 @@ struct BackgroundMediaMachine {
         case armGPUHold(after: Double)
         case pressPowerKey, waitDisplayOff
         case holdGPU, releaseGPU
+        /// Holds the GPU once the guest's requests have been quiet for `quiet`
+        /// seconds, or at the bound armed by `armGPUHold`, whichever comes
+        /// first: the hold after Android's screen went off, whose windows are
+        /// being torn down by requests that a hold would leave waiting.
+        case holdGPUWhenIdle(quiet: Double)
         case flush(wait: Bool)
         case quiesce(reason: String, wait: Bool)
         case resumeGuest(generation: Int)
@@ -1055,8 +1068,10 @@ struct BackgroundMediaMachine {
     /// is: the bound on the hold is armed before anything can
     /// wait, Android's screen goes off before the hold lands (a screen that is
     /// drawing when it does leaves its threads waiting on a GPU that does not
-    /// answer), and the guest's storage is written back last, inside the
-    /// edge's budget. A Pause still owed from the foreground resume, and a
+    /// answer), the hold lands once the guest's GPU requests have been quiet
+    /// (the windows the screen's going off tears down finish their requests
+    /// first; the bound is the limit), and the guest's storage is written back
+    /// last, inside the edge's budget. A Pause still owed from the foreground resume, and a
     /// route loss that nothing could end, refuse the keep: the guest is paused
     /// with the Pause carried to its quiesce.
     private mutating func leaveForeground(resume: Resume, space: SpaceState, gpuAlreadyHeld: Bool) {
@@ -1082,7 +1097,7 @@ struct BackgroundMediaMachine {
                 emitAudio(.media)
                 out.append(.armGPUHold(after: Self.gpuHoldBound))
                 turnScreenOff()
-                out.append(.holdGPU)
+                out.append(.holdGPUWhenIdle(quiet: Self.gpuIdleQuiet))
                 out.append(.flush(wait: true))
                 applyMeasures()
                 run = .backgroundMedia(grace: .keeping, resuming: resuming)
@@ -1101,7 +1116,7 @@ struct BackgroundMediaMachine {
             if refused, media.cardIsKept(at: now) {
                 out.append(.armGPUHold(after: Self.gpuHoldBound))
                 turnScreenOff()
-                out.append(.holdGPU)
+                out.append(.holdGPUWhenIdle(quiet: Self.gpuIdleQuiet))
                 emitAudio(.paused)
                 let pending = suspend(reason: "background", resuming: resuming)
                 run = .backgroundPaused(space: .none, resuming: resuming, owedQuiesce: pending)

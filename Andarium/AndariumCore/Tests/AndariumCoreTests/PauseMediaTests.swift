@@ -65,6 +65,12 @@ private final class MediaFake: MediaBackgroundEffects {
         armed.append(seconds)
         log.calls.append("arm-hold(\(seconds))")
     }
+    /// Every quiet time a hold was asked to wait for, in order.
+    var idleHolds: [TimeInterval] = []
+    func holdGuestGPUWhenIdle(quiet: TimeInterval) {
+        idleHolds.append(quiet)
+        log.calls.append("hold-when-idle(\(quiet))")
+    }
     var guestDisplayActive: Bool? { readable ? display : nil }
     func pressPowerKey() {
         log.calls.append("power-key")
@@ -241,7 +247,7 @@ struct PauseMediaEdgeTests {
         // the storage is written back inside the edge's budget; then the
         // guest is throttled, its cache trimmed and its microphone closed.
         #expect(rig.calls == [
-            "mic(closed)", "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "flush-wait",
+            "mic(closed)", "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold-when-idle(0.2)", "flush-wait",
             "trim(true)", "throttle(true)",
         ])
         #expect(rig.controller.phase == .media)
@@ -269,7 +275,7 @@ struct PauseMediaEdgeTests {
         rig.media.display = false
         rig.leaveWhilePlaying()
         #expect(rig.calls == [
-            "mic(closed)", "audio(media)", "arm-hold(1.5)", "hold", "flush-wait", "trim(true)", "throttle(true)",
+            "mic(closed)", "audio(media)", "arm-hold(1.5)", "hold-when-idle(0.2)", "flush-wait", "trim(true)", "throttle(true)",
         ])
         rig.clearCalls()
         rig.controller.willEnterForeground()
@@ -312,9 +318,71 @@ struct PauseMediaEdgeTests {
         rig.media.onWait = { rig.media.display = true }
         rig.leaveWhilePlaying()
         let order = rig.calls
-        #expect(order.firstIndex(of: "wait-display-off")! < order.firstIndex(of: "hold")!)
-        #expect(order.firstIndex(of: "hold")! < order.firstIndex(of: "flush-wait")!)
+        // The hold that waits for quiet comes after the wait for the screen
+        // and before the write-back, and it is taken with the screen still on.
+        #expect(order.firstIndex(of: "wait-display-off")! < order.firstIndex(of: "hold-when-idle(0.2)")!)
+        #expect(order.firstIndex(of: "hold-when-idle(0.2)")! < order.firstIndex(of: "flush-wait")!)
+        #expect(!order.contains("hold"))
         #expect(rig.controller.phase == .media)
+    }
+
+    @Test func theHoldAfterTheScreenWaitsForTheGuestsRequestsToBeQuiet() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        // The windows the screen's going off tears down finish their GPU
+        // requests first: the hold waits for them to be quiet for 0.2 s, and
+        // its limit is the bound that was armed before anything could wait.
+        #expect(rig.media.idleHolds == [0.2])
+        #expect(!rig.calls.contains("hold"))
+        #expect(BackgroundMediaMachine.gpuIdleQuiet == 0.2)
+        #expect(BackgroundMediaMachine.gpuIdleQuiet < BackgroundMediaMachine.gpuHoldBound)
+        let order = rig.calls
+        #expect(order.firstIndex(of: "arm-hold(1.5)")! < order.firstIndex(of: "power-key")!)
+        #expect(order.firstIndex(of: "wait-display-off")! < order.firstIndex(of: "hold-when-idle(0.2)")!)
+        // The write-back, the throttle and the trim keep their places after it.
+        #expect(order.firstIndex(of: "hold-when-idle(0.2)")! < order.firstIndex(of: "flush-wait")!)
+        #expect(order.firstIndex(of: "flush-wait")! < order.firstIndex(of: "trim(true)")!)
+        #expect(order.firstIndex(of: "trim(true)")! < order.firstIndex(of: "throttle(true)")!)
+    }
+
+    @Test func aScreenThatIsOffAlreadyStillWaitsForTheRequestsOfItsWindows() throws {
+        let rig = try Rig()
+        rig.media.display = false
+        rig.leaveWhilePlaying()
+        // A screen that went off a moment ago may still be tearing its
+        // windows down: the hold waits for the requests whoever pressed the key.
+        #expect(rig.media.idleHolds == [0.2])
+        #expect(!rig.calls.contains("hold"))
+    }
+
+    @Test func theHoldOfAPausedCardWaitsForQuietToo() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.now += 60
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.media.idleHolds == [0.2])
+        #expect(!rig.calls.contains("hold"))
+    }
+
+    @Test func aHoldThatFollowsNoScreenOffIsTakenAtOnce() throws {
+        // The pause modes and a media edge that keeps nothing never turn the
+        // screen off: nothing tears its windows down, and the hold is the
+        // plain one.
+        for mode in [BackgroundMode.pause, .pictureInPicture] {
+            let rig = try Rig(mode: mode)
+            rig.play()
+            rig.controller.didEnterBackground()
+            #expect(rig.media.idleHolds.isEmpty, "\(mode)")
+            #expect(rig.calls == plainPause, "\(mode)")
+        }
+        let rig = try Rig()
+        rig.controller.audioEvent(.outputStarted)
+        rig.controller.didEnterBackground()
+        #expect(rig.media.idleHolds.isEmpty)
+        #expect(rig.calls.contains("hold"))
     }
 
     @Test func noGuestNoEdge() throws {
@@ -375,7 +443,7 @@ struct PauseMediaEdgeTests {
     /// silence, has been seen playing: it pauses as media does that stopped,
     /// with its card.
     private let cardPause = [
-        "mic(closed)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "audio(paused)",
+        "mic(closed)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold-when-idle(0.2)", "audio(paused)",
         "quiesce(background,wait)",
     ]
 
@@ -461,7 +529,7 @@ struct PauseMediaEdgeTests {
         rig.clearCalls()
         rig.controller.didEnterBackground()
         #expect(rig.calls == [
-            "mic(closed)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "audio(paused)",
+            "mic(closed)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold-when-idle(0.2)", "audio(paused)",
         "quiesce(background,wait)",
         ])
         #expect(rig.controller.phase == .paused)
@@ -1760,7 +1828,7 @@ struct PauseMediaLifecycleTests {
         rig.controller.didEnterBackground()
         // The screen was turned on again at the return, so it goes off again.
         #expect(rig.calls == [
-            "mic(closed)", "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "flush-wait",
+            "mic(closed)", "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold-when-idle(0.2)", "flush-wait",
             "trim(true)", "throttle(true)",
         ])
     }
@@ -2290,7 +2358,7 @@ struct PauseMediaMicrophoneTests {
             $0.timers.now += 4
         }
         #expect(rig.calls == [
-            "mic(closed)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "audio(paused)",
+            "mic(closed)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold-when-idle(0.2)", "audio(paused)",
             "quiesce(background,wait)",
         ])
     }
@@ -2298,7 +2366,7 @@ struct PauseMediaMicrophoneTests {
     @Test func theKeepPathClosesItBeforeTheScreenAndTheHold() throws {
         let rig = try leave()
         #expect(rig.calls == [
-            "mic(closed)", "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold", "flush-wait",
+            "mic(closed)", "audio(media)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold-when-idle(0.2)", "flush-wait",
             "trim(true)", "throttle(true)",
         ])
     }
