@@ -550,7 +550,7 @@ def emulator_command(
         *(["--android-safe-mode"] if getattr(options, "safe_mode", False) else []),
         *(
             [f"--android-display-edges={options.display_edges}"]
-            if getattr(options, "display_edges", None)
+            if getattr(options, "display_edges", None) is not None
             else []
         ),
         f"--net-forward=tcp:127.0.0.1:{options.adb_port}-{GUEST_ADB_PORT}",

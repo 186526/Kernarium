@@ -354,6 +354,10 @@ class BootAndroidTests(unittest.TestCase):
         self.assertEqual(command.count(f"--android-display-edges={value}"), 1)
         with self.assertRaises(SystemExit):
             boot_android.parse_arguments(["--display-edges"])
+        # An empty value is passed on, for the launcher to refuse: never dropped silently.
+        empty = boot_android.parse_arguments(["--display-edges", ""])
+        command = boot_android.emulator_command(empty, Path("/r"), Path("/i"), Path("/e"))
+        self.assertEqual(command.count("--android-display-edges="), 1)
 
     def test_recovery_flag_selects_recovery_boot(self) -> None:
         options = boot_android.parse_arguments(["--recovery"])
