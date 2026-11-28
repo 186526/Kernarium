@@ -283,7 +283,7 @@
     "indirect_polymorphic": {
       "cases": 6,
       "script": "tools/arm64-tests/indirect-polymorphic-corpus.py",
-      "sha256": "450cc3cc1ca0abbba855d4fcd7f5300b5b12e9316a40158dbc3eac8f5867d742",
+      "sha256": "85651e0011874df141194e312855e9fb5e6bc3ee9e3a17d672bd6341e0dfe4c4",
       "top_byte_ignore_cases": 3
     },
     "invalid_encoding": {

@@ -17,10 +17,11 @@ branched to again after the others have displaced it:
 - a jump through the same table, whose BR has four.
 
 Each is run with and without top-byte ignore, which Android guests have on and
-which selects another translation of the same code. The loops add a different
-amount in each function, so a branch that reached another function, or any
-function more or fewer times, changes the sum. The runner ends a case at 64
-retired instructions, so the loops are of seven rounds of eight at most.
+which selects another translation of the same code. The table functions
+compute x0 = 8 * x0 + n for their own n, so a branch that reached another
+function, or the right functions in another order, or any function more or
+fewer times, changes x0. The runner ends a case at 64 retired instructions, so
+the loops are of six rounds of nine.
 
 The expectation is the architecture's. Faulting targets are the work of
 control-target-corpus.py.
@@ -74,8 +75,10 @@ BR_X8 = 0xD61F_0100
 LDR_X8_TABLE = 0xF869_7848
 # and x9, x1, #3
 AND_X9_X1_3 = 0x9240_0429
+# lsl x0, x0, #3
+LSL_X0_3 = 0xD37D_F000
 TARGETS = 4
-ROUNDS = 7
+ROUNDS = 6
 
 
 def fill_page() -> bytes:
@@ -123,13 +126,15 @@ class Case:
         if self.table:
             for target in range(TARGETS):
                 page[8 * target:8 * target + 8] = code_address(
-                    FUNCTIONS + 2 * target).to_bytes(8, "little")
+                    FUNCTIONS + FUNCTION_WORDS * target).to_bytes(8, "little")
         return bytes(page)
 
 
 # The index of the first of the four functions of the table cases, after the
-# loop and the SVC.
+# loop and the SVC, and the words of each: x0 = 8 * x0 + n, then the RET or
+# the jump back into the loop.
 FUNCTIONS = 7
+FUNCTION_WORDS = 3
 
 
 def cases() -> list[Case]:
@@ -150,33 +155,36 @@ def cases() -> list[Case]:
             {0: fill[0] + 2 * sites, 3: 0, 30: code_address(sites)},
             2 * (sites + 2 * sites + 2) + 1, tbi=tbi))
 
-    # -- a call and a jump through a table of four functions, in seven rounds
+    # -- a call and a jump through a table of four functions, in six rounds
     def table_case(name: str, site: int, functions: list[int], after_link: bool,
                    tbi: bool) -> Case:
-        amounts = [1 + round % TARGETS for round in range(ROUNDS)]
+        value = fill[0]
+        for round in range(ROUNDS):
+            value = (8 * value + 1 + round % TARGETS) & MASK64
         last = (ROUNDS - 1) % TARGETS
-        after = {0: (fill[0] + sum(amounts)) & MASK64, 1: ROUNDS, 3: 0,
-                 8: code_address(FUNCTIONS + 2 * last), 9: last}
+        after = {0: value, 1: ROUNDS, 3: 0,
+                 8: code_address(FUNCTIONS + FUNCTION_WORDS * last), 9: last}
         if after_link:
             after[30] = code_address(3)
         return Case(name, functions, {1: 0, 2: DATA, 3: ROUNDS}, after,
-                    ROUNDS * 8 + 1, table=True, tbi=tbi)
+                    ROUNDS * 9 + 1, table=True, tbi=tbi)
 
     loop = [AND_X9_X1_3, LDR_X8_TABLE]
     call = loop + [BLR_X8, add_imm(1, 1, 1), sub_imm(3, 3, 1), cbnz(3, -5),
                    SVC]
-    for amount in range(TARGETS):
-        call += [add_imm(0, 0, amount + 1), RET]
+    for number in range(1, TARGETS + 1):
+        call += [LSL_X0_3, add_imm(0, 0, number), RET]
     jump = loop + [BR_X8, add_imm(1, 1, 1), sub_imm(3, 3, 1), cbnz(3, -5),
                    SVC]
-    for amount in range(TARGETS):
-        index = FUNCTIONS + 2 * amount
-        jump += [add_imm(0, 0, amount + 1), branch(3 - (index + 1))]
+    for target in range(TARGETS):
+        index = FUNCTIONS + FUNCTION_WORDS * target
+        jump += [LSL_X0_3, add_imm(0, 0, target + 1),
+                 branch(3 - (index + 2))]
     for tbi in (False, True):
         suffix = ", top-byte ignore" if tbi else ""
-        result.append(table_case(f"blr through four functions, seven rounds"
+        result.append(table_case(f"blr through four functions, six rounds"
                                  f"{suffix}", 2, call, True, tbi))
-        result.append(table_case(f"br through four targets, seven rounds"
+        result.append(table_case(f"br through four targets, six rounds"
                                  f"{suffix}", 2, jump, False, tbi))
     return result
 

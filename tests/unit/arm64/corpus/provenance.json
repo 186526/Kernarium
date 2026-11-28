@@ -179,7 +179,7 @@
   "indirect_polymorphic": {
     "cases": 6,
     "script": "tools/arm64-tests/indirect-polymorphic-corpus.py",
-    "sha256": "450cc3cc1ca0abbba855d4fcd7f5300b5b12e9316a40158dbc3eac8f5867d742",
+    "sha256": "85651e0011874df141194e312855e9fb5e6bc3ee9e3a17d672bd6341e0dfe4c4",
     "top_byte_ignore_cases": 3
   },
   "invalid_encoding": {
@@ -212,9 +212,9 @@
     "script": "tools/arm64-tests/lse2-alignment-corpus.py",
     "sha256": "6e18fe890e0c5a36b06fe731f7db78d53e6ae114cdb011bee87ce9e0228bc631"
   },
-  "memory_blobs": 1115,
-  "pack_bytes": 11822425,
-  "pack_sha256": "8d7c463e4b521e2514a26e2110c0ab543da9d32d5a08f7087e3162482dd73805",
+  "memory_blobs": 1116,
+  "pack_bytes": 11822495,
+  "pack_sha256": "d4b1feb06455195c07445c45cb53c79a00c68e3ac26568e12ec2089e09dd82f3",
   "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
   "programs": 128418,
   "records": 935,

@@ -42,6 +42,7 @@ BLR_X8 = 0xD63F_0100
 BR_X8 = 0xD61F_0100
 LDR_X8_X2_X9_LSL_3 = 0xF869_7848
 AND_X9_X1_3 = 0x9240_0429
+LSL_X0_3 = 0xD37D_F000
 
 
 def load_generator():
@@ -91,6 +92,8 @@ def run(words: list[int], registers: list[int], table: list[int]):
             if word == BLR_X8:
                 registers[30] = here + 4
             nxt = (registers[8] - CODE_BASE) // 4
+        elif word == LSL_X0_3:  # lsl x0, x0, #3
+            registers[0] = (registers[0] << 3) & MASK64
         elif word == AND_X9_X1_3:
             registers[9] = registers[1] & 3
         elif word == LDR_X8_X2_X9_LSL_3:
@@ -134,14 +137,14 @@ def check_record(gen, record: dict, meta: dict) -> int:
             if key.startswith("x"):
                 registers[int(key[1:])] = int(value, 16)
         # The table of function addresses, if the program uses one: the
-        # four functions of the loop follow its SVC, two words each.
+        # four functions of the loop follow its SVC, three words each.
         table = []
         if "memory" in case:
             region = case["memory"][0]
             if int(region["address"], 16) != DATA or region["flags"] != 19:
                 raise SystemExit(f"{name}: the table is not at {DATA:#x}")
             svc = words.index(SVC)
-            table = [CODE_BASE + 4 * (svc + 1 + 2 * target)
+            table = [CODE_BASE + 4 * (svc + 1 + 3 * target)
                      for target in range(4)]
             page = bytearray(bytes((index * 0x9D + 0x3B) & 0xFF
                                    for index in range(4096)))
