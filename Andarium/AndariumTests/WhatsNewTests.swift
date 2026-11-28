@@ -85,6 +85,14 @@ struct WhatsNewTests {
 
     // MARK: The bundled notes
 
+    /// Build 19 as written, and as a build with no receiver for Send feedback
+    /// is told it.
+    private static let buildNineteenIDs = [
+        "screen-area", "bluetooth-le", "jit", "keep-media-playing", "picture-in-picture", "send-feedback",
+        "build-19-fixes",
+    ]
+    private static let buildNineteenIDsWithoutSendFeedback = buildNineteenIDs.filter { $0 != "send-feedback" }
+
     /// Build 16 as written.
     private static let buildSixteenIDs = [
         "root-access", "aot", "high-refresh", "add-to-home-screen", "voiceover-talkback",
@@ -112,14 +120,28 @@ struct WhatsNewTests {
     @Test func theBundledNotesDecodeAndStartWithTheNextRelease() throws {
         let url = try #require(Bundle.main.url(forResource: "WhatsNew", withExtension: "json"))
         let releases = try WhatsNewCatalog.decode(Data(contentsOf: url))
-        #expect(releases.map(\.build) == [17, 16, 12, 11, 9])
-        #expect(releases.map(\.version) == ["1.2 (17)", "1.1 (16)", "1.0 (12)", "1.0 (11)", "1.0 (9)"])
+        #expect(releases.map(\.build) == [19, 16, 12, 11, 9])
+        #expect(releases.map(\.version) == ["1.2 (19)", "1.1 (16)", "1.0 (12)", "1.0 (11)", "1.0 (9)"])
         #expect(WhatsNewCatalog.load() == releases)
-        // The next release names Send feedback, for the builds that have it.
-        let seventeen = try #require(releases.first?.entries)
-        #expect(seventeen.map(\.id) == ["send-feedback"])
-        #expect(seventeen.first?.title == "Send feedback" && seventeen.first?.symbol == "envelope.fill")
-        #expect(seventeen.first?.requirement == WhatsNewRequirement(feature: .sendFeedback))
+        // The next release has seven entries: six features, and the fixes as
+        // nine points under a title with no sentence of their own.
+        let nineteen = try #require(releases.first?.entries)
+        #expect(nineteen.map(\.id) == Self.buildNineteenIDs)
+        #expect(nineteen.map(\.title) == [
+            "Screen area", "Bluetooth LE", "JIT", "Keep media playing", "Picture in Picture", "Send feedback",
+            "Fixes and improvements",
+        ])
+        #expect(nineteen.map(\.symbol) == [
+            "rectangle.inset.filled", "dot.radiowaves.left.and.right", "bolt.fill", "music.note", "pip.fill",
+            "envelope.fill", "wrench.and.screwdriver.fill",
+        ])
+        // Only Send feedback names a feature: the others are shown on every device, and their words name
+        // the devices they are about.
+        #expect(nineteen.filter { $0.requirement != nil }.map(\.id) == ["send-feedback"])
+        #expect(nineteen.first { $0.id == "send-feedback" }?.requirement == WhatsNewRequirement(feature: .sendFeedback))
+        #expect(nineteen.filter { $0.place != nil }.isEmpty)
+        #expect(nineteen.filter { !$0.points.isEmpty }.map(\.id) == ["build-19-fixes"])
+        #expect(nineteen.last?.points.count == 9 && nineteen.last?.text == nil)
         let sixteen = try #require(releases.first { $0.build == 16 }?.entries)
         #expect(sixteen.map(\.id) == Self.buildSixteenIDs)
         #expect(sixteen.first?.title == "Root access")
@@ -442,9 +464,9 @@ struct WhatsNewTests {
         #expect(answers == [true, false])
     }
 
-    /// The next release's one entry is announced to a build that has Send
-    /// feedback, where its receiver is named, and to no other; Info lists it
-    /// either way, as written.
+    /// The next release's Send feedback entry is announced to a build that has
+    /// it, where its receiver is named, and to no other; the rest of the
+    /// release is told to both, and Info lists it all either way, as written.
     @Test func theEntryAboutSendFeedbackIsShownExactlyWhereTheBuildHasIt() {
         func announced(address: String?) -> (ids: [String], ribbon: Bool, listed: [String]?) {
             withDefaultsReturning { defaults in
@@ -453,20 +475,27 @@ struct WhatsNewTests {
                 #if FEEDBACK_MAIL
                 model.feedbackServices.address = { address }
                 #endif
-                entry(announces: true, build: 17, defaults: defaults).announce(on: model, hasGuest: true)
-                #expect(model.whatsNew.pending.flatMap { $0.entries.map(\.id) } == ["send-feedback"])
-                return (model.whatsNew.pendingEntries.map(\.id), model.whatsNew.showsRibbon, Self.ids(ofBuild: 17, in: model))
+                entry(announces: true, build: 19, defaults: defaults).announce(on: model, hasGuest: true)
+                #expect(model.whatsNew.pending.flatMap { $0.entries.map(\.id) } == Self.buildNineteenIDs)
+                return (
+                    model.whatsNew.pendingEntries.map(\.id), model.whatsNew.showsRibbon, Self.ids(ofBuild: 19, in: model))
             }
         }
         let named = announced(address: "feedback@example.com")
         let unnamed = announced(address: nil)
         #if FEEDBACK_MAIL
-        #expect(named.ids == ["send-feedback"] && named.ribbon, "a build with a receiver tells it")
+        #expect(named.ids == Self.buildNineteenIDs && named.ribbon, "a build with a receiver tells it")
         #else
-        #expect(named.ids.isEmpty && !named.ribbon, "a build made without Send feedback does not")
+        #expect(
+            named.ids == Self.buildNineteenIDsWithoutSendFeedback && named.ribbon,
+            "a build made without Send feedback does not")
         #endif
-        #expect(unnamed.ids.isEmpty && !unnamed.ribbon, "a build with no receiver does not")
-        #expect(named.listed == ["send-feedback"] && unnamed.listed == ["send-feedback"], "Info keeps it as written")
+        #expect(
+            unnamed.ids == Self.buildNineteenIDsWithoutSendFeedback && unnamed.ribbon,
+            "a build with no receiver does not")
+        #expect(
+            named.listed == Self.buildNineteenIDs && unnamed.listed == Self.buildNineteenIDs,
+            "Info keeps it as written")
     }
 
     /// A build 16 has the next release's notes bundled and does not announce
@@ -481,7 +510,7 @@ struct WhatsNewTests {
             entry(announces: true, build: 16, defaults: defaults).announce(on: model, hasGuest: true)
             #expect(model.whatsNew.pending.map(\.build) == [16])
             #expect(!model.whatsNew.pendingEntries.map(\.id).contains("send-feedback"))
-            #expect(Self.ids(ofBuild: 17, in: model) == ["send-feedback"])
+            #expect(Self.ids(ofBuild: 19, in: model) == Self.buildNineteenIDs)
         }
     }
 
@@ -509,7 +538,7 @@ struct WhatsNewTests {
             let model = model(on: host(maximumMiB: 4096))
             entry(announces: false, defaults: defaults).announce(on: model, hasGuest: true)
             #expect(!model.whatsNew.showsRibbon)
-            #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
+            #expect(model.whatsNew.releases.map(\.build) == [19, 16, 12, 11, 9])
             #expect(WhatsNewStore(defaults: defaults).record == nil)
         }
     }
@@ -558,7 +587,7 @@ struct WhatsNewTests {
                 == Self.buildSixteenIDs + Self.buildTwelveIDs + Self.buildElevenIDsOnAnIPhone + Self.buildNineIDs)
             #expect(WhatsNewStore(defaults: defaults).record
                 == WhatsNewRecord(seenBuild: 5, ribbonBuild: 16, ribbonLaunches: 1))
-            #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
+            #expect(model.whatsNew.releases.map(\.build) == [19, 16, 12, 11, 9])
         }
     }
 
@@ -573,7 +602,7 @@ struct WhatsNewTests {
             #expect(WhatsNewStore(defaults: defaults).record
                 == WhatsNewRecord(seenBuild: 12, ribbonBuild: 16, ribbonLaunches: 1))
             // Info lists every release.
-            #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
+            #expect(model.whatsNew.releases.map(\.build) == [19, 16, 12, 11, 9])
         }
     }
 
@@ -599,7 +628,7 @@ struct WhatsNewTests {
                 == Self.buildSixteenIDs + Self.buildTwelveIDs + Self.buildElevenIDsOnAnIPhone)
             #expect(WhatsNewStore(defaults: defaults).record
                 == WhatsNewRecord(seenBuild: 9, ribbonBuild: 16, ribbonLaunches: 1))
-            #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
+            #expect(model.whatsNew.releases.map(\.build) == [19, 16, 12, 11, 9])
         }
     }
 
@@ -619,7 +648,7 @@ struct WhatsNewTests {
                 == Self.buildSixteenIDs + Self.buildTwelveIDs + Self.buildElevenIDsOnAnIPhone
                     + ["file-browser", "stability-fixes"])
             // Info lists the notes as written.
-            #expect(model.whatsNew.releases.map(\.entries.count) == [1, 9, 2, 9, 3])
+            #expect(model.whatsNew.releases.map(\.entries.count) == [7, 9, 2, 9, 3])
         }
     }
 
@@ -677,7 +706,7 @@ struct WhatsNewTests {
             #expect(!eight.whatsNew.showsRibbon)
             #expect(WhatsNewStore(defaults: defaults).record == WhatsNewRecord(seenBuild: 8))
             // Info lists the notes as bundled.
-            #expect(eight.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
+            #expect(eight.whatsNew.releases.map(\.build) == [19, 16, 12, 11, 9])
 
             let nine = model(on: host(maximumMiB: 6144))
             entry(announces: true, build: 9, defaults: defaults).announce(on: nine, hasGuest: true)
@@ -757,7 +786,7 @@ struct WhatsNewTests {
             model.whatsNew.putAway()
             #expect(WhatsNewStore(defaults: defaults).record == WhatsNewRecord(seenBuild: 5))
             // Info still lists the notes.
-            #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
+            #expect(model.whatsNew.releases.map(\.build) == [19, 16, 12, 11, 9])
 
             // The record of an install that has none stays none.
             withDefaults { fresh in
@@ -791,6 +820,6 @@ struct WhatsNewTests {
         #expect(!AppEntry.fromArguments().announcesWhatsNew)
         let model = AndariumProcess.shared.model
         #expect(!model.whatsNew.showsRibbon)
-        #expect(model.whatsNew.releases.map(\.build) == [17, 16, 12, 11, 9])
+        #expect(model.whatsNew.releases.map(\.build) == [19, 16, 12, 11, 9])
     }
 }

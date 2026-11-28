@@ -155,7 +155,10 @@ struct LocalizationTests {
     /// The notes that every language writes as English does: a term and a unit.
     /// `Localization/english-only.json` lists them as identical (the check of
     /// `scripts/localization.py` refuses any other that is).
-    private static let notesEveryLanguageKeeps: Set<String> = ["AOT", "120 Hz"]
+    private static let notesEveryLanguageKeeps: Set<String> = ["AOT", "JIT", "120 Hz"]
+    /// The one that only Japanese writes as English does: the radio technology's
+    /// name, in Latin letters as iOS's Japanese interface has it.
+    private static let notesJapaneseKeeps: Set<String> = ["Bluetooth LE"]
 
     @Test(arguments: LocalizationTests.languages)
     func everyNoteOfTheReleasesIsTranslated(language: String) throws {
@@ -166,14 +169,16 @@ struct LocalizationTests {
         try #require(!notes.isEmpty)
         for note in notes {
             let translated = text(String.LocalizationValue(note), table: "WhatsNew", in: language)
-            if Self.notesEveryLanguageKeeps.contains(note) {
+            let kept = Self.notesEveryLanguageKeeps.contains(note)
+                || (language == "ja" && Self.notesJapaneseKeeps.contains(note))
+            if kept {
                 #expect(translated == note, "\(language) shows \"\(translated)\" for \"\(note)\"")
             } else {
                 #expect(translated != note, "\(language) shows \"\(note)\" in English")
             }
         }
         // The terms are notes of the releases, so a list that outlives them is found.
-        #expect(Self.notesEveryLanguageKeeps.isSubset(of: Set(notes)))
+        #expect(Self.notesEveryLanguageKeeps.union(Self.notesJapaneseKeeps).isSubset(of: Set(notes)))
     }
 
     /// The permission key of Bluetooth, which only a build that has Bluetooth carries.
