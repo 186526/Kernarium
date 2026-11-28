@@ -76,6 +76,15 @@ interface EdgesPorts {
 
     void writeAnswer(String line);
 
+    /** The value the host stated for this boot ({@code ro.boot.kernarium.edges}), empty when it stated none. */
+    String bootValue();
+
+    /**
+     * What the overlay manager made of that value at boot ({@code sys.kernarium.edges.boot}: {@code applied:<digest>}, {@code none}
+     * or {@code invalid:<why>}), empty when it said nothing, as on an image whose overlay manager has no such step.
+     */
+    String bootResult();
+
     /** The id of the user this process runs as. */
     int userId();
 

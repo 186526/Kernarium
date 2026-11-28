@@ -93,6 +93,16 @@ final class EdgesApplier implements EdgesPorts {
     }
 
     @Override
+    public String bootValue() {
+        return SystemProperties.get(EdgesBoot.PROPERTY, "");
+    }
+
+    @Override
+    public String bootResult() {
+        return SystemProperties.get(EdgesBoot.RESULT_PROPERTY, "");
+    }
+
+    @Override
     public void writeAnswer(String line) {
         Log.i(TAG, line);
         SystemProperties.set(ANSWER_PROPERTY, line);

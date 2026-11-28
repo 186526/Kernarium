@@ -37,6 +37,7 @@ assert SPEC is not None and SPEC.loader is not None
 runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
+import edges_boot  # noqa: E402
 import edges_probe_dex  # noqa: E402
 
 
@@ -1945,6 +1946,415 @@ class ParserProbeDexTests(unittest.TestCase):
         for target in branches:
             self.assertIn(target, starts)
         self.assertEqual(units[-1] & 0xFF, 0x0E)
+
+
+class BootRowTests(unittest.TestCase):
+    """The boot rows' reading and judgement (edges_boot.py) on text of the shapes the guest prints and on scripted facts: the
+    events log, the framework's line, one poll of the guest, the configuration changes and what a boot must hold."""
+
+    EVENTS = (
+        "   12.500   630   630 I ssm_user_starting: 0\n"
+        "   14.113   630   630 I configuration_changed: 536894968\n"
+        "   15.625   630   630 I configuration_changed: 512\n"
+        "   16.340   630   630 I configuration_changed: 268468224\n"
+        "   33.105   769  1336 I wm_set_resumed_activity: [0,com.android.settings/.FallbackHome,realStartActivityLocked]\n"
+        "   36.000   769  1336 I wm_boot_animation_done: 36000\n"
+        "   48.676   769  1924 I wm_set_resumed_activity: [0,com.android.launcher3/.uioverrides.QuickstepLauncher,realStart]\n"
+        "   48.900   630   676 I configuration_changed: -2147483648\n"
+    )
+
+    def test_the_events_log_gives_the_launchers_first_frame_and_the_configuration_values(self) -> None:
+        self.assertEqual(edges_boot.first_launcher_resume(self.EVENTS), 48.676)
+        self.assertEqual(edges_boot.configuration_values(self.EVENTS),
+                         [(14.113, 536894968), (15.625, 512), (16.34, 268468224), (48.9, -2147483648)])
+        self.assertEqual(edges_boot.event_time(self.EVENTS, "wm_boot_animation_done"), 36.0)
+        self.assertIsNone(edges_boot.event_time(self.EVENTS, "boot_progress_enable_screen"))
+        self.assertIsNone(edges_boot.first_launcher_resume("   33.1   769  1336 I wm_set_resumed_activity: "
+                                                           "[0,com.android.settings/.FallbackHome,x]\n"))
+
+    def test_the_configuration_values_of_a_boot_are_the_controls_and_none_after_t_l_is_the_displays(self) -> None:
+        control = edges_boot.configuration_values(self.EVENTS)
+        problems = edges_boot.configuration_problems(control, control, 48.676)
+        self.assertEqual(problems, [], "the launcher's own assets-paths line may straddle t_L, and the changes before it are the control's")
+        # The same list with the launcher's own line dropped, or another one added after it, is still the control's.
+        without = [item for item in control if item[1] != edges_boot.ASSETS_PATHS]
+        self.assertEqual(edges_boot.configuration_problems(without, control, 48.676), [])
+        # A different list is not.
+        other = control[:2] + [(16.5, 4)] + control[2:]
+        self.assertTrue(any("not" in problem for problem in edges_boot.configuration_problems(other, control, 48.676)))
+        # A display bit after t_L is the reflow the feature removes: the density, the size, the layout, the orientation.
+        for mask in (0x80, 0x100, 0x400, 0x800, 0x1000, 0x1D80 | 0x200):
+            late = control + [(49.0, mask)]
+            problems = edges_boot.configuration_problems(late, None, 48.676)
+            self.assertTrue(any("after t_L" in problem for problem in problems), hex(mask))
+        # Others after t_L (the ui mode, the locale, the font scale, the assets paths) are not.
+        for mask in (0x200, 0x4, 0x40000000, edges_boot.ASSETS_PATHS):
+            self.assertEqual(edges_boot.configuration_problems(control + [(49.0, mask)], None, 48.676), [], hex(mask))
+        # The same bits before t_L are the boot's own.
+        self.assertEqual(edges_boot.configuration_problems([(10.0, 0x1D80)], None, 48.676), [])
+
+    def test_the_crash_reading_does_not_take_its_own_command_for_a_crash(self) -> None:
+        own = ("11-28 20:19:30.820   553   553 I adbd    : adbd service requested 'shell,v2,raw:logcat -b all -d 2>&1 | grep -E "
+               "'am_crash|am_anr|Fatal signal|SIGILL|Illegal instruction|FATAL EXCEPTION|ANR in ' | head")
+        real = "11-28 20:19:31.001  1234  1234 F libc    : Fatal signal 4 (SIGILL), code 1 in tid 1234 (system_server)"
+        self.assertEqual(edges_boot.crash_lines(own), [])
+        self.assertEqual(len(edges_boot.crash_lines(own + "\n" + real)), 1)
+        # the command that reads the log does not match the words it names
+        command = runner.CRASH_COMMAND
+        pattern = command.split("grep -E '", 1)[1].split("'", 1)[0]
+        import re as regex
+        self.assertIsNone(regex.search(pattern, command))
+        for word in ("am_crash", "am_anr", "Fatal signal", "SIGILL", "Illegal instruction", "FATAL EXCEPTION", "ANR in "):
+            self.assertIsNotNone(regex.search(pattern, word), word)
+
+    def test_a_slot_the_overlay_manager_does_not_list_is_a_slot_that_shows_nothing(self) -> None:
+        self.assertEqual(edges_boot.slot_states({"edges_a": True}), {"edges_a": True, "edges_b": False})
+        self.assertEqual(edges_boot.slot_states({}), {"edges_a": False, "edges_b": False})
+        self.assertEqual(edges_boot.slot_states({"edges_b": True, "edges_a": False}), {"edges_a": False, "edges_b": True})
+        # the one that is enabled is still seen: an enabled slot is never read as off
+        self.assertNotEqual(edges_boot.slot_states({"edges_a": True}), edges_boot.slot_states({}))
+
+    def test_a_safe_start_is_told_by_the_window_manager_and_not_by_a_property_the_shell_cannot_read(self) -> None:
+        self.assertIsNone(edges_boot.safe_mode_problem("mSafeMode=true\n"))
+        for reading in ("", "mSafeMode=false", "libc: Access denied finding property", "mSafeMode=truee"):
+            self.assertIsNotNone(edges_boot.safe_mode_problem(reading), reading)
+        self.assertIn("mSafeMode", edges_boot.SAFE_MODE_COMMAND)
+        self.assertIn("2>/dev/null", edges_boot.SAFE_MODE_COMMAND.split("|")[0])
+        self.assertNotIn("ro.sys.safemode", edges_boot.SAFE_MODE_COMMAND)
+
+    def test_the_recovery_row_reads_the_command_line_and_not_a_property_recoverys_shell_may_not_see(self) -> None:
+        shape = types.SimpleNamespace(body="top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", cutout="@bottom")
+        def run_row(cmdline: str, prop: str) -> None:
+            class Guest:
+                def adb_run(self, *args: str, timeout: float = 0) -> object:
+                    return types.SimpleNamespace(stdout=b"recovery\n")
+                def shell(self, command: str, timeout: float = 0) -> str:
+                    return cmdline if "cmdline" in command else prop
+            run = types.SimpleNamespace(guest=Guest(), options=None, adb="adb", private=None,
+                                        display=types.SimpleNamespace(width=804, height=1748), instance=None, shape_in_force="x", note=lambda text: None)
+            saved = (runner.start_guest, runner.stop, runner.restart, runner.boot_shape)
+            runner.start_guest = lambda *args, **kwargs: run.guest
+            runner.stop = lambda *args, **kwargs: None
+            runner.restart = lambda *args, **kwargs: None
+            runner.boot_shape = lambda *args: shape
+            try:
+                runner.check_boot_recovery(run)
+            finally:
+                runner.start_guest, runner.stop, runner.restart, runner.boot_shape = saved
+        plain = "ty=320 androidboot.serialno=1 virtio_uml.device=fd=10:16"
+        denied = 'libc: Access denied finding property "ro.boot.kernarium.edges"'
+        run_row(plain, denied)
+        run_row(plain, "")
+        # a command line that was read empty shows nothing about the value
+        for empty in ("", "\n"):
+            with self.assertRaises(runner.Failure):
+                run_row(empty, denied)
+        # the argument on the line, a value in a readable property, and a stray bare argument are each the shape's arrival
+        with self.assertRaises(runner.Failure):
+            run_row(plain + " androidboot.kernarium.edges=1/804x1748/0,28,189,73/322,68/124/124/37", "")
+        with self.assertRaises(runner.Failure):
+            run_row(plain + " androidboot.kernarium.edges", "")
+        with self.assertRaises(runner.Failure):
+            run_row(plain, "1/804x1748/0,28,189,73/322,68/124/124/37")
+
+    def test_a_real_crash_line_is_not_pushed_out_of_the_list_by_the_echoes_adbd_logs(self) -> None:
+        import subprocess
+        import tempfile
+        echo = ("11-28 20:19:%02d.820   553   553 I adbd    : adbd service requested 'shell,v2,raw:logcat -b all -d 2>&1 | grep -E "
+                "'am_crash|am_anr|Fatal signal|SIGILL|Illegal instruction|FATAL EXCEPTION|ANR in ' | head -40'")
+        real = "11-28 20:21:31.001  1234  1234 F libc    : Fatal signal 4 (SIGILL), code 1 in tid 1234 (system_server)"
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "log.txt"
+            log.write_text("\n".join([echo % (index % 60) for index in range(50)] + [real, "11-28 20:22:00.000 I x : fine"]) + "\n")
+            # the list as the tip cut it: 40 lines of the echoes, and the real line is the 51st
+            old = f"cat {log} | grep -E '[S]IGILL|[F]atal signal' | head -40"
+            cut = subprocess.run(["sh", "-c", old], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(edges_boot.crash_lines(cut), [])
+            found = subprocess.run(["sh", "-c", runner.crash_command(f"cat {log}")], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(edges_boot.crash_lines(found), [real.strip()[:200]])
+            # the command reads nothing of its own text, and a log of only echoes lists nothing
+            log.write_text("\n".join(echo % (index % 60) for index in range(50)) + "\n")
+            only = subprocess.run(["sh", "-c", runner.crash_command(f"cat {log}")], capture_output=True, text=True).stdout
+            self.assertEqual(only.strip(), "")
+            self.assertEqual(edges_boot.crash_lines(only), [])
+
+    def test_a_poll_whose_uptimes_were_not_measured_is_not_a_read_at_the_start_of_the_boot(self) -> None:
+        good = "U0=12.24\nSIZE=x|\nSTATE=none\nBC=\nPAD=\nSF=\nDisplayDeviceInfo{\"Built-in Screen\"}\nU1=13.18\n"
+        poll = edges_boot.parse_poll(good, 100.0)
+        assert poll is not None
+        self.assertEqual((poll.before, poll.after), (12.24, 13.18))
+        for text in (good.replace("U0=12.24", "U0="), good.replace("U1=13.18", "U1=oops"), good.replace("U0=12.24", "U0=\n"),
+                     good.replace("U1=13.18\n", "")):
+            self.assertIsNone(edges_boot.parse_poll(text, 100.0), text)
+
+    def test_the_frameworks_line_of_the_boot_is_read_in_both_forms(self) -> None:
+        log = ("   12.703   630   700 I KernariumEdges: Andarium: Android is told the screen's shape at boot (0a829a34)\n"
+               "   12.704   630   700 I KernariumEdges: Andarium: the screen's shape at boot: invalid:range\n"
+               "   45.9   1936  1991 I KernariumEdges: v=1 n=boot g=- d=- s=lost\n")
+        self.assertEqual(edges_boot.hook_lines(log), [(12.703, "0a829a34"), (12.704, "invalid:range")])
+
+    def test_a_poll_of_the_guest_is_read_with_its_two_uptimes_and_the_display_devices_line(self) -> None:
+        text = ("U0=12.24\nSIZE=Physical size: 804x1748|\nSTATE=applied:0a829a34\nBC=\nPAD=cmd: Can't find service: overlay|\n"
+                "SF=StatusBar|NavigationBar|\n"
+                "DisplayDeviceInfo{\"Built-in Screen\": uniqueId=\"local:1\", 804 x 1748, modeId 1}\nU1=13.18\n")
+        poll = edges_boot.parse_poll(text, 100.0)
+        assert poll is not None
+        self.assertEqual((poll.before, poll.after, poll.state, poll.completed), (12.24, 13.18, "applied:0a829a34", ""))
+        self.assertEqual(poll.size, "Physical size: 804x1748|")
+        self.assertEqual(len(poll.devices), 1)
+        self.assertIn("StatusBar", poll.layers)
+        # A poll with no second uptime was cut off: it says nothing.
+        self.assertIsNone(edges_boot.parse_poll("U0=1.0\nSTATE=none\n", 1.0))
+        # The command that reads it keeps the newline translation a shell needs: `tr "\\n" "|"`, not a line break in the command.
+        self.assertNotIn("\n", edges_boot.POLL_COMMAND)
+
+    def test_the_navigation_mode_is_the_last_enabled_navbar_overlay(self) -> None:
+        overlays = ("[ ] com.android.internal.systemui.navbar.twobutton\n[x] com.android.internal.systemui.navbar.gestural\n"
+                    "[x] com.android.internal.systemui.navbar.threebutton\n")
+        self.assertEqual(edges_boot.navigation_mode(overlays), "threebutton")
+        self.assertEqual(edges_boot.navigation_mode("[x] com.android.internal.systemui.navbar.gestural\n"
+                                                    "[ ] com.android.internal.systemui.navbar.threebutton\n"), "gestural")
+        self.assertEqual(edges_boot.navigation_mode("[ ] com.android.internal.systemui.navbar.gestural\n"), "threebutton")
+
+    def test_the_boot_form_is_the_bodys_fields_after_the_size(self) -> None:
+        self.assertEqual(edges_boot.boot_form("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", 804, 1748),
+                         "1/804x1748/0,28,189,73/322,68/124/124/37")
+        self.assertEqual(edges_boot.boot_form("top=- bottom=- rt=64 rb=64 pad=19", 780, 1688), "1/780x1688/-/-/64/64/19")
+
+    def facts(self, value: str | None, **changes) -> "edges_boot.Facts":
+        digest = "0a829a34"
+        # a boot with a value: the first read is before the framework's step (nothing shown yet), then the shape; a boot with none:
+        # every read equals the geometry of a display that was told nothing
+        base = dict(
+            label="x", value=value, digest=digest if value else None, width=804, height=1748,
+            sizes=["Physical size: 804x1748|"] * 3,
+            states=[(12.5, ""), (12.9, f"applied:{digest}" if value else "none"), (20.0, f"applied:{digest}" if value else "none")],
+            reads=[(12.2, 12.5, not value), (12.8, 13.1, True), (30.0, 30.2, True)], final_shows=True, t_l=48.0,
+            marks={"wm_boot_animation_done": 36.0},
+            configuration=[(14.1, 536894968), (15.6, 512), (48.5, edges_boot.ASSETS_PATHS)],
+            hooks=[(12.7, digest if value else "none")], crashes=[],
+            cmdline="console=ttyS0 androidboot.kernarium.edges=VALUE" if value else "console=ttyS0",
+            mode="threebutton", frame="type=navigationBars frame=[0,1612][804,1748]", window_height="windowHeight=96")
+        base.update(changes)
+        if value:
+            base["cmdline"] = base["cmdline"].replace("VALUE", value) if "VALUE" in base["cmdline"] else base["cmdline"]
+        return edges_boot.Facts(**base)
+
+    VALUE = "1/804x1748/0,28,189,73/322,68/124/124/37"
+
+    def test_a_boot_with_the_value_that_holds_every_criterion_has_no_problem(self) -> None:
+        control = self.facts(None)
+        problems, lines = edges_boot.judge_boot(self.facts(self.VALUE), control)
+        self.assertEqual(problems, [])
+        self.assertTrue(any("shows the shape from the read" in line for line in lines))
+        self.assertEqual(edges_boot.judge_boot(control, None)[0], [])
+
+    def test_each_criterion_of_a_boot_with_the_value_fails_on_its_own(self) -> None:
+        control = self.facts(None)
+
+        def problems_of(**changes) -> str:
+            return "; ".join(edges_boot.judge_boot(self.facts(self.VALUE, **changes), control)[0])
+
+        self.assertIn("not in force before t_L", problems_of(reads=[(47.0, 48.5, True)]))
+        self.assertIn("before the boot animation is done", problems_of(reads=[(35.0, 36.5, True)], t_l=60.0))
+        self.assertIn("no display read shows the shape", problems_of(reads=[(12.0, 12.3, False)]))
+        self.assertIn("loses the shape again", problems_of(reads=[(12.8, 13.1, True), (20.0, 20.1, False)]))
+        self.assertIn("is 'none', not", problems_of(states=[(12.9, "none")]))
+        self.assertIn("changed", problems_of(states=[(12.9, "applied:0a829a34"), (20.0, "invalid:loop")]))
+        self.assertIn("`wm size` is not", problems_of(sizes=["Physical size: 780x1688|"]))
+        self.assertIn("no answer of `wm size`", problems_of(sizes=[]))
+        self.assertIn("does not show the shape", problems_of(final_shows=False))
+        self.assertIn("was not read", problems_of(final_shows=None, final_note="no dump"))
+        self.assertIn("no `KernariumEdges` boot line", problems_of(hooks=[]))
+        self.assertIn("is not before t_L", problems_of(hooks=[(49.0, "0a829a34")]))
+        self.assertIn("names 'deadbeef'", problems_of(hooks=[(12.7, "deadbeef")]))
+        self.assertIn("configuration_changed values", problems_of(configuration=[(14.1, 536894968)]))
+        self.assertIn("after t_L carry a display", problems_of(configuration=[(14.1, 536894968), (15.6, 512), (50.0, 0x400)]))
+        self.assertIn("does not agree", problems_of(cmdline="console=ttyS0"))
+        self.assertIn("no wm_set_resumed_activity", problems_of(t_l=None))
+        self.assertIn("crash", problems_of(crashes=["F libc: Fatal signal 4 (SIGILL)"]))
+
+    def test_a_boot_with_none_shows_nothing_and_lays_the_taskbar_out_as_the_control_does(self) -> None:
+        control = self.facts(None)
+        self.assertEqual(edges_boot.judge_boot(self.facts(None), control)[0], [])
+        stale = self.facts(None, window_height="windowHeight=104", frame="type=navigationBars frame=[0,1612][804,1748]")
+        text = "; ".join(edges_boot.judge_boot(stale, control)[0])
+        self.assertIn("taskbar window height windowHeight=104 is not the control's windowHeight=96", text)
+        framed = self.facts(None, frame="type=navigationBars frame=[0,1612][804,1748] X")
+        self.assertIn("navigationBars frame", "; ".join(edges_boot.judge_boot(framed, control)[0]))
+        # a read, or the display after the observation, that is not the geometry of a display told nothing: the shape, or a part of it
+        shows = self.facts(None, reads=[(12.8, 13.1, False)], final_shows=False, final_note="corner 0 radius 124 is not 0")
+        text = "; ".join(edges_boot.judge_boot(shows, control)[0])
+        self.assertIn("differ from the geometry of a display that was told nothing", text)
+        self.assertIn("after the observation differs from the geometry", text)
+        self.assertIn("corner 0 radius 124 is not 0", text)
+        self.assertIn("is 'applied:0a829a34', not 'none'", "; ".join(edges_boot.judge_boot(
+            self.facts(None, states=[(12.9, "applied:0a829a34")]), control)[0]).replace('"', "'"))
+
+    def test_a_boot_with_none_is_judged_against_a_display_that_was_told_nothing_not_against_the_previous_shape(self) -> None:
+        # What the old row compared with: the shape of the boot before. A display that shows only the corners (124 px, no cutout, no strip)
+        # is not that shape, so the old row found nothing shown; it is not a display that was told nothing either.
+        display = runner.Display("phone", 804, 1748, 320)
+        previous = runner.expected_for("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", display)
+        told_nothing = runner.expected_for("off", display)
+        corners = ('DisplayDeviceInfo{"Built-in Screen": uniqueId="local:0", 804 x 1748, roundedCorners RoundedCorners['
+                   'RoundedCorner{position=TopLeft, radius=124, center=Point(124, 124)}, '
+                   'RoundedCorner{position=TopRight, radius=124, center=Point(680, 124)}, '
+                   'RoundedCorner{position=BottomRight, radius=124, center=Point(680, 1624)}, '
+                   'RoundedCorner{position=BottomLeft, radius=124, center=Point(124, 1624)}], touch INTERNAL}')
+        poll = edges_boot.Poll(1.0, 12.0, 12.5, "", "none", "", "37.0px", [corners])
+        self.assertFalse(runner.poll_shows(poll, previous), "the previous shape is not what a boot with only the corners shows")
+        self.assertFalse(runner.poll_shows(poll, told_nothing), "and it is not the geometry of a display told nothing either")
+        clean = edges_boot.Poll(1.0, 12.0, 12.5, "", "none", "", "0.0px",
+                                ['DisplayDeviceInfo{"Built-in Screen": uniqueId="local:0", 804 x 1748, touch INTERNAL}'])
+        self.assertTrue(runner.poll_shows(clean, told_nothing))
+        # The reads of such a boot are judged by what they equal: all of them the display's, or the boot has a problem.
+        control = self.facts(None)
+        partial = self.facts(None, reads=[(12.2, 12.5, True), (12.8, 13.1, runner.poll_shows(poll, told_nothing)),
+                                          (30.0, 30.2, runner.poll_shows(poll, told_nothing))],
+                             final_shows=runner.poll_shows(poll, told_nothing))
+        self.assertTrue(any("differ from the geometry" in problem for problem in edges_boot.judge_boot(partial, control)[0]))
+
+    def test_the_kernel_command_line_is_matched_by_whole_arguments(self) -> None:
+        control = self.facts(None)
+        for line in ("console=ttyS0 androidboot.kernarium.edges=1/804x1748/-/-/124/124/37",
+                     "console=ttyS0 androidboot.kernarium.edges=",
+                     "console=ttyS0 androidboot.kernarium.edges",
+                     "androidboot.kernarium.edges=None console=ttyS0"):
+            text = "; ".join(edges_boot.judge_boot(self.facts(None, cmdline=line), control)[0])
+            self.assertIn("does not agree", text, line)
+        self.assertEqual(edges_boot.cmdline_problem("console=ttyS0 androidboot.kernarium.edges_other=1 androidboot.kernarium.edges", None) is None, False)
+        self.assertIsNone(edges_boot.cmdline_problem("console=ttyS0 androidboot.kernarium.edgesx=1", None),
+                          "another argument of a longer name is not the argument")
+        # a value: exactly once, with exactly the value
+        for line in ("console=ttyS0", f"androidboot.kernarium.edges={self.VALUE}x", f"androidboot.kernarium.edges={self.VALUE} "
+                     f"androidboot.kernarium.edges={self.VALUE}", "androidboot.kernarium.edges=1/804x1748/-/-/0/0/0"):
+            self.assertIn("does not agree", "; ".join(edges_boot.judge_boot(self.facts(self.VALUE, cmdline=line), control)[0]), line)
+        self.assertEqual(edges_boot.cmdline_problem(f"console=ttyS0 androidboot.kernarium.edges={self.VALUE}", self.VALUE), None)
+
+    def test_a_boot_is_read_before_t_l_and_the_taskbar_is_measured(self) -> None:
+        control = self.facts(None)
+        # no read at all, or none that ended before t_L: nothing was observed of the boot
+        for reads in ([], [(50.0, 50.2, True)]):
+            self.assertIn("no display read ends before t_L", "; ".join(edges_boot.judge_boot(self.facts(None, reads=reads), control)[0]))
+        # a measurement that is missing on both sides compares nothing
+        missing = self.facts(None, window_height="(none)", frame="(none)")
+        text = "; ".join(edges_boot.judge_boot(missing, self.facts(None, window_height="(none)", frame="(none)"))[0])
+        self.assertIn("window height was not measured", text)
+        self.assertIn("navigationBars frame was not measured", text)
+        self.assertIn("the control's navigationBars frame was not measured", text)
+        self.assertIn("window height was not measured", "; ".join(edges_boot.judge_boot(missing, None)[0]))
+
+    def test_the_state_property_is_read_empty_before_the_frameworks_step_and_never_after_it(self) -> None:
+        control = self.facts(None)
+        # the readings that are empty before the framework's boot line (at 12.7) are the boot's; a reading that is empty after it
+        # (a property that was not set) is not
+        self.assertEqual(edges_boot.judge_boot(self.facts(None, states=[(11.0, ""), (12.0, ""), (13.5, "none")]), control)[0], [])
+        late = self.facts(None, states=[(12.0, ""), (13.5, "none"), (20.0, ""), (21.0, "none")])
+        self.assertIn("is empty at guest uptime", "; ".join(edges_boot.judge_boot(late, control)[0]))
+        self.assertIn("was empty at all", "; ".join(edges_boot.judge_boot(self.facts(None, states=[(12.0, ""), (30.0, "")]), control)[0]))
+        self.assertIn("was never read", "; ".join(edges_boot.judge_boot(self.facts(None, states=[]), control)[0]))
+        # the framework's boot line is required for none as well, says none, and is before t_L
+        self.assertIn("no `KernariumEdges` boot line", "; ".join(edges_boot.judge_boot(self.facts(None, hooks=[]), control)[0]))
+        self.assertIn("names 'invalid:range'", "; ".join(edges_boot.judge_boot(self.facts(None, hooks=[(12.7, "invalid:range")]), control)[0]))
+        self.assertIn("is not before t_L", "; ".join(edges_boot.judge_boot(self.facts(None, hooks=[(49.0, "none")]), control)[0]))
+
+    def test_a_shape_taken_away_live_leaves_the_control_taskbar_and_keeps_it(self) -> None:
+        control = ("windowHeight=96", "type=navigationBars frame=[0,1478][780,1526]")
+        self.assertEqual(edges_boot.live_off_problems("x", control, [control, control]), [])
+        inflated = ("windowHeight=96", "type=navigationBars frame=[0,1458][780,1526]")
+        text = "; ".join(edges_boot.live_off_problems("x", control, [control, inflated]))
+        self.assertIn("(measurement 2)", text)
+        self.assertIn("not the control's", text)
+        self.assertIn("(measurement 1)", "; ".join(edges_boot.live_off_problems("x", control, [("windowHeight=104", control[1])])))
+        # a measurement that is missing compares nothing: on the control's side, on the later side, or not made at all
+        missing = ("windowHeight=96", "(none)")
+        self.assertIn("control's taskbar window height or navigationBars frame was not measured",
+                      "; ".join(edges_boot.live_off_problems("x", missing, [missing])))
+        self.assertIn("was not measured after it", "; ".join(edges_boot.live_off_problems("x", control, [missing])))
+        self.assertIn("nothing was measured", "; ".join(edges_boot.live_off_problems("x", control, [])))
+
+    def test_the_checks_are_named_and_the_boot_rows_follow_the_persistence_rows(self) -> None:
+        names = [name for name, _ in runner.CHECKS]
+        self.assertEqual(len(names), len(set(names)))
+        for name in ("boot shape", "live off", "boot upgrade", "boot shape in safe mode", "boot shape in recovery"):
+            self.assertIn(name, names)
+        self.assertLess(names.index("persistence"), names.index("boot shape"))
+
+    def test_the_persistence_check_tells_the_restart_the_shape_and_the_first_request_only_verifies(self) -> None:
+        island = runner.Shape("island", "phone", "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "", "0a829a34", "", None)
+        corners = runner.Shape("corners", "phone", "top=- bottom=- rt=64 rb=64 pad=19", "", "11111111", "", None)
+        display = runner.Display("phone", 804, 1748, 320)
+        state = {"slots": {"edges_a": True, "edges_b": False}, "boot": "", "answers": []}
+        told: list[str | None] = []
+        notes: list[str] = []
+
+        def answered(shape, request_id):
+            return runner.Answered(request_id, 1, 0.1, 0.5, f"v=1 n={request_id} g=1 d={shape.digest} s=applied")
+
+        class Edges:
+            commit_times: list[float] = []
+            last = None
+
+            def apply(self, body):
+                state["answers"].append(("apply", body))
+                return answered(island if body == island.body else corners, "0000000a")
+
+            def send(self, mode, body, seconds=15.0, count=True):
+                state["answers"].append(("send", body, count))
+                return answered(island if body == island.body else corners, "0000000b")
+
+            def property(self):
+                return state["boot"]
+
+            def notify_unchanged(self, count):
+                pass
+
+        guest = types.SimpleNamespace(shell=lambda command, timeout=None: "")
+        run = types.SimpleNamespace(edges=Edges(), shape_in_force=island, note=notes.append, display=display, guest=guest,
+                                    boot_value=None)
+        original = {name: getattr(runner, name) for name in ("restart", "boot_answer_at_start", "overlays", "settles_to",
+                                                             "pending_lines", "display_shapes")}
+
+        def restart(r, settle=True):
+            told.append(r.boot_value)
+            state["boot"] = f"v=1 n=boot g=- d={island.digest if r.boot_value else 'off'} s={'applied' if r.boot_value else 'off'}"
+            state["slots"] = {"edges_a": bool(r.boot_value), "edges_b": False}
+
+        runner.restart = restart
+        runner.boot_answer_at_start = lambda r, seconds=30.0: runner.parse_answer(state["boot"])
+        runner.overlays = lambda g: dict(state["slots"])
+        runner.settles_to = lambda g, expected, seconds=10.0: None
+        runner.pending_lines = lambda g: 0
+        runner.display_shapes = lambda r: [island, corners]
+        try:
+            runner.check_persistence(run)
+        finally:
+            for name, function in original.items():
+                setattr(runner, name, function)
+        self.assertEqual(told, [None, "1/804x1748/0,28,189,73/322,68/124/124/37", "1/804x1748/0,28,189,73/322,68/124/124/37"],
+                         "a restart is told nothing, then the shape, then the shape again after another was committed")
+        self.assertIsNone(run.boot_value, "what the check told the restarts is not left for the next check")
+        self.assertIn(("send", island.body, False), state["answers"], "the host's first request is not counted as a commit")
+        self.assertTrue(any("changes no slot" in note for note in notes), notes)
+        # A restart that is told nothing and leaves a slot enabled fails the check.
+        runner.restart = lambda r, settle=True: state.update(boot="v=1 n=boot g=- d=off s=off", slots={"edges_a": True, "edges_b": False})
+        runner.boot_answer_at_start = lambda r, seconds=30.0: runner.parse_answer(state["boot"])
+        runner.overlays = lambda g: dict(state["slots"])
+        runner.settles_to = lambda g, expected, seconds=10.0: None
+        try:
+            with self.assertRaises(runner.Failure):
+                runner.check_persistence(run)
+        finally:
+            for name, function in original.items():
+                setattr(runner, name, function)
+
+    def test_the_catalogue_has_the_boot_rows_and_the_runner_reads_their_pure_parts_from_this_module(self) -> None:
+        names = [name for name, _ in runner.CHECKS]
+        for needed in ("boot shape", "boot shape in safe mode", "boot shape in recovery"):
+            self.assertIn(needed, names)
+        self.assertIs(runner.edges_boot, edges_boot)
+        self.assertLess(names.index("hard stop"), names.index("boot shape"))
 
 
 if __name__ == "__main__":
