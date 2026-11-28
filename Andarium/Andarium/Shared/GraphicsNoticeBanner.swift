@@ -71,7 +71,7 @@ struct SessionNoticesOverlay: View {
         NoticeColumn {
             column(denial: denial, opening: opening, failure: failure)
         }
-        .padding(.top, showing ? StatsPlacement.noticeTop(statsShowing: model.session.showStats) : 0)
+        .padding(.top, showing ? StatsPlacement.noticeTop(statsShowing: model.session.showStats, lift: model.hudLift) : 0)
         .animation(.easeInOut(duration: 0.2), value: denial)
         .animation(.easeInOut(duration: 0.2), value: model.graphicsNotice.isShowing)
         .animation(.easeInOut(duration: 0.2), value: model.edgesNoticeShowing)

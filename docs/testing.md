@@ -933,6 +933,10 @@ estimate's stated error and the settled-reading rule; `EdgesLinkTests` each
 event of the exchange's state in each state, the classification of a reply, what
 Android is taken to hold, who may answer and the counter's wrap;
 `EdgesAreaRuleTests` the area and the notice for every combination;
+`HudPlacementTests` where the statistics capsule and the notices hang: a gap
+below the housing of every phone of the table, centred and clear of the
+corners; on the cover, whose camera is beside them; in a window held sideways;
+and in every other state, where the frame is the one they always had;
 `EdgesLinkSearchTests` a search of every order of the events (a fold or a
 turn, a scene need that changes between a shape and one it covers, a trigger, an
 answer that is late, repeated, of another id or boot, lost or refused without
@@ -949,7 +953,8 @@ the cover's guest once its camera is told and the form of its keys in each
 state of the choice (the column beside the guest, the closed keys once it takes
 the column). `EdgesRuntimeTests` (hosted) run
 `EdgesRuntime` over a guest shell that answers as the helper does: the first
-exchange and what the layout does at each point, the one follow-up, a restart
+exchange and what the layout does at each point (the statistics' place
+included), the one follow-up, a restart
 during an exchange and a boot begun in the turn of another, a return to the
 foreground (also while the readings disagree, or queued behind an exchange), a
 burst of changes and a change undone inside the settle (also a change of the

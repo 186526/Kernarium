@@ -177,7 +177,8 @@ public enum FoldPose: Equatable, Sendable {
 ///   them; notices hang from the safe area's top. Once the guest takes the
 ///   camera's column too, nothing of Andarium's is in it: the keys are the
 ///   closed ones on the safe area's edge, as on an iPhone, and the statistics
-///   and the notices hang from the safe area's top.
+///   and the notices hang from the safe area's top, or below the camera where
+///   the camera is over them (`HudPlacement`).
 /// - Inner, upright, bent or flat: the guest is one display across both
 ///   halves, so the hinge never resizes Android. The keys stay on the edge of
 ///   the session's safe area, closed until tapped. Bent, the statistics and the
@@ -208,8 +209,10 @@ public struct SessionPlan: Equatable, Sendable {
     /// takes, so the keys, the statistics and the notices never reach the
     /// rounded corners or the strip the home indicator keeps.
     public var controls: CGRect
-    /// What the statistics and the notices hang from the top of, inside
-    /// `controls`.
+    /// What the statistics and the notices hang from the top of: `controls`,
+    /// or where the guest has the cover's camera too (Whole screen, once
+    /// Android is told) and the camera is over `controls`, `controls` raised
+    /// until the capsule is clear below it (`HudPlacement.frame`).
     public var hud: CGRect
 
     /// A strip narrower than this is the sensor housing's alone and holds
@@ -251,7 +254,7 @@ public struct SessionPlan: Equatable, Sendable {
             let takesColumn = area == .whole && housingCovered
             guest = takesColumn ? reading.window : whole
             controls = safe
-            hud = safe
+            hud = takesColumn ? Self.coverHud(reading, safe: safe) : safe
             keys = .edge
             // The column holds the keys only beside the guest: once the guest
             // takes the column too, the keys are the closed ones of an edge.
@@ -276,6 +279,16 @@ public struct SessionPlan: Equatable, Sendable {
                 hud = safe
             }
         }
+    }
+
+    /// Where the statistics hang when the guest has the whole cover: the safe
+    /// area, whose strip beside it holds the camera, so the capsule is nowhere
+    /// near the camera and keeps the ordinary margin below the display's top
+    /// edge; a camera that is over the safe area (a strip too narrow to hold
+    /// it) has the capsule hang below it.
+    private static func coverHud(_ reading: FoldReading, safe: CGRect) -> CGRect {
+        let camera = GuestEdges.coverHousing(window: reading.window, occlusions: reading.occlusions)
+        return HudPlacement.frame(hangingFrom: safe, window: reading.window, housing: camera?.frame(in: reading.window))
     }
 
     /// The cover's strip beside the guest, from below the system's block.
