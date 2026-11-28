@@ -213,10 +213,15 @@ reads and runs them:
   needs: one adb shell that checks the user, writes the key and waits for the
   helper's answer, in 30 s at most, with an id of its own (`EdgesProtocol`,
   `EdgesShell`). A trigger while one runs asks for exactly one follow-up, sent
-  when it ends. An answer counts only with the boot and the id of the exchange
-  in flight, and is read as bytes: one ASCII line and its line ending. A start (a
-  launch, a restart in the process, the end of a run) cancels the exchange that
-  runs, and what it brings back is ignored. The scene is read again once it has
+  when it ends, or after the quiet period while a settle is pending; a change
+  of the scene that leaves the exchange stating another shape or window is such
+  a trigger at once, not at the settle, so its answer raises nothing. The
+  exchange is looked at when the change is reported, in the next turn once the
+  model has it, and just before its answer is judged. An answer counts only with
+  the boot and the id of the exchange in flight, and is read as bytes: one ASCII
+  line and its line ending. A start (a launch, a restart in the process, the
+  end of a run) cancels the exchange that runs, and what it brings back is
+  ignored. The scene is read again once it has
   stopped changing for 300 ms, and while its readings disagree nothing is
   needed. What Android holds is what its last answer confirmed; a failure, a
   need that neither it nor the exchange in flight covers, and a start forget
@@ -238,9 +243,9 @@ reads and runs them:
 - **The notice** (`EdgesNoticeBanner`, `EdgesNotice.Kind`) says that Android was
   not told what the guest takes, after a failed exchange: "Android kept to the
   safe area" under "Whole screen", and "Android may be partly covered" under
-  "Extend to bottom" where the area stands below the safe area. It shows once a
-  run, and the person's dismissal holds for the run. A release without the helper
-  never shows one.
+  "Extend to bottom" where the area stands below the safe area. The person's
+  dismissal holds for that boot of Android only: a restart in place that fails
+  again shows it again. A release without the helper never shows one.
 
 The guest is resized only where its shape changes: between the cover and the
 inner display, between standing and the other turned poses, and where it takes
