@@ -49,6 +49,14 @@ if(TARGET uml_audio_device)
     uml_add_unit_test(NAME virtio-sound-protocol COMMAND uml_virtio_sound_tests
         LABELS audio)
 
+    # The thread that serves the guest's sound runs above the default quality
+    # of service: the production factory over the null output.
+    add_executable(uml_audio_service_thread_tests service_thread_tests.cpp)
+    target_link_libraries(uml_audio_service_thread_tests PRIVATE
+        UML::AudioDevice)
+    uml_add_unit_test(NAME audio-service-thread
+        COMMAND uml_audio_service_thread_tests LABELS audio)
+
     # The host's hold against the real device: the production fence over the
     # production factory's idle device, and a device that is inside its
     # construction, a call or its teardown. The binary stops threads of its own

@@ -12,7 +12,8 @@ every guest it runs.
 
 ## Timing
 
-The transport worker runs the device and polls one descriptor, which the
+The transport worker (`uml-audio`) runs the device at user-initiated quality of
+service, never real-time, and polls one descriptor, which the
 device's `PeriodClock` owns. The clock is the only time base the device uses,
 so tests inject one and advance it by hand. The Apple output signals the worker
 from AVFAudio callbacks through a bounded completion ring, and the callback path
@@ -298,6 +299,7 @@ changes are absent, since nothing is played.
 (over fakes, never opening the microphone or showing a prompt),
 `audio-background-hold` (the mode, the observer and the session lease over a
 fake session), `audio-mute-clock`, `audio-output-cycle`,
+`audio-service-thread` (the worker's quality of service),
 `audio-session-category` (the session's category and options),
 `guest-virtio-sound-suspend` (a guest suspended under a playing and a paused
 stream, see [`../../../kernel/common/README.md`](../../../kernel/common/README.md))
