@@ -115,8 +115,9 @@ uml_add_tooling_test(
 # (scripts/check-release-archive.py, run by the same build phase): a profile
 # link to X only with the developer's own handle, none of the build host's
 # paths or a linker debug map in the host code, no test bundle or test
-# framework, no linked test-support library, and none of the settings that only
-# the Simulator's runtimes read (the silent audio output). The fixtures are
+# framework, no linked test-support library, none of the settings that only
+# the Simulator's runtimes read (the silent audio output), and Bluetooth LE with
+# its usage text and nothing else of Bluetooth. The fixtures are
 # application bundles, some around small linked libraries, that change one
 # thing each.
 uml_add_tooling_test(

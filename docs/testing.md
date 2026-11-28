@@ -1014,9 +1014,9 @@ feedback's installation picker, in its order), the copy-mode document pickers
 (`andarium-document-pickers`), what any archive of Release must satisfy
 beyond its embedded artifacts (`andarium-release-archive`: the profile link to
 X, the Send feedback receiver, the build host's paths and debug map, test bundles and linked test
-support, and Bluetooth: the usage keys and a strong or weak CoreBluetooth load
-command in the executable, a framework or a dylib beside the executable, until
-the script's constant says the feature ships) and the stand-in
+support, and Bluetooth LE: the usage text and a strong or weak CoreBluetooth load
+command in the executable or the dylib beside it, and no peripheral usage text, no
+Bluetooth background mode and no required Bluetooth capability) and the stand-in
 debugger that serves the JIT's request for executable memory on a device
 (`andarium-ios-jit-debugger`). The JIT's region route has host tests that run
 on macOS (`arm64-jit-debugger-region`, `arm64-jit-debugger-request` for a
