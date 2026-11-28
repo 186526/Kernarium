@@ -2045,6 +2045,10 @@ class BootRowTests(unittest.TestCase):
         denied = 'libc: Access denied finding property "ro.boot.kernarium.edges"'
         run_row(plain, denied)
         run_row(plain, "")
+        # a command line that was read empty shows nothing about the value
+        for empty in ("", "\n"):
+            with self.assertRaises(runner.Failure):
+                run_row(empty, denied)
         # the argument on the line, a value in a readable property, and a stray bare argument are each the shape's arrival
         with self.assertRaises(runner.Failure):
             run_row(plain + " androidboot.kernarium.edges=1/804x1748/0,28,189,73/322,68/124/124/37", "")
@@ -2052,6 +2056,36 @@ class BootRowTests(unittest.TestCase):
             run_row(plain + " androidboot.kernarium.edges", "")
         with self.assertRaises(runner.Failure):
             run_row(plain, "1/804x1748/0,28,189,73/322,68/124/124/37")
+
+    def test_a_real_crash_line_is_not_pushed_out_of_the_list_by_the_echoes_adbd_logs(self) -> None:
+        import subprocess
+        import tempfile
+        echo = ("11-28 20:19:%02d.820   553   553 I adbd    : adbd service requested 'shell,v2,raw:logcat -b all -d 2>&1 | grep -E "
+                "'am_crash|am_anr|Fatal signal|SIGILL|Illegal instruction|FATAL EXCEPTION|ANR in ' | head -40'")
+        real = "11-28 20:21:31.001  1234  1234 F libc    : Fatal signal 4 (SIGILL), code 1 in tid 1234 (system_server)"
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "log.txt"
+            log.write_text("\n".join([echo % (index % 60) for index in range(50)] + [real, "11-28 20:22:00.000 I x : fine"]) + "\n")
+            # the list as the tip cut it: 40 lines of the echoes, and the real line is the 51st
+            old = f"cat {log} | grep -E '[S]IGILL|[F]atal signal' | head -40"
+            cut = subprocess.run(["sh", "-c", old], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(edges_boot.crash_lines(cut), [])
+            found = subprocess.run(["sh", "-c", runner.crash_command(f"cat {log}")], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(edges_boot.crash_lines(found), [real.strip()[:200]])
+            # the command reads nothing of its own text, and a log of only echoes lists nothing
+            log.write_text("\n".join(echo % (index % 60) for index in range(50)) + "\n")
+            only = subprocess.run(["sh", "-c", runner.crash_command(f"cat {log}")], capture_output=True, text=True).stdout
+            self.assertEqual(only.strip(), "")
+            self.assertEqual(edges_boot.crash_lines(only), [])
+
+    def test_a_poll_whose_uptimes_were_not_measured_is_not_a_read_at_the_start_of_the_boot(self) -> None:
+        good = "U0=12.24\nSIZE=x|\nSTATE=none\nBC=\nPAD=\nSF=\nDisplayDeviceInfo{\"Built-in Screen\"}\nU1=13.18\n"
+        poll = edges_boot.parse_poll(good, 100.0)
+        assert poll is not None
+        self.assertEqual((poll.before, poll.after), (12.24, 13.18))
+        for text in (good.replace("U0=12.24", "U0="), good.replace("U1=13.18", "U1=oops"), good.replace("U0=12.24", "U0=\n"),
+                     good.replace("U1=13.18\n", "")):
+            self.assertIsNone(edges_boot.parse_poll(text, 100.0), text)
 
     def test_the_frameworks_line_of_the_boot_is_read_in_both_forms(self) -> None:
         log = ("   12.703   630   700 I KernariumEdges: Andarium: Android is told the screen's shape at boot (0a829a34)\n"

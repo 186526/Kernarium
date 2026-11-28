@@ -1784,9 +1784,16 @@ def check_parser(run: Run) -> None:
 
 # How long after the launcher's first resumed activity a boot is watched: the changes that follow it are the point.
 SETTLE_AFTER_LAUNCHER = 40.0
-# The first letter of each word is in brackets, so that the command's own line in the log (adbd logs it) does not match what it looks for.
-CRASH_COMMAND = ("logcat -b all -d 2>&1 | grep -E '[a]m_crash|[a]m_anr|[F]atal signal|[S]IGILL|[I]llegal instruction|[F]ATAL EXCEPTION|[A]NR in ' "
-                 "| head -40")
+def crash_command(source: str) -> str:
+    """The shell command that lists the crash lines of `source` (a command that prints a log). The first letter of each word is
+    in brackets, so that this command's own line in the log (adbd logs every command it runs) does not match what it looks
+    for; the lines adbd echoes of other commands that name the words are dropped BEFORE the list is cut to 40, or enough of
+    them would push a real line out of it."""
+    return (f"{source} | grep -E '[a]m_crash|[a]m_anr|[F]atal signal|[S]IGILL|[I]llegal instruction|[F]ATAL EXCEPTION|[A]NR in ' "
+            f"| grep -v -F 'adbd service requested' | head -40")
+
+
+CRASH_COMMAND = crash_command("logcat -b all -d 2>&1")
 
 
 def boot_shape(run: Run) -> Shape:
@@ -1864,7 +1871,7 @@ def observe_boot(run: Run, value: str | None, label: str, shape: Shape, safe_mod
     return edges_boot.Facts(
         label=label, value=value, digest=shape.digest if value else None, width=run.display.width, height=run.display.height,
         sizes=[poll.size for poll in watch.polls if poll.size], states=states,
-        reads=[(poll.before or 0.0, poll.after or 0.0, poll_shows(poll, expected)) for poll in watch.polls if poll.devices],
+        reads=[(poll.before, poll.after, poll_shows(poll, expected)) for poll in watch.polls if poll.devices],
         final_shows=final, final_note=note, t_l=edges_boot.first_launcher_resume(events),
         marks={name: edges_boot.event_time(events, name)
                for name in ("ssm_user_starting", "boot_progress_enable_screen", "wm_boot_animation_done")},
@@ -2059,6 +2066,8 @@ def check_boot_recovery(run: Run) -> None:
         restart(run)
     if state != "recovery":
         raise Failure(f"the start was not into recovery (adb state {state!r})")
+    if not cmdline.strip():
+        raise Failure("recovery's command line was read empty: a command line that was not read does not show that the value is absent")
     # Recovery's shell may not read the property at all (libc says "Access denied finding property" for a name its context has no
     # access to), which says nothing about the value: the command line is what init imports it from.
     unreadable = prop.startswith("libc: Access denied")

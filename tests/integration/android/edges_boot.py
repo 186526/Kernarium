@@ -202,8 +202,8 @@ def live_off_problems(label: str, control: tuple[str, str], after: list[tuple[st
 @dataclasses.dataclass
 class Poll:
     at: float                      # the host's monotonic clock when the answer arrived
-    before: float | None           # the guest's uptime before the display was read
-    after: float | None            # and after: the shape was in force by then
+    before: float                  # the guest's uptime before the display was read
+    after: float                   # and after: the shape was in force by then
     size: str
     state: str
     completed: str
@@ -229,9 +229,12 @@ def parse_poll(text: str, at: float) -> Poll | None:
         except (KeyError, ValueError):
             return None
 
-    if "U0" not in fields or "U1" not in fields:
+    # A poll whose uptimes were not measured (a missing or unreadable number) says nothing about when it read: it is not taken for
+    # a read at the start of the boot.
+    before, after = number("U0"), number("U1")
+    if before is None or after is None:
         return None
-    return Poll(at, number("U0"), number("U1"), fields.get("SIZE", ""), fields.get("STATE", ""), fields.get("BC", ""),
+    return Poll(at, before, after, fields.get("SIZE", ""), fields.get("STATE", ""), fields.get("BC", ""),
                 fields.get("PAD", "").replace("|", "\n"), devices, fields.get("SF", ""))
 
 
