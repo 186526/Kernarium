@@ -180,19 +180,29 @@ ABI_NAME_RE = re.compile(r"[a-z0-9_]+(?:-[a-z0-9_]+)*")
 # the image take it: "safe_mode" is the init file that turns the host's safe-mode
 # argument into Android's own safe mode (overlay/tools/kernarium_safe_mode.rc), and
 # "bluetooth" is the Bluetooth HAL, which init starts when the host passes
-# androidboot.kernarium.bluetooth=1 (overlay/bluetooth).
+# androidboot.kernarium.bluetooth=1 (overlay/bluetooth). "edges" is code of the
+# framework and has no file of its own: the product marks an image whose overlay
+# manager takes the shape of the screen the host states at boot
+# (androidboot.kernarium.edges) with the system_ext property below.
 BOOT_OPTION_ENTRIES = {
     "safe_mode": "SYSTEM_EXT/etc/init/kernarium_safe_mode.rc",
     "bluetooth": "VENDOR/bin/hw/android.hardware.bluetooth-service.andarium",
 }
-BOOT_OPTIONS = tuple(BOOT_OPTION_ENTRIES)
+BOOT_OPTION_PROPERTIES = {
+    "edges": "ro.kernarium.display_edges_boot",
+}
+BOOT_OPTIONS = tuple(BOOT_OPTION_ENTRIES) + tuple(BOOT_OPTION_PROPERTIES)
 
 
-def boot_options_of(entries) -> list[str]:
-    """The boot options a target-files image takes, from the names of its entries: an option is named
-    only where the file that makes the image take it is there."""
+def boot_options_of(entries, properties=None) -> list[str]:
+    """The boot options a target-files image takes, from the names of its entries and the properties of its
+    system_ext partition: an option is named only where the file that makes the image take it is there, or the
+    property that marks it is 1."""
     names = set(entries)
-    return [option for option, entry in BOOT_OPTION_ENTRIES.items() if entry in names]
+    properties = properties or {}
+    return [option for option, entry in BOOT_OPTION_ENTRIES.items() if entry in names] + [
+        option for option, name in BOOT_OPTION_PROPERTIES.items() if properties.get(name) == "1"
+    ]
 SOURCE_KEYS = {
     "manifest_repository",
     "manifest_revision",

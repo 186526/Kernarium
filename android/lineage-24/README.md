@@ -445,6 +445,60 @@ stop of the virtual machine a moment after it is applied. The boot answer is the
 safety net: `applied` only for a shape that the display shows, `lost` for any
 other, and the next request restores a lost shape.
 
+#### The shape at boot
+
+The host states the shape at every start but recovery's, as the kernel
+argument `androidboot.kernarium.edges=<value>` (init makes it
+`ro.boot.kernarium.edges`), so that the system comes up in its final area and
+nothing reflows after the launcher's first frame. The value is the request body
+in a form the command line carries, `1/<W>x<H>/<top>/<bottom>/<rt>/<rb>/<pad>`
+(at most 80 bytes; its grammar and refusals are the `boot` rows of the golden
+file). An image whose overlay manager takes it sets
+`ro.kernarium.display_edges_boot=1`, which the release manifest records as the
+boot option `edges`; the host passes the value only to such a release.
+
+The overlay manager (a topic of route `p0007`, `OverlayManagerService`) takes it
+while it initialises the system user, before the first hand-over of that user's
+overlays to the package manager, with the library `kernarium-edges-shape` that
+the helper links as well. A value that states the default display's own size and
+a shape the display allows becomes `edges_a` (the five resources the helper
+writes) with `edges_b` off; any other state turns both slots off, so a shape
+that an earlier boot left does not stay. `sys.kernarium.edges.boot` says which:
+`applied:<digest>`, `none` (no value, or an empty one, which a command-line file
+that names the word without `=` gives), or `invalid:<size|syntax|range|loop|error>`.
+A shape that crashes system_server is applied once: its digest is written to
+`/data/system/kernarium_edges_boot` before the shape is enabled and removed when
+boot completes, and the restarted system_server that finds its own digest there
+applies nothing (`invalid:loop`); the write counts only when the digest is synced,
+read back and its directory synced, and a guard that cannot be confirmed applies
+nothing (`invalid:error`). A start that is stopped before boot completes
+does the same to the next start with that value, which then gets the shape from
+the host's first request after boot, as before. The overlay manager does not
+refresh the display itself: the shape reaches it when the system user starts,
+ahead of the launcher.
+
+The helper takes over what the overlay manager did at the first settling of a
+boot, with no overlay change and nothing counted in its budget: a start with the
+shape records `edges_a` in force with that body, so the host's first request only
+verifies it (whatever the quarantine says of earlier trials of that body), and any
+other start records off. Nothing is settled or served until that write has reached
+storage (the repair of a record that cannot be read included), and the wake asks
+again until it has; the boot's answer follows it. The same write gives up the request
+that an earlier boot took and did not answer, which the key still holds, so that a
+stop in the middle of an exchange does not undo the next start's layout. A request is
+on record before anything is said or done for it, `pending` included, and one whose
+record cannot be written is left to the wake. A record that a helper of the release
+before left cut short names no request but a trial's: the boot broadcast's look at the
+key gives up the off or the clean-up that it was for. A request for another shape is then
+an ordinary apply, a trial in `edges_b` with `edges_a` disabled in the same
+transaction and a rollback to `edges_a`, and nothing brings the boot's value back
+within the boot. A trial that a stop cut short is quarantined as before, unless it
+is the boot's own shape. The state file adds the key `adopted.boot`, which the
+helper of the release before ignores, and the keys `inprogress.id` and
+`inprogress.boot`. A cutout that goes while the launcher's taskbar is up leaves no
+padding behind and the taskbar's insets are calculated again, and made known to
+the window manager (a topic of route `p0010`, `TaskbarActivityContext`).
+
 `tests/tooling/android/test_edges_helper.py` holds the package contract and runs
 the helper's logic on a JVM (`android17-edges-helper`); the guest test is
 `tests/integration/android/run_android_edges.py`.

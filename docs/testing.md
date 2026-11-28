@@ -1906,12 +1906,21 @@ show) and driven through fixed-seed random traces of requests, faults, kills,
 reboots, hard stops and time, and compiles its Android glue against stand-ins shaped after the
 platform's declarations; the job and boot callbacks also run against stand-ins that
 record what they are asked (their order, their user guard and the timer for work
-that is owed).
+that is owed). The boot form of the shape runs against every `boot` row of the golden
+file and a model of its loop guard (a value that crashes system_server is applied once
+per boot, and the next boot applies it again), and the helper's adoption of what the
+overlay manager did at boot runs in its own cases and in the random traces: the record
+follows the boot's shape or off with no overlay change, the host's first request only
+verifies, another shape is a trial in the other slot with a rollback to the boot's, and a
+trial that a stop cut short is quarantined unless it is the boot's own shape.
 `android17-edges-runner` (tooling) runs the guest runner's golden-file reading, its
 model of a body (checked against the file's cutout strings), its comparison, its dump
 readers against dumps captured from an Android 17 guest (`tests/tooling/android/edges_android17/`),
 its protocol over a scripted guest, the checks that must not turn one failure into the
-next one's and its parser probe's DEX without a guest.
+next one's, its persistence check on a scripted restart and the reading and judgement of its boot
+rows (the events log, the configuration changes, the framework's line, one poll of the
+guest, what a boot with the shape and one with none must hold) and its parser probe's DEX
+without a guest.
 `android17-sms-holder` (tooling; skipped without `clang++`) compiles the holder
 daemon (`overlay/sms/listener/main.cpp`) as it is, with the flags of the image
 build, against stand-ins for the bionic pieces macOS lacks, and runs it on the
@@ -1954,11 +1963,20 @@ process domain and job, runs the refusals, the duplicate and check paths (a noti
 that keeps the answered id, also after a restart, writes nothing), the commit budget, a
 kill during a trial (with `su`, or as the shell with the activity manager's crash on a
 build without it), a restart, hard stops a second after a shape was answered applied
-(every boot answer of the start and the display, cutout, corners, centres and padding,
-must agree, as the files of the overlay may be gone), and a first
-request written the moment boot completes, and
+(the next start is told the shape, so the overlay manager writes it again, and every boot
+answer of the start and the display, cutout, corners, centres and padding, must agree),
+a first request written the moment boot completes, and the shape at boot: in each
+navigation mode a start told nothing, one told the shape and one told nothing again, read from
+the first moment adb exists (the shape is in force before the launcher's first frame with the
+control's configuration changes and none after it that carries a display or screen-layout bit,
+the start told nothing after it lays the taskbar out as the control does, shows the geometry
+of a display that was told nothing at every read, and carries no argument of the name; and the host's first
+request only verifies), a shape taken away live while the taskbar is up, in each mode (the taskbar's
+window height and the navigationBars frame come back to the control's), data that an older image's helper left
+in slot A or B (told nothing, the start turns both off; told a shape, it replaces them), a start in safe mode
+and a start into recovery, which carries none, and
 passes every cutout string of the golden file to the framework's parser through
-`app_process`. A failed check does not stop the later ones, and any failure ends the run
+`app_process`. `--only` runs a comma list of the checks. A failed check does not stop the later ones, and any failure ends the run
 non-zero. An
 unsigned proof image qualifies the helper before a release carries it; the update
 case (the runner restarts one release over its own data) and the application-level

@@ -13,11 +13,13 @@ its contract that a reader of the files can state and the image build cannot:
   selects the domain for the platform-signed privileged package alone, and the product's two lines;
 - the sources: they name the two slots and the five resources and nothing else of either, and no user is
   enumerated, switched or queried beyond the system user's own;
-- the logic: EdgesRequest, EdgesShape, EdgesVerifier, EdgesState, FileStore and EdgesEngine name no platform class. They
+- the logic: EdgesRequest, EdgesShape, EdgesBoot, EdgesVerifier, EdgesState, FileStore and EdgesEngine name no platform class. They
   compile and run here against the golden file that the host's tests read too (tests/unit/andarium/fixtures/
   edges-golden.txt) and against a fake overlay manager, display, clock, property and file: the grammar and the
   refusals, the shapes and their dimensions, the verifier's containment, and the engine's slots, trial, budget,
-  quarantine, answers and crash recovery. The engine is killed after each effect of each operation (EdgesCrashTest),
+  quarantine, answers and crash recovery; the boot form of the shape against the fixture's boot rows and its loop guard
+  (EdgesBootTest), and the helper's adoption of what the overlay manager did at boot (EdgesAdoptTest). The engine is
+  killed after each effect of each operation (EdgesCrashTest),
   and driven through fixed-seed random traces of requests, faults, kills, reboots and time, with the invariants
   of the state machine held after every event (EdgesModelTest);
 - the glue (EdgesApplier, EdgesJobService, BootReceiver) compiles against stand-ins shaped
@@ -54,12 +56,14 @@ GLUE_TESTS = HERE / "edges_glue" / "android" / "kernarium" / "edges"
 GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "edges-golden.txt"
 POLICY = OVERLAY / "sepolicy" / "system_ext" / "private"
 MAKEFILE = OVERLAY / "lineage_andarium.mk"
-PLATFORM_FREE = {"EdgesRequest.java", "EdgesShape.java", "EdgesVerifier.java", "EdgesPorts.java", "EdgesState.java",
-                 "EdgesEngine.java", "FileStore.java"}
+PLATFORM_FREE = {"EdgesRequest.java", "EdgesShape.java", "EdgesBoot.java", "EdgesVerifier.java", "EdgesPorts.java",
+                 "EdgesState.java", "EdgesEngine.java", "FileStore.java"}
 GLUE = {"EdgesApplier.java", "EdgesJobService.java", "BootReceiver.java"}
+# The files of the library that the helper and the overlay manager of the framework both link.
+LIBRARY_FILES = {"EdgesRequest.java", "EdgesShape.java", "EdgesBoot.java"}
 # The test classes that run, each printing PASS.
-MAINS = ("EdgesRequestTest", "EdgesVerifierTest", "FileStoreTest", "EdgesEngineTest", "EdgesReplayTest",
-         "EdgesCrashTest", "EdgesModelTest")
+MAINS = ("EdgesRequestTest", "EdgesBootTest", "EdgesVerifierTest", "FileStoreTest", "EdgesEngineTest", "EdgesAdoptTest",
+         "EdgesReplayTest", "EdgesCrashTest", "EdgesModelTest")
 GLUE_MAIN = "GlueTest"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 PACKAGE = "android.kernarium.edges"
@@ -196,6 +200,27 @@ def module_problems() -> list[str]:
     for forbidden in ("sharedUserId", "uses_libs", "system_server", "product_specific", "vendor: true"):
         if forbidden in body:
             problems.append(f"the android_app sets {forbidden}")
+    # The three files the overlay manager of the framework shares are one library, linked statically by both, and the
+    # application does not compile them a second time.
+    shared = sorted(f'"src/android/kernarium/edges/{name}"' for name in LIBRARY_FILES)
+    if 'static_libs: ["kernarium-edges-shape"]' not in body:
+        problems.append("the android_app does not link kernarium-edges-shape")
+    exclusion = re.search(r"exclude_srcs:\s*\[(.*?)\]", body, re.DOTALL)
+    if exclusion is None or sorted(re.findall(r'"[^"]*"', exclusion.group(1))) != shared:
+        problems.append("the android_app does not exclude exactly the library's three files from its sources")
+    library = re.search(r"java_library\s*\{(.*?)\n\}", text, re.DOTALL)
+    if library is None:
+        problems.append("Android.bp has no java_library")
+    else:
+        for needle in ('name: "kernarium-edges-shape"', "platform_apis: true"):
+            if needle not in library.group(1):
+                problems.append(f"the java_library lacks {needle}")
+        srcs = re.search(r"srcs:\s*\[(.*?)\]", library.group(1), re.DOTALL)
+        if srcs is None or sorted(re.findall(r'"[^"]*"', srcs.group(1))) != shared:
+            problems.append("the java_library is not the library's three files")
+        for forbidden in ("static_libs", "libs:", "visibility"):
+            if forbidden in library.group(1):
+                problems.append(f"the java_library sets {forbidden}")
     etcs = re.findall(r"prebuilt_etc\s*\{(.*?)\n\}", text, re.DOTALL)
     if len(etcs) != 2:
         return problems + [f"Android.bp has {len(etcs)} prebuilt_etc modules, not the allowlist and the power-save file"]
@@ -236,6 +261,18 @@ def policy_problems() -> list[str]:
         problems.append(f"kernarium_edges.te has {len(dontaudits)} dontaudit rules, not the one for the four services")
     if any(service in " ".join(find) for service in ("app_function_service", "content_capture_service", "gpu_service", "netstats_service")):
         problems.append("kernarium_edges is allowed to find a service that the framework's app start asks for and it does not use")
+    boot = strip_comments(read(POLICY / "kernarium_edges_boot.te").replace("#", "//"))
+    for needle in ("system_internal_prop(kernarium_edges_boot_prop)", "get_prop(system_server, kernarium_edges_boot_prop)",
+                   "get_prop(kernarium_edges, kernarium_edges_boot_prop)",
+                   "system_internal_prop(kernarium_edges_boot_state_prop)",
+                   "set_prop(system_server, kernarium_edges_boot_state_prop)",
+                   "get_prop(kernarium_edges, kernarium_edges_boot_state_prop)",
+                   "get_prop(shell, kernarium_edges_boot_state_prop)",
+                   "neverallow { domain -system_server -init } kernarium_edges_boot_state_prop:property_service set;"):
+        if needle not in boot:
+            problems.append(f"kernarium_edges_boot.te lacks `{needle}`")
+    if len([line for line in boot.splitlines() if line.strip().startswith("allow ")]) != 0:
+        problems.append("kernarium_edges_boot.te allows more than the reads and the one set")
     seapp = [line for line in read(POLICY / "seapp_contexts").splitlines() if "kernarium_edges" in line]
     wanted = ("user=_app seinfo=platform isPrivApp=true name=android.kernarium.edges domain=kernarium_edges "
               "type=app_data_file levelFrom=all")
@@ -243,13 +280,17 @@ def policy_problems() -> list[str]:
         problems.append(f"seapp_contexts selects the domain with {seapp}, not {wanted}")
     properties = [line.split() for line in read(POLICY / "property_contexts").splitlines()
                   if "kernarium_edges" in line and not line.lstrip().startswith("#")]
-    if properties != [["sys.kernarium.edges.state", "u:object_r:kernarium_edges_prop:s0", "exact", "string"]]:
-        problems.append(f"property_contexts labels {properties}, not the one answer property")
+    if properties != [["sys.kernarium.edges.state", "u:object_r:kernarium_edges_prop:s0", "exact", "string"],
+                      ["ro.boot.kernarium.edges", "u:object_r:kernarium_edges_boot_prop:s0", "exact", "string"],
+                      ["sys.kernarium.edges.boot", "u:object_r:kernarium_edges_boot_state_prop:s0", "exact", "string"]]:
+        problems.append(f"property_contexts labels {properties}, not the answer property and the two of the boot shape")
     makefile = read(MAKEFILE)
     if not re.search(r"^PRODUCT_PACKAGES \+= KernariumEdges$", makefile, re.MULTILINE):
         problems.append("the product does not install KernariumEdges")
     if not re.search(r"^PRODUCT_SYSTEM_EXT_PROPERTIES \+= ro\.kernarium\.display_edges=1$", makefile, re.MULTILINE):
         problems.append("the product does not set ro.kernarium.display_edges=1")
+    if not re.search(r"^PRODUCT_SYSTEM_EXT_PROPERTIES \+= ro\.kernarium\.display_edges_boot=1$", makefile, re.MULTILINE):
+        problems.append("the product does not set ro.kernarium.display_edges_boot=1")
     return problems
 
 

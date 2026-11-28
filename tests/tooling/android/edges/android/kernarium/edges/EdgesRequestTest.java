@@ -128,6 +128,62 @@ public final class EdgesRequestTest {
         return result;
     }
 
+    /**
+     * One boot row: the boot form of a shape, the kernel argument that tells Android the shape at boot, and what the
+     * library {@code kernarium-edges-shape} says of it, which the overlay manager and the helper both use. A row with no
+     * display is judged by the grammar, the size and the range of W and H alone ({@link EdgesBoot#parse}); a row that
+     * names a display is judged as the overlay manager judges it ({@link EdgesBoot#decide}) with no guard. Fields: name,
+     * display or {@code -}, value ({@code -} for an empty one), W, H, canonical body, digest, verdict.
+     */
+    private static void bootRow(String[] f, Map<String, EdgesShape.Display> displays) {
+        final String name = f[1];
+        final String value = f[3].equals("-") ? "" : f[3];
+        final String verdict = f[8];
+        final boolean accepted = verdict.equals("made") || verdict.equals("accepted");
+        check(accepted || verdict.startsWith("refused:"), name + " has a known verdict");
+        if (f[2].equals("-")) {
+            EdgesBoot.Parsed parsed = EdgesBoot.parse(value);
+            if (!accepted) {
+                same(verdict, "refused:" + parsed.refused, name + " verdict");
+                return;
+            }
+            same(null, parsed.refused, name + " is accepted");
+            same(f[4], Integer.toString(parsed.width), name + " width");
+            same(f[5], Integer.toString(parsed.height), name + " height");
+            same(f[6], parsed.body.canonical(), name + " canonical");
+            same(f[7], EdgesRequest.digest(parsed.body.canonical()), name + " digest");
+            same(f[6], EdgesBoot.canonical(value), name + " canonical for the helper");
+            if (verdict.equals("made")) {
+                // Exactly what the host makes from the canonical body and the size.
+                StringBuilder made = new StringBuilder("1/").append(parsed.width).append('x').append(parsed.height);
+                for (String field : f[6].split(" ")) {
+                    made.append('/').append(field.substring(field.indexOf('=') + 1));
+                }
+                same(value, made.toString(), name + " is the host's text");
+                check(value.length() <= 70, name + " within 70 bytes");
+            }
+            return;
+        }
+        EdgesShape.Display d = displays.get(f[2]);
+        check(d != null, name + " names a display");
+        EdgesBoot.Decision decision = EdgesBoot.decide(value, d.width, d.height, d.densityDpi, d.maxWidth, d.maxHeight, null);
+        if (!accepted) {
+            same(EdgesBoot.INVALID + verdict.substring("refused:".length()), decision.state, name + " verdict at " + f[2]);
+            check(!decision.applies(), name + " applies nothing");
+            return;
+        }
+        same(EdgesBoot.APPLIED + f[7], decision.state, name + " state at " + f[2]);
+        same(f[6], decision.canonical, name + " canonical at " + f[2]);
+        same(f[7], decision.digest, name + " digest at " + f[2]);
+        check(decision.applies(), name + " applies");
+        // What the overlay manager registers is what the helper's request for the same body registers.
+        EdgesRequest.Parsed request = EdgesRequest.parse(line(f[6]));
+        EdgesShape.Shape shape = EdgesShape.build(request.body, d);
+        same(shape.cutout, decision.cutout, name + " cutout");
+        same(shape.radiusTop + "," + shape.radiusBottom + "," + shape.padding,
+                decision.radiusTop + "," + decision.radiusBottom + "," + decision.padding, name + " values");
+    }
+
     private static void fixture(String path) throws IOException {
         Map<String, EdgesShape.Display> displays = new HashMap<>();
         Map<String, Integer> kinds = new HashMap<>();
@@ -207,14 +263,13 @@ public final class EdgesRequestTest {
                     break;
                 }
                 case "boot":
-                    // The boot form of a shape (the kernel argument): the framework's reader, which takes the
-                    // value at boot, is tested against these rows.
+                    bootRow(f, displays);
                     break;
                 default:
                     throw new AssertionError("unknown kind " + f[0]);
             }
         }
-        for (String kind : new String[] {"display", "canon", "shape", "range", "syntax", "request", "answer"}) {
+        for (String kind : new String[] {"display", "canon", "shape", "range", "syntax", "request", "answer", "boot"}) {
             check(kinds.getOrDefault(kind, 0) > 0, "the fixture has " + kind + " vectors");
         }
         System.out.println("fixture: " + kinds);

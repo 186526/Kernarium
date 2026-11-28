@@ -76,6 +76,56 @@ def check_display_edges_property(android_root: Path) -> None:
                    "an image with the helper and properties that omit its version")
 
 
+def check_display_edges_boot_property(android_root: Path) -> None:
+    """publish-release.py names the boot option "edges" from the image's own system_ext properties: only where
+    ro.kernarium.display_edges_boot is 1, and never for an image without the helper."""
+    import importlib.util  # noqa: PLC0415
+    import io  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415
+
+    specification = importlib.util.spec_from_file_location(
+        "publish_release", android_root / "tools/publish-release.py")
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+
+    def archive(members: dict[str, str]) -> "zipfile.ZipFile":
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as target:
+            for name, text in members.items():
+                target.writestr(name, text)
+        return zipfile.ZipFile(io.BytesIO(stream.getvalue()))
+
+    properties = "SYSTEM_EXT/etc/build.prop"
+    if module.display_edges_boot(archive({"SYSTEM/build.prop": "ro.build.id=X\n"}), None):
+        fail("an image with no system_ext properties names the boot option edges")
+    if module.display_edges_boot(archive({properties: "ro.kernarium.display_edges=1\n"}), 1):
+        fail("an image that does not set the boot property names the boot option edges")
+    if module.display_edges_boot(archive({"SYSTEM_EXT/build.prop": "ro.kernarium.display_edges_boot=1\n"}), 1):
+        fail("the publisher reads a system_ext property file that the build does not install")
+    if not module.display_edges_boot(
+            archive({properties: "ro.kernarium.display_edges=1\nro.kernarium.display_edges_boot=1\n"}), 1):
+        fail("an image that sets the boot property does not name the boot option edges")
+    for text in ("0", "2", "", "x", "1 ", "01", "-1", "true"):
+        expect_failure(
+            lambda text=text: module.display_edges_boot(
+                archive({properties: f"ro.kernarium.display_edges_boot={text}\n"}), 1),
+            f"the image property {text!r}")
+    expect_failure(
+        lambda: module.display_edges_boot(archive({properties: "ro.kernarium.display_edges_boot=1\n"}), None),
+        "an image that takes the boot shape and carries no helper")
+    # What the manifest names: the option comes with the others, in the order the release_common table gives.
+    from_release = importlib.util.spec_from_file_location("release_common", android_root / "tools/release_common.py")
+    common = importlib.util.module_from_spec(from_release)
+    from_release.loader.exec_module(common)
+    if common.boot_options_of(["SYSTEM/build.prop"], {"ro.kernarium.display_edges_boot": "1"}) != ["edges"]:
+        fail("the boot property alone does not name edges")
+    if common.boot_options_of(["SYSTEM/build.prop"], {"ro.kernarium.display_edges_boot": "0"}) != []:
+        fail("a boot property that is not 1 names a boot option")
+    if common.boot_options_of(["SYSTEM_EXT/etc/init/kernarium_safe_mode.rc"],
+                              {"ro.kernarium.display_edges_boot": "1"}) != ["safe_mode", "edges"]:
+        fail("the boot options are not in the table's order")
+
+
 def check_media_bridge_property(android_root: Path) -> None:
     """publish-release.py takes the media bridge version from the image's own system_ext properties,
     as it does the display edges version: none for an image that sets none (r29 and earlier), the digit
@@ -733,7 +783,7 @@ def main() -> None:
         manifest_path.write_text(json.dumps(manifest))
         verify_release(release_root, android_root, semantic=False)
         # "bluetooth" is a boot option too (the image carries the HAL for it), alone or with the other.
-        for options in (["bluetooth"], ["safe_mode", "bluetooth"]):
+        for options in (["bluetooth"], ["safe_mode", "bluetooth"], ["edges"], ["safe_mode", "bluetooth", "edges"]):
             manifest["android"]["boot_options"] = options
             manifest_path.write_text(json.dumps(manifest))
             verify_release(release_root, android_root, semantic=False)
@@ -809,6 +859,7 @@ def main() -> None:
         )
         manifest_path.write_text(json.dumps(original))
         check_display_edges_property(android_root)
+        check_display_edges_boot_property(android_root)
         check_media_bridge_property(android_root)
         manifest = copy.deepcopy(original)
         manifest["source"]["aosp_tag"] = "android-0.0.0_r0"

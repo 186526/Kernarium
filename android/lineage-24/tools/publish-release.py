@@ -140,6 +140,27 @@ def display_edges_version(archive: zipfile.ZipFile) -> int | None:
     return int(text)
 
 
+# The property the product sets for an image whose overlay manager takes the shape of the screen that the host states at boot
+# (the same file); the manifest names it as the boot option "edges".
+DISPLAY_EDGES_BOOT_PROPERTY = "ro.kernarium.display_edges_boot"
+
+
+def display_edges_boot(archive: zipfile.ZipFile, display_edges: int | None) -> bool:
+    """Whether the image's overlay manager takes the boot shape, from the system_ext properties the product sets.
+    The property is 1 or absent; an image that sets it without the helper is refused: the host passes the value
+    only to a release that also answers the exchange that follows."""
+    text = None
+    if SYSTEM_EXT_PROPERTIES in archive.namelist():
+        text = read_properties(archive, SYSTEM_EXT_PROPERTIES).get(DISPLAY_EDGES_BOOT_PROPERTY)
+    if text is None:
+        return False
+    if text != "1":
+        fail(f"the image's {DISPLAY_EDGES_BOOT_PROPERTY} is not 1: {text}")
+    if display_edges is None:
+        fail(f"the image sets {DISPLAY_EDGES_BOOT_PROPERTY} but carries no display edges helper")
+    return True
+
+
 # The media bridge's reader tool, and the property that names the protocol version it speaks (the same file).
 MEDIA_BRIDGE_COMMAND = "SYSTEM_EXT/bin/kernarium_media"
 
@@ -506,7 +527,11 @@ def main() -> None:
         # safe-mode argument into Android's safe mode and the Bluetooth HAL that init
         # starts for a host that offers Bluetooth, and the manifest names each option
         # only because the file that makes the image take it is in the image.
-        boot_options = boot_options_of(archive.namelist())
+        display_edges = display_edges_version(archive)
+        boot_options = boot_options_of(
+            archive.namelist(),
+            {DISPLAY_EDGES_BOOT_PROPERTY: "1"} if display_edges_boot(archive, display_edges) else None,
+        )
         # The ABIs the image enables, in its own preference order.
         abi_list = [
             abi.strip()
@@ -518,7 +543,6 @@ def main() -> None:
             if abi.strip()
         ]
 
-        display_edges = display_edges_version(archive)
         media_bridge = media_bridge_version(archive)
 
         temporary_parent = Path(tempfile.mkdtemp(

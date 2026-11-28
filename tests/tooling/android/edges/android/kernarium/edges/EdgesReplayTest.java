@@ -165,7 +165,8 @@ public final class EdgesReplayTest {
         rig.invariants("F3", true);
         // A refusal that cannot be recorded is not published either.
         Rig refused = new Rig();
-        refused.store.failFromCommit = 1;
+        // the first write is the request's own record, the second the refusal's
+        refused.store.failFromCommit = 2;
         refused.ports.display = new EdgesShape.Display(1668, 2420, 320);
         refused.send("a", ISLAND);
         same("pending", refused.state(), "a refusal whose record failed leaves the property pending");
