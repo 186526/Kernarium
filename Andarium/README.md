@@ -213,7 +213,9 @@ reads and runs them:
   needs: one adb shell that checks the user, writes the key and waits for the
   helper's answer, in 30 s at most, with an id of its own (`EdgesProtocol`,
   `EdgesShell`). A trigger while one runs asks for exactly one follow-up, sent
-  when it ends. An answer counts only with the boot and the id of the exchange
+  when it ends; a change of the scene that leaves the exchange stating another
+  shape or window is such a trigger at once, not at the settle, so its answer
+  raises nothing. An answer counts only with the boot and the id of the exchange
   in flight, and is read as bytes: one ASCII line and its line ending. A start (a
   launch, a restart in the process, the end of a run) cancels the exchange that
   runs, and what it brings back is ignored. The scene is read again once it has
