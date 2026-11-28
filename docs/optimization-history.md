@@ -719,9 +719,9 @@ GB5 Ray Tracing spent over a third of its vCPU samples in those switches at
 ## JIT release stores
 
 Locks, reference counts and write barriers store with release ordering, and
-the JIT ended its block at every STLR, STLUR and LDAPUR in a C++ helper under
-the exclusive-memory mutex: a loop of them cost about 70 to 100 host cycles a
-guest instruction against 3 to 7 on the gadget engine.
+the JIT ended its block at every STLR, STLUR and LDAPUR in a C++ helper (the
+stores under the exclusive-memory mutex): a loop of them cost about 70 to 100
+host cycles a guest instruction against 3 to 7 on the gadget engine.
 
 | Attempt | Disposition and lesson |
 | --- | --- |
