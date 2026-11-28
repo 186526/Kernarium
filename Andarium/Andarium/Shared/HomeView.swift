@@ -79,7 +79,7 @@ struct HomeView: View {
                 case .info: InfoSheet(page: hints.infoPage)
                 case .snapshots: SnapshotsSheet()
                 case .whatsNew:
-                    WhatsNewSheet(releases: model.whatsNew.announced)
+                    WhatsNewSheet(opening: model.whatsNew)
                         .modifier(ZoomFrom(id: Self.ribbonID, namespace: whatsNewZoom, enabled: !reduceMotion))
                 case .appUpdate:
                     if let notice = model.appUpdate {
