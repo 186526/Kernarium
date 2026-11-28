@@ -175,11 +175,14 @@ jit_indirect_target_index(std::uint64_t key) noexcept {
                                   (jit_indirect_target_count - 1U));
 }
 
-/* An A64 site's entries sit where its own key sends them, apart from every
- * other site's for the same target. The table is consulted only after a site's
- * cells miss, and a miss is also what trains the cells: a target that a
- * second site found in the first one's entry would never miss at it and so
- * never reach its cells, and every branch there would pay the lookup. */
+/* An A64 site's entries are scattered by a salt of its own key, so two sites
+ * rarely share an entry for the same target. The table is consulted only
+ * after a site's cells miss, and a miss is also what trains the cells: a
+ * target that a second site found in the first one's entry would never miss
+ * at it and so never reach its cells, and every branch there would pay the
+ * lookup. The salt has twelve bits, so about one pair of sites in 4,096
+ * shares its entries; that costs the second site the lookup, never a wrong
+ * target, since a hit compares the whole key and the epoch. */
 [[nodiscard]] constexpr std::size_t
 jit_a64_target_salt(std::uint64_t site_key) noexcept {
   return static_cast<std::size_t>(

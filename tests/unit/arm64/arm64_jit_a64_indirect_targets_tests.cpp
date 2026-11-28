@@ -4,18 +4,22 @@
  * executor's table after the two cells of their site. These hold what that
  * lookup may and may not do: serve more targets than the cells hold without
  * leaving the chain, never serve a target of another address space or one a
- * code change retired, and leave an address that is not a word-aligned
+ * code change retired, never serve a target translated for the other
+ * top-byte-ignore setting, and leave an address that is not a word-aligned
  * address below 2^48 to the executor, where it faults as it always did.
  */
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
+#include "cpu/engine.hpp"
+#include "cpu/engine_factory.hpp"
 #include "uml_darwin_static_mmu.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <sys/mman.h>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -187,52 +191,153 @@ void run_site(JitExecutor &executor, StaticGuestMemory &memory,
   require(cpu.registers[0] == added);
 }
 
-/* A target the branch must not reach any translation through: the guest
- * leaves with a fault or a trap, whichever the executor gives a fetch from
- * that address, and none of the code it was trained on ran. */
-void refused_target(JitExecutor &executor, StaticGuestMemory &memory,
-                    unsigned long generation, arm64::CpuState &cpu,
-                    std::uint64_t base, std::uint64_t target) {
+/* One guest entry through the production engine, as the runtime makes it: the
+ * exit it reports, and the CPU state the exit leaves. */
+[[nodiscard]] ::uml::cpu::ExecutionResult
+enter(::uml::cpu::CpuEngine &engine, StaticGuestMemory &memory,
+      unsigned long generation, arm64::CpuState &cpu) {
+  ::uml::cpu::ExecutionRequest request{
+      .cpu = cpu,
+      .memory = memory,
+      .translated_memory = &memory,
+      .generation = generation,
+      .instruction_budget = 64,
+  };
+  return engine.run(request);
+}
+
+void branch_to(::uml::cpu::CpuEngine &engine, StaticGuestMemory &memory,
+               unsigned long generation, arm64::CpuState &cpu,
+               std::uint64_t base, std::uint64_t target,
+               ::uml::cpu::ExitReason expected_reason,
+               std::uint64_t added) {
   cpu.pc = base;
   cpu.registers[0] = 0;
   cpu.registers[1] = target;
-  const auto result = run_until_event(executor, memory, generation, cpu);
-  if (result.event == Event::system_call || cpu.registers[0] != 0)
-    std::fprintf(stderr, "target %#llx ran: event %d, x0 %#llx\n",
+  const auto result = enter(engine, memory, generation, cpu);
+  if (result.reason != expected_reason || cpu.registers[0] != added)
+    std::fprintf(stderr,
+                 "target %#llx: exit %d (expected %d), x0 %#llx "
+                 "(expected %#llx)\n",
                  static_cast<unsigned long long>(target),
-                 static_cast<int>(result.event),
+                 static_cast<int>(result.reason),
+                 static_cast<int>(expected_reason),
+                 static_cast<unsigned long long>(cpu.registers[0]),
+                 static_cast<unsigned long long>(added));
+  require(result.reason == expected_reason);
+  require(cpu.registers[0] == added);
+}
+
+/* A target the branch must not reach any translation through: the guest
+ * leaves at the branch, which retired, with the exit a fetch from that address
+ * gives, at that address, and none of the code it was trained on ran. */
+void refused_target(::uml::cpu::CpuEngine &engine, StaticGuestMemory &memory,
+                    unsigned long generation, arm64::CpuState &cpu,
+                    std::uint64_t base, std::uint64_t target) {
+  const auto reason = (target & 3U) != 0U
+                          ? ::uml::cpu::ExitReason::pc_alignment
+                          : ::uml::cpu::ExitReason::memory_fault;
+  cpu.pc = base;
+  cpu.registers[0] = 0;
+  cpu.registers[1] = target;
+  const auto result = enter(engine, memory, generation, cpu);
+  if (result.reason != reason || result.retired_instructions != 1U ||
+      cpu.pc != target || result.fault.address != target ||
+      cpu.registers[0] != 0)
+    std::fprintf(stderr,
+                 "target %#llx: exit %d (expected %d), retired %zu, pc %#llx, "
+                 "fault %#llx, x0 %#llx\n",
+                 static_cast<unsigned long long>(target),
+                 static_cast<int>(result.reason), static_cast<int>(reason),
+                 static_cast<std::size_t>(result.retired_instructions),
+                 static_cast<unsigned long long>(cpu.pc),
+                 static_cast<unsigned long long>(result.fault.address),
                  static_cast<unsigned long long>(cpu.registers[0]));
-  require(result.event != Event::system_call &&
-          result.event != Event::continued);
+  require(result.reason == reason);
+  require(result.retired_instructions == 1U);
+  require(cpu.pc == target);
+  require(result.fault.address == target);
+  require(result.fault.access == ::uml::memory::MemoryAccess::execute);
   require(cpu.registers[0] == 0);
 }
 
 void trained_site(unsigned long generation, std::uint64_t base, bool tbi) {
   BranchSite site{base};
-  JitMapping mapping{generation, base, site.backing, 1};
-  JitExecutor executor;
+  JitMapping mapping{generation, base, site.backing, 1,
+                     PROT_READ | PROT_EXEC};
   StaticGuestMemory memory;
+  memory.set_generation(generation);
+  auto engine = ::uml::cpu::make_cpu_engine(::uml::cpu::EngineKind::jit);
+  require(engine != nullptr &&
+          engine->kind() == ::uml::cpu::EngineKind::jit);
   arm64::CpuState cpu{};
   cpu.tbi_enabled = tbi;
   for (unsigned round = 0; round < 6; ++round)
     for (unsigned i = 0; i < BranchSite::targets; ++i)
-      run_site(executor, memory, generation, cpu, base, site.target(i),
-               Event::system_call, 7U + i);
+      branch_to(*engine, memory, generation, cpu, base, site.target(i),
+                ::uml::cpu::ExitReason::system_call, 7U + i);
 
   const auto first = site.target(0);
   /* A word-misaligned target is not the aligned target's code. */
-  refused_target(executor, memory, generation, cpu, base, first + 1U);
-  refused_target(executor, memory, generation, cpu, base, first + 2U);
+  refused_target(*engine, memory, generation, cpu, base, first + 1U);
+  refused_target(*engine, memory, generation, cpu, base, first + 2U);
   /* Neither is a target with a bit set that a table key adds to its PC, nor
    * one with any bit of an address above 2^48. */
   for (const unsigned bit : {48U, 56U, 61U, 62U, 63U})
-    refused_target(executor, memory, generation, cpu, base,
+    refused_target(*engine, memory, generation, cpu, base,
                    first | (std::uint64_t{1} << bit));
   /* A null function pointer, for which an empty entry must not match. */
-  refused_target(executor, memory, generation, cpu, base, 0);
+  refused_target(*engine, memory, generation, cpu, base, 0);
   /* The target is still served. */
-  run_site(executor, memory, generation, cpu, base, first,
-           Event::system_call, 7U);
+  branch_to(*engine, memory, generation, cpu, base, first,
+            ::uml::cpu::ExitReason::system_call, 7U);
+}
+
+/* The key a target is found under carries top-byte ignore, which selects
+ * another translation of the same code. One address space on one executor
+ * runs a site's targets with it on, each loading through a tagged pointer, so
+ * that the table holds them translated for it; then with it off, when the
+ * same branches must not be served from those entries: the tagged load faults
+ * where the guest runs it. Then on again, which the entries still serve. */
+void tbi_is_part_of_the_target_key(unsigned long generation,
+                                   std::uint64_t base) {
+  constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+  constexpr std::uint32_t load = 0xf940'0062U; // ldr x2, [x3]
+  constexpr std::uint64_t value = 0x1122'3344'5566'7788ULL;
+  JitBacking backing{2};
+  backing.put32(0, branch_register(1));
+  for (unsigned i = 0; i < BranchSite::targets; ++i) {
+    backing.put32(BranchSite::entry + 16U * i, load);
+    backing.put32(BranchSite::entry + 16U * i + 4U, system_call);
+  }
+  backing.put64(page, value);
+  JitMapping mapping{generation, base, backing, 2};
+  JitExecutor executor;
+  StaticGuestMemory memory;
+  arm64::CpuState cpu{};
+  const auto run = [&](bool tbi, unsigned i) {
+    cpu.tbi_enabled = tbi;
+    cpu.pc = base;
+    cpu.registers[1] = base + BranchSite::entry + 16U * i;
+    cpu.registers[2] = 0;
+    cpu.registers[3] = (base + page) | (std::uint64_t{0x5a} << 56U);
+    return run_until_event(executor, memory, generation, cpu).event;
+  };
+  for (unsigned round = 0; round < 6; ++round)
+    for (unsigned i = 0; i < BranchSite::targets; ++i) {
+      require(run(true, i) == Event::system_call);
+      require(cpu.registers[2] == value);
+    }
+  for (unsigned round = 0; round < 3; ++round)
+    for (unsigned i = 0; i < BranchSite::targets; ++i) {
+      require(run(false, i) == Event::memory_fault);
+      require(cpu.registers[2] == 0);
+      require(cpu.pc == base + BranchSite::entry + 16U * i);
+    }
+  for (unsigned i = 0; i < BranchSite::targets; ++i) {
+    require(run(true, i) == Event::system_call);
+    require(cpu.registers[2] == value);
+  }
 }
 
 /* A code change that retires a target's translation must retire its entry:
@@ -322,6 +427,7 @@ int main() {
     trained_site(0x1a64'0c20UL + (tbi ? 1U : 0U), 0x0110'0000U, tbi);
   }
   code_change_retires_targets(0x1a64'0c40UL, 0x0120'0000U);
+  tbi_is_part_of_the_target_key(0x1a64'0c60UL, 0x0140'0000U);
   for (const bool tbi : {false, true})
     for (const unsigned targets : {1U, 2U})
       few_targets_stay_on_the_cells(0x1a64'0c50UL + 2U * targets +
