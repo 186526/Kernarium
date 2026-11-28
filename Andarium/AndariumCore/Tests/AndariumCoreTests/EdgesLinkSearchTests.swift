@@ -83,7 +83,7 @@ private enum HelperAnswer: CaseIterable {
 }
 
 private enum LinkEvent: Hashable {
-    case newRun(keepQuarantine: Bool), restart(keepQuarantine: Bool), up, fold, window, unsettle, settle, elapse, foreground, resize
+    case restart(keepQuarantine: Bool), up, fold, window, unsettle, settle, elapse, foreground, resize
     case answer(Int), deliver, redeliver, wrongId, staleDeliver, lose, dismiss
 }
 
@@ -218,6 +218,7 @@ private struct LinkWorld {
         if let sending = link.sending { stale = sending }
         link.guestStarted()
         answer = nil; owed = false; triggeredInFlight = false; changedInFlight = false; pending = false
+        dismissed = false
         if !keepQuarantine { quarantined = nil }
         if lossActive { triggerSinceLoss = true; freshDelivered = false; standingAtTrigger = false }
     }
@@ -242,8 +243,8 @@ private struct LinkSearch {
     }
 
     var events: [LinkEvent] {
-        var events: [LinkEvent] = [.newRun(keepQuarantine: false), .restart(keepQuarantine: false)]
-        if full { events += [.newRun(keepQuarantine: true), .restart(keepQuarantine: true)] }
+        var events: [LinkEvent] = [.restart(keepQuarantine: false)]
+        if full { events += [.restart(keepQuarantine: true)] }
         events += [.up, .fold, .window, .unsettle, .settle, .elapse, .foreground, .resize]
         events += (0..<HelperAnswer.allCases.count).map { .answer($0) }
         events += [.deliver, .redeliver, .wrongId, .staleDeliver, .dismiss]
@@ -271,9 +272,8 @@ private struct LinkSearch {
         var w = w0
         w.sends = []
         switch e {
-        case .newRun(let keep):
-            w.restartBoot(keepQuarantine: keep); w.dismissed = false
         case .restart(let keep):
+            // A launch, a restart in the process, the end of a run: the person's dismissal was for the boot before.
             w.restartBoot(keepQuarantine: keep)
         case .up:
             // Without the helper the runtime never asks the link.

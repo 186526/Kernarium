@@ -55,13 +55,14 @@ final class EdgesRuntime {
     // MARK: Events
 
     /// A guest starts, or restarts inside the process: nothing of an earlier boot stands, and the scene is
-    /// read at once.
+    /// read at once. The person's dismissal of the notice was for the boot that ended.
     func begin() {
         exchange?.cancel()
         link.guestStarted()
         lastTold = nil
         running = true
         model?.lastSettledNeed = nil
+        model?.edgesNoticeDismissed = false
         publish()
         settleNow()
         observe()

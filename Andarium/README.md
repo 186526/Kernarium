@@ -240,9 +240,9 @@ reads and runs them:
 - **The notice** (`EdgesNoticeBanner`, `EdgesNotice.Kind`) says that Android was
   not told what the guest takes, after a failed exchange: "Android kept to the
   safe area" under "Whole screen", and "Android may be partly covered" under
-  "Extend to bottom" where the area stands below the safe area. It shows once a
-  run, and the person's dismissal holds for the run. A release without the helper
-  never shows one.
+  "Extend to bottom" where the area stands below the safe area. The person's
+  dismissal holds for that boot of Android only: a restart in place that fails
+  again shows it again. A release without the helper never shows one.
 
 The guest is resized only where its shape changes: between the cover and the
 inner display, between standing and the other turned poses, and where it takes

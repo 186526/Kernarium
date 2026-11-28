@@ -5,7 +5,7 @@ import Foundation
 /// The words of the session notice that Android was not told what the layout
 /// needs: the helper in the image gave no answer in time, refused, or failed,
 /// or the user check found another user (`EdgesAreaRule.notice`). It shows
-/// until it is dismissed, in the run it belongs to.
+/// until it is dismissed, in the boot of Android it belongs to.
 ///
 /// Which of the two shows depends on the option in force: under option 3
 /// ("Whole screen") the guest kept to the safe area; under option 2 ("Extend

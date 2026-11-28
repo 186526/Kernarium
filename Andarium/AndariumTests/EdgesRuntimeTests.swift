@@ -331,7 +331,7 @@ struct EdgesRuntimeTests {
 
     // MARK: Without an answer, without a helper, after the run
 
-    @Test func aFailureKeepsTheSafeAreaAndShowsTheNoticeOncePerRun() async throws {
+    @Test func aFailureKeepsTheSafeAreaAndShowsTheNoticeOncePerBoot() async throws {
         let guest = FakeShell()
         guest.behaviour = .notWritten
         let model = model(screen: ScreenFixtures.island())
@@ -342,7 +342,7 @@ struct EdgesRuntimeTests {
         #expect(model.edgesNoticeKind == .keptToSafeArea && model.guestArea == nil)
         model.dismissEdgesNotice()
         #expect(!model.edgesNoticeShowing)
-        // A later failure in the same run says nothing more.
+        // A later failure in the same boot says nothing more.
         runtime.foreground()
         #expect(await until { guest.requests.count == 2 })
         await settled(model, guest)
@@ -852,6 +852,30 @@ struct EdgesRuntimeTests {
         await settled(model, guest)
         #expect(guest.requests.count == 2 && model.edgesLink.outcome == .told)
         #expect(model.sessionPlan?.guest == inner && !model.edgesNoticeShowing)
+    }
+
+    @Test func aDismissedNoticeComesBackWhenAndroidRestartsInPlaceAndTheExchangeFailsAgain() async throws {
+        let guest = FakeShell()
+        guest.behaviour = .notWritten
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesNoticeShowing })
+        model.dismissEdgesNotice()
+        #expect(!model.edgesNoticeShowing)
+        // Android restarts in place and fails again: the dismissal was for the boot before.
+        runtime.begin()
+        #expect(!model.edgesNoticeDismissed && !model.edgesNoticeShowing, "nothing is announced until the boot fails")
+        runtime.androidIsUp()
+        #expect(await until { model.edgesNoticeShowing })
+        #expect(model.edgesNoticeKind == .keptToSafeArea)
+        // Dismissed again, it holds for this boot.
+        model.dismissEdgesNotice()
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 3 })
+        await settled(model, guest)
+        #expect(model.edgesLink.outcome == .failed && !model.edgesNoticeShowing)
     }
 
     // MARK: A fold while an exchange is in flight
