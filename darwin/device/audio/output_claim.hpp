@@ -104,6 +104,25 @@ public:
         return result;
     }
 
+    /* The guest's stream starts, or starts again after a release that waited
+     * (ReleaseDeferral): the claim that release left is reused as it stands
+     * when it is good, as the media mode reuses it. */
+    [[nodiscard]] session::Acquired useForStart(BackgroundMode effective,
+        bool keptByRelease, std::uint64_t decided) noexcept
+    {
+        return use(effective == BackgroundMode::media || keptByRelease, decided);
+    }
+
+    /* A stream ended or was set up again: the session goes back, unless the
+     * media mode keeps it until the guest is quiesced. A claim that is no
+     * longer good is not kept in any mode: no stream is left to serve and
+     * nothing else would give it back. */
+    void endStream(BackgroundMode effective) noexcept
+    {
+        if (effective != BackgroundMode::media || (held_ && !good()))
+            release();
+    }
+
     /* A thread that took the session for the output hands it over. */
     void adopt(std::uint64_t decided) noexcept
     {
