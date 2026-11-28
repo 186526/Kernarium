@@ -59,21 +59,25 @@ inline constexpr std::size_t bootSizeBeforeDisplayEdges =
     return readValue(boot.android_display_edges, log);
 }
 
-/* The value the run's next boot carries. A run begins with what its request
- * states; set_android_display_edges replaces it for every later boot, and the
- * application keeps it current. Each boot composes its argument from what is
- * held at that moment, so a call that races a restart is answered by one boot
- * or the next: the guest's own check after boot covers either. */
+/* The value each boot of the run carries. A run begins with what its request
+ * states, which the run's first boot always carries: a call that comes while the
+ * run is still being set up does not change it. set_android_display_edges
+ * replaces what the restarts carry, and the application keeps that current.
+ * Each boot composes its argument from what is held at that moment, so a call
+ * that races a restart is answered by one boot or the next: the guest's own
+ * check after boot covers either. */
 class NextBoot final {
 public:
-    /* A run begins: its request's value is the first boot's. */
+    /* A run begins: its request's value is the first boot's, and what the
+     * restarts carry until the application says otherwise. */
     void begin(std::string value)
     {
         std::lock_guard lock {mutex_};
+        first_ = value;
         value_ = std::move(value);
     }
 
-    /* The application's value for the next boot: 0 for a valid one, which
+    /* The application's value for the restarts: 0 for a valid one, which
      * replaces the last, or for none (null or empty), which clears it;
      * -EINVAL for one that is not valid, which clears it too, with a line on
      * `log`: the guest then boots as if told nothing. */
@@ -87,20 +91,30 @@ public:
         return invalid ? -EINVAL : 0;
     }
 
+    /* What the restarts carry. */
     [[nodiscard]] std::string current() const
     {
         std::lock_guard lock {mutex_};
         return value_;
     }
 
-    /* The argument the next boot carries, or empty: none for a recovery boot. */
-    [[nodiscard]] std::string argument(bool recovery) const
+    /* What the run's first boot carries: its request's value. */
+    [[nodiscard]] std::string requested() const
     {
-        return uml::android::displayEdgesArgument(current(), recovery);
+        std::lock_guard lock {mutex_};
+        return first_;
+    }
+
+    /* The argument a boot carries, or empty: none for a recovery boot. */
+    [[nodiscard]] std::string argument(bool recovery, bool firstBoot) const
+    {
+        return uml::android::displayEdgesArgument(
+            firstBoot ? requested() : current(), recovery);
     }
 
 private:
     mutable std::mutex mutex_;
+    std::string first_;
     std::string value_;
 };
 

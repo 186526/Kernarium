@@ -506,7 +506,8 @@ included, and that no argument carries an identity value),
 `kernarium-display-edges` (unit) the boot form of the screen's shape
 (`androidboot.kernarium.edges`: every `boot` row of the golden vectors, whose
 path the test takes as its argument, the byte counts, the boot request's field
-and the value the application keeps for the boots after the first), and
+and the value the application keeps for the restarts, the first boot keeping the
+request's), and
 `android-installation-identity` and `kernarium-identity` (unit) the installation
 identity: the formats of its serial number, eth0 address and Bluetooth address
 and salt, the identity file as every earlier build reads it (never changed for
