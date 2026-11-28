@@ -445,7 +445,8 @@ media_session` against the golden inputs in `tests/unit/andarium/fixtures`
 and against broken, truncated and oversized text, the pause controller's
 media phase on fake effects and timers, `PauseKeptTests`, which judge the
 Picture in Picture edges there (the order of each edge, the
-window's 3 s start bound counted from the leave, the window's close, a call, a
+window's 3 s start bound counted from the leave, which holds are immediate and
+which wait for the guest's GPU requests to be quiet, the window's close, a call, a
 route lost, a call or a Pause that stands across an edge, a Lock
 Screen Play that wakes only the media mode, a pause for space, a change of mode
 while Android runs (read at the next edge; a window the new mode does

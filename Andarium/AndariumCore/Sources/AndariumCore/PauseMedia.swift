@@ -32,6 +32,13 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// answer, so the hold waits for the screen to go off, and this bound is
     /// what the wait cannot delay. Releasing the hold withdraws the bound.
     func armGuestGPUHold(after seconds: TimeInterval)
+    /// Holds the guest's GPU requests once they have been quiet for `quiet`
+    /// seconds, and at the latest when the bound armed by `armGuestGPUHold`
+    /// would take the hold (at once when none is armed): the hold after
+    /// Android's screen went off, whose windows are still finishing their
+    /// requests. It is `holdGuestGPU` in the end, which it withdraws the bound
+    /// after, and the camera's wait stays inside the bound.
+    func holdGuestGPUWhenIdle(quiet: TimeInterval)
     /// Whether Android's display is on, or nil when the runtime cannot say.
     var guestDisplayActive: Bool? { get }
     /// Presses and releases Android's power key, which turns its screen off

@@ -19,6 +19,7 @@ private final class Effects: PauseEffects, MediaBackgroundEffects {
     func guestProcessorTime() async -> UInt64? { 5 }
 
     func armGuestGPUHold(after seconds: TimeInterval) {}
+    func holdGuestGPUWhenIdle(quiet: TimeInterval) {}
     var guestDisplayActive: Bool? { display }
     func pressPowerKey() { display = !(display ?? true) }
     func waitForGuestDisplayOff(until deadline: DispatchTime) -> Bool { display == false }

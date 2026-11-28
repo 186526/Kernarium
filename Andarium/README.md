@@ -772,7 +772,12 @@ address space holds, so this is a fallback.
   second of the Pause is not told from Android ignoring it, and the guest is
   paused all the same. The GPU hold has its own 1.5 s deadline (`GuestGPUHoldBound`),
   which holds through a camera's shutdown, and the release in front is the last
-  word over a hold of it that is under way. The media channel reads at most once
+  word over a hold of it that is under way. The hold that follows the screen's
+  going off is taken once the guest's GPU requests have been quiet for 0.2 s
+  (`hold_gpu_when_idle`, runtime API 52), at that deadline at the latest: the
+  app in front tears its windows down as the screen goes off. A hold that
+  follows no screen-off (the pause modes, a Picture in Picture window) is
+  immediate. The media channel reads at most once
   a second (the request is stamped when the channel asks, so two source entries
   can be closer when the main actor was busy), gives a read 15 s and drops its
   late answer by the clock at receipt, asks a source nothing

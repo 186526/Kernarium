@@ -19,6 +19,8 @@ import UIKit
 nonisolated final class GuestGPUHoldBound: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = 0
+    /// When the armed bound takes the hold, or nil when none is armed.
+    private var deadline: DispatchTime?
     private let hold: @Sendable () -> Void
 
     /// `hold` takes the hold at once, with no wait for a running camera video.
@@ -26,13 +28,17 @@ nonisolated final class GuestGPUHoldBound: @unchecked Sendable {
         self.hold = hold
     }
 
-    /// Takes the hold in `seconds` unless it was withdrawn first.
-    func arm(after seconds: TimeInterval) {
+    /// Takes the hold in `seconds` unless it was withdrawn first. `now` is
+    /// when the seconds begin: the timer is made from it, and `remaining`
+    /// counts from it.
+    func arm(after seconds: TimeInterval, now: DispatchTime = .now()) {
+        let due = now + max(seconds, 0)
         let mine = lock.withLock { () -> Int in
             generation += 1
+            deadline = due
             return generation
         }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + max(seconds, 0)) { [self] in
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: due) { [self] in
             // The check and the hold are one step: a withdrawal waits for a
             // hold that is under way, and one that came first takes nothing.
             lock.withLock {
@@ -46,7 +52,59 @@ nonisolated final class GuestGPUHoldBound: @unchecked Sendable {
     /// nothing left to do. A hold of the bound that is under way finishes
     /// first.
     func withdraw() {
-        lock.withLock { generation += 1 }
+        lock.withLock {
+            generation += 1
+            deadline = nil
+        }
+    }
+
+    /// How long until the armed bound takes the hold: the time a hold that
+    /// waits for the guest's requests to be quiet may wait before the bound
+    /// takes it anyway. Nothing is left when the deadline has passed, and when
+    /// no bound is armed (the hold then lands at once).
+    func remaining(now: DispatchTime = .now()) -> TimeInterval {
+        guard let due = lock.withLock({ deadline }) else { return 0 }
+        let left = Double(due.uptimeNanoseconds) - Double(now.uptimeNanoseconds)
+        return max(left / 1_000_000_000, 0)
+    }
+}
+
+/// What the runtime's hold that waits for quiet said of its wait
+/// (`kernarium_runtime_gpu_idle_hold`).
+struct GuestGPUIdleHold: Equatable, Sendable {
+    enum Outcome: Equatable, Sendable {
+        /// No guest runs: the hold is asked for and lands when one starts.
+        case noGuest
+        /// The guest's GPU requests were quiet for the asked time.
+        case quiet
+        /// They never were: the hold was taken at the limit.
+        case limit
+        /// The requests were held already (the bound's hold, say).
+        case alreadyHeld
+        /// A runtime that says something else, or none.
+        case unknown
+    }
+
+    /// The runtime's answer, as for `kernarium_runtime_loader_set_gpu_hold`:
+    /// 1 held, 0 held with a request still running, -1 no guest or no runtime.
+    var result: Int32
+    var outcome: Outcome
+    var waitedMilliseconds: UInt32
+
+    /// The runtime's own hold, with the time its report counts.
+    static func hold(quietMilliseconds: UInt32, limitMilliseconds: UInt32) -> GuestGPUIdleHold {
+        var report = kernarium_runtime_gpu_idle_hold(
+            struct_size: UInt32(MemoryLayout<kernarium_runtime_gpu_idle_hold>.size), outcome: 0, waited_ms: 0)
+        let result = kernarium_runtime_loader_hold_gpu_when_idle(quietMilliseconds, limitMilliseconds, &report)
+        let outcome: Outcome
+        switch Int(report.outcome) {
+        case Int(KERNARIUM_RUNTIME_GPU_IDLE_NO_GUEST): outcome = .noGuest
+        case Int(KERNARIUM_RUNTIME_GPU_IDLE_QUIET): outcome = .quiet
+        case Int(KERNARIUM_RUNTIME_GPU_IDLE_LIMIT): outcome = .limit
+        case Int(KERNARIUM_RUNTIME_GPU_IDLE_ALREADY_HELD): outcome = .alreadyHeld
+        default: outcome = .unknown
+        }
+        return GuestGPUIdleHold(result: result, outcome: outcome, waitedMilliseconds: report.waited_ms)
     }
 }
 
@@ -113,6 +171,11 @@ final class LiveMediaEffects: MediaBackgroundEffects {
 
     private let queue: DispatchQueue
     private let bound: GuestGPUHoldBound
+    /// The runtime's hold that waits for the guest's GPU requests to be quiet,
+    /// given the quiet time and the limit in milliseconds.
+    private let gpuHoldWhenIdle: @Sendable (UInt32, UInt32) -> GuestGPUIdleHold
+    /// The time the limit is counted from.
+    private let now: @Sendable () -> DispatchTime
     private let owner: GuestRunOwner
     /// The runtime's page-cache trimming, which may wait for the guest's
     /// console.
@@ -135,11 +198,17 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     init(
         queue: DispatchQueue, bound: GuestGPUHoldBound, owner: GuestRunOwner = GuestRunOwner(),
         trimming: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_page_cache_trimming($0 ? 1 : 0) },
+        gpuHoldWhenIdle: @escaping @Sendable (UInt32, UInt32) -> GuestGPUIdleHold = {
+            GuestGPUIdleHold.hold(quietMilliseconds: $0, limitMilliseconds: $1)
+        },
+        now: @escaping @Sendable () -> DispatchTime = { .now() },
         retryDelay: DispatchTimeInterval = .seconds(1), attempts: Int = 5,
         microphone: @escaping @MainActor (Bool) -> Void
     ) {
         self.queue = queue
         self.bound = bound
+        self.gpuHoldWhenIdle = gpuHoldWhenIdle
+        self.now = now
         self.owner = owner
         self.trimming = trimming
         self.retryDelay = retryDelay
@@ -148,7 +217,32 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     }
 
     func armGuestGPUHold(after seconds: TimeInterval) {
-        bound.arm(after: seconds)
+        bound.arm(after: seconds, now: now())
+    }
+
+    func holdGuestGPUWhenIdle(quiet: TimeInterval) {
+        // The limit is what the bound has left: the wait for quiet ends where
+        // the bound would have taken the hold, so the edge's time is the same
+        // as for a hold that waits for nothing. The bound is withdrawn after
+        // the hold, not before, as for the ordinary hold (the camera's wait
+        // and the bound's own take the gate meanwhile).
+        let limit = bound.remaining(now: now())
+        let result = gpuHoldWhenIdle(Self.milliseconds(quiet), Self.milliseconds(limit))
+        bound.withdraw()
+        switch result.outcome {
+        case .quiet:
+            print("Andarium: guest GPU requests held on background, quiet after \(result.waitedMilliseconds) ms (\(result.result))")
+        case .limit:
+            print("Andarium: guest GPU requests held on background, not quiet by the limit of \(Self.milliseconds(limit)) ms (\(result.result))")
+        case .alreadyHeld:
+            print("Andarium: guest GPU requests held on background, held already (\(result.result))")
+        case .noGuest, .unknown:
+            print("Andarium: guest GPU requests held on background (\(result.result))")
+        }
+    }
+
+    private static func milliseconds(_ seconds: TimeInterval) -> UInt32 {
+        UInt32(min(max((seconds * 1000).rounded(), 0), Double(UInt32.max)))
     }
 
     var guestDisplayActive: Bool? {

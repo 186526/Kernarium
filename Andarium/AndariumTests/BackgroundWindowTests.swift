@@ -73,6 +73,7 @@ private final class PolicyEffects: PauseEffects, MediaBackgroundEffects {
 
     var display: Bool? = true
     func armGuestGPUHold(after seconds: TimeInterval) {}
+    func holdGuestGPUWhenIdle(quiet: TimeInterval) { calls.entries.append("hold-when-idle") }
     var guestDisplayActive: Bool? { display }
     func pressPowerKey() {
         calls.entries.append("power")

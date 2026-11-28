@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import AndariumCore
 import Foundation
 import Testing
 @testable import Andarium
@@ -12,8 +13,93 @@ private final class Recorder: @unchecked Sendable {
     var values: [String] { lock.withLock { items } }
 }
 
+/// A clock the test moves.
+private final class Moving: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time: DispatchTime
+    init(_ start: DispatchTime) { time = start }
+    var now: DispatchTime { lock.withLock { time } }
+    func move(to time: DispatchTime) { lock.withLock { self.time = time } }
+}
+
 @MainActor
 struct GuestGPUHoldBoundTests {
+    @Test func theBoundSaysHowLongItHasLeft() throws {
+        let bound = GuestGPUHoldBound { }
+        let start = DispatchTime.now()
+        #expect(bound.remaining(now: start) == 0, "no bound is armed")
+        bound.arm(after: 30, now: start)
+        #expect(abs(bound.remaining(now: start) - 30) < 0.001)
+        #expect(abs(bound.remaining(now: start + 12.5) - 17.5) < 0.001)
+        #expect(bound.remaining(now: start + 31) == 0, "a bound that is due has nothing left")
+        bound.withdraw()
+        #expect(bound.remaining(now: start) == 0, "a withdrawn bound has none")
+    }
+
+    @Test func aHoldThatWaitsForQuietIsGivenWhatTheBoundHasLeftAsItsLimit() throws {
+        let recorder = Recorder()
+        let bound = GuestGPUHoldBound { recorder.add("bound-hold") }
+        let start = DispatchTime.now()
+        let clock = Moving(start)
+        let effects = LiveMediaEffects(
+            queue: DispatchQueue(label: "hold-when-idle-test"), bound: bound,
+            gpuHoldWhenIdle: { quiet, limit in
+                recorder.add("idle(\(quiet),\(limit))")
+                return GuestGPUIdleHold(result: 1, outcome: .quiet, waitedMilliseconds: 230)
+            },
+            now: { clock.now }, microphone: { _ in })
+        effects.armGuestGPUHold(after: 1.5)
+        // The wait for the screen took 0.47 s of the bound's 1.5 s.
+        clock.move(to: start + 0.47)
+        effects.holdGuestGPUWhenIdle(quiet: 0.2)
+        #expect(recorder.values == ["idle(200,1030)"])
+        // The hold withdrew the bound: nothing of it is left to run later, and
+        // it has no time left to give.
+        #expect(bound.remaining(now: start) == 0)
+        Thread.sleep(forTimeInterval: 0.2)
+        #expect(recorder.values == ["idle(200,1030)"])
+    }
+
+    /// The worst case of the edge. The wait for quiet ends where the bound
+    /// would have taken the hold, whatever the wait for the screen took, so the
+    /// gate is closed by 1.5 s after the edge at the latest, drained by 2.5 s
+    /// (the runtime waits a second for a request that runs) and the write-back
+    /// has the rest of the edge's 4 s.
+    @Test func theWaitForQuietEndsWhereTheBoundWouldHaveTakenTheHold() throws {
+        guard case .seconds(let edge) = PauseController.edgeBudget else {
+            Issue.record("the edge's budget is not in whole seconds")
+            return
+        }
+        let drain = 1.0
+        for screenWait in [0.0, 0.3, 0.47, 1.0, 1.4, 1.5, 1.7, 2.0, 3.9] {
+            let recorder = Recorder()
+            let bound = GuestGPUHoldBound { recorder.add("bound-hold") }
+            let start = DispatchTime.now()
+            let clock = Moving(start)
+            let effects = LiveMediaEffects(
+                queue: DispatchQueue(label: "worst-case-test"), bound: bound,
+                gpuHoldWhenIdle: { _, limit in
+                    recorder.add("\(limit)")
+                    return GuestGPUIdleHold(result: 1, outcome: .limit, waitedMilliseconds: limit)
+                },
+                now: { clock.now }, microphone: { _ in })
+            effects.armGuestGPUHold(after: 1.5)
+            clock.move(to: start + screenWait)
+            effects.holdGuestGPUWhenIdle(quiet: 0.2)
+            let limit = try #require(recorder.values.first.flatMap { Double($0) }) / 1000
+            #expect(abs(limit - max(1.5 - screenWait, 0)) < 0.002, "after a screen wait of \(screenWait) s")
+            // The gate closes by the bound's time, or at once when the bound
+            // is due already; the drain follows; the write-back keeps the rest.
+            let closes = screenWait + limit
+            #expect(closes <= max(screenWait, 1.5) + 0.002)
+            let drained = closes + drain
+            if screenWait <= 1.5 {
+                #expect(drained <= 2.5 + 0.002, "the gate is drained by 2.5 s after the edge")
+                #expect(Double(edge) - drained >= 1.5 - 0.002, "and the write-back keeps 1.5 s of the edge")
+            }
+        }
+    }
+
     @Test func aTimerThatWasWithdrawnTakesNothing() throws {
         let recorder = Recorder()
         let bound = GuestGPUHoldBound { recorder.add("hold") }

@@ -63,6 +63,7 @@ private final class KeptMediaFake: MediaBackgroundEffects {
         armed.append(seconds)
         log.calls.append("arm-hold(\(seconds))")
     }
+    func holdGuestGPUWhenIdle(quiet: TimeInterval) { log.calls.append("hold-when-idle(\(quiet))") }
     var guestDisplayActive: Bool? { display }
     func pressPowerKey() {
         log.calls.append("power-key")
