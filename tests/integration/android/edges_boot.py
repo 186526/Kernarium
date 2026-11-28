@@ -153,6 +153,24 @@ def navigation_mode(overlays: str) -> str:
     return mode
 
 
+def live_off_problems(label: str, control: tuple[str, str], after: list[tuple[str, str]]) -> list[str]:
+    """A shape taken away while the taskbar is up (Whole screen to Safe area): the taskbar's window height and the navigationBars
+    frame, each as (height, frame), equal the control's (the boot that was told nothing) at every measurement after it, and
+    were measured at all."""
+    problems = []
+    if NOT_MEASURED in control:
+        problems.append(f"{label}: the control's taskbar window height or navigationBars frame was not measured: {control}")
+    if not after:
+        problems.append(f"{label}: nothing was measured after the shape was taken away")
+    for index, measured in enumerate(after):
+        if NOT_MEASURED in measured:
+            problems.append(f"{label}: the taskbar window height or navigationBars frame was not measured after it (measurement {index + 1}): {measured}")
+        elif measured != control:
+            problems.append(f"{label}: after the shape was taken away (measurement {index + 1}) the taskbar window height and navigationBars frame "
+                            f"are {measured}, not the control's {control}")
+    return problems
+
+
 # ---- one poll of the guest
 
 @dataclasses.dataclass

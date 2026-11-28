@@ -1914,6 +1914,113 @@ def check_boot_shape(run: Run) -> None:
              "that is told nothing leaves no padding behind, in the 3-button and the gestural mode")
 
 
+def measure_taskbar(guest: "base.Guest") -> tuple[str, str, str]:
+    """The taskbar's window height, the navigationBars frame, and the touch interaction's window offset (reported, not judged:
+    the gestural mode's normal offset is not 0)."""
+    touch = guest.shell("dumpsys activity service TouchInteractionService 2>&1", timeout=120)
+    windows = guest.shell("dumpsys window displays 2>&1", timeout=120)
+    return (edges_boot.first_match(edges_boot.HEIGHT, touch), edges_boot.first_match(edges_boot.FRAME, windows),
+            edges_boot.first_match(edges_boot.OFFSET, touch, "(no mWindowOffset line)"))
+
+
+# After the helper's answer that the shape was taken away, how long the launcher's taskbar has to lay itself out again; it is
+# measured twice, so that a frame that is right at first and wrong later (or the other way) is seen.
+LIVE_SETTLE_SECONDS = 10.0
+
+
+def check_live_off(run: Run) -> None:
+    """The shape the host told after boot (Whole screen) taken away while the launcher's taskbar is up (Safe area), in each
+    navigation mode: the taskbar's window height and the navigationBars frame come back to those of a start that was told
+    nothing and never had a shape, and stay. The shape is put in force first, and the measurement with it is reported."""
+    shape = boot_shape(run)
+    problems: list[str] = []
+    for mode in ("threebutton", "gestural"):
+        set_navigation(run.guest, mode)
+        control = observe_boot(run, None, f"live off, {mode}: control", shape)
+        judged, lines = edges_boot.judge_boot(control, None)
+        for line in lines:
+            run.note(line)
+        problems += [f"{control.label}: {problem}" for problem in judged]
+        applied = run.edges.apply(shape.body)
+        if applied.state != "applied":
+            problems.append(f"{mode}: the shape was answered {applied.line!r}")
+            continue
+        settles_to(run.guest, expected_for(shape.body, run.display))
+        time.sleep(LIVE_SETTLE_SECONDS)
+        with_shape = measure_taskbar(run.guest)
+        off = run.edges.apply("off")
+        if (off.state, off.digest) != ("off", "off") or any(overlays(run.guest).values()):
+            problems.append(f"{mode}: `off` was answered {off.line!r} with the slots {overlays(run.guest)}")
+            continue
+        settles_to(run.guest, expected_for("off", run.display))
+        measured = []
+        for _ in range(2):
+            time.sleep(LIVE_SETTLE_SECONDS)
+            measured.append(measure_taskbar(run.guest))
+        run.note(f"live off, {mode}: control {control.window_height}, {control.frame}, {control.offset}; with the shape "
+                 f"{with_shape[0]}, {with_shape[1]}, {with_shape[2]}; after off {[(m[0], m[1], m[2]) for m in measured]}")
+        problems += edges_boot.live_off_problems(f"live off, {mode}", (control.window_height, control.frame),
+                                                 [(m[0], m[1]) for m in measured])
+    run.shape_in_force = None
+    if problems:
+        raise Failure("; ".join(problems))
+    run.note("live off: the taskbar's window height and the navigationBars frame come back to the control's after a shape is taken "
+             "away, in the 3-button and the gestural mode")
+
+
+def check_boot_upgrade(run: Run) -> None:
+    """Data that an older image's helper left: its slot A (one shape) or slot B (two shapes) enabled, in the overlay manager's
+    persisted state, then a start of this image. Told nothing, the start turns both slots off before the first hand-over (no
+    shape shown, the taskbar as the control's) and the helper answers `n=boot s=off`; told a shape (whatever the data has), the
+    start has that shape in slot A with B off and the helper answers `n=boot s=applied` with its digest. The older helper's
+    commits are made here by this image's helper, which commits and persists the same way."""
+    shapes = [shape for shape in display_shapes(run) if shape.body != "off"]
+    first = boot_shape(run)
+    second = next((shape for shape in shapes if shape.digest != first.digest), None)
+    if second is None:
+        raise Failure("the display has no second shape to leave in slot B")
+    told = edges_boot.boot_form(first.body, run.display.width, run.display.height)
+    control = observe_boot(run, None, "upgrade: control", first)
+    problems: list[str] = []
+    judged, lines = edges_boot.judge_boot(control, None)
+    for line in lines:
+        run.note(line)
+    problems += [f"{control.label}: {problem}" for problem in judged]
+    cases = (
+        ("A enabled, told nothing", [first], {"edges_a": True, "edges_b": False}, None),
+        ("B enabled, told nothing", [first, second], {"edges_a": False, "edges_b": True}, None),
+        ("B enabled, told the first shape", [first, second], {"edges_a": False, "edges_b": True}, told),
+        ("A enabled with the shape it is told", [first], {"edges_a": True, "edges_b": False}, told),
+    )
+    for label, bodies, slots, value in cases:
+        for body in bodies:
+            answered = run.edges.apply(body.body)
+            if answered.state != "applied":
+                problems.append(f"{label}: the older helper's shape was answered {answered.line!r}")
+        left = overlays(run.guest)
+        if left != slots:
+            problems.append(f"{label}: the data holds the slots {left}, not {slots}")
+        run.guest.shell("sync; sleep 3; sync", timeout=60)
+        facts = observe_boot(run, value, f"upgrade: {label}", first)
+        judged, lines = edges_boot.judge_boot(facts, control)
+        for line in lines:
+            run.note(line)
+        problems += [f"{facts.label}: {problem}" for problem in judged]
+        answer = parse_answer(run.edges.property())
+        want = ("boot", "applied", first.digest) if value else ("boot", "off", "off")
+        if answer is None or (answer["id"], answer["state"], answer["digest"]) != want:
+            problems.append(f"{label}: the helper's answer after the start is {run.edges.property()!r}, not n=boot s={want[1]} d={want[2]}")
+        left = overlays(run.guest)
+        want_slots = {"edges_a": bool(value), "edges_b": False}
+        if left != want_slots:
+            problems.append(f"{label}: the slots after the start are {left}, not {want_slots}")
+        run.note(f"upgrade: {label}: slots {left}, answer {run.edges.property()!r}")
+    run.shape_in_force = None
+    if problems:
+        raise Failure("; ".join(problems))
+    run.note("upgrade: data with slot A or B enabled is turned off by a start that is told nothing, and replaced by the shape it is told")
+
+
 def check_boot_safe_mode(run: Run) -> None:
     """A start in Android's safe mode is told the shape like any other: the framework's step is the overlay manager's and
     does not depend on what the safe mode turns off."""
@@ -1976,6 +2083,8 @@ CHECKS: list[tuple[str, Callable[[Run], None]]] = [
     ("hard stop", check_boot_after_hard_stop),
     ("first request", check_first_request_at_boot),
     ("boot shape", check_boot_shape),
+    ("live off", check_live_off),
+    ("boot upgrade", check_boot_upgrade),
     ("boot shape in safe mode", check_boot_safe_mode),
     ("boot shape in recovery", check_boot_recovery),
 ]
@@ -1990,6 +2099,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--shape-survives-hard-stop", action="store_true",
                         help="the image's overlay writer syncs the files of a fabricated overlay (route p0007, Idmap2Service): "
                              "a stop a second after a change must leave the shape, with every boot answer applied")
+    parser.add_argument("--only", default="",
+                        help="run only these checks, a comma list of the names in CHECKS (default: all of them, in order)")
     parser.add_argument("--shapes", type=int, default=10,
                         help="how many of the display's shapes to apply, in the golden file's order (default: 10)")
     return parser
@@ -1999,6 +2110,11 @@ def main() -> int:
     options = build_parser().parse_args()
     if options.cpus <= 0 or options.boot_timeout <= 0 or options.shapes <= 0 or options.hard_stops <= 0:
         print("counts and timeouts must be positive", file=sys.stderr)
+        return 2
+    chosen = [name.strip() for name in options.only.split(",") if name.strip()]
+    unknown = [name for name in chosen if name not in dict(CHECKS)]
+    if unknown:
+        print(f"--only names no check: {unknown}; the checks are {[name for name, _ in CHECKS]}", file=sys.stderr)
         return 2
     fixture = Fixture.load()
     if options.display not in fixture.displays:
@@ -2015,6 +2131,8 @@ def main() -> int:
         run = Run(options, adb, private, fixture, display, instance, guest, Edges(guest, display))
         failures = []
         for name, check in CHECKS:
+            if chosen and name not in chosen:
+                continue
             try:
                 check(run)
             except (Failure, subprocess.TimeoutExpired) as problem:

@@ -2165,6 +2165,28 @@ class BootRowTests(unittest.TestCase):
         self.assertIn("names 'invalid:range'", "; ".join(edges_boot.judge_boot(self.facts(None, hooks=[(12.7, "invalid:range")]), control)[0]))
         self.assertIn("is not before t_L", "; ".join(edges_boot.judge_boot(self.facts(None, hooks=[(49.0, "none")]), control)[0]))
 
+    def test_a_shape_taken_away_live_leaves_the_control_taskbar_and_keeps_it(self) -> None:
+        control = ("windowHeight=96", "type=navigationBars frame=[0,1478][780,1526]")
+        self.assertEqual(edges_boot.live_off_problems("x", control, [control, control]), [])
+        inflated = ("windowHeight=96", "type=navigationBars frame=[0,1458][780,1526]")
+        text = "; ".join(edges_boot.live_off_problems("x", control, [control, inflated]))
+        self.assertIn("(measurement 2)", text)
+        self.assertIn("not the control's", text)
+        self.assertIn("(measurement 1)", "; ".join(edges_boot.live_off_problems("x", control, [("windowHeight=104", control[1])])))
+        # a measurement that is missing compares nothing: on the control's side, on the later side, or not made at all
+        missing = ("windowHeight=96", "(none)")
+        self.assertIn("control's taskbar window height or navigationBars frame was not measured",
+                      "; ".join(edges_boot.live_off_problems("x", missing, [missing])))
+        self.assertIn("was not measured after it", "; ".join(edges_boot.live_off_problems("x", control, [missing])))
+        self.assertIn("nothing was measured", "; ".join(edges_boot.live_off_problems("x", control, [])))
+
+    def test_the_checks_are_named_and_the_boot_rows_follow_the_persistence_rows(self) -> None:
+        names = [name for name, _ in runner.CHECKS]
+        self.assertEqual(len(names), len(set(names)))
+        for name in ("boot shape", "live off", "boot upgrade", "boot shape in safe mode", "boot shape in recovery"):
+            self.assertIn(name, names)
+        self.assertLess(names.index("persistence"), names.index("boot shape"))
+
     def test_the_persistence_check_tells_the_restart_the_shape_and_the_first_request_only_verifies(self) -> None:
         island = runner.Shape("island", "phone", "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "", "0a829a34", "", None)
         corners = runner.Shape("corners", "phone", "top=- bottom=- rt=64 rb=64 pad=19", "", "11111111", "", None)
