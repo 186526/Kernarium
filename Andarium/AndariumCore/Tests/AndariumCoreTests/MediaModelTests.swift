@@ -300,7 +300,7 @@ struct Sim {
             case .endAssertion(let kind):
                 if !world.assertions.contains(kind) { fail("assertion \(kind) ended but not held") }
                 world.assertions.remove(kind)
-            case .armTimer(let kind, let after, let token):
+            case .armTimer(let kind, let after, let token, _):
                 if world.timers[kind] != nil { fail("timer \(kind) armed twice without a cancel") }
                 world.timers[kind] = (token, now + after)
             case .cancelTimer(let kind):
