@@ -502,7 +502,12 @@ screenshot script, the String Catalogs' check and their sync with the
 compiler's extraction ([the gate after a build](../Andarium/README.md#languages)),
 and `kernarium-host-features` (unit) the table of host features the boot
 request carries to an Android guest (the high-refresh and Bluetooth bits
-included, and that no argument carries an identity value), and
+included, and that no argument carries an identity value),
+`kernarium-display-edges` (unit) the boot form of the screen's shape
+(`androidboot.kernarium.edges`: every `boot` row of the golden vectors, whose
+path the test takes as its argument, the byte counts, the boot request's field
+and the value the application keeps for the restarts, the first boot keeping the
+request's), and
 `android-installation-identity` and `kernarium-identity` (unit) the installation
 identity: the formats of its serial number, eth0 address and Bluetooth address
 and salt, the identity file as every earlier build reads it (never changed for
@@ -932,20 +937,26 @@ places. `andarium-core` has the rules: `EdgesProtocolTests` read the golden
 vectors (`tests/unit/andarium/fixtures/edges-golden.txt`, which the image's own
 JVM test reads too) and require every request, body, digest and answer to parse
 and encode to the same bytes, and every shape the host can make to pass the
-helper's rules at every resolution; `GuestEdgesTests` the shapes and layouts of
+helper's rules at every resolution (the `boot` rows are what the kernel argument
+at boot says of a value, read by the host's producer and the runtime's validator;
+the image's own JVM test skips them); `GuestEdgesTests` the shapes and layouts of
 each device class from the Simulator's readings, the housing table, the
 estimate's stated error and the settled-reading rule; `EdgesLinkTests` each
 event of the exchange's state in each state, the classification of a reply, what
 Android is taken to hold, who may answer and the counter's wrap;
 `EdgesAreaRuleTests` the area and the notice for every combination;
 `EdgesLinkSearchTests` a search of every order of the events (a fold or a
-turn, a scene need that changes between a shape and one it covers, a trigger, an
-answer that is late, repeated, of another id or boot, lost or refused without
-the shape's digest, a restart, the person dismissing the notice) through the real
+turn, a scene need that changes between a shape and one it covers with its
+settle apart from the change, the runtime's looks at an exchange in flight (at
+the change, in the next turn and before its answer is judged, each a step of
+its own that a change or its undo can come between), a trigger, an answer that
+is late, repeated, of another id or boot, lost or refused without the shape's
+digest, a restart, the person dismissing the notice) through the real
 `EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
 safe area only while Android holds what covers the need (after an outside loss
 of what it holds, the Whole screen that stood at the next trigger may stand
 until the check after it is answered, and is not raised again meanwhile), that
+no answer after a change of the scene under its exchange counts as current, that
 the notice follows the outcome, and that every order converges. Its reduced
 size runs with the suite; the full size is opt-in
 (`ANDARIUM_EDGES_SEARCH=full`, a minute optimised:
@@ -959,7 +970,13 @@ exchange and what the layout does at each point, the one follow-up, a restart
 during an exchange and a boot begun in the turn of another, a return to the
 foreground (also while the readings disagree, or queued behind an exchange), a
 burst of changes and a change undone inside the settle (also a change of the
-gesture deferral before the first screen's settle ends), what the link was sent
+gesture deferral before the first screen's settle ends), a fold during an
+exchange (its answer, or its refusal for the display folded away, inside the
+settle, one that resumes before the look at the fold, and a fold with its undo,
+in one turn or two; the settle's wait is the test's to end, so the order is no
+matter of timing), the notice's dismissal ending with the boot it was for, also
+when the first exchange of the next boot is refused for the display folded
+away, what the link was sent
 against what was merely seen or queued, a failure and its notice, a release
 with no helper and the end of a run (no shell call after it), a trigger while the
 readings disagree, and the folding phone's cover and inner display.

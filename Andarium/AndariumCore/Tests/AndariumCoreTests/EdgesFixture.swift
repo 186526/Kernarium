@@ -60,6 +60,21 @@ enum EdgesFixture {
         var line: String
     }
 
+    /// A boot value (the kernel argument that tells Android the shape at
+    /// boot) and what every reader says of it. `verdict` is `made` (accepted,
+    /// and exactly what the host makes from the canonical body and the size),
+    /// `accepted`, or `refused:<size|syntax|range>`.
+    struct Boot {
+        var name: String
+        var display: String?
+        var value: String
+        var width: Int?
+        var height: Int?
+        var canonical: String?
+        var digest: String?
+        var verdict: String
+    }
+
     struct Missing: Error { var detail: String }
 
     /// Every row of the file, read once.
@@ -71,6 +86,7 @@ enum EdgesFixture {
         var syntaxes = [Syntax]()
         var requests = [Request]()
         var answers = [Answer]()
+        var boots = [Boot]()
     }
 
     static var displays: [String: Display] { rows.displays }
@@ -80,6 +96,7 @@ enum EdgesFixture {
     static var syntaxes: [Syntax] { rows.syntaxes }
     static var requests: [Request] { rows.requests }
     static var answers: [Answer] { rows.answers }
+    static var boots: [Boot] { rows.boots }
 
     private static let rows: Rows = {
         do { return try load() } catch { fatalError("the edges fixture: \(error)") }
@@ -118,6 +135,10 @@ enum EdgesFixture {
             case "answer":
                 rows.answers.append(Answer(
                     name: field(1), id: field(2), generation: field(3), digest: field(4), state: field(5), line: field(6)))
+            case "boot":
+                rows.boots.append(Boot(
+                    name: field(1), display: value(2), value: value(3) ?? "", width: value(4).flatMap { Int($0) },
+                    height: value(5).flatMap { Int($0) }, canonical: value(6), digest: value(7), verdict: field(8)))
             default:
                 throw Missing(detail: "kind \(field(0))")
             }

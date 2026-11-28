@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "android_boot.hpp"
+#include "android_display_edges.hpp"
 #include "require.hpp"
 #include "scratch_directory.hpp"
 
@@ -1175,10 +1176,25 @@ void testLcdDensity(const fs::path &directory)
 	const std::string devices = " androidboot.boot_devices=uml-blkdev.0,uml-blkdev.1\n";
 	writeText(path, "quiet androidboot.lcd_density=240" + devices);
 	requireThrows([&] { (void)android::readKernelCommandLine(path, launcherPrefixes); });
-	writeText(path, "quiet androidboot.hardware=kernarium" + devices);
-	require(android::readKernelCommandLine(path, launcherPrefixes) ==
-		std::vector<std::string>{"quiet", "androidboot.hardware=kernarium",
-					 std::string{android::bootDevicesArgument}});
+	/* A key that only begins like the prefix's is another key. */
+	for (const char *other :
+	     {"androidboot.kernarium.edgesx", "androidboot.kernarium.edge",
+	      "androidboot.hardware=kernarium"}) {
+		writeText(path, std::string{"quiet "} + other + devices);
+		require(android::readKernelCommandLine(path, launcherPrefixes) ==
+			std::vector<std::string>{"quiet", other,
+						 std::string{android::bootDevicesArgument}});
+	}
+	/* A launcher argument that carries the key, bare or not. */
+	for (const char *carried :
+	     {"androidboot.kernarium.edges", "quiet androidboot.kernarium.edges",
+	      "'androidboot.kernarium.edges'",
+	      "androidboot.kernarium.edges=1/804x1748/-/-/0/0/0"})
+		require(android::carriesPrefix(carried, android::displayEdgesPrefix));
+	for (const char *other : {"", "androidboot.kernarium.edgesx",
+				  "androidboot.kernarium.edge",
+				  "--android-display-edges=1/804x1748/-/-/0/0/0"})
+		require(!android::carriesPrefix(other, android::displayEdgesPrefix));
 }
 
 /* A safe start is the run's first boot alone and never recovery's: Android's own
@@ -1203,6 +1219,44 @@ void testSafeModeArgument(const fs::path &directory)
 	for (const char *bad : {"androidboot.kernarium.safe_mode=1",
 				"androidboot.kernarium.safe_mode=0",
 				"\"androidboot.kernarium.safe_mode=1\""}) {
+		writeText(path, std::string{"quiet "} + bad + devices);
+		requireThrows([&] {
+			(void)android::readKernelCommandLine(path, launcherPrefixes);
+		});
+	}
+	writeText(path, "quiet androidboot.hardware=kernarium" + devices);
+	require(android::readKernelCommandLine(path, launcherPrefixes) ==
+		std::vector<std::string>{"quiet", "androidboot.hardware=kernarium",
+					 std::string{android::bootDevicesArgument}});
+}
+
+/* The screen's shape is the host's to state at boot: a release cannot set it,
+ * and a recovery boot carries none. */
+void testDisplayEdgesArgument(const fs::path &directory)
+{
+	const std::string value{"1/804x1748/0,28,250,73/322,68/124/124/37"};
+	require(std::string{android::displayEdgesPrefix} ==
+		"androidboot.kernarium.edges=");
+	require(android::displayEdgesArgument(value, false) ==
+		std::string{"androidboot.kernarium.edges="} + value);
+	require(android::displayEdgesArgument(value, true).empty());
+	require(android::displayEdgesArgument("", false).empty());
+	/* What is not a value is never carried. */
+	for (const char *bad : {"off", "1/804x1748/off", "1/0x1748/-/-/0/0/0"})
+		require(android::displayEdgesArgument(bad, false).empty());
+
+	constexpr std::array<std::string_view, 2> launcherPrefixes{
+		"androidboot.kernarium.adb_auth=", android::displayEdgesPrefix};
+	const auto path = directory / "display-edges-command-line.txt";
+	const std::string devices = " androidboot.boot_devices=uml-blkdev.0,uml-blkdev.1\n";
+	for (const char *bad :
+	     {"androidboot.kernarium.edges=1/804x1748/-/-/0/0/0",
+	      "androidboot.kernarium.edges=off",
+	      "\"androidboot.kernarium.edges=1/804x1748/-/-/0/0/0\"",
+	      /* The bare key is an empty property in Android's init, and the
+	       * first word of a key wins: it would shadow the launcher's. */
+	      "androidboot.kernarium.edges", "\"androidboot.kernarium.edges\"",
+	      "androidboot.kernarium.edges="}) {
 		writeText(path, std::string{"quiet "} + bad + devices);
 		requireThrows([&] {
 			(void)android::readKernelCommandLine(path, launcherPrefixes);
@@ -1388,6 +1442,9 @@ void testSerialNumber(const fs::path &directory)
 	require(!android::carriesPrefix("--android-serialno=ABCDEF", android::serialPrefix));
 	require(!android::carriesPrefix("xandroidboot.serialno=x", android::serialPrefix));
 	require(!android::carriesPrefix("androidboot.serialnumber=x", android::serialPrefix));
+	/* The bare key is the prefix's key with no value: one the launcher sets too. */
+	require(android::carriesPrefix("androidboot.serialno", android::serialPrefix));
+	require(android::carriesPrefix("quiet 'androidboot.serialno'", android::serialPrefix));
 
 	/* The launchers' own multiplier rule is unaffected. */
 	writeText(path, "androidboot.serialno=umlandroid17 "
@@ -1629,6 +1686,7 @@ int main(int argc, char *argv[])
 	testStorageIsExact(fixture, fresh("exact"));
 	testLcdDensity(fresh("density"));
 	testSafeModeArgument(fresh("safe-mode"));
+	testDisplayEdgesArgument(fresh("display-edges"));
 	testHwTimeoutMultiplier(fresh("multiplier"));
 	testSerialNumber(fresh("serial"));
 	testQuotedGroups(fresh("quoted-groups"));

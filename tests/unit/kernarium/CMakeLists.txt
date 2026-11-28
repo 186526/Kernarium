@@ -146,6 +146,21 @@ uml_add_unit_test(NAME kernarium-android-root
     COMMAND uml_kernarium_android_root_tests
     LABELS kernarium)
 
+# The shape of the screen's edges an Android guest is told at boot: the boot
+# form's grammar, size and length against the golden vectors that the host's and
+# the guest helper's own tests read too (the fixture's path is the test's
+# argument, so the file has one copy), the argument and its prefix, the boot
+# request's field and the value the application keeps for the boots after the
+# first.
+add_executable(uml_kernarium_display_edges_tests display_edges_tests.cpp)
+target_include_directories(uml_kernarium_display_edges_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+    ${PROJECT_SOURCE_DIR}/darwin/device)
+uml_add_unit_test(NAME kernarium-display-edges
+    COMMAND uml_kernarium_display_edges_tests
+        ${PROJECT_SOURCE_DIR}/tests/unit/andarium/fixtures/edges-golden.txt
+    LABELS kernarium)
+
 # The installation identity an Android guest is given: the boot request's
 # statements and the file beside the data disk.
 add_executable(uml_kernarium_identity_tests identity_tests.cpp)
