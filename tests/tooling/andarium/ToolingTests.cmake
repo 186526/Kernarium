@@ -128,9 +128,10 @@ uml_add_tooling_test(
 # paths or a linker debug map in the host code, no test bundle or test
 # framework, no linked test-support library, none of the settings that only
 # the Simulator's runtimes read (the silent audio output), and Bluetooth LE with
-# its usage text and nothing else of Bluetooth. The fixtures are
+# its usage text, a load command for CoreBluetooth in every slice of the
+# application's own executable and nothing else of Bluetooth. The fixtures are
 # application bundles, some around small linked libraries, that change one
-# thing each.
+# thing each; the executable must exist and be a whole Mach-O.
 uml_add_tooling_test(
     NAME andarium-release-archive
     COMMAND ${Python3_EXECUTABLE} -B

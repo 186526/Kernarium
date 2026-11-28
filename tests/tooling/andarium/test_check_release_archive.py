@@ -11,10 +11,14 @@ host leaves in them (a linker debug map, a home, volume or temporary path), a
 guest section that carries such paths on purpose, the test bundles and
 frameworks that run tests, a linked test-support library, and the name of a
 setting that only the Simulator's runtimes read, and Bluetooth LE, which every
-archive carries (the usage text and a load command for CoreBluetooth in the
-application's code) together with the Bluetooth keys and modes it must not
-carry. The libraries link CoreBluetooth unless a case says otherwise, so that
-the application executable of a fixture is one that carries the radio.
+archive carries (the usage text and a load command for the system's
+CoreBluetooth in every slice of the application's own executable) together with
+the Bluetooth keys and modes it must not carry. The libraries link
+CoreBluetooth unless a case says otherwise, and a bundle with no compiled
+executable has a minimal one that loads it, so that the application executable
+of a fixture that is to pass is one that carries the radio. A malformed
+executable is a valid one with a single field changed, so that it fails for
+that reason alone.
 """
 
 from __future__ import annotations
@@ -29,6 +33,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+import application_executable as minimal  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Andarium" / "scripts" / "check-release-archive.py"
 HANDLE_KEY = "AndariumFollowXHandle"
@@ -49,11 +56,18 @@ class Fixtures(unittest.TestCase):
         self.count = 0
 
     def app(self, **info: object) -> Path:
-        """A bundle with an Info.plist of `info`; a value of None leaves the key out."""
+        """A bundle with an Info.plist of `info` and the minimal executable that loads CoreBluetooth; a value of
+        None leaves the key out."""
+        return self.app_with(minimal.executable(), **info)
+
+    def app_with(self, code: bytes, **info: object) -> Path:
+        """A bundle whose executable, named Andarium in its Info.plist, is `code`."""
         self.count += 1
         app = self.root / f"fixture-{self.count}" / "Andarium.app"
         app.mkdir(parents=True)
-        keys = {"CFBundleIdentifier": "org.example.Fixture", USAGE_KEY: USAGE_TEXT, **info}
+        (app / "Andarium").write_bytes(code)
+        keys = {"CFBundleIdentifier": "org.example.Fixture", "CFBundleExecutable": "Andarium", USAGE_KEY: USAGE_TEXT,
+                **info}
         (app / "Info.plist").write_bytes(plistlib.dumps({k: v for k, v in keys.items() if v is not None}))
         return app
 
@@ -66,6 +80,12 @@ class Fixtures(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertIn(expect, done.stderr)
         self.assertNotIn("App Store", done.stdout + done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+
+    def refuses_alone(self, app: Path, expect: str) -> None:
+        """Refused for `expect` and for nothing else: one line."""
+        self.refuses(app, expect)
+        self.assertEqual(len(run(app).stderr.strip().splitlines()), 1, run(app).stderr)
 
 
 class FollowXHandle(Fixtures):
@@ -355,6 +375,13 @@ class HostTraces(Libraries):
         self.refuses(self.bundle(clean, framework=homed),
                      "Runtime.framework/Runtime: names a path under a home directory")
 
+    def test_a_home_directory_path_that_is_not_utf8_is_refused_without_a_traceback(self) -> None:
+        library = self.build("home-not-utf8", 'const char *fixture(void) { return "/Users/\\377\\376/work/file.c"; }\n')
+        self.assertIn(b"/Users/\xff\xfe/work/file.c", library.read_bytes())
+        self.refuses(self.bundle(library), "Andarium: names a path under a home directory (1): /Users/\\xff\\xfe/work/file.c")
+        self.refuses(self.bundle(self.build("clean", CLEAN), framework=library),
+                     "Runtime.framework/Runtime: names a path under a home directory (1): /Users/\\xff\\xfe/work/file.c")
+
     def test_a_volume_path_is_refused(self) -> None:
         volumed, spaced = self.build("volumed", VOLUME_PATH), self.build("spaced", VOLUME_NAME_WITH_SPACE)
         clean = self.build("clean", CLEAN)
@@ -571,6 +598,11 @@ class BluetoothArchive(Libraries):
     def without_core_bluetooth(cls) -> Path:
         return cls.build("without-core-bluetooth", CLEAN, bluetooth=False)
 
+    @classmethod
+    def debug_loader(cls) -> Path:
+        """An executable that has no CoreBluetooth and loads @rpath/Andarium.debug.dylib, as a debug build's does."""
+        return cls.build_loading("debug-loader", cls.stub("debug-dylib", "@rpath/Andarium.debug.dylib"), bluetooth=False)
+
     def test_an_application_with_the_text_and_the_framework_passes(self) -> None:
         clean = self.build("clean", CLEAN)
         self.assertIn(self.CORE_BLUETOOTH.encode(), clean.read_bytes())
@@ -596,17 +628,23 @@ class BluetoothArchive(Libraries):
 
     def test_a_required_capability_that_names_bluetooth_is_refused(self) -> None:
         self.passes(self.app(UIRequiredDeviceCapabilities=["arm64", "metal"]))
-        self.passes(self.app(UIRequiredDeviceCapabilities={"metal": True, "bluetooth-le": False}))
-        for capabilities in (["arm64", "bluetooth-le"], ["bluetooth-le"], {"metal": True, "bluetooth-le": True}):
+        self.passes(self.app(UIRequiredDeviceCapabilities={"arm64": True, "metal": True}))
+        self.passes(self.app(UIRequiredDeviceCapabilities=[]))
+        self.passes(self.app(UIRequiredDeviceCapabilities={}))
+        # A dictionary that sets the key false forbids the hardware, which is as much a requirement as true.
+        for capabilities in (["arm64", "bluetooth-le"], ["bluetooth-le"], ["Bluetooth-LE"],
+                             {"metal": True, "bluetooth-le": True}, {"metal": True, "bluetooth-le": False},
+                             {"bluetooth-le": False}, {"bluetooth-le": "no"}, {"bluetooth-le": 0}):
             with self.subTest(capabilities=capabilities):
-                self.refuses(self.app(UIRequiredDeviceCapabilities=capabilities), "UIRequiredDeviceCapabilities requires")
+                self.refuses_alone(
+                    self.app(UIRequiredDeviceCapabilities=capabilities), "UIRequiredDeviceCapabilities names")
 
     def test_an_executable_that_does_not_load_core_bluetooth_is_refused(self) -> None:
         # The condition that compiles the radio in is not defined: the Home row and the whole feature are gone.
         without = self.without_core_bluetooth()
         self.assertNotIn(b"CoreBluetooth", without.read_bytes())
-        self.refuses(self.bundle(without), f"Andarium: {self.NO_BLUETOOTH}")
-        self.refuses(self.bundle(without, framework=self.build("clean", CLEAN)), f"Andarium: {self.NO_BLUETOOTH}")
+        self.refuses_alone(self.bundle(without), f"Andarium: {self.NO_BLUETOOTH}")
+        self.refuses_alone(self.bundle(without, framework=self.build("clean", CLEAN)), f"Andarium: {self.NO_BLUETOOTH}")
 
     def test_a_framework_that_loads_core_bluetooth_is_not_the_applications_radio(self) -> None:
         self.refuses(self.bundle(self.without_core_bluetooth(), framework=self.build("clean", CLEAN)), self.NO_BLUETOOTH)
@@ -618,25 +656,64 @@ class BluetoothArchive(Libraries):
         self.assertIn("LC_LOAD_WEAK_DYLIB", listing)
         self.passes(self.bundle(weak))
 
-    def test_a_dylib_beside_the_executable_may_carry_it(self) -> None:
-        # A debug build of the application keeps its code in Andarium.debug.dylib.
-        without = self.without_core_bluetooth()
-        app = self.bundle(without)
+    def test_the_debug_dylib_the_executable_loads_may_carry_it(self) -> None:
+        # A debug build of the application keeps its code in Andarium.debug.dylib, which its executable loads.
+        loader = self.debug_loader()
+        listing = subprocess.run(["xcrun", "otool", "-L", str(loader)], check=True, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=120).stdout
+        self.assertIn("@rpath/Andarium.debug.dylib", listing)
+        self.assertNotIn("CoreBluetooth", listing)
+        app = self.bundle(loader)
         shutil.copyfile(self.build("clean", CLEAN), app / "Andarium.debug.dylib")
         self.passes(app)
+        # The dylib is the code, so it is the one that must carry the radio.
+        app = self.bundle(loader)
+        shutil.copyfile(self.without_core_bluetooth(), app / "Andarium.debug.dylib")
+        self.refuses_alone(app, f"Andarium.debug.dylib: {self.NO_BLUETOOTH}")
+
+    def test_a_dylib_the_executable_does_not_load_is_not_its_code(self) -> None:
+        clean = self.build("clean", CLEAN)
+        without = self.without_core_bluetooth()
+        # Beside the executable, with the debug dylib's name, and unrelated: neither is loaded by it.
         app = self.bundle(without)
-        shutil.copyfile(without, app / "Andarium.debug.dylib")
-        self.refuses(app, self.NO_BLUETOOTH)
+        shutil.copyfile(clean, app / "Andarium.debug.dylib")
+        shutil.copyfile(clean, app / "Unrelated.dylib")
+        self.refuses_alone(app, f"Andarium: {self.NO_BLUETOOTH}")
+        # The executable loads another dylib of the bundle, which is not its own debug dylib.
+        other = self.stub("other-dylib", "@rpath/Other.dylib")
+        app = self.bundle(self.build_loading("loads-other", other, bluetooth=False))
+        shutil.copyfile(clean, app / "Other.dylib")
+        self.refuses_alone(app, f"Andarium: {self.NO_BLUETOOTH}")
 
-    def test_another_framework_of_a_like_name_is_not_core_bluetooth(self) -> None:
-        like = self.stub("like-core-bluetooth", "@rpath/NotCoreBluetooth.framework/NotCoreBluetooth")
-        self.refuses(self.bundle(self.build_loading("loading-like", like, bluetooth=False)), self.NO_BLUETOOTH)
-
-    def test_what_is_no_executable_to_read_is_left_to_the_other_checks(self) -> None:
-        self.passes(self.app())
-        script = self.libraries / "script-without-bluetooth.sh"
+    def test_the_debug_dylib_the_executable_loads_must_be_there_and_be_a_mach_o(self) -> None:
+        loader = self.debug_loader()
+        self.refuses_alone(self.bundle(loader), "Andarium.debug.dylib: Andarium loads its code from it, and it is no Mach-O")
+        script = self.libraries / "script-dylib.sh"
         script.write_bytes(b"#!/bin/sh\nexit 0\n")
-        self.passes(self.bundle(script))
+        app = self.bundle(loader)
+        shutil.copyfile(script, app / "Andarium.debug.dylib")
+        self.refuses_alone(app, "Andarium.debug.dylib: Andarium loads its code from it, and it is no Mach-O")
+
+    def test_only_the_systems_core_bluetooth_by_its_install_name_is_the_radio(self) -> None:
+        for index, name in enumerate((
+            "@rpath/CoreBluetooth.framework/CoreBluetooth",
+            "@rpath/CoreBluetooth.framework/Helper.framework/Helper",
+            "/System/Library/Frameworks/CoreBluetooth.framework/Helper.framework/Helper",
+            "/Applications/Fixture.app/Frameworks/CoreBluetooth.framework/CoreBluetooth",
+            "/usr/lib/CoreBluetooth.framework/CoreBluetooth",
+            "@rpath/NotCoreBluetooth.framework/NotCoreBluetooth",
+            "/System/Library/Frameworks/CoreBluetooth.framework/Versions/B/CoreBluetooth",
+        )):
+            with self.subTest(name):
+                like = self.stub(f"like-{index}", name)
+                self.refuses_alone(
+                    self.bundle(self.build_loading(f"loading-like-{index}", like, bluetooth=False)),
+                    f"Andarium: {self.NO_BLUETOOTH}")
+
+    def test_the_versioned_install_name_of_the_framework_is_the_radio_too(self) -> None:
+        versioned = self.stub(
+            "versioned-core-bluetooth", "/System/Library/Frameworks/CoreBluetooth.framework/Versions/A/CoreBluetooth")
+        self.passes(self.bundle(self.build_loading("loading-versioned", versioned, bluetooth=False)))
 
     def test_the_message_names_the_framework_and_the_key(self) -> None:
         app = self.bundle(self.without_core_bluetooth(), usage=None)
@@ -644,6 +721,113 @@ class BluetoothArchive(Libraries):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("CoreBluetooth", done.stderr)
         self.assertIn(USAGE_KEY, done.stderr)
+
+
+class MalformedApplications(Fixtures):
+    """What the application's executable must be to be read at all: named by the Info.plist, in the bundle, a
+    Mach-O whole to its header, whose load commands lie within it. Each case changes one field of a valid
+    executable, and is refused for that reason alone."""
+
+    HEADER = 32
+    NO_MACH_O = "Andarium: is no Mach-O executable"
+
+    def valid(self) -> bytearray:
+        return bytearray(minimal.executable())
+
+    def test_the_valid_executable_passes(self) -> None:
+        self.passes(self.app())
+        self.passes(self.app_with(minimal.executable(subtype=2)))
+
+    def test_an_info_plist_that_names_no_executable_is_refused(self) -> None:
+        for name in (None, "", 7, ["Andarium"], "a/Andarium"):
+            with self.subTest(name=name):
+                self.refuses_alone(self.app(CFBundleExecutable=name), "has no CFBundleExecutable")
+
+    def test_an_executable_that_is_not_in_the_bundle_is_refused(self) -> None:
+        self.refuses_alone(
+            self.app(CFBundleExecutable="Missing"), "Missing: the executable that CFBundleExecutable names is not in")
+        app = self.app()
+        (app / "Andarium").unlink()
+        (app / "Andarium").mkdir()
+        self.refuses_alone(app, "Andarium: the executable that CFBundleExecutable names is not in")
+
+    def test_a_file_that_is_no_mach_o_is_no_executable(self) -> None:
+        for name, code in (("empty", b""), ("three bytes", b"abc"), ("a script", b"#!/bin/sh\nexit 0\n"),
+                           ("zeros", bytes(64))):
+            with self.subTest(name):
+                self.refuses_alone(self.app_with(code), self.NO_MACH_O)
+
+    def test_an_executable_cut_short_of_its_header_is_refused(self) -> None:
+        for length in (4, 5, 7, 8, 16, 31):
+            with self.subTest(length=length):
+                self.refuses_alone(
+                    self.app_with(bytes(self.valid()[:length])),
+                    "Andarium: is a Mach-O cut short of its header, which this check does not read")
+        # A universal header with no table.
+        self.refuses_alone(
+            self.app_with(struct.pack(">I", 0xCAFEBABE)),
+            "Andarium: is a universal binary cut short of its header, which this check does not read")
+
+    def test_a_load_command_that_is_too_small_or_past_its_commands_ends_the_walk_with_a_refusal(self) -> None:
+        total = struct.unpack_from("<I", self.valid(), 20)[0]
+        for size in (0, 1, 7):
+            with self.subTest(size=size):
+                code = self.valid()
+                struct.pack_into("<I", code, self.HEADER + 4, size)
+                self.refuses_alone(
+                    self.app_with(bytes(code)),
+                    f"Andarium: is a Mach-O whose load command 0 has size {size}, outside its load commands")
+        for size in (total + 8, 0x7FFFFFFF, 0xFFFFFFFF):
+            with self.subTest(size=size):
+                code = self.valid()
+                struct.pack_into("<I", code, self.HEADER + 4, size)
+                self.refuses_alone(
+                    self.app_with(bytes(code)),
+                    f"Andarium: is a Mach-O whose load command 0 has size {size}, outside its load commands")
+
+    def test_more_commands_than_their_size_holds_ends_the_walk_with_a_refusal(self) -> None:
+        total = struct.unpack_from("<I", self.valid(), 20)[0]
+        for count in (total // 8 + 1, 1000, 0xFFFFFFFF):
+            with self.subTest(count=count):
+                code = self.valid()
+                struct.pack_into("<I", code, 16, count)
+                self.refuses_alone(
+                    self.app_with(bytes(code)), f"Andarium: is a Mach-O that claims {count} load commands in {total} bytes")
+
+    def test_load_commands_that_run_past_the_file_are_refused(self) -> None:
+        code = self.valid()
+        struct.pack_into("<I", code, 20, len(code))
+        self.refuses_alone(self.app_with(bytes(code)), "Andarium: is a Mach-O whose")
+        self.refuses_alone(self.app_with(bytes(code)), "bytes of load commands run past its slice")
+
+    def test_a_command_the_header_counts_but_the_commands_do_not_hold_is_refused(self) -> None:
+        # Two commands are counted and one is there: the walk reaches the end of the commands.
+        code = self.valid()
+        struct.pack_into("<I", code, 16, 2)
+        self.refuses_alone(self.app_with(bytes(code)), "Andarium: is a Mach-O whose load command 1 lies past its load commands")
+
+    def test_a_library_name_that_lies_outside_its_command_is_refused(self) -> None:
+        for offset in (0, 23, 4096, 0xFFFFFFFF):
+            with self.subTest(offset=offset):
+                code = self.valid()
+                struct.pack_into("<I", code, self.HEADER + 8, offset)
+                self.refuses_alone(
+                    self.app_with(bytes(code)), "Andarium: is a Mach-O with a load command that names a library outside itself")
+        code = self.valid()
+        struct.pack_into("<I", code, self.HEADER + 4, 16)
+        self.refuses_alone(
+            self.app_with(bytes(code)), "Andarium: is a Mach-O with a library load command too small to name a library")
+
+    def test_a_dylib_beside_the_executable_with_a_bad_load_command_is_refused_too(self) -> None:
+        broken = self.valid()
+        struct.pack_into("<I", broken, self.HEADER + 4, 0)
+        app = self.app()
+        (app / "Andarium.debug.dylib").write_bytes(bytes(broken))
+        self.refuses_alone(
+            app, "Andarium.debug.dylib: cannot be read (a Mach-O whose load command 0 has size 0, outside its load commands)")
+        app = self.app()
+        (app / "Other.dylib").write_bytes(bytes(self.valid()[:20]))
+        self.refuses_alone(app, "Other.dylib: cannot be read (a Mach-O cut short of its header)")
 
 
 class TwoLevelImports(Libraries):
@@ -725,9 +909,10 @@ class UniversalBinaries(Libraries):
     MARKER = b"KERNARIUM_AUDIO_OUTPUT"
 
     @classmethod
-    def thin(cls, name: str, arch: str, guest: bool = False, marked: bool = False) -> Path:
+    def thin(cls, name: str, arch: str, guest: bool = False, marked: bool = False, bluetooth: bool = True) -> Path:
         """A library for `arch` that names the setting in its host code (`marked`), or only in the guest
-        section the runtime carries its kernel in (`guest`), or nowhere."""
+        section the runtime carries its kernel in (`guest`), or nowhere, and links CoreBluetooth unless
+        `bluetooth` is False."""
         output = cls.libraries / f"lib{name}-{arch}.dylib"
         if not output.exists():
             source = cls.libraries / f"{name}-{arch}.c"
@@ -738,7 +923,7 @@ class UniversalBinaries(Libraries):
                 section.write_bytes(b"\0UML_ROOTFS\0" + cls.MARKER + b"\0")
                 extra = ["-Wl,-sectcreate,__TEXT,__uml_elf," + str(section)]
             tool([*(SDK_ARM64E if arch == "arm64e" else SDK), "-dynamiclib", str(source), "-o", str(output),
-                  f"-Wl,-install_name,@rpath/{output.name}", *extra, *LINK_BLUETOOTH])
+                  f"-Wl,-install_name,@rpath/{output.name}", *extra, *(LINK_BLUETOOTH if bluetooth else [])])
         return output
 
     @classmethod
@@ -805,6 +990,35 @@ class UniversalBinaries(Libraries):
             with self.subTest(wide=wide):
                 self.passes(self.bundle(self.universal(f"clean-{wide}", clean, other, wide)))
 
+    def test_core_bluetooth_is_required_in_every_slice_of_the_executable(self) -> None:
+        radio, bare = self.thin("radio", "arm64"), self.thin("bare", "arm64", bluetooth=False)
+        radio_e, bare_e = self.thin("radio", "arm64e"), self.thin("bare", "arm64e", bluetooth=False)
+        for wide in (False, True):
+            with self.subTest(wide=wide):
+                self.passes(self.bundle(self.universal(f"radio-both-{wide}", radio, radio_e, wide)))
+                self.refuses_alone(
+                    self.bundle(self.universal(f"radio-first-{wide}", radio, bare_e, wide)),
+                    "Andarium: loads no CoreBluetooth.framework in its arm64e slice")
+                self.refuses_alone(
+                    self.bundle(self.universal(f"radio-last-{wide}", bare, radio_e, wide)),
+                    "Andarium: loads no CoreBluetooth.framework in its arm64 slice")
+                neither = self.bundle(self.universal(f"radio-neither-{wide}", bare, bare_e, wide))
+                self.refuses(neither, "Andarium: loads no CoreBluetooth.framework in its arm64 slice")
+                self.refuses(neither, "Andarium: loads no CoreBluetooth.framework in its arm64e slice")
+
+    def test_every_slice_of_the_debug_dylib_must_carry_it_too(self) -> None:
+        radio, bare_e = self.thin("radio", "arm64"), self.thin("bare", "arm64e", bluetooth=False)
+        radio_e = self.thin("radio", "arm64e")
+        loader = self.build_loading("debug-loader", self.stub("debug-dylib", "@rpath/Andarium.debug.dylib"), bluetooth=False)
+        for wide in (False, True):
+            with self.subTest(wide=wide):
+                app = self.bundle(loader)
+                shutil.copyfile(self.universal(f"debug-both-{wide}", radio, radio_e, wide), app / "Andarium.debug.dylib")
+                self.passes(app)
+                app = self.bundle(loader)
+                shutil.copyfile(self.universal(f"debug-one-{wide}", radio, bare_e, wide), app / "Andarium.debug.dylib")
+                self.refuses_alone(app, "Andarium.debug.dylib: loads no CoreBluetooth.framework in its arm64e slice")
+
     def test_a_container_the_check_does_not_read_is_refused_by_name(self) -> None:
         thin = self.thin("clean", "arm64").read_bytes()
         pad = bytes(64)
@@ -835,10 +1049,10 @@ class UniversalBinaries(Libraries):
                 self.refuses(self.bundle(self.build("clean", CLEAN), framework=broken),
                              f"Runtime.framework/Runtime: is {name}, which this check does not read")
 
-    def test_a_file_that_is_no_mach_o_at_all_is_left_to_the_other_checks(self) -> None:
+    def test_a_framework_that_is_no_mach_o_at_all_is_left_to_the_other_checks(self) -> None:
         text = self.libraries / "script.sh"
         text.write_bytes(b"#!/bin/sh\nexit 0\n")
-        self.passes(self.bundle(text))
+        self.passes(self.bundle(self.build("clean", CLEAN), framework=text))
 
 
 if __name__ == "__main__":

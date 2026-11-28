@@ -382,8 +382,11 @@ guest's write-back before it (`RunStop`, `StopSettle`), and the update notice
 opened, the one request against an in-process network with no real address,
 the daily schedule and the record (a record edited on the device included), the
 model's moments, and its words in each language, and the tracked
-`sideload/source.json` read through that reader for the version and build the
-project builds), and
+`sideload/source.json` read through that reader against the version and build
+the project builds: the file is updated after a release is published, so its
+newest entry is the build or an older one, never a newer one; every app file
+and release page is the complete https address under the repository the file
+names, and no entry needs more iOS than the project), and
 `andarium-core` (unit, macOS) runs the Swift package `Andarium/AndariumCore`
 with `swift test` (it includes the hardware input's plug policy and pointer
 capture, the snapshot store on APFS clones of sparse
@@ -554,7 +557,7 @@ the denied, restricted and absent states are shown by the preview
 (`-systemCamera` asks the Simulator's own permission). The Bluetooth setting's
 hosted tests (`BluetoothFlowTests`, `BluetoothWordsTests` and
 `BluetoothOfferTests` of `AndariumTests`, `BluetoothRowAccessibilityTests` for
-the row's order, label and hints in the accessibility tree, and in Debug
+the row's order, label and hints in the accessibility tree, and
 `BluetoothSystemSourceTests`) play iOS's permission with a fake, check each
 word in every language (`LocalizationTests`, which also holds the prompt's
 text), and never make a Bluetooth manager: the

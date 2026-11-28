@@ -283,6 +283,10 @@ public enum WhatsNewFeature: String, Hashable, Decodable, Sendable, CaseIterable
     /// Send feedback, in Info on Home and in Settings: only a build that names
     /// a receiver for the mail has it.
     case sendFeedback
+    /// Screen area, on Home: a Mac, a Vision Pro and an iPhone with a home
+    /// button do not have it. Its rule waits for the scene's first reading of
+    /// the screen, so the notes ask it each time they are drawn.
+    case screenArea
 }
 
 private struct AnyKey: CodingKey {

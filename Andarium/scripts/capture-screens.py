@@ -300,8 +300,8 @@ SHOTS: list[Shot] = [
     s("snapshots", "Snapshots", "snapshots", "The Snapshots sheet over Home with mock snapshots: the list newest first, the space they use and Take snapshot at the foot.", dark=True),
     s("snapshots-detail", "Snapshots", "snapshots-detail", "One snapshot's page: its name, when it was taken, what deleting frees, Restore and Delete."),
     s("whatsnew-open", "What's New", "whatsnew-open", "The notes of the update, opened from the ribbon above Start."),
-    s("whatsnew-open-unsupported", "What's New", "whatsnew-unsupported-open", "The notes of the update on a 60 Hz screen with iOS 26: the Add to Home Screen entry, which that device does not show, is left out; the 120 Hz entry stays."),
-    s("whatsnew-history", "What's New", "whatsnew-history", "Info's What's New page, newest release first: the next release's one entry, Send feedback, is on top, above build 16's notes."),
+    s("whatsnew-open-unsupported", "What's New", "whatsnew-unsupported-open", "The notes of the update from build 12 on a 60 Hz screen with iOS 26, with build 19's entries left out of the picture so that build 16's show: the Add to Home Screen entry, which that device does not show, is left out; the 120 Hz entry stays.", "-whatsNewFrom", "7"),
+    s("whatsnew-history", "What's New", "whatsnew-history", "Info's What's New page, newest release first: the seven entries of 1.2 (19) are on top, above build 16's notes."),
     # The update notice of a sideloaded build (Preview/UpdatePreview.swift: a made-up version file read by the real rules)
     s("update-card", "Update notice", "update-card", "Home with the update card first among the notices: Update available, one line with the installed and the new version, Get Update and the close button.", dark=True),
     s("update-card-closed", "Update notice", "update-card-closed", "Home after the card was put away: no card, Home as always.", dark=True),

@@ -1,8 +1,41 @@
 [
   {
-    "build": 17,
-    "version": "1.2 (17)",
+    "build": 19,
+    "version": "1.2 (19)",
     "entries": [
+      {
+        "id": "screen-area",
+        "title": "Screen area",
+        "text": "Android now extends to the bottom edge of the screen by default, and can fill the whole screen. Choose how much under Screen area on Home.",
+        "symbol": "rectangle.inset.filled",
+        "requirement": {
+          "feature": "screenArea"
+        }
+      },
+      {
+        "id": "bluetooth-le",
+        "title": "Bluetooth LE",
+        "text": "Android apps can now use Bluetooth LE devices that need no pairing while Andarium is on screen. Turn on Bluetooth LE under Capabilities on Home.",
+        "symbol": "dot.radiowaves.left.and.right"
+      },
+      {
+        "id": "jit",
+        "title": "JIT",
+        "text": "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. Android also starts and opens apps much faster with JIT than before.",
+        "symbol": "bolt.fill"
+      },
+      {
+        "id": "keep-media-playing",
+        "title": "Keep media playing",
+        "text": "Music and podcasts now keep playing after you leave Andarium, with controls on the Lock Screen and in Control Center. It is the default choice under Background on Home.",
+        "symbol": "music.note"
+      },
+      {
+        "id": "picture-in-picture",
+        "title": "Picture in Picture",
+        "text": "On iPhone and iPad, Android can now keep running in a small window while you use other apps. Choose Picture in Picture under Background on Home.",
+        "symbol": "pip.fill"
+      },
       {
         "id": "send-feedback",
         "title": "Send feedback",
@@ -11,6 +44,22 @@
         "requirement": {
           "feature": "sendFeedback"
         }
+      },
+      {
+        "id": "build-19-fixes",
+        "title": "Fixes and improvements",
+        "points": [
+          "Android starts faster",
+          "The side keys now fade when idle, and Settings sets how much",
+          "When Android asks for the location while Location is off, a notice offers to turn it on",
+          "Home now warns when Andarium was installed without the memory capabilities it needs",
+          "With root on, Home can start Android in safe mode and reinstall the Magisk app",
+          "A terminal app on this device can now connect to ADB over network",
+          "Fixed Android failing to start on some devices with iOS 26",
+          "Fixed some 32-bit apps closing as soon as they open",
+          "Fixed Android losing the location while this device stays still"
+        ],
+        "symbol": "wrench.and.screwdriver.fill"
       }
     ]
   },
