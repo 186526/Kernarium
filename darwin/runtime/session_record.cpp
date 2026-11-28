@@ -160,6 +160,7 @@ struct Interval final {
 	std::uint64_t performance_ns{};
 	std::uint64_t cycles{};
 	std::uint64_t energy_nj{};
+	std::uint64_t underruns{};
 };
 
 /* One checkpoint's figures in MiB, as the history keeps them. */
@@ -269,10 +270,12 @@ Text &figure(Text &text, bool known, std::uint64_t value) noexcept
 constexpr std::uint64_t nanoseconds_per_millisecond = 1'000'000;
 
 /* "h SECONDS ... OTHER SPAN FRAMES GAP THERMAL PRESSURE COMPRESSED INTERNAL
- * RELIEFS SHED RENEWALS LARGEST CPU VCPU PERF MHZ ENERGY": the figures in MiB,
- * milliseconds and counts; the CPU times in milliseconds; PERF the percent of
- * the CPU time spent on performance cores; MHZ the cycles per CPU second;
- * ENERGY in millijoules. The row of the older history sums its window. */
+ * RELIEFS SHED RENEWALS LARGEST CPU VCPU PERF MHZ ENERGY UNDERRUNS": the
+ * figures in MiB, milliseconds and counts; the CPU times in milliseconds; PERF
+ * the percent of the CPU time spent on performance cores; MHZ the cycles per
+ * CPU second; ENERGY in millijoules; UNDERRUNS the host output's underruns
+ * (platform/audio_figures.hpp). The row of the older history sums its
+ * window. */
 Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 {
 	text.text("h ").number(entry.seconds)
@@ -314,6 +317,7 @@ Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 		run.cpu_ns != 0 && run.cycles != 0, run.cycles * 1000 /
 		std::max<std::uint64_t>(run.cpu_ns, 1));
 	figure(text, has(RunFigures::usage), run.energy_nj / 1'000'000);
+	figure(text, has(RunFigures::audio), run.underruns);
 	return text.text("\n");
 }
 
@@ -431,6 +435,11 @@ Interval interval_between(const RunFigures &now, const RunFigures &before,
 		interval.known |= RunFigures::cycle_count;
 		interval.cycles = delta(now.cycles, before.cycles);
 	}
+	if (both(RunFigures::audio)) {
+		interval.known |= RunFigures::audio;
+		interval.underruns =
+			delta(now.audio_underruns, before.audio_underruns);
+	}
 	return interval;
 }
 
@@ -451,6 +460,7 @@ void add(Interval &total, const Interval &part) noexcept
 	total.performance_ns += part.performance_ns;
 	total.cycles += part.cycles;
 	total.energy_nj += part.energy_nj;
+	total.underruns += part.underruns;
 }
 
 /* A row of the history and which kind it is. */
@@ -611,7 +621,7 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 		text.text("history seconds footprint available guest gpu graphics "
 			"cache heaps malloc other span frames gap thermal pressure "
 			"compressed internal reliefs shed renewals largest cpu vcpu "
-			"perf mhz energy\n");
+			"perf mhz energy underruns\n");
 		Row rows[history_rows];
 		const std::size_t count = collect_rows(rows);
 		for (std::size_t n = first_row_that_fits(rows, count,

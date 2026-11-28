@@ -7,8 +7,10 @@
 
 /* The loader takes this number and no other: 49 reads every nonzero use_jit as
  * a request for the JIT, which 51 no longer does (KERNARIUM_RUNTIME_ENGINE_);
- * 52 adds hold_gpu_when_idle at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 52U
+ * 52 adds hold_gpu_when_idle at the end of the table; 53 adds
+ * android_display_edges to the boot request and set_android_display_edges at
+ * the end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 53U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -237,7 +239,22 @@ enum {
  * turns the argument into Android's own safe mode for that boot, in which
  * Magisk turns its modules and Zygisk off; any other release ignores it. Zero,
  * and a request whose struct_size does not cover the field, add nothing. A
- * Linux guest ignores the field. */
+ * Linux guest ignores the field.
+ *
+ * android_display_edges (runtime API 53) tells an Android guest the shape of
+ * its screen's edges at boot, so that the guest lays itself out in its final
+ * area from its first frame: the text of androidboot.kernarium.edges, which the
+ * release's command-line file cannot set. It is the display edges request body
+ * made safe for a command line, "1/<W>x<H>/<top>/<bottom>/<rt>/<rb>/<pad>"
+ * (android_display_edges.hpp states the grammar and
+ * tests/unit/andarium/fixtures/edges-golden.txt holds the vectors); W and H are
+ * the guest display's pixels at rotation 0, exactly the size this request gives
+ * it. Null states none, and so does a request whose struct_size does not cover
+ * the field. The runtime reads it only from a request that covers it, no
+ * further than the longest value, and drops one that is not valid with a line
+ * on stderr: a screen shape never fails a boot. It is the run's first boot's
+ * value; set_android_display_edges gives the boots of a restart theirs. A
+ * recovery boot carries none, and a Linux guest ignores the field. */
 typedef struct kernarium_runtime_boot {
     uint32_t struct_size;
     uint32_t width;
@@ -267,6 +284,7 @@ typedef struct kernarium_runtime_boot {
     uint32_t android_aot_disabled;
     uint32_t android_root;
     uint32_t android_safe_mode;
+    const char* android_display_edges;
 } kernarium_runtime_boot;
 
 /* The value of kernarium_runtime_boot.use_jit. */
@@ -1340,6 +1358,20 @@ enum {
  * the microphone through set_microphone. */
 typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
 
+/* The value (runtime API 53) that every restart of the run carries as
+ * androidboot.kernarium.edges, in the grammar of
+ * kernarium_runtime_boot.android_display_edges; null or an empty string says
+ * none. The run's first boot carries its boot request's value whatever is
+ * called while it is set up, so the application calls this when what it would
+ * tell Android changes, and every restart the run makes (Android's own Restart,
+ * a reboot from Magisk, recovery and back) composes its argument again from the
+ * value held at that moment, a recovery boot excepted. A call made before a run
+ * starts is replaced by that run's request. Returns 0, or -EINVAL for a value that is not valid, which is
+ * dropped with a line on stderr and leaves the next boot with none: the call
+ * never fails a boot. A Linux guest ignores it. */
+typedef int (*kernarium_runtime_set_android_display_edges_function)(
+    const char* value);
+
 /* The application resolves only this versioned getter after loading exactly
  * one runtime framework. The table is immutable and remains valid until
  * process exit. The selected framework owns one host runtime and its
@@ -1398,6 +1430,8 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_get_audio_activity_function get_audio_activity;
     kernarium_runtime_jit_matches_prepared_function jit_matches_prepared;
     kernarium_runtime_hold_gpu_when_idle_function hold_gpu_when_idle;
+    kernarium_runtime_set_android_display_edges_function
+        set_android_display_edges;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

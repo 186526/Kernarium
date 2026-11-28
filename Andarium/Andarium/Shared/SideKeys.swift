@@ -50,7 +50,9 @@ struct SideKeysOverlay: View {
     let actions: SideKeyActions
 
     @State private var leading: Bool
-    @State private var fraction: CGFloat = 0.32
+    @State private var fraction = ClosedKeysPlacement.initialFraction
+    /// How far below the top of the frame the keys keep (`SessionPlan.keysClearance`).
+    private let clearance: CGFloat
     @State private var dragStart: CGPoint?
     /// Counts key presses for the click felt on each one.
     @State private var keyPresses = 0
@@ -119,10 +121,11 @@ struct SideKeysOverlay: View {
     /// where Settings has the row in this session
     /// (`Capabilities.offersApkInstall`).
     init(
-        mode: StartMode, lit: Bool, open: Binding<Bool>, leading: Bool = false, tip: SideKeysTip,
-        actions: SideKeyActions
+        mode: StartMode, lit: Bool, open: Binding<Bool>, leading: Bool = false, clearance: CGFloat = 0,
+        tip: SideKeysTip, actions: SideKeyActions
     ) {
         self.mode = mode
+        self.clearance = clearance
         self.lit = lit
         _open = open
         self.actions = actions
@@ -155,12 +158,11 @@ struct SideKeysOverlay: View {
     @ViewBuilder
     private func keys(in size: CGSize) -> some View {
         let edgeX: CGFloat = leading ? 0 : size.width
-        let closedY = min(max(70, size.height * fraction), size.height - 70)
-        let openY = min(max(118, size.height * fraction), max(118, size.height - 118))
-        let inward: CGFloat = leading ? 1 : -1
         let recoveryMode = mode == .recovery
-        // The group's width: Power's column, and in Android the column beside it.
-        let groupWidth: CGFloat = recoveryMode ? KeyMetrics.width : KeyMetrics.width * 2 + KeyMetrics.columnGap
+        let closed = ClosedKeysPlacement.frame(in: size, leading: leading, fraction: fraction, clearance: clearance)
+        // The group: Power's column, and in Android the column beside it.
+        let group = OpenKeysPlacement.frame(
+            in: size, leading: leading, recovery: recoveryMode, fraction: fraction, clearance: clearance)
 
         ZStack {
             if open {
@@ -176,7 +178,7 @@ struct SideKeysOverlay: View {
                 // camera's column) the shade goes on over the guest rather than
                 // stopping at a visible edge.
                 .frame(width: 600, height: 600)
-                .position(x: edgeX, y: openY)
+                .position(x: edgeX, y: group.midY)
                 .allowsHitTesting(false)
                 .transition(.opacity)
 
@@ -195,7 +197,7 @@ struct SideKeysOverlay: View {
                     setOpen(false)
                     focus = .closed
                 }
-                .position(x: edgeX + inward * (KeyMetrics.edgeGap + groupWidth / 2), y: openY)
+                .position(x: group.midX, y: group.midY)
             } else {
                 ClosedKeys(space: keysSpace, leading: leading, opacity: closedOpacity)
                     .task(id: Wait(wake: wake, held: fade.keepsKeysOpaque)) {
@@ -224,8 +226,8 @@ struct SideKeysOverlay: View {
                     .onDisappear { tipShown = false }
                     .accessibilityFocused($focus, equals: .closed)
                     .accessibilityAction { setOpen(true) }
-                    .accessibilityActions { closedKeysActions }
-                    .position(x: edgeX + inward * 18, y: closedY)
+                    .accessibilityActions { closedKeysActions(in: size) }
+                    .position(x: closed.midX, y: closed.midY)
                     .gesture(dragKeys(size: size))
                     .onTapGesture { setOpen(true) }
             }
@@ -235,15 +237,16 @@ struct SideKeysOverlay: View {
     /// What VoiceOver can do with the closed keys besides opening them: move
     /// them as a drag would.
     @ViewBuilder
-    private var closedKeysActions: some View {
+    private func closedKeysActions(in size: CGSize) -> some View {
+        let fractions = ClosedKeysPlacement.fractions(inHeight: size.height, clearance: clearance)
         Button(leading ? "Move to the right edge" : "Move to the left edge") {
             withAnimation(.snappy) { leading.toggle() }
         }
-        if fraction > 0.15 {
-            Button("Move up") { withAnimation(.snappy) { fraction = max(0.1, fraction - 0.15) } }
+        if fraction > fractions.lowerBound + 0.05 {
+            Button("Move up") { withAnimation(.snappy) { fraction = max(fractions.lowerBound, fraction - 0.15) } }
         }
-        if fraction < 0.85 {
-            Button("Move down") { withAnimation(.snappy) { fraction = min(0.9, fraction + 0.15) } }
+        if fraction < fractions.upperBound - 0.05 {
+            Button("Move down") { withAnimation(.snappy) { fraction = min(fractions.upperBound, fraction + 0.15) } }
         }
     }
 
@@ -299,7 +302,8 @@ struct SideKeysOverlay: View {
                 }
                 guard let start = dragStart else { return }
                 let y = start.y + value.translation.height
-                fraction = min(max(0.1, y / size.height), 0.9)
+                let range = ClosedKeysPlacement.fractions(inHeight: size.height, clearance: clearance)
+                fraction = min(max(range.lowerBound, y / size.height), range.upperBound)
             }
             .onEnded { value in
                 // Dragged across the middle: the keys move to the other edge.
@@ -313,8 +317,9 @@ struct SideKeysOverlay: View {
             }
     }
 
-    /// The session says where the keys are, so the words that send a person back
-    /// to them name the edge they are on.
+    /// The session says which side the keys are on; the words that send a person
+    /// back to them are derived from it, the form of the keys and whether they
+    /// are open (`SessionState.keysEdge`).
     private func publishEdge() {
         model?.session.keysEdge = leading ? .left : .right
     }
@@ -328,11 +333,13 @@ struct SideKeysOverlay: View {
 // MARK: - Closed and open keys
 
 enum KeyMetrics {
-    static let width: CGFloat = 52
-    static let keyHeight: CGFloat = 62
-    static let rowGap: CGFloat = 10
-    static let columnGap: CGFloat = 8
-    static let edgeGap: CGFloat = 8
+    // The open keys' size and gaps are `OpenKeysPlacement`'s, which places
+    // them against the display.
+    static let width = OpenKeysPlacement.keyWidth
+    static let keyHeight = OpenKeysPlacement.keyHeight
+    static let rowGap = OpenKeysPlacement.rowGap
+    static let columnGap = OpenKeysPlacement.columnGap
+    static let edgeGap = OpenKeysPlacement.edgeGap
     /// A key on the deck, which lies flat under the thumbs: wider than tall.
     static let deckKey = CGSize(width: 66, height: 54)
     /// A key in the cover's rail, which shares the strip with the stats.
@@ -357,8 +364,10 @@ struct ClosedKeys: View {
                 .matchedGeometryEffect(id: "rocker", in: space)
         }
         .opacity(opacity)
-        .padding(leading ? .leading : .trailing, 3)
-        .frame(width: 36, height: 124, alignment: leading ? .leading : .trailing)
+        .padding(leading ? .leading : .trailing, ClosedKeysPlacement.edgeInset)
+        .frame(
+            width: ClosedKeysPlacement.size.width, height: ClosedKeysPlacement.size.height,
+            alignment: leading ? .leading : .trailing)
         .contentShape(Rectangle())
         .accessibilityElement()
         .accessibilityLabel("Side keys")
@@ -562,8 +571,6 @@ struct KeyRail: View {
         .foregroundStyle(.primary)
         .environment(\.colorScheme, .dark)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
-        // The rail is not on an edge: the way back names none.
-        .onAppear { model?.session.keysEdge = nil }
     }
 
     private func pressed(_ action: () -> Void) {

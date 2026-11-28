@@ -605,8 +605,8 @@ struct FoldRotationTests {
 }
 
 /// The cover's guest once Android has been told the camera (`EdgesAreaRule`): the whole cover, the camera's
-/// column included, with the side keys closed on the safe area's edge and not an open column over Android's
-/// content. Nothing else of the plan, and nothing on the inner display, moves.
+/// column included, with the side keys closed on the display's own edge below the camera and not an open
+/// column over Android's content. Nothing else of the plan, and nothing on the inner display, moves.
 struct SessionPlanHousingTests {
     private let poses: [Pose] = [
         .cover, .coverLeadingStrip, .upright(bent: true), .upright(bent: false), .turned(bent: true), .turned(bent: false),
@@ -683,9 +683,10 @@ struct SessionPlanHousingTests {
         }
     }
 
-    /// Once the camera is told, the keys, the statistics and the notices are laid out as the inner display and
-    /// an iPhone lay them out for a guest that fills the display: on the safe area, which keeps the camera's
-    /// strip, the rounded corners and the home indicator's strip out of them.
+    /// Once the camera is told, the statistics and the notices are laid out as the inner display and an iPhone
+    /// lay them out for a guest that fills the display: on the safe area, which keeps the camera's strip, the
+    /// rounded corners and the home indicator's strip out of them. The keys keep to a frame of their own
+    /// (`SessionPlan.keysFrame`, below).
     @Test func onceToldTheKeysTheStatisticsAndTheNoticesKeepClearOfTheCameraAndTheStrip() throws {
         for pose in [Pose.cover, .coverLeadingStrip] {
             for statusBarHidden in [true, false] {
@@ -705,6 +706,190 @@ struct SessionPlanHousingTests {
                 // The statistics hang from the same top the notices did in the column's form.
                 let waiting = try #require(SessionPlan(read, area: .whole, housingCovered: false))
                 #expect(plan.hud == waiting.hud, "\(why)")
+            }
+        }
+    }
+
+    /// The display's rounded shape: whether `point` is on the display and not cut off by a corner.
+    private func isOnTheDisplay(_ point: CGPoint, window: CGRect, radii: (tl: CGFloat, tr: CGFloat, bl: CGFloat, br: CGFloat)) -> Bool {
+        guard point.x >= window.minX, point.x <= window.maxX, point.y >= window.minY, point.y <= window.maxY else { return false }
+        // Each corner: the centre of its arc, and which way is outward from it.
+        let corners: [(centre: CGPoint, radius: CGFloat, outward: CGPoint)] = [
+            (CGPoint(x: window.minX + radii.tl, y: window.minY + radii.tl), radii.tl, CGPoint(x: -1, y: -1)),
+            (CGPoint(x: window.maxX - radii.tr, y: window.minY + radii.tr), radii.tr, CGPoint(x: 1, y: -1)),
+            (CGPoint(x: window.minX + radii.bl, y: window.maxY - radii.bl), radii.bl, CGPoint(x: -1, y: 1)),
+            (CGPoint(x: window.maxX - radii.br, y: window.maxY - radii.br), radii.br, CGPoint(x: 1, y: 1)),
+        ]
+        for corner in corners {
+            let beyondTheCentre = (point.x - corner.centre.x) * corner.outward.x > 0 && (point.y - corner.centre.y) * corner.outward.y > 0
+            if beyondTheCentre, hypot(point.x - corner.centre.x, point.y - corner.centre.y) > corner.radius { return false }
+        }
+        return true
+    }
+
+    /// What the Simulator reports of the cover's corners (`GuestEdgesTests`).
+    private let coverRadii = (tl: CGFloat(8), tr: CGFloat(59), bl: CGFloat(8), br: CGFloat(59))
+
+    /// The closed keys of the cover once the guest has the camera's column too sit on the edge the display
+    /// ends in, as an iPhone's do, and not on the safe area's, which is inside the guest, in the middle of what
+    /// is seen: the touch frame touches the display's edge at every place along it, on either edge, clear of
+    /// the camera and the block the system keeps beside it, and of the rounded corners (the glass, which is
+    /// inset from the edge by `ClosedKeysPlacement.edgeInset`), and is the size it is everywhere else. By
+    /// default they are as far down as an iPhone's, 0.32 of the safe area.
+    @Test func theClosedKeysTouchTheEdgeTheDisplayEndsInOnceTheGuestTakesTheCamerasColumn() throws {
+        for statusBarHidden in [true, false] {
+            let read = reading(.cover, statusBarHidden: statusBarHidden)
+            let plan = try #require(SessionPlan(read, area: .whole, housingCovered: true))
+            let safe = read.sessionSafeArea
+            #expect(plan.keys == .edge)
+            #expect(read.window.contains(plan.keysFrame) && plan.guest.contains(plan.keysFrame))
+            #expect(plan.keysFrame.minX == read.window.minX && plan.keysFrame.maxX == read.window.maxX, "the whole width")
+            #expect(plan.keysFrame.minY == safe.minY && plan.keysFrame.maxY == safe.maxY, "the safe area's height")
+            // The camera's block is cleared, with the gap the strip's column keeps below it.
+            let block = read.occlusions.map(\.maxY).max() ?? 0
+            #expect(plan.keysClearance == block + SessionPlan.railTopGap - safe.minY, "status bar hidden \(statusBarHidden)")
+            let height = plan.keysFrame.height
+            let fractions = ClosedKeysPlacement.fractions(inHeight: height, clearance: plan.keysClearance)
+            let swept = Array(stride(from: CGFloat(0), through: 1, by: 0.05)) + [fractions.lowerBound, fractions.upperBound]
+            for leading in [false, true] {
+                for fraction in swept {
+                    let local = ClosedKeysPlacement.frame(
+                        in: plan.keysFrame.size, leading: leading, fraction: fraction, clearance: plan.keysClearance)
+                    let frame = local.offsetBy(dx: plan.keysFrame.minX, dy: plan.keysFrame.minY)
+                    let why = "\(leading ? "leading" : "trailing") edge, \(fraction) of the way down, status bar hidden \(statusBarHidden): \(frame)"
+                    #expect(leading ? frame.minX == read.window.minX : frame.maxX == read.window.maxX, "not on the display's edge: \(why)")
+                    #expect(frame.size == ClosedKeysPlacement.size, "\(why)")
+                    #expect(plan.keysFrame.contains(frame), "\(why)")
+                    for occlusion in read.occlusions {
+                        #expect(!frame.intersects(occlusion), "under what the system keeps at \(occlusion): \(why)")
+                    }
+                    let glassX = leading ? frame.minX + ClosedKeysPlacement.edgeInset : frame.maxX - ClosedKeysPlacement.edgeInset
+                    for y in [frame.minY, frame.maxY] {
+                        #expect(isOnTheDisplay(CGPoint(x: glassX, y: y), window: read.window, radii: coverRadii), "in a rounded corner: \(why)")
+                    }
+                }
+                // Where a drag or a move leaves the keys they are where the finger is: nothing of the range is clamped away.
+                for fraction in [fractions.lowerBound, 0.5, 0.8] {
+                    let frame = ClosedKeysPlacement.frame(
+                        in: plan.keysFrame.size, leading: leading, fraction: fraction, clearance: plan.keysClearance)
+                    #expect(abs(frame.midY - height * fraction) < 0.001, "\(leading), \(fraction): the keys are at \(frame.midY)")
+                }
+            }
+            let initial = ClosedKeysPlacement.frame(
+                in: plan.keysFrame.size, leading: false, fraction: ClosedKeysPlacement.initialFraction, clearance: plan.keysClearance)
+            // In a session the block is the strip's own and the default is clear of it; with the status bar shown
+            // (Home) the keys would start under the taller block and stay below it.
+            let defaultY = max(plan.keysClearance + ClosedKeysPlacement.verticalKeep, height * 0.32)
+            #expect(abs(initial.midY - defaultY) < 0.001, "the default height is an iPhone's: \(initial)")
+            if statusBarHidden { #expect(abs(initial.midY - height * 0.32) < 0.001) }
+        }
+    }
+
+    /// The open keys come out of the same edge, a group 112 points wide (Android) or 52 (Recovery) beside it,
+    /// and never rest on the camera or the block the system keeps beside it, or in a rounded corner, wherever
+    /// a drag or VoiceOver's moves took the closed keys they came from. The camera and its block are the
+    /// reading's own.
+    @Test func theOpenKeysStayClearOfTheCameraAndTheCornersWhereverTheyComeFrom() throws {
+        for statusBarHidden in [true, false] {
+            let read = reading(.cover, statusBarHidden: statusBarHidden)
+            let plan = try #require(SessionPlan(read, area: .whole, housingCovered: true))
+            let fractions = ClosedKeysPlacement.fractions(inHeight: plan.keysFrame.height, clearance: plan.keysClearance)
+            let swept = Array(stride(from: CGFloat(0), through: 1, by: 0.02)) + [fractions.lowerBound, fractions.upperBound]
+            for leading in [false, true] {
+                for recovery in [false, true] {
+                    for fraction in swept {
+                        let local = OpenKeysPlacement.frame(
+                            in: plan.keysFrame.size, leading: leading, recovery: recovery, fraction: fraction,
+                            clearance: plan.keysClearance)
+                        let frame = local.offsetBy(dx: plan.keysFrame.minX, dy: plan.keysFrame.minY)
+                        let why = "\(leading ? "leading" : "trailing"), recovery \(recovery), \(fraction), status bar hidden \(statusBarHidden): \(frame)"
+                        #expect(frame.size == OpenKeysPlacement.size(recovery: recovery), "\(why)")
+                        #expect(read.window.contains(frame), "off the display: \(why)")
+                        #expect(
+                            leading ? frame.minX == read.window.minX + OpenKeysPlacement.edgeGap
+                                : frame.maxX == read.window.maxX - OpenKeysPlacement.edgeGap, "not beside the edge: \(why)")
+                        for occlusion in read.occlusions {
+                            #expect(!frame.intersects(occlusion), "on what the system keeps at \(occlusion): \(why)")
+                        }
+                        for corner in [CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.maxX, y: frame.minY),
+                            CGPoint(x: frame.minX, y: frame.maxY), CGPoint(x: frame.maxX, y: frame.maxY)] {
+                            #expect(isOnTheDisplay(corner, window: read.window, radii: coverRadii), "in a rounded corner: \(why)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The turned cover has its strip on the leading side: the keys touch the display's trailing edge, as they
+    /// did, and its leading edge, in the strip, below the camera's block.
+    @Test func theTurnedCoversKeysAreOnTheDisplaysOwnEdgesToo() throws {
+        let read = reading(.coverLeadingStrip)
+        let plan = try #require(SessionPlan(read, area: .whole, housingCovered: true))
+        #expect(plan.keysFrame.minX == read.window.minX && plan.keysFrame.maxX == read.window.maxX)
+        for leading in [false, true] {
+            for fraction in stride(from: CGFloat(0), through: 1, by: 0.05) {
+                let size = plan.keysFrame.size
+                let closed = ClosedKeysPlacement.frame(in: size, leading: leading, fraction: fraction, clearance: plan.keysClearance)
+                    .offsetBy(dx: plan.keysFrame.minX, dy: plan.keysFrame.minY)
+                let open = OpenKeysPlacement.frame(in: size, leading: leading, recovery: false, fraction: fraction, clearance: plan.keysClearance)
+                    .offsetBy(dx: plan.keysFrame.minX, dy: plan.keysFrame.minY)
+                #expect(leading ? closed.minX == read.window.minX : closed.maxX == read.window.maxX, "\(closed)")
+                for frame in [closed, open] {
+                    #expect(read.window.contains(frame))
+                    for occlusion in read.occlusions { #expect(!frame.intersects(occlusion), "\(frame) is in \(occlusion)") }
+                }
+            }
+        }
+    }
+
+    /// Nothing else moves: the frame of the keys is the controls' wherever the guest does not take the camera's
+    /// column, with no clearance, on every pose, option and answer.
+    @Test func theKeysFrameIsTheControlsExceptOnTheCoverOnceTheGuestTakesTheColumn() throws {
+        for pose in poses {
+            for statusBarHidden in [true, false] {
+                let read = reading(pose, statusBarHidden: statusBarHidden)
+                for area in [ScreenArea.safeArea, .bottom, .whole] {
+                    for told in [false, true] {
+                        let plan = try #require(SessionPlan(read, area: area, housingCovered: told))
+                        let why = "\(pose), \(area), told \(told), status bar hidden \(statusBarHidden)"
+                        var onTheCover = false
+                        switch pose {
+                        case .cover, .coverLeadingStrip: onTheCover = true
+                        default: break
+                        }
+                        if onTheCover && area == .whole && told {
+                            #expect(plan.keysFrame != plan.controls && plan.keysClearance > 0, "\(why)")
+                        } else {
+                            #expect(plan.keysFrame == plan.controls && plan.keysClearance == 0, "\(why)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// An iPhone's, an iPad's and the inner display's keys, which keep no clearance, are placed as they always
+    /// were: the closed ones on the frame's own edge, centred 18 points inside it, `fraction` of the way down,
+    /// 70 points from its top and its foot at the least; the open ones 8 points from the edge, centred 118
+    /// points from the top and the foot at the least; a drag between 0.1 and 0.9 of the height.
+    @Test func theKeysSitOnTheirFramesEdgeAsTheyAlwaysDid() {
+        for size in [CGSize(width: 402, height: 874), CGSize(width: 834, height: 1194), CGSize(width: 951, height: 635), CGSize(width: 100, height: 120)] {
+            #expect(ClosedKeysPlacement.fractions(inHeight: size.height) == 0.1...0.9)
+            for fraction in [CGFloat(0), 0.1, 0.32, 0.5, 0.9, 1] {
+                for leading in [false, true] {
+                    let closed = ClosedKeysPlacement.frame(in: size, leading: leading, fraction: fraction)
+                    #expect(closed.midX == (leading ? 18 : size.width - 18), "\(size), \(leading)")
+                    #expect(closed.midY == min(max(70, size.height * fraction), size.height - 70), "\(size), \(fraction)")
+                    #expect(closed.size == CGSize(width: 36, height: 124))
+                    for recovery in [false, true] {
+                        let open = OpenKeysPlacement.frame(in: size, leading: leading, recovery: recovery, fraction: fraction)
+                        let width: CGFloat = recovery ? 52 : 112
+                        #expect(open.midX == (leading ? 8 + width / 2 : size.width - 8 - width / 2), "\(size), \(leading), \(recovery)")
+                        #expect(open.midY == min(max(118, size.height * fraction), max(118, size.height - 118)), "\(size), \(fraction)")
+                        #expect(open.size == CGSize(width: width, height: 196))
+                    }
+                }
             }
         }
     }

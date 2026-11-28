@@ -206,6 +206,10 @@ public final class EdgesRequestTest {
                     check(f[6].length() <= 64, name + " within 64 bytes");
                     break;
                 }
+                case "boot":
+                    // The boot form of a shape (the kernel argument): the framework's reader, which takes the
+                    // value at boot, is tested against these rows.
+                    break;
                 default:
                     throw new AssertionError("unknown kind " + f[0]);
             }

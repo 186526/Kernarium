@@ -6,12 +6,9 @@ import SwiftUI
 
 /// A view that shows the guest's statistics.
 enum StatisticsViewer: Hashable {
-    /// The capsule over the session.
+    /// The statistics over the session: the capsule, or the figures in the
+    /// cover's strip.
     case pill
-    /// The figures in the cover's strip. A viewer of its own: where the cover's
-    /// keys change form the strip's figures and the capsule swap places, and the
-    /// one that goes must not take the one that comes with it.
-    case rail
     /// The Stats rows of the session's Settings.
     case settings
 }
@@ -81,10 +78,27 @@ final class SessionState {
     /// The side keys are open. The session owns it because a touch on the
     /// guest's display, which is another view, closes them.
     var sideKeysOpen = false
-    /// The edge the side keys are on, which they report as they appear and
-    /// move; nil where they are not on an edge (the key rail). The words that
-    /// send a person back to the keys name it.
-    var keysEdge: KeysEdge?
+    /// The side the closed side keys are on, as they last chose it. They
+    /// report it as they appear and move, in whatever form the keys are at the
+    /// moment, so that a change of form that ends where it began leaves it.
+    var keysSide: KeysEdge = .right
+    /// Whether the keys are in a form that has a side: on an edge, and not the
+    /// cover's column or the deck's row. The plan says it (`SessionPlan.keys`).
+    var keysOnAnEdge = false
+    /// The edge the words that send a person back to the keys name
+    /// (`ScreenReaderWords.wayBack`), derived from the form, the side and
+    /// whether the keys are open: the side the closed keys are on. None where
+    /// the keys have no side (the column, the deck), and none while they are
+    /// open: the open group stands beside the edge, and a touch on the edge
+    /// itself reaches the guest and closes them. Setting it is the keys
+    /// reporting a side.
+    var keysEdge: KeysEdge? {
+        get { keysOnAnEdge && !sideKeysOpen ? keysSide : nil }
+        set {
+            keysOnAnEdge = newValue != nil
+            if let newValue { keysSide = newValue }
+        }
+    }
     /// Android's screen reader in this session: what Android last said of it,
     /// a change under way and the card that asks about it.
     let reader = ScreenReaderSession()
@@ -373,7 +387,7 @@ final class AppModel {
     /// (`GuestEdges.need`).
     var lastSettledNeed: EdgesNeed?
     /// The person dismissed the notice that Android was not told what the guest
-    /// takes; it shows until then, in the run it belongs to.
+    /// takes; it shows until then, in the boot it belongs to.
     var edgesNoticeDismissed = false
 
     /// What this scene needs of the guest's rectangle and of Android under the
@@ -1222,9 +1236,13 @@ final class AppModel {
 
     // MARK: Statistics state
 
-    /// The views that show the statistics. Nothing is read while there are
-    /// none.
-    private(set) var statisticsViewers: Set<StatisticsViewer> = []
+    /// How many views of each kind show the statistics now. Nothing is read
+    /// while there are none. A view that takes another's place (the capsule of
+    /// one form of the keys for another's) appears before the one it replaces
+    /// goes, so a kind is counted, never merely present.
+    private var statisticsViewCounts: [StatisticsViewer: Int] = [:]
+    /// The kinds of view that show the statistics.
+    var statisticsViewers: Set<StatisticsViewer> { Set(statisticsViewCounts.keys) }
     /// Whether the application is the active one. The readings stop when it
     /// is not, and start again with a new baseline.
     var applicationActive = true {
@@ -3063,9 +3081,9 @@ final class AppModel {
     /// (`StatsSampling.isWanted`), and one loop serves every view.
     func statistics(_ viewer: StatisticsViewer, visible: Bool) {
         if visible {
-            statisticsViewers.insert(viewer)
-        } else {
-            statisticsViewers.remove(viewer)
+            statisticsViewCounts[viewer, default: 0] += 1
+        } else if let count = statisticsViewCounts[viewer] {
+            statisticsViewCounts[viewer] = count > 1 ? count - 1 : nil
         }
         refreshStatistics()
     }
@@ -3074,7 +3092,7 @@ final class AppModel {
         var running = false
         if case .running = phase { running = true }
         return StatsSampling.isWanted(
-            viewers: statisticsViewers.count, applicationActive: applicationActive,
+            viewers: statisticsViewCounts.count, applicationActive: applicationActive,
             capable: capabilities.statistics, hasDriver: driver != nil, running: running
         )
     }

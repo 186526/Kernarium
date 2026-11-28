@@ -14,6 +14,13 @@ target_include_directories(uml_audio_output_cycle_tests PRIVATE
 uml_add_unit_test(NAME audio-output-cycle COMMAND uml_audio_output_cycle_tests
     LABELS audio)
 
+# So is when the host output has run out of the guest's sound.
+add_executable(uml_audio_underrun_tests underrun_tests.cpp)
+target_include_directories(uml_audio_underrun_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/darwin/device/audio)
+uml_add_unit_test(NAME audio-underrun COMMAND uml_audio_underrun_tests
+    LABELS audio)
+
 # So is when the Apple output replaces its engine and how long it waits for a
 # route that is not there.
 add_executable(uml_audio_output_recovery_tests output_recovery_tests.cpp)
@@ -48,6 +55,14 @@ if(TARGET uml_audio_device)
     target_link_libraries(uml_virtio_sound_tests PRIVATE UML::AudioDevice)
     uml_add_unit_test(NAME virtio-sound-protocol COMMAND uml_virtio_sound_tests
         LABELS audio)
+
+    # The thread that serves the guest's sound runs above the default quality
+    # of service: the production factory over the null output.
+    add_executable(uml_audio_service_thread_tests service_thread_tests.cpp)
+    target_link_libraries(uml_audio_service_thread_tests PRIVATE
+        UML::AudioDevice)
+    uml_add_unit_test(NAME audio-service-thread
+        COMMAND uml_audio_service_thread_tests LABELS audio)
 
     # The host's hold against the real device: the production fence over the
     # production factory's idle device, and a device that is inside its
