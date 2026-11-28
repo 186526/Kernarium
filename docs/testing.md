@@ -506,7 +506,8 @@ included, and that no argument carries an identity value),
 `kernarium-display-edges` (unit) the boot form of the screen's shape
 (`androidboot.kernarium.edges`: every `boot` row of the golden vectors, whose
 path the test takes as its argument, the byte counts, the boot request's field
-and the value the application keeps for the boots after the first), and
+and the value the application keeps for the restarts, the first boot keeping the
+request's), and
 `android-installation-identity` and `kernarium-identity` (unit) the installation
 identity: the formats of its serial number, eth0 address and Bluetooth address
 and salt, the identity file as every earlier build reads it (never changed for
@@ -700,7 +701,9 @@ default and the person's choice, working the same while the next start runs on
 JIT, and what a start states to the runtime; `TranslatedLibrariesTests`
 (`AndariumCoreTests`) the preference, the start decision and the start record
 the bug report carries, with its engine line and the earlier layout it still
-reads. `LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that
+reads. `HomePerformanceTests` pin the order of Home's Performance section
+(120 Hz, AOT, JIT) and JIT's note beneath the status in each of its states.
+`LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that
 states the row for a run.
 `BackgroundSectionTests` and `BackgroundSectionUITests` (of
 `AndariumPreviewUITests`) check Home's Background section: one row, "When you
@@ -906,7 +909,12 @@ and a notice inside the safe area whatever the guest takes, the guest above the
 strip in Recovery and in a window, the guest kept and resized once where its
 shape changes and once when the choice changes during a run, Home's
 Resolution following the choice picked in its sheet, and the rotation
-rule. `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
+rule, and the cover under Whole screen before and after Android has been told
+the camera (the keys' column, then the closed keys on the display's own edge,
+opened from it and moved along it, the edge the way back to VoiceOver names while
+they are closed and none while they are open, also after a fold that reverses),
+and the statistics read through each change of form (the strip, the keys on an
+edge, the deck). `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
 a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
 repository poses the Simulator, which no Xcode control does) and checks nothing
 without it. The preview UI tests of the side keys read the same variable: the
@@ -930,32 +938,45 @@ vectors (`tests/unit/andarium/fixtures/edges-golden.txt`, which the image's own
 JVM test reads too) and require every request, body, digest and answer to parse
 and encode to the same bytes, and every shape the host can make to pass the
 helper's rules at every resolution (the `boot` rows are what the kernel argument
-at boot says of a value, read by the host's producer, the runtime's validator and
-the image's own test); `GuestEdgesTests` the shapes and layouts of
+at boot says of a value, read by the host's producer and the runtime's validator;
+the image's own JVM test skips them); `GuestEdgesTests` the shapes and layouts of
 each device class from the Simulator's readings, the housing table, the
 estimate's stated error and the settled-reading rule; `EdgesLinkTests` each
 event of the exchange's state in each state, the classification of a reply, what
 Android is taken to hold, who may answer and the counter's wrap;
 `EdgesAreaRuleTests` the area and the notice for every combination;
 `EdgesLinkSearchTests` a search of every order of the events (a fold or a
-turn, a scene need that changes between a shape and one it covers, a trigger, an
-answer that is late, repeated, of another id or boot, lost or refused without
-the shape's digest, a restart, the person dismissing the notice) through the real
+turn, a scene need that changes between a shape and one it covers with its
+settle apart from the change, the runtime's looks at an exchange in flight (at
+the change, in the next turn and before its answer is judged, each a step of
+its own that a change or its undo can come between), a trigger, an answer that
+is late, repeated, of another id or boot, lost or refused without the shape's
+digest, a restart, the person dismissing the notice) through the real
 `EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
 safe area only while Android holds what covers the need (after an outside loss
 of what it holds, the Whole screen that stood at the next trigger may stand
 until the check after it is answered, and is not raised again meanwhile), that
+no answer after a change of the scene under its exchange counts as current, that
 the notice follows the outcome, and that every order converges. Its reduced
 size runs with the suite; the full size is opt-in
 (`ANDARIUM_EDGES_SEARCH=full`, a minute optimised:
 `swift test -c release -Xswiftc -enable-testing`); `FoldLayoutTests`
-the cover's guest once its camera is told. `EdgesRuntimeTests` (hosted) run
+the cover's guest once its camera is told and the form of its keys in each
+state of the choice (the column beside the guest, the closed keys once it takes
+the column), and the closed and the open keys' places against the display's
+edges, the camera and the rounded corners. `EdgesRuntimeTests` (hosted) run
 `EdgesRuntime` over a guest shell that answers as the helper does: the first
 exchange and what the layout does at each point, the one follow-up, a restart
 during an exchange and a boot begun in the turn of another, a return to the
 foreground (also while the readings disagree, or queued behind an exchange), a
 burst of changes and a change undone inside the settle (also a change of the
-gesture deferral before the first screen's settle ends), what the link was sent
+gesture deferral before the first screen's settle ends), a fold during an
+exchange (its answer, or its refusal for the display folded away, inside the
+settle, one that resumes before the look at the fold, and a fold with its undo,
+in one turn or two; the settle's wait is the test's to end, so the order is no
+matter of timing), the notice's dismissal ending with the boot it was for, also
+when the first exchange of the next boot is refused for the display folded
+away, what the link was sent
 against what was merely seen or queued, a failure and its notice, a release
 with no helper and the end of a run (no shell call after it), a trigger while the
 readings disagree, and the folding phone's cover and inner display.

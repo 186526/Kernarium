@@ -17,8 +17,8 @@ enum TranslatedLibrariesWords {
 }
 
 /// Whether Android's system libraries run from the code translated from them
-/// ahead of time (`AppModel.translatedLibrariesOn`), the second group of Home's
-/// Performance section, between "120 Hz" and JIT. It is drawn only in a build
+/// ahead of time (`AppModel.translatedLibrariesOn`), the group of Home's
+/// Performance section between "120 Hz" and JIT. It is drawn only in a build
 /// that carries the translated-code framework, and applies when Android next
 /// starts: Home shows only while no guest runs. The cell is the icon, the title
 /// and the switch; the note is beneath the group (`TranslatedLibrariesNote`).

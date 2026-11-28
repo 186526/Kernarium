@@ -112,7 +112,11 @@ fold is placed around the hinge (`FoldPose.spreads`): flat, upright or turned,
 every screen is laid out as on an iPad of the same size and shape.
 
 - **Cover.** The guest is an iPhone's width beside the strip the camera keeps,
-  which holds the side keys as an always-open column and the statistics.
+  which holds the side keys as an always-open column and the statistics. Where
+  the guest takes the camera's column too (Whole screen, once Android has been
+  told the camera) the keys are the closed, expanding keys of an iPhone on the
+  display's own edge below the camera, and the statistics and notices hang from
+  the safe area's top: no column sits over Android's content.
 - **Inner display, upright.** The guest is one display across both halves, so
   moving the hinge never resizes Android, and the side keys stay on its edge.
   Bent, the statistics and notices hang from the trailing half and Andarium's
@@ -133,9 +137,12 @@ every screen is laid out as on an iPad of the same size and shape.
   Android has been told the camera. Standing, the guest is the upper half,
   which does not reach the bottom edge, and the choice changes nothing.
   Recovery, and a scene that does not fill its screen, defer nothing, so the
-  guest stays above the strip there. The side keys, the cover's column, the
-  statistics, the notices and the deck stay in the safe area
-  (`SessionPlan.controls`).
+  guest stays above the strip there. The closed side keys, the deck, the
+  statistics and the notices stay in the safe area (`SessionPlan.controls`).
+  The cover's column is beside the guest, in the strip, and gives way to the
+  closed keys whenever the guest takes the strip (Android's answer, a fall
+  back, a change of the area, a fold); the session keeps whether the keys are
+  open through the change.
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
@@ -213,10 +220,15 @@ reads and runs them:
   needs: one adb shell that checks the user, writes the key and waits for the
   helper's answer, in 30 s at most, with an id of its own (`EdgesProtocol`,
   `EdgesShell`). A trigger while one runs asks for exactly one follow-up, sent
-  when it ends. An answer counts only with the boot and the id of the exchange
-  in flight, and is read as bytes: one ASCII line and its line ending. A start (a
-  launch, a restart in the process, the end of a run) cancels the exchange that
-  runs, and what it brings back is ignored. The scene is read again once it has
+  when it ends, or after the quiet period while a settle is pending; a change
+  of the scene that leaves the exchange stating another shape or window is such
+  a trigger at once, not at the settle, so its answer raises nothing. The
+  exchange is looked at when the change is reported, in the next turn once the
+  model has it, and just before its answer is judged. An answer counts only with
+  the boot and the id of the exchange in flight, and is read as bytes: one ASCII
+  line and its line ending. A start (a launch, a restart in the process, the
+  end of a run) cancels the exchange that runs, and what it brings back is
+  ignored. The scene is read again once it has
   stopped changing for 300 ms, and while its readings disagree nothing is
   needed. What Android holds is what its last answer confirmed; a failure, a
   need that neither it nor the exchange in flight covers, and a start forget
@@ -238,9 +250,9 @@ reads and runs them:
 - **The notice** (`EdgesNoticeBanner`, `EdgesNotice.Kind`) says that Android was
   not told what the guest takes, after a failed exchange: "Android kept to the
   safe area" under "Whole screen", and "Android may be partly covered" under
-  "Extend to bottom" where the area stands below the safe area. It shows once a
-  run, and the person's dismissal holds for the run. A release without the helper
-  never shows one.
+  "Extend to bottom" where the area stands below the safe area. The person's
+  dismissal holds for that boot of Android only: a restart in place that fails
+  again shows it again. A release without the helper never shows one.
 
 The guest is resized only where its shape changes: between the cover and the
 inner display, between standing and the other turned poses, and where it takes
@@ -762,8 +774,10 @@ address space holds, so this is a fallback.
   except in the media mode (`BackgroundMode.media`) and in Picture in Picture
   (below): while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
-  keeps running with its screen off (the power key, the GPU held, the vCPUs
-  throttled, the page cache trimmed), its storage is
+  keeps running with its screen off (the power key, the GPU held, the page
+  cache trimmed, and the vCPUs at the system's background priority while no
+  sound reaches the output: the sound path has about 20 ms of slack), its
+  storage is
   written back every minute and at a memory warning, and iOS shows the Now
   Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
   session through the media channel (`MediaChannel`); a command is for the card
@@ -820,8 +834,12 @@ address space holds, so this is a fallback.
   the edge and waits 3 s for iOS to show a floating window of Android's display
   (`GuestPictureInPicture`, in `GuestHost`; its playback session does not mix
   with other audio, so Now Playing works); once it shows, iOS keeps the GPU and
-  the process, the guest runs throttled with its page cache trimmed and Android's
-  screen on. Closing the window, a window that does not show, a call, a route
+  the process, the guest runs with its page cache trimmed and Android's
+  screen on, at background priority while it plays nothing and at full speed
+  while sound reaches the output. The priority follows the output's sound
+  window (a stream that runs, or stopped less than 3 s ago, and is not
+  digitally silent): it lifts when sound starts and returns 3 s after it
+  stops, so a gap between two tracks changes nothing. Closing the window, a window that does not show, a call, a route
   lost that nothing could end, a pause for space and the return end it. In
   both running modes the microphone stays closed in the
   background, a call pauses the guest, and the Now Playing passthrough stays;
@@ -858,9 +876,11 @@ address space holds, so this is a fallback.
   the application has a client that speaks its protocol
   (`MediaPassthrough.clientVersions`, the versions of `MediaBridgeProtocol`):
   `LiveRuntime.makeMediaSource` makes the reader (a `MediaSource`) of such an
-  image, `MediaBridgeChannel`, and nothing exists on any other image or on a
-  boot without the adb key. The reader is `MediaBridgeClient` of
-  `AndariumCore`: it runs the image's `kernarium_media serve` over an
+  image, `MediaBridgeChannel`, and nothing of it exists on any other image or
+  on a boot without the adb key; the output's sound alone is heard on every
+  image, which a Picture in Picture window kept for a game needs. The reader
+  is `MediaBridgeClient` of `AndariumCore`: it runs the image's
+  `kernarium_media serve` over an
   interactive adb stream and treats the guest as hostile. The decoder
   (`MediaBridgeDecoder`) enforces every bound of the golden frames again
   (frame and payload lengths before any allocation, exact layouts, strict
@@ -1011,14 +1031,16 @@ address space holds, so this is a fallback.
   default and keeps nothing; `ANDARIUM_HEAT_LIMIT` (`1` or `0`) states it for
   the run ([Automation](#automation)).
   Home's Performance section has "120 Hz" (`HighRefreshPreference`, off by
-  default) below JIT's status, drawn only where the screen shows at least 100 frames a
+  default) as its first group, drawn only where the screen shows at least 100 frames a
   second (an iPhone Pro, an iPad Pro; a screen between 61 and 99 does not
   qualify), where the display size the next start would have can carry the 120
   Hz mode, and never on a Mac or Vision Pro; Settings has no row of it,
   because Home, which shows only while no guest runs, is where the guest's
   configuration is. The section is one heading over a group for each setting
-  that has an explanation (JIT's status, 120 Hz, AOT), each a panel with its
-  note beneath it where it has one, closer together than two sections are. The
+  that has an explanation (120 Hz, AOT, then JIT's status), each a panel with
+  its note beneath it where it has one, closer together than two sections are;
+  JIT's note, that it is experimental, is there in every state of the status.
+  The
   heading is drawn when one of the groups is, and a group that is not offered
   leaves out its note too.
   Turned on, the next start of Android asks the runtime for the 120 Hz display
@@ -1470,9 +1492,9 @@ address space holds, so this is a fallback.
   `home-background-no-bridge`, `home-background-mac`,
   `home-background-mac-picture`, `settings-background-pause`,
   `settings-background-media` and `settings-background-picture` show it.
-- **JIT.** A build on an iPhone or an iPad has a JIT status as the first group
-  of Home's Performance section, drawn only once a virtual machine exists and
-  never on the Simulator, a Mac or a Vision Pro; there is no switch
+- **JIT.** A build on an iPhone or an iPad has a JIT status as the last group
+  of Home's Performance section, below AOT, drawn only once a virtual machine
+  exists and never on the Simulator, a Mac or a Vision Pro; there is no switch
   (`JitStatus`, one value, with the row in `Shared/JitStatusRow.swift`). An iOS
   device gives the JIT its executable memory only through a debugger attached to
   the process ([`docs/architecture.md`](../docs/architecture.md#executable-code)):
@@ -1539,7 +1561,8 @@ address space holds, so this is a fallback.
   translated ahead of time
   ([`docs/architecture.md`](../docs/architecture.md#ahead-of-time-code)). A
   build that embeds `UmlArm64Aot.framework` (what Acknowledgements reads) has an
-  AOT group in Home's Performance section, below the JIT and 120 Hz groups: a
+  AOT group in Home's Performance section, below the 120 Hz group and above
+  JIT's: a
   switch, on by default and kept for the install
   (`TranslatedLibrariesPreference`), with the note beneath its panel; a fresh
   install and an update start on, and a harness launch starts on and keeps
@@ -1780,7 +1803,8 @@ is on. `AndariumCore/Adb` speaks the protocol.
   and, while VoiceOver runs, every few seconds. While VoiceOver runs and the
   screen reader is off, a card over Android says that VoiceOver cannot read
   Android's screen, that the screen reader can and how to come back (touch the
-  side keys, on the edge they are on: the keys report it as they move), and
+  side keys, on the edge they are on: the keys report their side as they move;
+  open, or in the cover's column or the deck, they name no edge), and
   asks; nothing turns the screen reader on but the person's own action, and
   turning it off, in Settings or in Android, ends the asking for the run.
   Turning it on says so with the way back, and so does the first read of a run

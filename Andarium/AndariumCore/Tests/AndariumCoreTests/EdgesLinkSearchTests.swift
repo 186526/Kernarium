@@ -12,6 +12,14 @@ import Testing
 // stay in transit while events happen. It keeps its own record of triggers, of the quarantine and of stale or wrong
 // replies, so that what it checks is not read from the link.
 //
+// A change of the scene is live at once, and the trigger that states it is the settle's, a moment later
+// (`EdgesRuntime`): an answer can arrive in between. The runtime looks at an exchange in flight when the scene
+// changes, and overtakes it when it states another shape than the scene needs (`Overtake`): at the change, where the
+// model has not the change yet, in the next main-actor turn, which an answer can come before, and just before an
+// answer is judged. It passes no need to an answer that arrives while the scene settles. The deferred look is a step
+// of its own (`.overtake`), and a change can be undone before it; the search checks that no answer after a change
+// counts as current (I13), and that each of the three looks is needed.
+//
 // The ordinary suite runs a reduced search (no outside loss, one quarantine variant). The full size takes minutes,
 // and is opt-in: `ANDARIUM_EDGES_SEARCH=full swift test -c release -Xswiftc -enable-testing --filter EdgesLinkSearch`.
 
@@ -78,8 +86,21 @@ private enum HelperAnswer: CaseIterable {
 }
 
 private enum LinkEvent: Hashable {
-    case newRun(keepQuarantine: Bool), restart(keepQuarantine: Bool), up, fold, window, unsettle, settle, foreground, resize
+    case restart(keepQuarantine: Bool), up, fold, window, unsettle, settle, elapse, foreground, resize, overtake
     case answer(Int), deliver, redeliver, wrongId, staleDeliver, lose, dismiss
+}
+
+/// What the runtime does about an exchange in flight when the scene changes (`EdgesRuntime.sceneChanged`,
+/// `overtakeExchange`, `run`): nothing, as it did before; the look in the next turn alone; with it the look just
+/// before an answer is judged; and with both the look at the change itself, which sees the scene as it was before it.
+private enum Overtake: CaseIterable {
+    case never, nextTurn, nextTurnAndBeforeTheAnswer, all
+
+    var nextTurn: Bool { self != .never }
+    var beforeTheAnswer: Bool { self == .nextTurnAndBeforeTheAnswer || self == .all }
+    var atTheChange: Bool { self == .all }
+    /// An answer that arrives while the scene settles is passed no need: the settle states the shape.
+    var passesNoNeedWhileSettling: Bool { self != .never }
 }
 
 private struct LinkWorld {
@@ -87,6 +108,12 @@ private struct LinkWorld {
     var helperPresent = true
     var stored = ScreenArea.bottom
     var housing = true, windowed = false, settled = true
+    /// The scene changed with the readings agreeing, and the settle that states its shape has not ended.
+    var pending = false
+    /// The scene needed another shape than the exchange in flight states at some moment after it was sent.
+    var changedInFlight = false
+    /// The look in the next turn has been queued and has not run.
+    var overtakePending = false
     /// The scene needs the smaller whole-screen shape (`Cs`) where it needs the whole-screen one.
     var smaller = false
     var dismissed = false
@@ -160,6 +187,7 @@ private struct LinkWorld {
             (owed ? 1 : 0) | (triggeredInFlight ? 2 : 0) | (lossActive ? 4 : 0) | (triggerSinceLoss ? 8 : 0)
                 | (standingAtTrigger ? 16 : 0) | (freshDelivered ? 32 : 0) | (inflightFresh ? 64 : 0), 7)
         put(lastNeed.map { $0.rawValue + 1 } ?? 0, 3)
+        put((pending ? 1 : 0) | (changedInFlight ? 2 : 0) | (overtakePending ? 4 : 0), 3)
         put((lastHousing ? 1 : 0) | (lastWindowed ? 2 : 0), 2)
         return bits
     }
@@ -169,8 +197,26 @@ private struct LinkWorld {
         helper.insert(NeedShape.of(ticket.request.payload)!)
         owed = false
         triggeredInFlight = false
+        changedInFlight = false
         inflightFresh = triggerSinceLoss
         sends.append(ticket)
+    }
+
+    /// The look at the exchange in flight (`EdgesRuntime.overtakeExchange`): it states another shape than the scene
+    /// needs now (none at all, while the readings disagree), and a trigger overtakes it.
+    mutating func overtakeExchange() {
+        guard let flight = link.sending, helperPresent, NeedShape.of(flight.request.payload) != need else { return }
+        trigger()
+    }
+
+    /// The scene changes (`EdgesRuntime.sceneChanged`). The observation reports it before the model has it, so a look
+    /// at the change itself sees the scene as it was before; the look queued for the next turn sees the change.
+    mutating func sceneChanges(_ rules: Overtake, _ change: (inout LinkWorld) -> Void) {
+        if rules.atTheChange { overtakeExchange() }
+        change(&self)
+        guard let flight = link.sending, helperPresent else { return }
+        if NeedShape.of(flight.request.payload) != need { changedInFlight = true }
+        if rules.nextTurn { overtakePending = true }
     }
 
     mutating func up() {
@@ -198,7 +244,8 @@ private struct LinkWorld {
     mutating func restartBoot(keepQuarantine: Bool) {
         if let sending = link.sending { stale = sending }
         link.guestStarted()
-        answer = nil; owed = false; triggeredInFlight = false
+        answer = nil; owed = false; triggeredInFlight = false; changedInFlight = false; pending = false
+        dismissed = false
         if !keepQuarantine { quarantined = nil }
         if lossActive { triggerSinceLoss = true; freshDelivered = false; standingAtTrigger = false }
     }
@@ -211,15 +258,21 @@ private struct LinkSearch {
     var transitions = 0
     /// The size: outside loss and the second quarantine variant.
     let full: Bool
+    /// What the runtime does about an exchange in flight when the scene changes; a search with less than all of it is
+    /// a runtime that lacks a look, which the check I13 must find.
+    let overtake: Overtake
+    /// The search ends once this many failures are recorded.
+    var stopAfter: Int?
 
-    init(full: Bool) {
+    init(full: Bool, overtake: Overtake = .all) {
         self.full = full
+        self.overtake = overtake
     }
 
     var events: [LinkEvent] {
-        var events: [LinkEvent] = [.newRun(keepQuarantine: false), .restart(keepQuarantine: false)]
-        if full { events += [.newRun(keepQuarantine: true), .restart(keepQuarantine: true)] }
-        events += [.up, .fold, .window, .unsettle, .settle, .foreground, .resize]
+        var events: [LinkEvent] = [.restart(keepQuarantine: false)]
+        if full { events += [.restart(keepQuarantine: true)] }
+        events += [.up, .fold, .window, .unsettle, .settle, .elapse, .foreground, .resize]
         events += (0..<HelperAnswer.allCases.count).map { .answer($0) }
         events += [.deliver, .redeliver, .wrongId, .staleDeliver, .dismiss]
         if full { events.append(.lose) }
@@ -246,9 +299,8 @@ private struct LinkSearch {
         var w = w0
         w.sends = []
         switch e {
-        case .newRun(let keep):
-            w.restartBoot(keepQuarantine: keep); w.dismissed = false
         case .restart(let keep):
+            // A launch, a restart in the process, the end of a run: the person's dismissal was for the boot before.
             w.restartBoot(keepQuarantine: keep)
         case .up:
             // Without the helper the runtime never asks the link.
@@ -262,21 +314,37 @@ private struct LinkSearch {
             if e == .fold { guard !w.windowed else { return nil } }
             if e == .window { guard !w.housing else { return nil } }
             w.lastNeed = w.need; w.lastHousing = w.housing; w.lastWindowed = w.windowed
-            if e == .fold { w.housing.toggle() }
-            if e == .window { w.windowed.toggle() }
-            w.settled = false
-            w.owed = false
+            w.sceneChanges(overtake) {
+                if e == .fold { $0.housing.toggle() }
+                if e == .window { $0.windowed.toggle() }
+                $0.settled = false
+                $0.owed = false
+            }
         case .settle:
             guard !w.settled else { return nil }
             w.settled = true
+            w.pending = false
+            w.trigger()
+        case .elapse:
+            // The settle after a change with the readings agreeing ends: the trigger that states the new shape.
+            guard w.pending, w.settled else { return nil }
+            w.pending = false
             w.trigger()
         case .foreground:
             w.trigger()
         case .resize:
-            // The scene's need changes between two shapes one of which covers the other, with the readings agreeing.
+            // The scene's need changes between two shapes one of which covers the other, with the readings agreeing:
+            // live at once, stated by the settle that follows.
             guard w.settled, w.option == .whole else { return nil }
-            w.smaller.toggle()
-            w.trigger()
+            w.sceneChanges(overtake) {
+                $0.smaller.toggle()
+                $0.pending = true
+            }
+        case .overtake:
+            // The look queued by a change runs, in a turn of its own.
+            guard w.overtakePending else { return nil }
+            w.overtakePending = false
+            w.overtakeExchange()
         case .answer(let index):
             let a = HelperAnswer.allCases[index]
             guard let sending = w.link.sending, w.answer == nil, let shape = NeedShape.of(sending.request.payload) else { return nil }
@@ -290,14 +358,22 @@ private struct LinkSearch {
             w.answer = a
         case .deliver:
             guard let sending = w.link.sending, let a = w.answer else { return nil }
+            // The look just before the answer is judged.
+            if overtake.beforeTheAnswer { w.overtakeExchange() }
             let overtaken = w.triggeredInFlight
             let before = w.area, noticeBefore = w.notice, outcomeBefore = w.outcome
             if w.inflightFresh { w.freshDelivered = true }
             w.answer = nil
             w.triggeredInFlight = false
+            // I13 an answer after a change of the scene that left the exchange stating another shape is overtaken:
+            // it raises nothing and is no failure of the scene that replaced it.
+            if w.changedInFlight { check(overtaken, "I13 answer after a scene change counted as current", "\(a)") }
+            w.changedInFlight = false
+            // While the scene settles nothing is needed yet: the settle states the shape.
+            let needNow = w.pending && overtake.passesNoNeedWhileSettling ? nil : w.need?.payload
             var last = w.lastID
             let done = w.link.finished(
-                sending, a.reply(to: sending), need: w.need?.payload, makeID: { last = 1 - last; return LinkWorld.ids[last] })
+                sending, a.reply(to: sending), need: needNow, makeID: { last = 1 - last; return LinkWorld.ids[last] })
             w.lastID = last
             w.sent(done.next)
             // The link classified the reply as the answer was.
@@ -384,7 +460,9 @@ private struct LinkSearch {
             check(w0.area == a, "I4 bottom area changed", "by \(e)")
         }
         // I5 every trigger while up with a settled need is served by an exchange sent after it.
-        if w.link.sending == nil && w.need != nil && w.link.up && w.helperPresent { check(!w.owed, "I5 trigger left unserved", "after \(e)") }
+        if w.link.sending == nil && w.need != nil && w.link.up && w.helperPresent && !w.pending {
+            check(!w.owed, "I5 trigger left unserved", "after \(e)")
+        }
         // I7 nothing is sent before Android is up, without the helper, or for anything but the settled need.
         for ticket in w.sends {
             check(w.link.up, "I7 sent while not up", "")
@@ -417,6 +495,8 @@ private struct LinkSearch {
         var w = start
         func run(_ search: inout LinkSearch, _ e: LinkEvent) { w = search.step(w, e)! }
         if !w.settled { run(&self, .settle) }
+        if w.overtakePending { run(&self, .overtake) }
+        if w.pending { run(&self, .elapse) }
         if !w.link.up && w.helperPresent { run(&self, .up) }
         if w.answer != nil { run(&self, .deliver) }
         run(&self, .foreground)
@@ -468,6 +548,7 @@ private struct LinkSearch {
                     guard let w = step(w0, e) else { continue }
                     transitions += 1
                     invariants(w0, e, w)
+                    if let stopAfter, failures.count >= stopAfter { return (totalStates + seen.count, transitions, totalStuck) }
                     if seen.insert(w.key).inserted { stack.append(w) }
                 }
             }
@@ -496,6 +577,19 @@ struct EdgesLinkSearchTests {
         #expect(search.failures.isEmpty, "\(search.failures.sorted { $0.key < $1.key }) e.g. \(search.examples)")
         #expect(result.stuck == 0, "every state converges")
         #expect(result.states > 1000)
+    }
+
+    /// A runtime that lacks one of the three looks at an exchange in flight lets an answer count as current after
+    /// the scene changed under it, and is found at once: with no look at all, with the look in the next turn alone
+    /// (an answer can come before it), and without the look at the change itself (a change can be undone before it).
+    @Test func aRuntimeThatLacksALookAtAnExchangeInFlightIsCaught() {
+        for rules in [Overtake.never, .nextTurn, .nextTurnAndBeforeTheAnswer] {
+            var search = LinkSearch(full: false, overtake: rules)
+            search.only = "I13"
+            search.stopAfter = 1
+            _ = search.run()
+            #expect(search.failures.keys.contains { $0.hasPrefix("I13") }, "\(rules)")
+        }
     }
 
     /// The full size, which takes minutes (about 6 million states).

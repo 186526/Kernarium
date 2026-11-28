@@ -186,7 +186,9 @@ void validateUbdPath(const std::filesystem::path &path, std::string_view label);
 [[nodiscard]] std::string withoutQuotes(std::string_view text);
 
 /* Whether a whitespace-separated word of `text`, quotes removed, starts with
- * `prefix`. A launcher argument that carries a word of the arguments it sets
+ * `prefix`, or is that key with no value when `prefix` ends in `=` (Android's
+ * init reads a bare key as an empty property, and the first word of a key
+ * wins). A launcher argument that carries a word of the arguments it sets
  * itself must be refused whole, the compound `quiet androidboot.serialno=x`
  * included, because UML joins its arguments with spaces. */
 [[nodiscard]] bool carriesPrefix(std::string_view text,
@@ -197,7 +199,8 @@ void validateUbdPath(const std::filesystem::path &path, std::string_view label);
  * argument, when a `"` group spans white space or a `"` never closes (the
  * words would no longer be the arguments Android reads, and the launcher's own
  * come after them), when an argument, quotes removed, starts with one of
- * `launcherPrefixes`, which the launcher sets itself, or with one of
+ * `launcherPrefixes`, which the launcher sets itself, or is such a prefix's key
+ * with no value (a prefix ends in `=`), or starts with one of
  * storageArgumentPrefixes(), or when it lacks bootDevicesArgument. A launcher
  * that lists hwTimeoutMultiplierPrefix has the one argument
  * legacyHwTimeoutMultiplierArgument dropped from the result instead of refused,

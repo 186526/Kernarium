@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -343,16 +344,45 @@ void theFieldIsTheLastMemberAndTheApiIsTheOneThatAddedIt()
 void aRunBeginsWithItsRequestsValue()
 {
     NextBoot next;
-    require(next.current().empty() && next.argument(false).empty(), "nothing before a run");
+    require(next.current().empty() && next.argument(false, true).empty() && next.argument(false, false).empty(),
+        "nothing before a run");
     next.begin(island);
-    require(next.current() == island, "the request's value");
-    require(next.argument(false) == prefix + island, "the first boot's argument");
+    require(next.current() == island && next.requested() == island, "the request's value");
+    require(next.argument(false, true) == prefix + island, "the first boot's argument");
+    require(next.argument(false, false) == prefix + island, "and what a restart carries until the setter is called");
+    require(next.argument(true, true).empty() && next.argument(true, false).empty(), "none for recovery");
     next.begin({});
-    require(next.argument(false).empty(), "a request that states nothing");
+    require(next.argument(false, true).empty() && next.argument(false, false).empty(), "a request that states nothing");
 }
 
-/* The application keeps the value current: each boot composes its argument from
- * the value held then, and the last call before it wins. */
+/* The request states the first boot's value: a call that arrives while the run
+ * is still being set up, before that boot composes, gives the restarts theirs
+ * and leaves the first boot alone. */
+void aCallDuringSetupLeavesTheFirstBootWithTheRequestsValue()
+{
+    Log log;
+    const std::string other = "1/932x1356/r:0,57,135,78/372,68/118/118/35";
+    NextBoot next;
+    next.begin(island);
+    require(next.set(other.c_str(), log.file()) == 0, "a valid value, during setup");
+    require(next.argument(false, true) == prefix + island, "the first boot carries the request's value");
+    require(next.argument(false, false) == prefix + other, "the restart carries the value set");
+    /* Nor does clearing, or a value that is not valid, reach the first boot. */
+    require(next.set(nullptr, log.file()) == 0, "cleared");
+    require(next.argument(false, true) == prefix + island && next.argument(false, false).empty(), "cleared for restarts");
+    require(next.set("1/804x1748/-/-/0/0", log.file()) == -EINVAL, "refused");
+    require(next.argument(false, true) == prefix + island && next.argument(false, false).empty(), "refused for restarts");
+    /* The next run's request replaces both. */
+    next.begin(other);
+    require(next.argument(false, true) == prefix + other && next.argument(false, false) == prefix + other, "a new run");
+    /* A request that states nothing keeps the first boot without, whatever is set. */
+    next.begin({});
+    require(next.set(island.c_str(), log.file()) == 0, "set during setup");
+    require(next.argument(false, true).empty() && next.argument(false, false) == prefix + island, "none, then the value");
+}
+
+/* The application keeps the value current: each restart composes its argument
+ * from the value held then, and the last call before it wins. */
 void theSetterGivesEveryLaterBootItsValue()
 {
     Log log;
@@ -360,17 +390,17 @@ void theSetterGivesEveryLaterBootItsValue()
     next.begin(island);
     const std::string other = "1/932x1356/r:0,57,135,78/372,68/118/118/35";
     require(next.set(other.c_str(), log.file()) == 0, "a valid value");
-    require(next.argument(false) == prefix + other, "the boot after it");
-    require(next.argument(false) == prefix + other, "and the boot after that: it stays until the next call");
-    require(next.set(island.c_str(), log.file()) == 0 && next.argument(false) == prefix + island, "replaced");
+    require(next.argument(false, false) == prefix + other, "the boot after it");
+    require(next.argument(false, false) == prefix + other, "and the boot after that: it stays until the next call");
+    require(next.set(island.c_str(), log.file()) == 0 && next.argument(false, false) == prefix + island, "replaced");
     /* Null and the empty string say none. */
-    require(next.set(nullptr, log.file()) == 0 && next.argument(false).empty(), "null says none");
+    require(next.set(nullptr, log.file()) == 0 && next.argument(false, false).empty(), "null says none");
     require(next.set(island.c_str(), log.file()) == 0, "set again");
-    require(next.set("", log.file()) == 0 && next.argument(false).empty(), "an empty string says none");
+    require(next.set("", log.file()) == 0 && next.argument(false, false).empty(), "an empty string says none");
     /* A recovery boot carries none, and the value is still held for the boots after it. */
     require(next.set(island.c_str(), log.file()) == 0, "set once more");
-    require(next.argument(true).empty(), "recovery");
-    require(next.argument(false) == prefix + island, "and the boot after recovery");
+    require(next.argument(true, false).empty(), "recovery");
+    require(next.argument(false, false) == prefix + island, "and the boot after recovery");
     require(log.text().empty(), "a valid value says nothing");
 }
 
@@ -382,15 +412,17 @@ void anInvalidSetterValueClearsWhatWasHeldAndIsRefused()
     NextBoot next;
     next.begin(island);
     require(next.set("1/804x1748/-/-/0/0", log.file()) == -EINVAL, "refused");
-    require(next.current().empty() && next.argument(false).empty(), "nothing is carried");
+    require(next.current().empty() && next.argument(false, false).empty(), "nothing is carried");
     require(log.text() == "Kernarium: ignoring an invalid display edges value (syntax)\n", log.text());
-    require(next.set(island.c_str(), log.file()) == 0 && next.argument(false) == prefix + island, "and valid again");
-    require(next.set("1/0x1748/-/-/0/0/0", log.file()) == -EINVAL && next.argument(false).empty(), "a range");
+    require(next.set(island.c_str(), log.file()) == 0 && next.argument(false, false) == prefix + island, "and valid again");
+    require(next.set("1/0x1748/-/-/0/0/0", log.file()) == -EINVAL && next.argument(false, false).empty(), "a range");
     require(next.set(std::string(200, '/').c_str(), log.file()) == -EINVAL, "a size");
 }
 
 /* The application calls the setter from its own threads while a restart
- * composes: every answer is one of the values set, whole. */
+ * composes: every answer is one of the values set, whole. The writer starts
+ * only after the reader has answered once, and the reader answers until the
+ * writer is done, so the test cannot pass on no answer at all. */
 void aCallThatRacesAComposeIsAnsweredWholeByOneBootOrTheNext()
 {
     NextBoot next;
@@ -398,8 +430,14 @@ void aCallThatRacesAComposeIsAnsweredWholeByOneBootOrTheNext()
         "1/932x1356/r:0,57,135,78/372,68/118/118/35", ""};
     next.begin(island);
     std::atomic<bool> stop {false};
+    std::atomic<bool> answered {false};
     std::thread writer([&] {
         Log log;
+        /* A bound on the wait: the reader answers at once or the test fails. */
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!answered.load() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        require(answered.load(), "the reader answered");
         for (int round = 0; round < 20000; ++round)
             require(next.set(values[static_cast<std::size_t>(round) % values.size()].c_str(), log.file()) == 0,
                 "a valid value");
@@ -408,10 +446,11 @@ void aCallThatRacesAComposeIsAnsweredWholeByOneBootOrTheNext()
     std::set<std::string> allowed;
     for (const auto& value : values)
         allowed.insert(value.empty() ? std::string {} : prefix + value);
-    while (!stop.load()) {
-        const auto argument = next.argument(false);
+    do {
+        const auto argument = next.argument(false, false);
         require(allowed.contains(argument), "a torn argument: " + argument);
-    }
+        answered = true;
+    } while (!stop.load());
     writer.join();
 }
 
@@ -441,6 +480,8 @@ int main(int argc, char* argv[])
         {"the-field-is-the-last-member-and-the-api-is-the-one-that-added-it",
          theFieldIsTheLastMemberAndTheApiIsTheOneThatAddedIt},
         {"a-run-begins-with-its-requests-value", aRunBeginsWithItsRequestsValue},
+        {"a-call-during-setup-leaves-the-first-boot-with-the-requests-value",
+         aCallDuringSetupLeavesTheFirstBootWithTheRequestsValue},
         {"the-setter-gives-every-later-boot-its-value", theSetterGivesEveryLaterBootItsValue},
         {"an-invalid-setter-value-clears-what-was-held-and-is-refused",
          anInvalidSetterValueClearsWhatWasHeldAndIsRefused},

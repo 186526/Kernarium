@@ -460,8 +460,8 @@ kernarium::camera::Rotation& cameraRotation()
     return instance;
 }
 
-/* The shape of the screen's edges the run's next boot is told: the run's request
- * states the first boot's, and the application replaces it for the boots after
+/* The shape of the screen's edges the run's boots are told: the run's request
+ * states the first boot's, and the application replaces what the restarts carry
  * (runtimeSetAndroidDisplayEdges). Like the camera's, it lives as long as the
  * process, so a call that arrives between two boots reaches it. */
 kernarium::displayedges::NextBoot& androidDisplayEdges()
@@ -2159,11 +2159,13 @@ private:
             std::fputs(
                 "Kernarium: the first boot starts in safe mode\n", stderr);
         }
-        /* The shape of the screen's edges the application holds for this boot,
-         * which the release's file cannot state: each boot composes it again,
+        /* The shape of the screen's edges this boot is told, which the
+         * release's file cannot state: the run's first boot carries its
+         * request's value, every restart the one the application holds then,
          * and a recovery boot carries none. */
         if (auto edges = androidDisplayEdges().argument(
-                androidBoot_.kind() == uml::android::RamdiskKind::recovery);
+                androidBoot_.kind() == uml::android::RamdiskKind::recovery,
+                bootIndex.load(std::memory_order_acquire) == 0);
             !edges.empty()) {
             arguments.push_back(std::move(edges));
             std::fputs(

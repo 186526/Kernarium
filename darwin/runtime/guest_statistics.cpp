@@ -5,6 +5,7 @@
 #include "cpu/gadget_cache_budget.hpp"
 #include "memory/domain_heap.hpp"
 #include "memory/guest_ram_commitment.hpp"
+#include "platform/audio_figures.hpp"
 #include "platform/frame_figures.hpp"
 #include "platform/gpu_memory_figures.hpp"
 #include "platform/host_state_figures.hpp"
@@ -197,6 +198,8 @@ RunFigures run_figures(bool session_begins) noexcept
 		figures.sources |= RunFigures::cycle_count;
 		figures.cycles = cycles;
 	}
+	figures.sources |= RunFigures::audio;
+	figures.audio_underruns = ::uml::platform::audioFigures().underruns;
 	return figures;
 }
 

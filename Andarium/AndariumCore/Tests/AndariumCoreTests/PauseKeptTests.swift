@@ -515,6 +515,143 @@ struct PauseKeptWindowTests {
     }
 }
 
+// MARK: The vCPUs' background priority follows the sound
+
+/// A guest kept for its window is throttled while nothing is heard: the silent
+/// window keeps the policy it always had, and a guest that plays in the window
+/// runs at full speed, which the sound path's 20 ms of slack needs.
+@MainActor
+struct PauseKeptThrottleTests {
+    @Test func aSilentWindowIsThrottledAsItAlwaysWas() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        #expect(rig.calls.suffix(2) == ["trim(true)", "throttle(true)"])
+        #expect(rig.controller.isThrottled)
+    }
+
+    @Test func aWindowThatPlaysRunsAtFullSpeed() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.clearCalls()
+        rig.controller.windowDidStart()
+        #expect(rig.calls == ["task-end:picture-in-picture", "release", "trim(true)"])
+        #expect(!rig.controller.isThrottled)
+        rig.timers.advance(by: 120)
+        #expect(rig.controller.phase == .pictureInPicture)
+        #expect(!rig.calls.contains { $0.hasPrefix("throttle") })
+    }
+
+    @Test func aWindowThatIsUpAtTheEdgeAndPlaysNeedsNoThrottle() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.settings.window = .active
+        rig.controller.didEnterBackground()
+        #expect(rig.calls == ["mic(closed)", "audio(media)", "hold", "flush-wait", "release", "trim(true)"])
+        #expect(!rig.controller.isThrottled)
+    }
+
+    @Test func aWindowThatIsUpAtTheEdgeReturnsTheThrottleWhenTheSoundWindowEndsWhateverTheWriteBackTook() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 0.5)
+        rig.settings.window = .active
+        // The write-back at the edge waits two seconds for the guest's storage.
+        let timers = rig.timers
+        rig.effects.onFlush = { timers.advance(by: 2) }
+        rig.controller.didEnterBackground()
+        #expect(!rig.controller.isThrottled)
+        rig.clearCalls()
+        // The sound stopped 2.5 s ago: its window has 0.5 s to run, and the
+        // throttle returns then, not 3 s after the edge's work was done.
+        rig.timers.advance(by: 0.4)
+        #expect(rig.calls.isEmpty)
+        rig.timers.advance(by: 0.2)
+        #expect(rig.calls == ["throttle(true)"])
+        #expect(rig.controller.isThrottled)
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func soundThatStartsInASilentWindowLiftsTheThrottleAndItsEndReturnsIt() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.clearCalls()
+        rig.controller.audioEvent(.outputStarted)
+        #expect(rig.calls == ["throttle(false)"])
+        rig.controller.audioEvent(.outputStopped)
+        // The sound window of the stream that stopped is the hold: the throttle
+        // returns when it has run out, with no input to say so.
+        rig.timers.advance(by: OutputState.stopWindow - 0.1)
+        #expect(rig.calls == ["throttle(false)"])
+        rig.timers.advance(by: 0.2)
+        #expect(rig.calls == ["throttle(false)", "throttle(true)"])
+        #expect(rig.controller.isThrottled)
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aGapThatTheWindowCoversFlapsNothingInAWindow() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.clearCalls()
+        for _ in 0..<5 {
+            rig.controller.audioEvent(.outputStopped)
+            rig.timers.advance(by: OutputState.stopWindow - 0.5)
+            rig.controller.audioEvent(.outputStarted)
+            rig.timers.advance(by: 10)
+        }
+        #expect(rig.calls.isEmpty)
+        #expect(!rig.controller.isThrottled)
+    }
+
+    @Test func silenceThrottlesAWindowAndSoundLiftsIt() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.clearCalls()
+        rig.controller.audioEvent(.silence)
+        #expect(rig.calls == ["throttle(true)"])
+        rig.controller.audioEvent(.sound)
+        #expect(rig.calls == ["throttle(true)", "throttle(false)"])
+    }
+
+    @Test func aWindowThatPlaysIsRestoredWithNothingToUndo() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.calls.prefix(2) == ["trim(false)", "audio(front)"])
+        #expect(!rig.calls.contains("throttle(false)"))
+        let closed = try Rig.pictureInPicture()
+        closed.play()
+        closed.controller.didEnterBackground()
+        closed.controller.windowDidStart()
+        closed.clearCalls()
+        closed.controller.windowDidStop()
+        #expect(closed.calls == ["trim(false)", "hold", "audio(paused)", "quiesce(picture in picture closed,wait)"])
+    }
+
+    @Test func aWindowWhoseGuestRestartedIsAskedAgainWhateverTheOldKernelWas() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.controller.audioEvent(.outputStarted)
+        #expect(!rig.controller.isThrottled)
+        rig.clearCalls()
+        rig.controller.guestDidRestart()
+        // Nothing plays in the new kernel yet.
+        #expect(rig.calls.contains("throttle(true)"))
+        #expect(rig.controller.isThrottled)
+    }
+}
+
 // MARK: What stands across an edge
 
 /// A call that has not ended, and a Pause that Android has not obeyed, stand

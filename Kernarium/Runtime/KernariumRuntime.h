@@ -1358,15 +1358,15 @@ enum {
  * the microphone through set_microphone. */
 typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
 
-/* The value (runtime API 53) that every later boot of the run carries as
+/* The value (runtime API 53) that every restart of the run carries as
  * androidboot.kernarium.edges, in the grammar of
  * kernarium_runtime_boot.android_display_edges; null or an empty string says
- * none. The run's first boot carries its boot request's value, so the
- * application calls this when what it would tell Android changes, and every
- * restart the run makes (Android's own Restart, a reboot from Magisk, recovery
- * and back) composes its argument again from the value held at that moment, a
- * recovery boot excepted. A call made before a run starts is replaced by that
- * run's request. Returns 0, or -EINVAL for a value that is not valid, which is
+ * none. The run's first boot carries its boot request's value whatever is
+ * called while it is set up, so the application calls this when what it would
+ * tell Android changes, and every restart the run makes (Android's own Restart,
+ * a reboot from Magisk, recovery and back) composes its argument again from the
+ * value held at that moment, a recovery boot excepted. A call made before a run
+ * starts is replaced by that run's request. Returns 0, or -EINVAL for a value that is not valid, which is
  * dropped with a line on stderr and leaves the next boot with none: the call
  * never fails a boot. A Linux guest ignores it. */
 typedef int (*kernarium_runtime_set_android_display_edges_function)(

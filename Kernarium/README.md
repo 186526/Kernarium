@@ -240,8 +240,8 @@ command line, `1/<W>x<H>/<top>/<bottom>/<rt>/<rb>/<pad>`, at most 70 bytes
 (`uml::android::checkDisplayEdges`, shared with the macOS launcher's
 `--android-display-edges`; the vectors are
 `tests/unit/andarium/fixtures/edges-golden.txt`). It is the run's first boot's
-value, and `set_android_display_edges` (API 53) gives every later boot its own,
-a recovery boot excepted. The runtime drops a value that is not valid with a
+value whatever is called while the run starts, and `set_android_display_edges`
+(API 53) gives every restart its own, a recovery boot excepted. The runtime drops a value that is not valid with a
 line and never fails a boot over it; a release's command-line file cannot set
 the argument. Kernarium sends none.
 
