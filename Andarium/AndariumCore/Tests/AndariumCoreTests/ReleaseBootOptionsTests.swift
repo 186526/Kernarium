@@ -36,6 +36,29 @@ struct ReleaseBootOptionsTests {
         #expect(ReleaseBootOptions().bluetooth == false)
     }
 
+    @Test func aReleaseThatNamesEdgesTakesTheScreensShapeAtBootAndTheNamesAreIndependent() {
+        #expect(ReleaseBootOptions.edgesName == "edges")
+        #expect(ReleaseBootOptions(manifest: manifest(["edges"])) == ReleaseBootOptions(edges: true))
+        #expect(
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth", "edges"]))
+                == ReleaseBootOptions(safeMode: true, bluetooth: true, edges: true))
+        #expect(!ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth"])).edges)
+        #expect(!ReleaseBootOptions(manifest: manifest(["edges"])).safeMode)
+        #expect(!ReleaseBootOptions(manifest: manifest(["edges"])).bluetooth)
+        // A release that does not name it is told the shape after boot, as before.
+        #expect(!ReleaseBootOptions(manifest: manifest(nil)).edges)
+        #expect(!ReleaseBootOptions(manifest: manifest(nil, android: false)).edges)
+        #expect(!ReleaseBootOptions(manifest: Data("not json".utf8)).edges)
+        #expect(ReleaseBootOptions().edges == false)
+        for options in [["Edges"], ["edges "], ["display_edges"], ["edge"], ["boot_edges"]] {
+            #expect(!ReleaseBootOptions(manifest: manifest(options)).edges, "options \(options)")
+        }
+        // A list that is no list of distinct names states nothing, the name included.
+        #expect(!ReleaseBootOptions(manifest: manifest(["edges", "edges"])).edges)
+        #expect(!ReleaseBootOptions(manifest: manifest(["edges", 7])).edges)
+        #expect(ReleaseBootOptions(manifest: manifest(["something_new", "edges"])).edges)
+    }
+
     @Test func aReleaseWithoutTheListOrTheSectionOrAManifestOfNoUseSupportsNothing() {
         #expect(!ReleaseBootOptions(manifest: manifest(nil)).safeMode)
         #expect(!ReleaseBootOptions(manifest: manifest(nil, android: false)).safeMode)
