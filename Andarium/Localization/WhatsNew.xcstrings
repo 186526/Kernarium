@@ -185,25 +185,25 @@
         }
       }
     },
-    "Android now extends to the bottom edge of the screen by default, and can fill the whole screen. Choose how much under Screen area on Home." : {
+    "Android now fills the whole screen by default. Choose how much under Screen area on Home." : {
       "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidが初期状態で画面の下端まで表示されるようになり、全画面にすることもできます。“ホーム”の“画面の範囲”で選べます。"
+            "value" : "Androidが初期状態で全画面に表示されるようになりました。“ホーム”の“画面の範囲”で選べます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android现在默认延伸到屏幕底部，也可以全屏显示。可在“主页”的“屏幕区域”中选择。"
+            "value" : "Android现在默认全屏显示。可在“主页”的“屏幕区域”中选择。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android現在預設延伸至螢幕底部，也可以全螢幕顯示。可在「首頁」的「螢幕範圍」中選擇。"
+            "value" : "Android現在預設全螢幕顯示。可在「首頁」的「螢幕範圍」中選擇。"
           }
         }
       }
