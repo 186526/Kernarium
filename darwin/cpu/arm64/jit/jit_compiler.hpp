@@ -375,11 +375,10 @@ private:
 
   /* The address step of the native ordered accesses below: x8 holds the
    * host pointer of the translated base plus displacement. A misaligned
-   * address (and, with `stack_checked`, an SP base that is not 16-byte
-   * aligned) takes `slow`, a failed translation takes `fault`. */
+   * address (and an SP base that is not 16-byte aligned, before the
+   * displacement) takes `slow`, a failed translation takes `fault`. */
   void emit_native_ordered_address(unsigned base, std::int64_t displacement,
-                                   std::size_t bytes, bool stack_checked,
-                                   Access access,
+                                   std::size_t bytes, Access access,
                                    Arm64Emitter::Label slow,
                                    Arm64Emitter::Label fault);
 

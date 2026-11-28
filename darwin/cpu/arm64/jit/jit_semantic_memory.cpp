@@ -573,7 +573,10 @@ uml_arm64_jit_execute_ordered(CpuState *cpu, Tlb *tlb,
   const unsigned transfer = instruction & 31U;
   const auto tagged_address = cpu->read_register(base, true);
   const auto address = cpu->untag_data_address(tagged_address);
-  if (arm64::detail::single_copy_alignment_faults(address, size,
+  /* An SP base is checked for 16-byte alignment, as the exclusive and store
+   * halves of the family check it. */
+  if ((base == 31U && (address & 15U) != 0) ||
+      arm64::detail::single_copy_alignment_faults(address, size,
                                                   tlb->unaligned_atomics)) {
     tlb->fault_alignment = 1;
     tlb->fault_address = address;

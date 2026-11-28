@@ -270,21 +270,24 @@ ordered_operand_mask(bool unscaled) noexcept {
 
 void JitCompiler::emit_native_ordered_address(
     unsigned base, std::int64_t displacement, std::size_t bytes,
-    bool stack_checked, Access access, Arm64Emitter::Label slow,
-    Arm64Emitter::Label fault) {
+    Access access, Arm64Emitter::Label slow, Arm64Emitter::Label fault) {
     /*
      * A naturally aligned access lies in one page, and the host's ordered
      * access on its backing is single-copy atomic with the same ordering.
      * A misaligned one keeps the semantic helper, which raises the
      * alignment fault or, with FEAT_LSE2, performs it atomically. The helper
      * re-executes the whole word, so every check here may be stricter than
-     * the architecture's and never laxer.
+     * the architecture's and never laxer. An SP base is checked for 16-byte
+     * alignment before the displacement is added, which also covers the
+     * address of an access with no displacement.
      */
     load_gpr(8, base, true);
+    if (base == 31U)
+      emit_misalignment_check(8, 16, slow);
     emit_address_offset(8, displacement);
     emit_untag_data_address(8);
-    emit_misalignment_check(8, stack_checked && base == 31U ? 16 : bytes,
-                            slow);
+    if (base != 31U || displacement != 0)
+      emit_misalignment_check(8, bytes, slow);
     emit_translate(8, access, slow, fault, 1);
   }
 
@@ -294,8 +297,7 @@ void JitCompiler::emit_native_ordered_load(std::uint32_t instruction,
     /*
      * LDAR and LDAPR have no offset; LDAPUR's is the signed nine bits, which
      * the address step adds before the translation and the host access then
-     * does not repeat. Only LDAR and LDAPR check an SP base: the semantic
-     * library does not check LDAPUR's.
+     * does not repeat.
      */
     const bool unscaled = (instruction & 0x3f20'0c00U) == 0x1900'0000U;
     const unsigned base = (instruction >> 5) & 31U;
@@ -307,8 +309,8 @@ void JitCompiler::emit_native_ordered_load(std::uint32_t instruction,
     const auto slow = cold_exit(instruction, pc, slow_action);
     const auto fault =
         cold_exit(instruction, pc, ColdPath::Action::memory_fault);
-    emit_native_ordered_address(base, displacement, bytes, !unscaled,
-                                Access::read, slow, fault);
+    emit_native_ordered_address(base, displacement, bytes, Access::read, slow,
+                                fault);
     const auto native_destination =
         write_native_gpr(destination, false, false, 9);
     emitter_.emit((instruction & ~ordered_operand_mask(unscaled)) |
@@ -339,8 +341,8 @@ void JitCompiler::emit_native_ordered_store(std::uint32_t instruction,
     const auto slow = cold_exit(instruction, pc, slow_action);
     const auto fault =
         cold_exit(instruction, pc, ColdPath::Action::memory_fault);
-    emit_native_ordered_address(base, displacement, bytes, !unscaled,
-                                Access::write, slow, fault);
+    emit_native_ordered_address(base, displacement, bytes, Access::write, slow,
+                                fault);
     track_direct_store(8, bytes);
     const auto native_source = read_native_gpr(source, false, 9);
     emitter_.emit((instruction & ~ordered_operand_mask(unscaled)) |

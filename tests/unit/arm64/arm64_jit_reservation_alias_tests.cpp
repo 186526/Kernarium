@@ -590,6 +590,16 @@ enum class AliasStore : unsigned {
 constexpr std::uint32_t native_release_store = 0xc89f'fcc2U;   // stlr x2, [x6]
 constexpr std::uint32_t native_unscaled_store = 0xd900'00c2U;  // stlur x2, [x6]
 
+/* The native stores this host runs: an STLUR is native only with FEAT_LRCPC2,
+ * and without it exits illegal (arm64-jit-capability checks that). */
+[[nodiscard]] std::vector<AliasStore> native_stores() {
+  std::vector<AliasStore> stores{AliasStore::native_release};
+  if (::uml::platform::apple::probed_host_capabilities().has(
+          ::uml::cpu::ArmFeature::lrcpc2))
+    stores.push_back(AliasStore::native_unscaled);
+  return stores;
+}
+
 [[nodiscard]] constexpr std::uint32_t alias_word(AliasStore store) noexcept {
   switch (store) {
   case AliasStore::native_release:
@@ -684,9 +694,8 @@ void same_backing_alias_case(bool overlaps, bool semantic_store = false,
     }
     require(event == ::uml::cpu::EngineEvent::system_call);
     require(retired == 2);
-    // The native store and system call share one translated block (an STLUR
-    // does only where the host has the unscaled acquire/release forms).
-    require(blocks == 1 || store == AliasStore::native_unscaled);
+    // The native store and system call share one translated block.
+    require(blocks == 1);
     second.end_execution();
   } else {
     // Exercise the helper explicitly so native lowering cannot hide a stale
@@ -1446,8 +1455,7 @@ int main() {
   same_backing_alias_case(false, true);
   same_backing_alias_case(true, false, AliasStore::release);
   same_backing_alias_case(false, false, AliasStore::release);
-  for (const auto store :
-       {AliasStore::native_release, AliasStore::native_unscaled}) {
+  for (const auto store : native_stores()) {
     same_backing_alias_case(true, false, store);
     same_backing_alias_case(false, false, store);
   }
@@ -1465,8 +1473,7 @@ int main() {
     own_store_keeps_reservation_case(path, false, true);
     own_store_keeps_reservation_case(path, true, false);
   }
-  for (const auto store :
-       {AliasStore::native_release, AliasStore::native_unscaled}) {
+  for (const auto store : native_stores()) {
     own_store_keeps_reservation_case(OwnStore::native, false, false, store);
     own_store_keeps_reservation_case(OwnStore::native, false, true, store);
     own_store_keeps_reservation_case(OwnStore::native, true, false, store);
