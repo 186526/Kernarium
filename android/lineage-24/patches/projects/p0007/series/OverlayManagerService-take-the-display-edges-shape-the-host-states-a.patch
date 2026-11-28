@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 28 Nov 2026 17:03:51 +0000
+Date: Sat, 28 Nov 2026 18:54:19 +0000
 Subject: [PATCH] OverlayManagerService: take the display edges shape the host
  states at boot
 
@@ -13,27 +13,51 @@ up to date and before it hands them to the package manager for the
 first time, so that the shape is in force before SystemUI and the
 launcher draw anything.
 
-The shape becomes the fabricated overlay edges_a of the package
-android.kernarium.edges with the five resources that the display edges
-helper writes for the same shape, and edges_b is turned off. Without a
-value, or with one the display does not take, no shape is told and both
-slots are turned off, so a shape that an earlier boot left does not
-stay. The result is the property sys.kernarium.edges.boot. A failure is
-logged and leaves nothing enabled.
+The value is read and checked by the library kernarium-edges-shape,
+which the display edges helper links as well: it must state the default
+display's own size, and a shape that the helper's rules allow on that
+display. It becomes the fabricated overlay edges_a of the package
+android.kernarium.edges with the five resources that the helper writes
+for the same shape, and edges_b is turned off. Without a value, with
+one the display does not take, or one the guard refuses, no shape is
+told and both slots are turned off, so a shape that an earlier boot
+left does not stay. The result is the property
+sys.kernarium.edges.boot. A failure is logged and leaves nothing
+enabled.
+
+A shape that crashes system_server is applied once: its digest is
+written to /data/system/kernarium_edges_boot before the shape is
+enabled and removed when boot completes, and the restarted
+system_server finds its own digest there and applies nothing.
+
+services.core links the library statically.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../android/server/om/KernariumEdgesBoot.java | 501 ++++++++++++++++++
- .../server/om/OverlayManagerService.java      |   8 +-
- 2 files changed, 508 insertions(+), 1 deletion(-)
+ services/core/Android.bp                      |   1 +
+ .../android/server/om/KernariumEdgesBoot.java | 203 ++++++++++++++++++
+ .../server/om/OverlayManagerService.java      |  16 +-
+ 3 files changed, 219 insertions(+), 1 deletion(-)
  create mode 100644 services/core/java/com/android/server/om/KernariumEdgesBoot.java
 
+diff --git a/services/core/Android.bp b/services/core/Android.bp
+index 7ce5d205b8911ed77d0abb053a71ebabd9645ba7..d25565e32e01edc2c6ae7f317b71508e6bdffead 100644
+--- a/services/core/Android.bp
++++ b/services/core/Android.bp
+@@ -274,6 +274,7 @@ java_library_static {
+         "android.content.flags-aconfig-java",
+         "trust_token",
+         "ambientcontext_flags_lib",
++        "kernarium-edges-shape",
+     ],
+     javac_shard_size: 50,
+     javacflags: [
 diff --git a/services/core/java/com/android/server/om/KernariumEdgesBoot.java b/services/core/java/com/android/server/om/KernariumEdgesBoot.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..14ab1dfbd6e29c23f15ee054b036a6568e1ef441
+index 0000000000000000000000000000000000000000..5a217767b8455c09236efe67415f9be08d8c3ad5
 --- /dev/null
 +++ b/services/core/java/com/android/server/om/KernariumEdgesBoot.java
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,203 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.om;
 +
@@ -41,16 +65,25 @@ index 0000000000000000000000000000000000000000..14ab1dfbd6e29c23f15ee054b036a656
 +import android.content.om.OverlayIdentifier;
 +import android.content.om.OverlayInfo;
 +import android.content.pm.UserPackage;
++import android.hardware.display.DisplayManagerInternal;
++import android.kernarium.edges.EdgesBoot;
++import android.os.Environment;
 +import android.os.SystemProperties;
 +import android.util.ArraySet;
++import android.util.AtomicFile;
 +import android.util.Slog;
 +import android.util.TypedValue;
++import android.view.Display;
++import android.view.DisplayInfo;
 +
++import com.android.server.LocalServices;
 +import com.android.server.om.OverlayManagerServiceImpl.OperationFailedException;
 +
++import java.io.File;
++import java.io.FileNotFoundException;
++import java.io.FileOutputStream;
++import java.io.IOException;
 +import java.nio.charset.StandardCharsets;
-+import java.security.MessageDigest;
-+import java.security.NoSuchAlgorithmException;
 +import java.util.Collections;
 +import java.util.Set;
 +
@@ -61,410 +94,94 @@ index 0000000000000000000000000000000000000000..14ab1dfbd6e29c23f15ee054b036a656
 + * The overlay manager applies it while it initialises the system user, before it hands that user's enabled overlays
 + * to the package manager for the first time, so that the shape is in force before SystemUI and the launcher draw.
 + *
-+ * <p>The value is {@code 1/<W>x<H>/<top>/<bottom>/<rt>/<rb>/<pad>} with no space and no equal sign, where top is
-+ * {@code -} or {@code [anchor ":"] x "," y "," w "," h} (anchor c, l or r; x may be negative), bottom is {@code -} or
-+ * {@code w "," h}, and every number has one to five digits. It is the helper's request body in a form the kernel
-+ * command line carries. The shape becomes the overlay {@code edges_a} of the package {@code android.kernarium.edges},
-+ * with the five resources the helper writes for the same body, and the other slot is turned off. Without a value, or
-+ * with one the display does not take, no shape is told and both slots are off, so an earlier boot's shape does not stay.
-+ * A feature never fails a boot: whatever goes wrong here is logged and leaves nothing enabled.
++ * <p>The reading of the value, its check against the display and the boot-loop guard are the library
++ * kernarium-edges-shape's ({@link EdgesBoot}), which the helper links as well: the shape becomes the overlay
++ * {@code edges_a} of the package {@code android.kernarium.edges} with the five resources the helper writes for the same
++ * body, and the other slot is turned off. Without a value, with one the display does not take, or one the guard
++ * refuses, no shape is told and both slots are off, so a shape that an earlier boot left does not stay.
++ *
++ * <p>The result is the property {@code sys.kernarium.edges.boot}: {@code applied:<digest>}, {@code none} or
++ * {@code invalid:<size|syntax|range|loop|error>}. A feature never fails a boot: whatever goes wrong here is logged and
++ * leaves nothing enabled.
 + */
 +final class KernariumEdgesBoot {
 +    private static final String TAG = "KernariumEdges";
-+    static final String VALUE_PROPERTY = "ro.boot.kernarium.edges";
-+    static final String RESULT_PROPERTY = "sys.kernarium.edges.boot";
 +    private static final String OWNER = "android.kernarium.edges";
 +    private static final String TARGET = "android";
 +    static final String SLOT_A = "edges_a";
 +    static final String SLOT_B = "edges_b";
-+    /** A value longer than this is refused. */
-+    static final int MAXIMUM_VALUE = 80;
-+    private static final int MAXIMUM_SIZE = 16384;
-+    private static final int LARGE_SMALLEST_WIDTH_DP = 600;
++    /** The guard: the digest of a shape that a boot applied and that has not reached boot completion. */
++    static final String GUARD_FILE = "kernarium_edges_boot";
 +
 +    private KernariumEdgesBoot() {
 +    }
 +
-+    /** What the boot's value comes to: the state the result property carries, and the shape when it is applied. */
-+    static final class Decision {
-+        final String state;
-+        final Shape shape;
++    /** The guard in /data/system. A write returns true only once the digest is on storage, so that a crash that follows leaves it. */
++    private static final class FileGuard implements EdgesBoot.Guard {
++        private final AtomicFile file = new AtomicFile(new File(Environment.getDataSystemDirectory(), GUARD_FILE));
 +
-+        Decision(String state, Shape shape) {
-+            this.state = state;
-+            this.shape = shape;
-+        }
-+    }
-+
-+    /** The five resources of a shape. */
-+    static final class Shape {
-+        /** The string of both cutout resources, in display pixels; empty for no piece. */
-+        final String cutout;
-+        final int radiusTop;
-+        final int radiusBottom;
-+        final int padding;
-+
-+        Shape(String cutout, int radiusTop, int radiusBottom, int padding) {
-+            this.cutout = cutout;
-+            this.radiusTop = radiusTop;
-+            this.radiusBottom = radiusBottom;
-+            this.padding = padding;
-+        }
-+    }
-+
-+    private static final class Top {
-+        final char anchor;
-+        final int x;
-+        final int y;
-+        final int w;
-+        final int h;
-+
-+        Top(char anchor, int x, int y, int w, int h) {
-+            this.anchor = anchor;
-+            this.x = x;
-+            this.y = y;
-+            this.w = w;
-+            this.h = h;
-+        }
-+    }
-+
-+    private static final class Band {
-+        final int w;
-+        final int h;
-+
-+        Band(int w, int h) {
-+            this.w = w;
-+            this.h = h;
-+        }
-+    }
-+
-+    private static final class Body {
-+        final int width;
-+        final int height;
-+        final Top top;
-+        final Band band;
-+        final int rt;
-+        final int rb;
-+        final int pad;
-+
-+        Body(int width, int height, Top top, Band band, int rt, int rb, int pad) {
-+            this.width = width;
-+            this.height = height;
-+            this.top = top;
-+            this.band = band;
-+            this.rt = rt;
-+            this.rb = rb;
-+            this.pad = pad;
++        @Override
++        public String read() {
++            try {
++                return new String(file.readFully(), StandardCharsets.UTF_8).trim();
++            } catch (FileNotFoundException none) {
++                return null;
++            } catch (IOException | RuntimeException unreadable) {
++                // A file that cannot be read is not a digest; the write that follows fails as well when the storage is at fault.
++                return null;
++            }
 +        }
 +
-+        /** The helper's canonical body, which the digest is taken over. */
-+        String canonical() {
-+            StringBuilder out = new StringBuilder(64);
-+            out.append("top=");
-+            if (top == null) {
-+                out.append('-');
-+            } else {
-+                if (top.anchor != 'c') {
-+                    out.append(top.anchor).append(':');
++        @Override
++        public boolean write(String digest) {
++            FileOutputStream out = null;
++            try {
++                out = file.startWrite();
++                out.write(digest.getBytes(StandardCharsets.UTF_8));
++                file.finishWrite(out);
++                return true;
++            } catch (IOException | RuntimeException e) {
++                Slog.w(TAG, "the guard of the screen's shape at boot could not be written", e);
++                if (out != null) {
++                    file.failWrite(out);
 +                }
-+                out.append(top.x).append(',').append(top.y).append(',').append(top.w).append(',').append(top.h);
++                return false;
 +            }
-+            out.append(" bottom=");
-+            if (band == null) {
-+                out.append('-');
-+            } else {
-+                out.append(band.w).append(',').append(band.h);
-+            }
-+            return out.append(" rt=").append(rt).append(" rb=").append(rb).append(" pad=").append(pad).toString();
++        }
++
++        @Override
++        public void clear() {
++            file.delete();
 +        }
 +    }
 +
 +    /**
-+     * Reads the value of the boot and judges it for a display of the value's own size and the given density:
-+     * {@code none} for no value, {@code applied:<digest>} with the shape, or {@code invalid:syntax}, {@code size} or
-+     * {@code range}. The digest is the helper's: the first eight hex digits of the SHA-256 of the canonical body.
++     * What the host stated, judged for the default display's own mode and density. A value that is empty is judged with no
++     * read of the display. Throws when the display cannot be read: the caller reports it as an error.
 +     */
-+    static Decision decide(String value, int densityDpi) {
-+        if (value == null || value.isEmpty()) {
-+            return new Decision("none", null);
++    private static EdgesBoot.Decision decide(String value) {
++        if (value.isEmpty()) {
++            return EdgesBoot.decide(value, 0, 0, 0, 0, 0, null);
 +        }
-+        if (value.length() > MAXIMUM_VALUE) {
-+            return new Decision("invalid:size", null);
++        final DisplayManagerInternal displays = LocalServices.getService(DisplayManagerInternal.class);
++        final DisplayInfo info = displays == null ? null : displays.getDisplayInfo(Display.DEFAULT_DISPLAY);
++        final Display.Mode current = info == null ? null : info.getMode();
++        if (current == null) {
++            throw new IllegalStateException("the default display cannot be read");
 +        }
-+        Body body = parse(value);
-+        if (body == null) {
-+            return new Decision("invalid:syntax", null);
-+        }
-+        try {
-+            if (!legal(body, densityDpi)) {
-+                return new Decision("invalid:range", null);
-+            }
-+        } catch (ArithmeticException overflow) {
-+            return new Decision("invalid:range", null);
-+        }
-+        return new Decision("applied:" + digest(body.canonical()), build(body));
-+    }
-+
-+    private static Body parse(String value) {
-+        for (int i = 0; i < value.length(); i++) {
-+            char c = value.charAt(i);
-+            if (c <= 0x20 || c > 0x7e || c == '=') {
-+                return null;
-+            }
-+        }
-+        String[] fields = value.split("/", -1);
-+        if (fields.length != 7 || !"1".equals(fields[0])) {
-+            return null;
-+        }
-+        int times = fields[1].indexOf('x');
-+        if (times < 1) {
-+            return null;
-+        }
-+        int width = unsigned(fields[1].substring(0, times));
-+        int height = unsigned(fields[1].substring(times + 1));
-+        if (width < 1 || width > MAXIMUM_SIZE || height < 1 || height > MAXIMUM_SIZE) {
-+            return null;
-+        }
-+        Top top = null;
-+        if (!"-".equals(fields[2])) {
-+            char anchor = 'c';
-+            String numbers = fields[2];
-+            if (numbers.length() > 1 && numbers.charAt(1) == ':') {
-+                anchor = numbers.charAt(0);
-+                if (anchor != 'c' && anchor != 'l' && anchor != 'r') {
-+                    return null;
-+                }
-+                numbers = numbers.substring(2);
-+            }
-+            String[] parts = numbers.split(",", -1);
-+            if (parts.length != 4) {
-+                return null;
-+            }
-+            int x = signed(parts[0]);
-+            int y = unsigned(parts[1]);
-+            int w = unsigned(parts[2]);
-+            int h = unsigned(parts[3]);
-+            if (x == INVALID || y == INVALID || w == INVALID || h == INVALID) {
-+                return null;
-+            }
-+            top = new Top(anchor, x, y, w, h);
-+        }
-+        Band band = null;
-+        if (!"-".equals(fields[3])) {
-+            String[] parts = fields[3].split(",", -1);
-+            if (parts.length != 2) {
-+                return null;
-+            }
-+            int w = unsigned(parts[0]);
-+            int h = unsigned(parts[1]);
-+            if (w == INVALID || h == INVALID) {
-+                return null;
-+            }
-+            band = new Band(w, h);
-+        }
-+        int rt = unsigned(fields[4]);
-+        int rb = unsigned(fields[5]);
-+        int pad = unsigned(fields[6]);
-+        if (rt == INVALID || rb == INVALID || pad == INVALID) {
-+            return null;
-+        }
-+        return new Body(width, height, top, band, rt, rb, pad);
-+    }
-+
-+    private static final int INVALID = Integer.MIN_VALUE;
-+
-+    /** Whether the text is one to five ASCII digits from {@code from} on. */
-+    private static boolean digits(String text, int from) {
-+        int count = text.length() - from;
-+        if (count < 1 || count > 5) {
-+            return false;
-+        }
-+        for (int i = from; i < text.length(); i++) {
-+            char c = text.charAt(i);
-+            if (c < '0' || c > '9') {
-+                return false;
-+            }
-+        }
-+        return true;
-+    }
-+
-+    private static int unsigned(String text) {
-+        return digits(text, 0) ? Integer.parseInt(text) : INVALID;
-+    }
-+
-+    private static int signed(String text) {
-+        if (text.startsWith("-")) {
-+            return digits(text, 1) ? -Integer.parseInt(text.substring(1)) : INVALID;
-+        }
-+        return unsigned(text);
-+    }
-+
-+    private static String digest(String canonical) {
-+        try {
-+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.US_ASCII));
-+            StringBuilder out = new StringBuilder(8);
-+            for (int i = 0; i < 4; i++) {
-+                out.append(Character.forDigit((hash[i] >> 4) & 0xf, 16)).append(Character.forDigit(hash[i] & 0xf, 16));
-+            }
-+            return out.toString();
-+        } catch (NoSuchAlgorithmException e) {
-+            throw new IllegalStateException(e);
-+        }
-+    }
-+
-+    /**
-+     * Whether a display of the body's size takes the body: the helper's rules (EdgesShape.legal) of the range, the
-+     * short edge, the large screen and the room left for the system bars.
-+     */
-+    private static boolean legal(Body body, int densityDpi) {
-+        final int w = body.width;
-+        final int h = body.height;
-+        if (densityDpi <= 0) {
-+            return false;
-+        }
-+        boolean large = (long) Math.min(w, h) * 160 >= (long) LARGE_SMALLEST_WIDTH_DP * densityDpi;
-+        if ((body.top != null || body.band != null) && (!(h > w) || large)) {
-+            return false;
-+        }
-+        int shortSide = Math.min(w, h);
-+        if (Math.multiplyExact(2, body.rt) > shortSide || Math.multiplyExact(2, body.rb) > shortSide) {
-+            return false;
-+        }
-+        if (body.pad > Math.max(body.rt, body.rb)) {
-+            return false;
-+        }
-+        int topBottom = 0;
-+        if (body.top == null) {
-+            if (Math.multiplyExact(2, Math.subtractExact(shortSide, Math.multiplyExact(2, body.pad))) < shortSide) {
-+                return false;
-+            }
-+        } else {
-+            Top t = body.top;
-+            if (t.h < 1 || t.w < t.h || Math.multiplyExact(4, Math.addExact(t.y, t.h)) > h) {
-+                return false;
-+            }
-+            int left2;
-+            int right2;
-+            if (t.anchor == 'c') {
-+                if (Math.addExact(Math.multiplyExact(2, Math.abs(t.x)), t.w) > w) {
-+                    return false;
-+                }
-+                left2 = Math.addExact(Math.subtractExact(w, t.w), Math.multiplyExact(2, t.x));
-+                right2 = Math.addExact(left2, Math.multiplyExact(2, t.w));
-+            } else {
-+                if (t.x < 0 || Math.addExact(t.x, t.w) > w) {
-+                    return false;
-+                }
-+                if (t.anchor == 'l') {
-+                    left2 = Math.multiplyExact(2, t.x);
-+                    right2 = Math.addExact(left2, Math.multiplyExact(2, t.w));
-+                } else {
-+                    right2 = Math.subtractExact(Math.multiplyExact(2, w), Math.multiplyExact(2, t.x));
-+                    left2 = Math.subtractExact(right2, Math.multiplyExact(2, t.w));
++        // As the helper reads the largest mode (EdgesApplier.mode): the first mode of the greatest width.
++        Display.Mode largest = current;
++        int greatest = 0;
++        if (info.supportedModes != null) {
++            for (Display.Mode mode : info.supportedModes) {
++                if (mode.getPhysicalWidth() > greatest) {
++                    greatest = mode.getPhysicalWidth();
++                    largest = mode;
 +                }
 +            }
-+            boolean touchesLeft = left2 <= 0;
-+            boolean touchesRight = right2 >= Math.multiplyExact(2, w);
-+            int leftRoom2 = Math.subtractExact(left2, Math.multiplyExact(2, body.pad));
-+            int rightRoom2 = Math.subtractExact(Math.subtractExact(Math.multiplyExact(2, w), right2),
-+                    Math.multiplyExact(2, body.pad));
-+            if (touchesLeft && touchesRight) {
-+                return false;
-+            }
-+            if (touchesLeft) {
-+                if (rightRoom2 < w) {
-+                    return false;
-+                }
-+            } else if (touchesRight) {
-+                if (leftRoom2 < w) {
-+                    return false;
-+                }
-+            } else if (Math.multiplyExact(4, leftRoom2) < w || Math.multiplyExact(4, rightRoom2) < w) {
-+                return false;
-+            }
-+            topBottom = t.y + t.h;
 +        }
-+        int bandHeight = 0;
-+        if (body.band != null) {
-+            Band b = body.band;
-+            if (b.w < 1 || b.w > w || b.h < 1 || Math.multiplyExact(16, b.h) > h) {
-+                return false;
-+            }
-+            bandHeight = b.h;
-+        }
-+        return Math.multiplyExact(4, Math.subtractExact(Math.subtractExact(h, topBottom), bandHeight))
-+                >= Math.multiplyExact(3, h);
-+    }
-+
-+    /** The five resources of a body the display takes, as the helper builds them for a display with one mode. */
-+    private static Shape build(Body body) {
-+        final int w = body.width;
-+        final int h = body.height;
-+        StringBuilder out = new StringBuilder(160);
-+        if (body.top != null) {
-+            Top piece = body.top;
-+            int width = piece.anchor == 'c' && ((w - piece.w) & 1) != 0 ? piece.w + 1 : piece.w;
-+            int left;
-+            if (piece.anchor == 'c') {
-+                left = (w - width) / 2 + piece.x;
-+            } else if (piece.anchor == 'l') {
-+                left = piece.x;
-+            } else {
-+                left = w - piece.x - width;
-+            }
-+            appendTop(out, left, piece.y, left + width, piece.y + piece.h, piece.anchor, w);
-+        }
-+        if (body.band != null) {
-+            int width = ((w - body.band.w) & 1) != 0 ? body.band.w + 1 : body.band.w;
-+            int left = (w - width) / 2;
-+            if (out.length() > 0) {
-+                out.append(' ');
-+            }
-+            appendBand(out, left, h - body.band.h, left + width, w, h);
-+        }
-+        return new Shape(out.toString(), body.rt, body.rb, body.pad);
-+    }
-+
-+    /** The top piece's path, with the marker of its anchor after it when it is not centred. */
-+    private static void appendTop(StringBuilder out, int left, int top, int right, int bottom, char anchor,
-+            int displayWidth) {
-+        // Coordinates are doubled so that a half pixel is exact: relative to the centre, the left edge or the right edge.
-+        final int origin2 = anchor == 'c' ? displayWidth : anchor == 'l' ? 0 : 2 * displayWidth;
-+        final int height = bottom - top;
-+        if (top == 0) {
-+            // A notch: a rectangle at the top edge.
-+            out.append("M ").append(number(2 * left - origin2)).append(",0 H ").append(number(2 * right - origin2))
-+                    .append(" V ").append(height).append(" H ").append(number(2 * left - origin2)).append(" Z");
-+        } else {
-+            // An island: a capsule, with a radius of half its height.
-+            String a = number(2 * left - origin2 + height);
-+            String b = number(2 * right - origin2 - height);
-+            String radius = number(height);
-+            out.append("M ").append(a).append(',').append(top).append(" H ").append(b).append(" A ").append(radius)
-+                    .append(',').append(radius).append(" 0 0 1 ").append(b).append(',').append(bottom).append(" H ")
-+                    .append(a).append(" A ").append(radius).append(',').append(radius).append(" 0 0 1 ").append(a)
-+                    .append(',').append(top).append(" Z");
-+        }
-+        if (anchor == 'l') {
-+            out.append(" @left");
-+        } else if (anchor == 'r') {
-+            out.append(" @right");
-+        }
-+    }
-+
-+    /** The band: after {@code @bottom}, whose origin is the bottom edge's centre, so y is negative. */
-+    private static void appendBand(StringBuilder out, int left, int top, int right, int displayWidth,
-+            int displayHeight) {
-+        String l = number(2 * left - displayWidth);
-+        String r = number(2 * right - displayWidth);
-+        out.append("@bottom M ").append(l).append(',').append(top - displayHeight).append(" H ").append(r)
-+                .append(" V 0 H ").append(l).append(" Z");
-+    }
-+
-+    /** A number given doubled: whole, or ending in .5. */
-+    private static String number(int doubled) {
-+        int magnitude = Math.abs(doubled);
-+        return (doubled < 0 ? "-" : "") + (magnitude / 2) + ((magnitude & 1) != 0 ? ".5" : "");
++        return EdgesBoot.decide(value, current.getPhysicalWidth(), current.getPhysicalHeight(), info.logicalDensityDpi,
++                largest.getPhysicalWidth(), largest.getPhysicalHeight(), new FileGuard());
 +    }
 +
 +    /**
@@ -477,37 +194,35 @@ index 0000000000000000000000000000000000000000..14ab1dfbd6e29c23f15ee054b036a656
 +        final ArraySet<UserPackage> changed = new ArraySet<>();
 +        String state;
 +        try {
-+            int density = SystemProperties.getInt("ro.sf.lcd_density", 0);
-+            if (density <= 0) {
-+                density = SystemProperties.getInt("ro.boot.lcd_density", 0);
-+            }
-+            final Decision decision = decide(SystemProperties.get(VALUE_PROPERTY, ""), density);
++            final EdgesBoot.Decision decision = decide(SystemProperties.get(EdgesBoot.PROPERTY, ""));
 +            state = decision.state;
 +            disable(impl, userId, SLOT_B, changed);
-+            if (decision.shape == null) {
++            if (!decision.applies()) {
 +                disable(impl, userId, SLOT_A, changed);
++                Slog.i(TAG, "Andarium: the screen's shape at boot: " + state);
 +            } else {
 +                final OverlayIdentifier slot = new OverlayIdentifier(OWNER, SLOT_A);
 +                // The five resources and their order are the helper's (EdgesApplier.register).
 +                final FabricatedOverlay overlay = new FabricatedOverlay(SLOT_A, TARGET);
 +                overlay.setOwningPackage(OWNER);
 +                overlay.setResourceValue("android:string/config_mainBuiltInDisplayCutout", TypedValue.TYPE_STRING,
-+                        decision.shape.cutout, null);
++                        decision.cutout, null);
 +                overlay.setResourceValue("android:string/config_mainBuiltInDisplayCutoutRectApproximation",
-+                        TypedValue.TYPE_STRING, decision.shape.cutout, null);
-+                overlay.setResourceValue("android:dimen/rounded_corner_radius_top", (float) decision.shape.radiusTop,
++                        TypedValue.TYPE_STRING, decision.cutout, null);
++                overlay.setResourceValue("android:dimen/rounded_corner_radius_top", (float) decision.radiusTop,
 +                        TypedValue.COMPLEX_UNIT_PX, null);
-+                overlay.setResourceValue("android:dimen/rounded_corner_radius_bottom",
-+                        (float) decision.shape.radiusBottom, TypedValue.COMPLEX_UNIT_PX, null);
-+                overlay.setResourceValue("android:dimen/rounded_corner_content_padding",
-+                        (float) decision.shape.padding, TypedValue.COMPLEX_UNIT_PX, null);
++                overlay.setResourceValue("android:dimen/rounded_corner_radius_bottom", (float) decision.radiusBottom,
++                        TypedValue.COMPLEX_UNIT_PX, null);
++                overlay.setResourceValue("android:dimen/rounded_corner_content_padding", (float) decision.padding,
++                        TypedValue.COMPLEX_UNIT_PX, null);
 +                changed.addAll(impl.registerFabricatedOverlay(overlay.getInternal()));
 +                changed.addAll(impl.setEnabled(slot, true, userId, Collections.emptyList()));
 +                changed.addAll(impl.setHighestPriority(slot, userId));
++                Slog.i(TAG, "Andarium: Android is told the screen's shape at boot (" + decision.digest + ")");
 +            }
 +        } catch (OperationFailedException | RuntimeException e) {
 +            Slog.w(TAG, "the screen's shape could not be applied at boot", e);
-+            state = "invalid:error";
++            state = EdgesBoot.INVALID + EdgesBoot.ERROR;
 +            try {
 +                disable(impl, userId, SLOT_A, changed);
 +                disable(impl, userId, SLOT_B, changed);
@@ -515,13 +230,24 @@ index 0000000000000000000000000000000000000000..14ab1dfbd6e29c23f15ee054b036a656
 +                Slog.w(TAG, "the screen's shape could not be turned off", again);
 +            }
 +        }
-+        Slog.i(TAG, "boot " + state);
 +        try {
-+            SystemProperties.set(RESULT_PROPERTY, state);
++            SystemProperties.set(EdgesBoot.RESULT_PROPERTY, state);
 +        } catch (RuntimeException e) {
 +            Slog.w(TAG, "the result of the boot could not be set", e);
 +        }
 +        return changed;
++    }
++
++    /**
++     * The boot reached completion (PHASE_BOOT_COMPLETED): a boot that got this far did not loop, so what the guard held is
++     * given up and the value applies again at the next boot.
++     */
++    static void bootCompleted() {
++        try {
++            EdgesBoot.completed(new FileGuard());
++        } catch (RuntimeException e) {
++            Slog.w(TAG, "the guard of the screen's shape at boot could not be cleared", e);
++        }
 +    }
 +
 +    private static void disable(OverlayManagerServiceImpl impl, int userId, String slot, Set<UserPackage> changed)
@@ -536,10 +262,25 @@ index 0000000000000000000000000000000000000000..14ab1dfbd6e29c23f15ee054b036a656
 +    }
 +}
 diff --git a/services/core/java/com/android/server/om/OverlayManagerService.java b/services/core/java/com/android/server/om/OverlayManagerService.java
-index 1af17a8e55688aefbc7bd92350fd8c0da2d47784..be22cac9884841482b6b8fc092407bb82352872f 100644
+index 1af17a8e55688aefbc7bd92350fd8c0da2d47784..036bf6b83ae030b6ed0860ff5d082c479f0303db 100644
 --- a/services/core/java/com/android/server/om/OverlayManagerService.java
 +++ b/services/core/java/com/android/server/om/OverlayManagerService.java
-@@ -361,7 +361,13 @@ public final class OverlayManagerService extends SystemService {
+@@ -328,6 +328,14 @@ public final class OverlayManagerService extends SystemService {
+         // Intentionally left empty.
+     }
+ 
++    @Override
++    public void onBootPhase(int phase) {
++        if (phase == PHASE_BOOT_COMPLETED) {
++            // A boot that reached completion did not loop on the screen's shape that the host stated.
++            KernariumEdgesBoot.bootCompleted();
++        }
++    }
++
+     private void initIfNeeded() {
+         final UserManager um = getContext().getSystemService(UserManager.class);
+         final List<UserInfo> users = um.getAliveUsers();
+@@ -361,7 +369,13 @@ public final class OverlayManagerService extends SystemService {
              // ensure overlays in the settings are up-to-date, and propagate
              // any asset changes to the rest of the system
              synchronized (mLock) {
