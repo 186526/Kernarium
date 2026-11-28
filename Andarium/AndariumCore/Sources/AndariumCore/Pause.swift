@@ -537,10 +537,13 @@ public final class PauseController {
             assertionHandles[kind] = media.timers.keepScheduled(named: Self.name(of: kind))
         case .endAssertion(let kind):
             assertionHandles.removeValue(forKey: kind)?.cancel()
-        case .armTimer(let kind, let seconds, let token):
+        case .armTimer(let kind, let seconds, let token, let deadline):
             guard let media else { break }
             timerHandles.removeValue(forKey: kind)?.handle.cancel()
-            let handle = media.timers.schedule(after: seconds) { [weak self] in
+            // A timer for a time on the machine's clock counts what is left of
+            // it: the effects before this one may have waited.
+            let delay = deadline.map { max($0 - media.now(), 0) } ?? seconds
+            let handle = media.timers.schedule(after: delay) { [weak self] in
                 guard let self else { return }
                 if self.timerHandles[kind]?.token == token { self.timerHandles.removeValue(forKey: kind) }
                 self.feed(.timer(kind, token: token))

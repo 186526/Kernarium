@@ -869,9 +869,11 @@ address space holds, so this is a fallback.
   the application has a client that speaks its protocol
   (`MediaPassthrough.clientVersions`, the versions of `MediaBridgeProtocol`):
   `LiveRuntime.makeMediaSource` makes the reader (a `MediaSource`) of such an
-  image, `MediaBridgeChannel`, and nothing exists on any other image or on a
-  boot without the adb key. The reader is `MediaBridgeClient` of
-  `AndariumCore`: it runs the image's `kernarium_media serve` over an
+  image, `MediaBridgeChannel`, and nothing of it exists on any other image or
+  on a boot without the adb key; the output's sound alone is heard on every
+  image, which a Picture in Picture window kept for a game needs. The reader
+  is `MediaBridgeClient` of `AndariumCore`: it runs the image's
+  `kernarium_media serve` over an
   interactive adb stream and treats the guest as hostile. The decoder
   (`MediaBridgeDecoder`) enforces every bound of the golden frames again
   (frame and payload lengths before any allocation, exact layouts, strict

@@ -20,6 +20,9 @@ final class LiveMediaSettings {
 final class LiveMedia {
     var effects: LiveMediaEffects?
     var audio: AudioActivityBridge?
+    /// Where the output's state is read from: the runtime, unless a test says
+    /// otherwise.
+    var audioState: @MainActor () -> (stream: Int32, silence: Int32)? = AudioActivityBridge.runtimeState
     var session: AudioSessionObserver?
     var channel: MediaChannel?
     /// The card and the commands belong to the process: iOS keeps the handlers
@@ -97,13 +100,18 @@ extension LiveRuntime {
 
     // MARK: A run
 
-    /// A guest starts. On an image that passes media through, the output's
-    /// events and the media channel begin with it; on every other image nothing
-    /// of those exists, and the guest pauses at the edge as it always has
-    /// unless a window keeps it. iOS's interruptions and route
-    /// changes are observed on every image (`beginSessionObserver`).
+    /// A guest starts. On an image that passes media through, the media channel
+    /// and the card begin with it; on every other image nothing of those
+    /// exists, and the guest pauses at the edge as it always has unless a window
+    /// keeps it. iOS's interruptions and route changes, and the guest's sound,
+    /// are observed on every image (`beginSessionObserver`,
+    /// `beginSoundObserver`): a window that is kept for a guest that plays
+    /// needs the sound whether or not the image has a reader.
     func beginMedia() {
         beginSessionObserver()
+        // After the channel, where there is one, so that it hears what the
+        // output already is.
+        defer { beginSoundObserver() }
         guard let model, model.mediaPassthroughOffered, !media.active,
               let source = makeMediaSource(operations)
         else { return }
@@ -120,11 +128,16 @@ extension LiveRuntime {
         let channel = MediaChannel(source: source, pause: pause, timers: LivePauseTimers())
         media.channel = channel
         media.effects?.dispatch = { [weak channel] op, package in channel?.send(op, to: package) }
-        let heard: @MainActor (AudioEvent) -> Void = { [weak self] event in
+    }
+
+    /// The guest's sound, as the runtime reports it, reaches the policy (and
+    /// the reader's channel where there is one) on every image.
+    private func beginSoundObserver() {
+        guard media.audio == nil else { return }
+        let audio = AudioActivityBridge(query: media.audioState) { [weak self] event in
             self?.pause.audioEvent(event)
             self?.media.channel?.audio(event)
         }
-        let audio = AudioActivityBridge(tell: heard)
         media.audio = audio
         audio.install()
     }
@@ -143,12 +156,12 @@ extension LiveRuntime {
     func endMedia() {
         media.session?.stop()
         media.session = nil
+        media.audio?.uninstall()
+        media.audio = nil
         guard media.active else { return }
         media.active = false
         // Work still waiting on the runtime's queue was asked for this run.
         pauseEffects.owner.advance()
-        media.audio?.uninstall()
-        media.audio = nil
         media.channel?.reset()
         media.channel = nil
         media.effects?.dispatch = { _, _ in }
@@ -160,9 +173,9 @@ extension LiveRuntime {
     }
 
     /// The guest restarted itself and its new kernel is up: nothing of what the
-    /// host knew of the old one's media holds.
+    /// host knew of the old one's sound or media holds, on an image with no
+    /// reader as on one with.
     func guestRestartedMedia() {
-        guard media.active else { return }
         pauseEffects.owner.advance()
         pause.guestDidRestart()
         media.channel?.reset()
