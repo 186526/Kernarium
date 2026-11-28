@@ -14,6 +14,13 @@ target_include_directories(uml_audio_output_cycle_tests PRIVATE
 uml_add_unit_test(NAME audio-output-cycle COMMAND uml_audio_output_cycle_tests
     LABELS audio)
 
+# So is when the host output has run out of the guest's sound.
+add_executable(uml_audio_underrun_tests underrun_tests.cpp)
+target_include_directories(uml_audio_underrun_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/darwin/device/audio)
+uml_add_unit_test(NAME audio-underrun COMMAND uml_audio_underrun_tests
+    LABELS audio)
+
 # So is when the Apple output replaces its engine and how long it waits for a
 # route that is not there.
 add_executable(uml_audio_output_recovery_tests output_recovery_tests.cpp)

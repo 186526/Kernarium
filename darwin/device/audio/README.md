@@ -40,6 +40,18 @@ from an output problem. A stopped stream holds its queued periods; a released
 stream returns every queued period at once, as the Virtio sound specification
 requires.
 
+## Underruns
+
+The Apple output counts the times it ran out of the guest's sound while the
+guest played (`UnderrunWatch`): the player had consumed every period it was
+given, and the next one reached it more than one output cycle later, so it
+played silence in between. The output's completion handler only stores the
+time the player ran dry; the device's thread, which hands the periods in,
+counts, so nothing on the audio thread takes a lock. A stream that ends counts
+nothing. The count is a platform figure (`platform/audio_figures.hpp`), and the
+session record's history rows carry it as `underruns`
+([`../../runtime/session_record.hpp`](../../runtime/session_record.hpp)).
+
 ## Latency
 
 A completed period's status reports, as the device latency, how long its sound
@@ -298,7 +310,7 @@ changes are absent, since nothing is played.
 `virtio-sound-protocol` (with the activity events), `virtio-sound-microphone`
 (over fakes, never opening the microphone or showing a prompt),
 `audio-background-hold` (the mode, the observer and the session lease over a
-fake session), `audio-mute-clock`, `audio-output-cycle`,
+fake session), `audio-mute-clock`, `audio-output-cycle`, `audio-underrun` (when the output has run dry),
 `audio-service-thread` (the worker's quality of service),
 `audio-session-category` (the session's category and options),
 `guest-virtio-sound-suspend` (a guest suspended under a playing and a paused
