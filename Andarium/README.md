@@ -416,10 +416,13 @@ reads, as Debug does. A launch that sets no `ANDARIUM_` or
   translations in `InfoPlist.xcstrings`); `AndariumPreview` inherits the
   condition but has no `Live/` code and no usage key. The feature is central
   only, with no background mode. `check-release-archive.py` requires the usage
-  text and a `CoreBluetooth.framework` load command (strong or weak) in the
-  executable, or in the dylib beside it where a debug build keeps its code, and
-  refuses `NSBluetoothPeripheralUsageDescription`, a `UIBackgroundModes` entry
-  or a `UIRequiredDeviceCapabilities` entry that names Bluetooth.
+  text, and a load command for the system's CoreBluetooth (its install name,
+  strong or weak) in every slice of the executable the Info.plist names, or of
+  its own `<executable>.debug.dylib` where a debug build keeps its code; the
+  executable must be there and be a Mach-O whose load commands lie within it.
+  It refuses `NSBluetoothPeripheralUsageDescription`, a `UIBackgroundModes`
+  entry or a `UIRequiredDeviceCapabilities` entry that names Bluetooth, whether
+  the array lists it or the dictionary sets it to true or false.
 
 An archive is made after the steps of [Build](#build), with
 `xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium archive`.
@@ -559,8 +562,11 @@ and the launch (`Live/AppUpdateLaunch.swift`).
 
 - `sideload/source.json` is that file for Andarium: the AltStore source that
   [the README's sideloading section](../README.md#sideloading) tells people to
-  add, served from `main`, whose newest version's `size` and `date` are those of
-  its release's IPA (`guest-host-core` reads it with the application's own reader).
+  add, served from `main`. It is updated after a release is published, with
+  the size and the day of that release's IPA, so it may trail the version the
+  project builds; its newest version is never newer than the build, and the
+  entry for the built build agrees with the project (`guest-host-core` reads
+  it with the application's own reader).
 - The address is compiled in, under the `UPDATE_NOTICE` definition, only in a
   Release build whose ignored `GuestHost/Config/Update.local.xcconfig` (from
   `Update.local.xcconfig.example`: a host, a path and the hosts links may name
@@ -726,9 +732,11 @@ control out.
   guest memory than a limit, an iPad, a device with haptics, a compass or a
   camera): the ribbon and its sheet announce only the entries the device meets.
   An entry can also name the feature it is about (Add to Home Screen, Send
-  feedback); the ribbon and its sheet show it only where the feature's own
-  rule offers it (for Send feedback, a build that names a receiver), asked
-  each time they are drawn. Info keeps every entry as written
+  feedback, Screen area); the ribbon and its sheet show it only where the
+  feature's own rule offers it (for Send feedback, a build that names a
+  receiver; for Screen area, a device whose scene has read a screen it suits),
+  asked each time they are drawn, so an answer that waits for the first layout
+  shows its entry then. Info keeps every entry as written
   (`WhatsNewRules`, `WhatsNewStore`). A launch with a launch setting, or one a
   test runs, shows no ribbon and keeps no record, and neither does a launch
   whose notes cannot be read, which also has no What's New row in Info.
