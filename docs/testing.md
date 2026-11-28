@@ -932,13 +932,15 @@ event of the exchange's state in each state, the classification of a reply, what
 Android is taken to hold, who may answer and the counter's wrap;
 `EdgesAreaRuleTests` the area and the notice for every combination;
 `EdgesLinkSearchTests` a search of every order of the events (a fold or a
-turn, a scene need that changes between a shape and one it covers, a trigger, an
-answer that is late, repeated, of another id or boot, lost or refused without
-the shape's digest, a restart, the person dismissing the notice) through the real
+turn, a scene need that changes between a shape and one it covers with its
+settle apart from the change, a trigger, an answer that is late, repeated, of
+another id or boot, lost or refused without the shape's digest, a restart, the
+person dismissing the notice) through the real
 `EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
 safe area only while Android holds what covers the need (after an outside loss
 of what it holds, the Whole screen that stood at the next trigger may stand
 until the check after it is answered, and is not raised again meanwhile), that
+no answer after a change of the scene under its exchange counts as current, that
 the notice follows the outcome, and that every order converges. Its reduced
 size runs with the suite; the full size is opt-in
 (`ANDARIUM_EDGES_SEARCH=full`, a minute optimised:
@@ -949,7 +951,10 @@ exchange and what the layout does at each point, the one follow-up, a restart
 during an exchange and a boot begun in the turn of another, a return to the
 foreground (also while the readings disagree, or queued behind an exchange), a
 burst of changes and a change undone inside the settle (also a change of the
-gesture deferral before the first screen's settle ends), what the link was sent
+gesture deferral before the first screen's settle ends), a fold during an
+exchange (its answer, or its refusal for the display folded away, inside the
+settle, and a fold with its undo), the notice's dismissal ending with the boot
+it was for, what the link was sent
 against what was merely seen or queued, a failure and its notice, a release
 with no helper and the end of a run (no shell call after it), a trigger while the
 readings disagree, and the folding phone's cover and inner display.
