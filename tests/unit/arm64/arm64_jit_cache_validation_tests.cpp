@@ -402,6 +402,112 @@ void related_change_retires_only_the_blocks_it_touches()
 	require(after.link_ranged_misses == 0);
 }
 
+/* The same three blocks in A32 or T32, which a record's extent and key address
+ * are computed differently for: the units are words or halfwords. */
+void aarch32_change_retires_only_the_blocks_it_touches(bool thumb)
+{
+	const unsigned long generation = thumb ? 8113 : 8112;
+	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	constexpr std::uint32_t base = 0x470'0000U;
+	constexpr auto first = base;
+	constexpr auto second = base + page;
+	constexpr auto third = base + 2 * page;
+	JitBacking backing{4};
+	const auto put16 = [&](std::uint32_t address, std::uint16_t value) {
+		backing.put(address - base, std::as_bytes(std::span{&value, 1}));
+	};
+	/* b.w to `target` from the halfword at `source`, offsets below 4 MiB. */
+	const auto thumb_branch = [&](std::uint32_t source, std::uint32_t target) {
+		const auto offset = target - (source + 4U);
+		put16(source, static_cast<std::uint16_t>(0xf000U | (offset >> 12U & 0x3ffU)));
+		put16(source + 2U, static_cast<std::uint16_t>(0xb800U | (offset >> 1U & 0x7ffU)));
+	};
+	const auto set_third = [&](unsigned immediate) {
+		if (thumb)
+			put16(third, static_cast<std::uint16_t>(0x3000U | immediate));
+		else
+			backing.put32(third - base, 0xe280'0000U | immediate);
+	};
+	if (thumb) {
+		thumb_branch(first, second);
+		put16(second, 0x3001); // adds r0, #1
+		thumb_branch(second + 2U, third);
+		put16(third + 2U, 0xdf00); // svc #0
+	} else {
+		backing.put32(0, 0xea00'0000U |
+			((second - (first + 8U)) / 4U & 0x00ff'ffffU));
+		backing.put32(page, 0xe280'0001U); // add r0, r0, #1
+		backing.put32(page + 4U, 0xea00'0000U |
+			((third - (second + 4U + 8U)) / 4U & 0x00ff'ffffU));
+		backing.put32(2 * page + 4U, 0xef00'0000U); // svc #0
+	}
+	set_third(2);
+	JitMapping mapping{generation, base, backing, 4};
+	JitExecutor executor;
+	StaticGuestMemory memory;
+	arm64::CpuState cpu{};
+	cpu.a32 = 1;
+	const auto call = [&] {
+		require(executor.begin_execution(generation, cpu.pc));
+		std::size_t executed = 0;
+		const auto event =
+			executor.run_a32_block(cpu, memory, generation, executed);
+		executor.end_execution();
+		return Run{event, executed};
+	};
+	const auto entry = [&](std::uint32_t address) {
+		return thumb ? arm64::aarch32::t32_key(address) :
+			       arm64::aarch32::a32_key(address);
+	};
+	const auto chain = [&] {
+		cpu.pc = entry(first);
+		cpu.registers[0] = 0;
+		return call();
+	};
+	const auto link_up = [&](unsigned expected) {
+		for (int attempt = 0; attempt < 8; ++attempt) {
+			const auto head = chain();
+			auto run = head;
+			while (run.event == ::uml::cpu::EngineEvent::continued)
+				run = call();
+			require(run.event == ::uml::cpu::EngineEvent::system_call);
+			if (head.event == ::uml::cpu::EngineEvent::system_call &&
+			    head.executed == 5) {
+				require(cpu.registers[0] == expected);
+				return;
+			}
+		}
+		require(false);
+	};
+	link_up(3);
+	const auto before = executor.cache_validation_diagnostics();
+
+	/* A page no block is on changes nothing. */
+	darwin_uml_static_vm_invalidate_code(base + 3 * page);
+	auto run = chain();
+	require(run.event == ::uml::cpu::EngineEvent::system_call);
+	require(run.executed == 5);
+	require(cpu.registers[0] == 3);
+
+	/* The third block's page: only that block leaves its chain. */
+	set_third(7);
+	darwin_uml_static_vm_invalidate_code(third);
+	run = chain();
+	require(run.event == ::uml::cpu::EngineEvent::continued);
+	require(run.executed == 3);
+	require(cpu.registers[0] == 1);
+	run = call();
+	require(run.event == ::uml::cpu::EngineEvent::system_call);
+	require(cpu.registers[0] == 8);
+	link_up(8);
+
+	const auto after = executor.cache_validation_diagnostics();
+	require(after.link_wipes == before.link_wipes);
+	require(after.link_ranged_passes == before.link_ranged_passes + 2);
+	require(after.link_records_retired == before.link_records_retired + 1);
+	require(after.link_ranged_misses == 0);
+}
+
 /* A page flushed with the code it held takes its blocks out of their chains
  * until each has been looked up and found unchanged; then they run linked
  * again. */
@@ -1333,6 +1439,8 @@ int main()
 	cross_page_block_is_validated_completely();
 	unrelated_change_keeps_the_chains();
 	related_change_retires_only_the_blocks_it_touches();
+	aarch32_change_retires_only_the_blocks_it_touches(false);
+	aarch32_change_retires_only_the_blocks_it_touches(true);
 	flushed_page_with_the_same_code_links_again();
 	unnamed_changes_wipe_every_record();
 	cross_page_block_is_retired_by_either_page();
