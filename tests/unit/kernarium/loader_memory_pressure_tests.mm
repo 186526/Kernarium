@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <mutex>
 #include <pthread.h>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -261,11 +262,59 @@ void gpuIdleHoldTests()
     selectedApi.store(nullptr);
 }
 
+/* What the fake runtime was told of the screen's shape, and what it answers. */
+struct FakeDisplayEdges {
+    std::string value;
+    bool isNull = false;
+    int calls = 0;
+    int answer = 0;
+} fakeDisplayEdges;
+
+int fakeSetAndroidDisplayEdges(const char* value)
+{
+    fakeDisplayEdges.isNull = value == nullptr;
+    fakeDisplayEdges.value = value == nullptr ? "" : value;
+    ++fakeDisplayEdges.calls;
+    return fakeDisplayEdges.answer;
+}
+
+/* The loader's setter of the screen's shape says no runtime is loaded with none
+ * (and does not ask a runtime that is not there), and with one forwards the text
+ * as given, null included, and hands the answer back. */
+void displayEdgesTests()
+{
+    selectedApi.store(nullptr);
+    check(kernarium_runtime_loader_set_android_display_edges("1/804x1748/-/-/0/0/0") == -ENODEV,
+        "the setter took effect with no runtime");
+    check(kernarium_runtime_loader_set_android_display_edges(nullptr) == -ENODEV,
+        "the setter with null took effect with no runtime");
+    check(fakeDisplayEdges.calls == 0, "the setter reached a runtime with none loaded");
+
+    static kernarium_runtime_api table;
+    table = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    table.set_android_display_edges = fakeSetAndroidDisplayEdges;
+    selectedApi.store(&table);
+    check(kernarium_runtime_loader_set_android_display_edges("1/804x1748/0,28,250,73/322,68/124/124/37") == 0,
+        "the runtime's answer did not reach the caller");
+    check(fakeDisplayEdges.calls == 1 && fakeDisplayEdges.value == "1/804x1748/0,28,250,73/322,68/124/124/37" &&
+              !fakeDisplayEdges.isNull,
+        "the value was not forwarded as given");
+    fakeDisplayEdges.answer = -EINVAL;
+    check(kernarium_runtime_loader_set_android_display_edges("off") == -EINVAL && fakeDisplayEdges.value == "off",
+        "a refusal did not reach the caller, or the value was changed on the way");
+    fakeDisplayEdges.answer = 0;
+    check(kernarium_runtime_loader_set_android_display_edges(nullptr) == 0 && fakeDisplayEdges.isNull &&
+              fakeDisplayEdges.calls == 3,
+        "null was not forwarded as null");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
- * added since version 39. Versions 49, 50 and 51 are refused by name: 49 reads
- * every nonzero use_jit as a JIT request, 50 is another table's number and 51
- * has no hold that waits for quiet. */
+ * added since version 39. Versions 49, 50, 51 and 52 are refused by name: 49
+ * reads every nonzero use_jit as a JIT request, 50 is another table's number, 51
+ * has no hold that waits for quiet and 52 no way to tell the guest the screen's
+ * shape. */
 void tableTests()
 {
     kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
@@ -274,14 +323,18 @@ void tableTests()
     check(!validApi(nullptr, KERNARIUM_RUNTIME_GUEST_LINUX), "a null table was taken");
 
     for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, 49U, 50U,
-             51U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+             51U, 52U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
-    api.struct_size = offsetof(kernarium_runtime_api, hold_gpu_when_idle);
+    api.struct_size = offsetof(kernarium_runtime_api, set_android_display_edges);
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last entry was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, hold_gpu_when_idle);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last two entries was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.struct_size = offsetof(kernarium_runtime_api, jit_matches_prepared);
@@ -326,10 +379,16 @@ void tableTests()
     check(api.struct_size == sizeof(api), "the table with no idle hold is not of full size");
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without hold_gpu_when_idle was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_android_display_edges = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no display edges setter is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without set_android_display_edges was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
     gpuIdleHoldTests();
+    displayEdgesTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);
