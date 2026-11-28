@@ -38,9 +38,11 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
   off again whatever the answers were. Two requests, because the job that is scheduled when saver turns on answers the first
   and the job its run schedules answers the second only for an exempt package;
 - the users formats the host's eligibility check relies on (`am get-current-user`, `pm list users`);
-- persistence: after a restart of the guest (the files written back first) the answer is `n=boot s=applied` with the
-  same digest and the cutout is in force from boot, and a notification of the key that keeps the previous boot's id (which the persisted setting
-  still holds) writes no `pending` and commits nothing;
+- persistence: the host states the shape at every boot (the launcher's --android-display-edges), so a restart that is told
+  nothing (the files written back first) answers `n=boot s=off` with both slots disabled, one told the shape answers `n=boot s=applied`
+  with its digest and the cutout in force from boot (also after a run that committed another shape: the value wins), a
+  notification of the key that keeps the previous boot's id (which the persisted setting still holds) writes no `pending` and
+  commits nothing, and the host's first request, which asks for the shape in force, only verifies and changes no slot;
 - a hard stop of the machine HARD_STOP_SECONDS after the answer `applied` was seen (the signal goes first, within
   HARD_STOP_TOLERANCE_SECONDS, and the delay of each stop is reported), --hard-stops times: the files of the overlay may
   be empty at the next start while the overlay manager lists it enabled, so every boot answer of the start (the helper
@@ -52,6 +54,14 @@ the macOS launcher (tools/boot_android.py) at the display the fixture names (--d
   every boot answer of the start is `applied`, and the request that follows changes no slot;
 - the first request: a request written the moment `sys.boot_completed` shows, with no wait for the helper, is
   answered;
+- the shape at boot (edges_boot.py states the criteria): in each navigation mode, three starts on the same data (told nothing,
+  told the shape, told nothing again), read from the first moment adb exists. The start told the shape has `wm size` at the display's
+  size, `sys.kernarium.edges.boot` at `applied:<digest>`, the cutout, strip and corners at a read of the display that ends before the
+  launcher's first frame (and before the boot animation is done), the framework's boot line before it, the same
+  `configuration_changed` values as the start told nothing and none after it with a display or screen-layout bit, no crash and no
+  illegal instruction; the start told nothing after it shows nothing of the shape and lays the taskbar out as the control does (the
+  taskbar's window height and the navigationBars frame); a start in Android's safe mode is told the shape as well; and a start
+  into recovery carries none (no androidboot.kernarium.edges on its command line);
 - the framework's parser (edges_probe_dex.py, run as the shell through app_process): every cutout string of the
   golden file parses to the bounds the model gives, a string the path parser rejects reads as no cutout at all (a
   patched framework; an unpatched one throws IllegalArgumentException, which the run reports), a command letter
@@ -100,6 +110,7 @@ SPEC.loader.exec_module(base)
 boot_android = base.boot_android
 Failure = base.Failure
 
+import edges_boot  # noqa: E402
 import edges_probe_dex  # noqa: E402
 
 GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "edges-golden.txt"
@@ -759,6 +770,9 @@ class Run:
     shape_in_force: Shape | None = None
     # What was read of the helper's answers while the guest last started (restart sets it).
     boot_watch: "BootWatch | None" = None
+    # The value the host states at every boot of the run's present part (the product passes it at every start but recovery's);
+    # None for a start that is told nothing, which is what a restart does unless a check sets this.
+    boot_value: str | None = None
 
     def note(self, text: str) -> None:
         self.notes.append(text)
@@ -766,10 +780,13 @@ class Run:
 
 
 def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, display: Display,
-                instance: pathlib.Path, fresh: bool, settle: bool = True, watch: "BootWatch | None" = None) -> "base.Guest":
+                instance: pathlib.Path, fresh: bool, settle: bool = True, watch: "BootWatch | None" = None,
+                edges_value: str | None = None, safe_mode: bool = False, boot_mode: str | None = None) -> "base.Guest":
     """base.start_guest at the display's size and density, on the given instance (the same one again for a restart).
     With `settle` false the guest is returned the moment `sys.boot_completed` shows, as a host that keys on it sees it. A
-    `watch` reads the helper's answers from the moment the guest's adb exists."""
+    `watch` reads the helper's answers from the moment the guest's adb exists. `edges_value` is the shape the host states at
+    this boot (the launcher's --android-display-edges), `safe_mode` starts Android's safe mode, and `boot_mode` "recovery"
+    starts recovery, which never reaches `sys.boot_completed` and is returned once its adb answers."""
     boot_options = boot_android.parse_arguments([
         *(["--release", str(options.release)] if options.release else []),
         *(["--emulator", str(options.emulator)] if options.emulator else []),
@@ -783,6 +800,9 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, di
         "--display", "offscreen",
         "--audio-output", "null",
         "--engine", "gadgets",
+        *(["--display-edges", edges_value] if edges_value else []),
+        *(["--safe-mode"] if safe_mode else []),
+        *(["--boot-mode", boot_mode] if boot_mode else []),
     ])
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release = boot_android.release_path(boot_options.release)
@@ -806,6 +826,8 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, di
         if watch is not None:
             watch.start(guest)
         boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
+        if boot_mode == "recovery":
+            return guest
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
             raise Failure("Android did not reach sys.boot_completed")
         boot_android.android_instance.booted(instance, identity)
@@ -852,7 +874,7 @@ def restart(run: Run, settle: bool = True, stop_at: float | None = None) -> floa
     watch = BootWatch()
     try:
         run.guest = start_guest(run.options, run.adb, run.private, run.display, run.instance, fresh=False, settle=settle,
-                                watch=watch)
+                                watch=watch, edges_value=getattr(run, "boot_value", None))
     finally:
         watch.finish()
     run.boot_watch = watch
@@ -1333,6 +1355,10 @@ def check_users(run: Run) -> None:
 
 
 def check_persistence(run: Run) -> None:
+    """What a restart keeps. The host states the shape at every boot (the launcher passes it), and the framework's step at boot
+    puts it in force or turns both slots off, so a restart that is told nothing is off, and one told the shape is that shape,
+    even after a run that committed another: the value wins. The key still holds the previous boot's request, which a
+    notification must not take for a new one, and the host's first request, which asks for the shape in force, only verifies."""
     shape = run.shape_in_force or display_shapes(run)[0]
     # The churn check leaves the boot's budget spent, so this check has its own: a fresh boot, then its request.
     budget(run, 1)
@@ -1343,23 +1369,54 @@ def check_persistence(run: Run) -> None:
     run.guest.shell("sync", timeout=120)
     restart(run)
     answer = boot_answer_at_start(run)
-    if answer["state"] != "applied" or answer["digest"] != digest:
-        raise Failure(f"after a restart the answer is {run.edges.property()!r}, not n=boot s=applied d={digest}")
-    settles_to(run.guest, expected_for(shape.body, run.display))
-    # The key still holds the request of the previous boot. A notification that keeps its id is not a new request: the
-    # helper writes no `pending`, commits nothing and leaves the boot answer alone.
-    kept = overlays(run.guest)
-    before = run.edges.property()
-    run.edges.last = (applied.request_id, applied.generation, shape.body)
-    run.edges.notify_unchanged(3)
-    if pending_lines(run.guest) != 0 or run.edges.property() != before or overlays(run.guest) != kept:
-        raise Failure(f"a notification after the restart that kept the previous boot's id was taken as a request: "
-                      f"{run.edges.property()!r}")
-    run.note("persistence: a notification that keeps the previous boot's id writes no `pending` and commits nothing")
-    again = run.edges.apply(shape.body)
-    if again.state != "applied":
-        raise Failure(f"the host's own request after a restart answered {again.line!r}")
-    run.note("persistence: after a restart n=boot s=applied with the same digest, the cutout in force from boot")
+    if answer["state"] != "off" or any(overlays(run.guest).values()):
+        raise Failure(f"after a restart that was told nothing the answer is {run.edges.property()!r} and the slots are "
+                      f"{overlays(run.guest)}, not n=boot s=off with both disabled")
+    settles_to(run.guest, expected_for("off", run.display))
+    run.note("persistence: a restart that is told nothing answers n=boot s=off, both slots disabled, no shape shown")
+    run.boot_value = edges_boot.boot_form(shape.body, run.display.width, run.display.height)
+    try:
+        restart(run)
+        answer = boot_answer_at_start(run)
+        if answer["state"] != "applied" or answer["digest"] != digest:
+            raise Failure(f"after a restart that was told the shape the answer is {run.edges.property()!r}, not "
+                          f"n=boot s=applied d={digest}")
+        settles_to(run.guest, expected_for(shape.body, run.display))
+        # The key still holds the request of the previous boot. A notification that keeps its id is not a new request: the
+        # helper writes no `pending`, commits nothing and leaves the boot answer alone.
+        kept = overlays(run.guest)
+        before = run.edges.property()
+        run.edges.last = (applied.request_id, applied.generation, shape.body)
+        run.edges.notify_unchanged(3)
+        if pending_lines(run.guest) != 0 or run.edges.property() != before or overlays(run.guest) != kept:
+            raise Failure(f"a notification after the restart that kept the previous boot's id was taken as a request: "
+                          f"{run.edges.property()!r}")
+        run.note("persistence: a notification that keeps the previous boot's id writes no `pending` and commits nothing")
+        # The host's first request asks for the shape that the boot's step put in force: it is verified and nothing changes.
+        again = run.edges.send("a", shape.body, count=False)
+        if again.state != "applied" or again.digest != digest or overlays(run.guest) != kept:
+            raise Failure(f"the host's own request after a restart that was told the shape answered {again.line!r} and the "
+                          f"slots went from {kept} to {overlays(run.guest)}: it must only verify")
+        run.note("persistence: after a restart that was told the shape n=boot s=applied with its digest, the cutout in force "
+                 "from boot, and the host's first request changes no slot")
+        # A run that committed another shape and then restarts with the value comes back with the value's shape.
+        other = next((item for item in display_shapes(run) if item.body != shape.body), None)
+        if other is not None:
+            budget(run, 1)
+            changed = run.edges.apply(other.body)
+            if changed.state != "applied" or changed.digest != other.digest:
+                raise Failure(f"{other.name} was answered {changed.line!r} before the restart")
+            run.guest.shell("sync", timeout=120)
+            restart(run)
+            answer = boot_answer_at_start(run)
+            if answer["state"] != "applied" or answer["digest"] != digest:
+                raise Failure(f"after a restart that was told {shape.name}, following a run that committed {other.name}, the "
+                              f"answer is {run.edges.property()!r}, not n=boot s=applied d={digest}")
+            settles_to(run.guest, expected_for(shape.body, run.display))
+            run.note(f"persistence: told {shape.name} after a run that committed {other.name}, the boot has {shape.name}")
+    finally:
+        run.boot_value = None
+    run.shape_in_force = shape
 
 
 def boot_answer_at_start(run: Run, seconds: float = 30.0) -> dict[str, str]:
@@ -1475,6 +1532,9 @@ def check_boot_after_hard_stop(run: Run) -> None:
             raise Failure(f"{shape.name} was answered {applied.line!r}, not applied")
         run.shape_in_force = shape
         seen = applied.seen_at if applied.seen_at is not None else time.monotonic()
+        # The host states the shape at every boot: the next start is told the shape that was applied, and the framework's step
+        # at that boot writes the overlay again, so that files a stop left empty are replaced before anything reads them.
+        run.boot_value = edges_boot.boot_form(shape.body, run.display.width, run.display.height)
         signalled = restart(run, stop_at=seen + HARD_STOP_SECONDS)
         delay = (signalled if signalled is not None else time.monotonic()) - seen
         delays.append(delay)
@@ -1509,6 +1569,7 @@ def check_boot_after_hard_stop(run: Run) -> None:
             if unneeded is not None:
                 raise Failure(f"after a hard stop {delay:.2f} s after {shape.name}: {unneeded}")
         settles_to(run.guest, expected)
+    run.boot_value = None
     survived = "; the shape survived each stop" if run.options.shape_survives_hard_stop else ""
     run.note(f"hard stop: {run.options.hard_stops} stops {HARD_STOP_SECONDS:g} s after an applied shape (signals "
              f"{min(delays):.2f} to {max(delays):.2f} s after the answer); every boot answer and the display agreed each "
@@ -1719,6 +1780,178 @@ def check_parser(run: Run) -> None:
              "as they do without it and keep the complete piece")
 
 
+# ---- the shape at boot
+
+# How long after the launcher's first resumed activity a boot is watched: the changes that follow it are the point.
+SETTLE_AFTER_LAUNCHER = 40.0
+CRASH_COMMAND = ("logcat -b all -d 2>&1 | grep -E 'am_crash|am_anr|Fatal signal|SIGILL|Illegal instruction|FATAL EXCEPTION|ANR in ' "
+                 "| head -40")
+
+
+def boot_shape(run: Run) -> Shape:
+    """The shape the boot rows state: the display's first shape that has a cutout piece and a strip along the bottom edge (the
+    case whose leftover padding pushed the taskbar's buttons out of their window), else the first with a cutout, else the first."""
+    shapes = display_shapes(run)
+    return next((item for item in shapes if "@bottom" in item.cutout), next((item for item in shapes if item.cutout), shapes[0]))
+
+
+def wait_for_launcher(guest: "base.Guest", seconds: float) -> str:
+    """The events log once the launcher has resumed and the observation window after it has passed (or at the deadline)."""
+    deadline = time.monotonic() + seconds
+    while True:
+        events = guest.shell(f"logcat -b events {edges_boot.LOGCAT_TIME} -d 2>&1", timeout=120)
+        if "Unknown format" in events[:200]:
+            raise Failure(f"logcat does not take `{edges_boot.LOGCAT_TIME}`: {events[:200].strip()}")
+        resumed = edges_boot.first_launcher_resume(events)
+        if resumed is not None:
+            uptime = float(guest.shell("cut -d' ' -f1 /proc/uptime", timeout=30).strip())
+            if uptime >= resumed + SETTLE_AFTER_LAUNCHER:
+                return events
+        if time.monotonic() >= deadline:
+            return events
+        time.sleep(2.0)
+
+
+def poll_shows(poll: "edges_boot.Poll", expected: Expected) -> bool:
+    """Whether one poll's read of the display shows the shape. A padding the poll could not read (the overlay service was not up
+    yet) is not a difference of the cutout or the corners, which are what the first reads are about; the display after the
+    observation is read with its padding."""
+    if not poll.devices:
+        return False
+    try:
+        observed = parse_display_dump("\n".join(poll.devices))
+    except Failure:
+        return False
+    observed.padding = parse_resolved_padding(poll.padding)
+    if observed.padding is None:
+        observed.padding = expected.padding
+    return mismatch(expected, observed) is None
+
+
+def observe_boot(run: Run, value: str | None, label: str, shape: Shape, safe_mode: bool = False) -> "edges_boot.Facts":
+    """Starts the guest on the same data, told `value` (or nothing), reads it from the first moment its adb exists until the
+    launcher has been up SETTLE_AFTER_LAUNCHER seconds, and returns what it read. The guest is left running."""
+    watch = edges_boot.EarlyWatch()
+    stop(run.guest)
+    run.guest = start_guest(run.options, run.adb, run.private, run.display, run.instance, fresh=False, settle=False, watch=watch,
+                            edges_value=value, safe_mode=safe_mode)
+    run.edges.guest = run.guest
+    run.edges.commit_times.clear()
+    try:
+        events = wait_for_launcher(run.guest, run.options.boot_timeout)
+    finally:
+        watch.finish()
+    guest = run.guest
+    expected = expected_for(shape.body, run.display)
+    final: bool | None = None
+    note = ""
+    try:
+        final = mismatch(expected, display_state(guest)) is None
+    except Failure as problem:
+        note = str(problem)
+    system_log = guest.shell(f"logcat -b all {edges_boot.LOGCAT_TIME} -d 2>&1 | grep -E 'KernariumEdges' | head -120", timeout=120)
+    overlay_list = guest.shell("cmd overlay list --user 0 android", timeout=60)
+    touch = guest.shell("dumpsys activity service TouchInteractionService 2>&1", timeout=120)
+    windows = guest.shell("dumpsys window displays 2>&1", timeout=120)
+    crashes = edges_boot.crash_lines(guest.shell(CRASH_COMMAND, timeout=120)) \
+        + edges_boot.crash_lines(guest.log.read_text(errors="replace") if guest.log.is_file() else "")
+    states = [(poll.after, poll.state) for poll in watch.polls if poll.state]
+    return edges_boot.Facts(
+        label=label, value=value, digest=shape.digest if value else None, width=run.display.width, height=run.display.height,
+        sizes=[poll.size for poll in watch.polls if poll.size], states=states,
+        reads=[(poll.before or 0.0, poll.after or 0.0, poll_shows(poll, expected)) for poll in watch.polls if poll.devices],
+        final_shows=final, final_note=note, t_l=edges_boot.first_launcher_resume(events),
+        marks={name: edges_boot.event_time(events, name)
+               for name in ("ssm_user_starting", "boot_progress_enable_screen", "wm_boot_animation_done")},
+        configuration=edges_boot.configuration_values(events), hooks=edges_boot.hook_lines(system_log), crashes=crashes,
+        cmdline=guest.shell("cat /proc/cmdline", timeout=30), mode=edges_boot.navigation_mode(overlay_list),
+        frame=edges_boot.first_match(edges_boot.FRAME, windows), window_height=edges_boot.first_match(edges_boot.HEIGHT, touch),
+        offset=edges_boot.first_match(edges_boot.OFFSET, touch, "(no mWindowOffset line)"))
+
+
+def set_navigation(guest: "base.Guest", mode: str) -> None:
+    """Navigation mode is persisted (the effective one is the last enabled navbar overlay), so the next boot has it."""
+    guest.shell(f"cmd overlay enable --user 0 com.android.internal.systemui.navbar.{mode}; sync; sleep 3; sync", timeout=60)
+
+
+def check_boot_shape(run: Run) -> None:
+    """The shape the host states at boot is in force before the launcher's first frame, in each navigation mode, and a boot that
+    is told nothing after it shows nothing of it. Per mode, three starts on the same data: told nothing (the control), told
+    the shape, told nothing again. The start with the shape is judged by `edges_boot.judge_boot` against the control (its
+    criteria are that module's); the start after it must lay out the taskbar as the control does (window height and the
+    navigationBars frame: the gestural bar's frame is 48 px and the taskbar's window 96 px in the control, and a cutout that a
+    start before left makes them 68 px or pushes the buttons out of the window), and the host's first request, which asks for the
+    shape, only verifies."""
+    shape = boot_shape(run)
+    value = edges_boot.boot_form(shape.body, run.display.width, run.display.height)
+    problems: list[str] = []
+    for mode in ("threebutton", "gestural"):
+        set_navigation(run.guest, mode)
+        control = observe_boot(run, None, f"{mode}: none", shape)
+        valued = observe_boot(run, value, f"{mode}: value", shape)
+        # The host's first request, at boot completion, asks for what the boot's step put in force.
+        kept = overlays(run.guest)
+        answered = run.edges.send("a", shape.body, count=False)
+        if answered.state != "applied" or answered.digest != shape.digest or overlays(run.guest) != kept:
+            problems.append(f"{mode}: the host's first request answered {answered.line!r} and the slots went from {kept} to "
+                            f"{overlays(run.guest)}: it must only verify")
+        after = observe_boot(run, None, f"{mode}: none after the value", shape)
+        for facts, against in ((control, None), (valued, control), (after, control)):
+            judged, lines = edges_boot.judge_boot(facts, against)
+            for line in lines:
+                run.note(line)
+            problems += [f"{facts.label}: {problem}" for problem in judged]
+        if control.mode != mode or valued.mode != mode or after.mode != mode:
+            problems.append(f"{mode}: the navigation modes of the three starts are {control.mode}, {valued.mode}, {after.mode}")
+    run.shape_in_force = None
+    if problems:
+        raise Failure("; ".join(problems))
+    run.note("boot shape: in force before the launcher's first frame with the control's configuration changes, and a start "
+             "that is told nothing leaves no padding behind, in the 3-button and the gestural mode")
+
+
+def check_boot_safe_mode(run: Run) -> None:
+    """A start in Android's safe mode is told the shape like any other: the framework's step is the overlay manager's and
+    does not depend on what the safe mode turns off."""
+    shape = boot_shape(run)
+    value = edges_boot.boot_form(shape.body, run.display.width, run.display.height)
+    facts = observe_boot(run, value, "safe mode: value", shape, safe_mode=True)
+    judged, lines = edges_boot.judge_boot(facts, None)
+    for line in lines:
+        run.note(line)
+    problems = list(judged)
+    safe = run.guest.shell("getprop ro.sys.safemode", timeout=30).strip()
+    if safe != "1":
+        problems.append(f"the start was not in safe mode (ro.sys.safemode is {safe!r})")
+    run.shape_in_force = None
+    if problems:
+        raise Failure("; ".join(f"safe mode: {problem}" for problem in problems))
+    run.note("boot shape: told the shape in safe mode, in force before the launcher's first frame")
+
+
+def check_boot_recovery(run: Run) -> None:
+    """Recovery carries no shape: the launcher passes the value at every boot but recovery's, so the kernel command line of a
+    start into recovery has no androidboot.kernarium.edges and the property is empty."""
+    shape = boot_shape(run)
+    value = edges_boot.boot_form(shape.body, run.display.width, run.display.height)
+    stop(run.guest)
+    run.guest = start_guest(run.options, run.adb, run.private, run.display, run.instance, fresh=False, settle=False,
+                            edges_value=value, boot_mode="recovery")
+    try:
+        state = run.guest.adb_run("get-state", timeout=30).stdout.decode(errors="replace").strip()
+        cmdline = run.guest.shell("cat /proc/cmdline", timeout=30)
+        prop = run.guest.shell(f"getprop {edges_boot.VALUE_PROPERTY}", timeout=30).strip()
+    finally:
+        # The checks after this one need the normal system on the same data.
+        restart(run)
+    if state != "recovery":
+        raise Failure(f"the start was not into recovery (adb state {state!r})")
+    if "kernarium.edges" in cmdline or prop:
+        raise Failure(f"recovery carries the shape: command line {cmdline.strip()[-300:]!r}, property {prop!r}")
+    run.shape_in_force = None
+    run.note("boot shape: recovery's command line has no androidboot.kernarium.edges")
+
+
 CHECKS: list[tuple[str, Callable[[Run], None]]] = [
     ("boot answer", check_boot_answer),
     ("one mode", check_one_mode),
@@ -1738,6 +1971,9 @@ CHECKS: list[tuple[str, Callable[[Run], None]]] = [
     ("persistence", check_persistence),
     ("hard stop", check_boot_after_hard_stop),
     ("first request", check_first_request_at_boot),
+    ("boot shape", check_boot_shape),
+    ("boot shape in safe mode", check_boot_safe_mode),
+    ("boot shape in recovery", check_boot_recovery),
 ]
 
 
@@ -1780,6 +2016,8 @@ def main() -> int:
             except (Failure, subprocess.TimeoutExpired) as problem:
                 print(f"FAIL {name}: {problem}", file=sys.stderr)
                 failures.append(name)
+            finally:
+                run.boot_value = None
             run.guest.alive()
         if failures:
             print(f"FAIL: {', '.join(failures)}", file=sys.stderr)
