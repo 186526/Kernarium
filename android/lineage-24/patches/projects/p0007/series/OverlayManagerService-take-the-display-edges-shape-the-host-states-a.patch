@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 28 Nov 2026 18:54:19 +0000
+Date: Sat, 28 Nov 2026 20:02:58 +0000
 Subject: [PATCH] OverlayManagerService: take the display edges shape the host
  states at boot
 
@@ -28,16 +28,21 @@ enabled.
 A shape that crashes system_server is applied once: its digest is
 written to /data/system/kernarium_edges_boot before the shape is
 enabled and removed when boot completes, and the restarted
-system_server finds its own digest there and applies nothing.
+system_server finds its own digest there and applies nothing. The write
+counts only when the digest is on storage: AtomicFile.finishWrite only
+logs a failed sync or rename, so the stream is synced before it, the
+file is read back after it and its directory is synced; a write that
+cannot be confirmed applies nothing (invalid:error) and leaves no file.
+A guard that cannot be deleted at boot completion is emptied.
 
 services.core links the library statically.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  services/core/Android.bp                      |   1 +
- .../android/server/om/KernariumEdgesBoot.java | 203 ++++++++++++++++++
+ .../android/server/om/KernariumEdgesBoot.java | 243 ++++++++++++++++++
  .../server/om/OverlayManagerService.java      |  16 +-
- 3 files changed, 219 insertions(+), 1 deletion(-)
+ 3 files changed, 259 insertions(+), 1 deletion(-)
  create mode 100644 services/core/java/com/android/server/om/KernariumEdgesBoot.java
 
 diff --git a/services/core/Android.bp b/services/core/Android.bp
@@ -54,10 +59,10 @@ index 7ce5d205b8911ed77d0abb053a71ebabd9645ba7..d25565e32e01edc2c6ae7f317b71508e
      javacflags: [
 diff --git a/services/core/java/com/android/server/om/KernariumEdgesBoot.java b/services/core/java/com/android/server/om/KernariumEdgesBoot.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..5a217767b8455c09236efe67415f9be08d8c3ad5
+index 0000000000000000000000000000000000000000..d92de679d555ca3830850bfe5ffa9847a9d76ad3
 --- /dev/null
 +++ b/services/core/java/com/android/server/om/KernariumEdgesBoot.java
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,243 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package com.android.server.om;
 +
@@ -69,6 +74,9 @@ index 0000000000000000000000000000000000000000..5a217767b8455c09236efe67415f9be0
 +import android.kernarium.edges.EdgesBoot;
 +import android.os.Environment;
 +import android.os.SystemProperties;
++import android.system.ErrnoException;
++import android.system.Os;
++import android.system.OsConstants;
 +import android.util.ArraySet;
 +import android.util.AtomicFile;
 +import android.util.Slog;
@@ -80,6 +88,7 @@ index 0000000000000000000000000000000000000000..5a217767b8455c09236efe67415f9be0
 +import com.android.server.om.OverlayManagerServiceImpl.OperationFailedException;
 +
 +import java.io.File;
++import java.io.FileDescriptor;
 +import java.io.FileNotFoundException;
 +import java.io.FileOutputStream;
 +import java.io.IOException;
@@ -116,9 +125,14 @@ index 0000000000000000000000000000000000000000..5a217767b8455c09236efe67415f9be0
 +    private KernariumEdgesBoot() {
 +    }
 +
-+    /** The guard in /data/system. A write returns true only once the digest is on storage, so that a crash that follows leaves it. */
++    /**
++     * The guard in /data/system. A write returns true only once the digest is on storage and in its file, so that a crash that follows
++     * leaves it: {@link AtomicFile#finishWrite} only logs a failed sync and a failed rename, so the sync is made here, where a failure
++     * throws, the file is read back after the rename, and the directory that holds it is synced.
++     */
 +    private static final class FileGuard implements EdgesBoot.Guard {
-+        private final AtomicFile file = new AtomicFile(new File(Environment.getDataSystemDirectory(), GUARD_FILE));
++        private final File base = new File(Environment.getDataSystemDirectory(), GUARD_FILE);
++        private final AtomicFile file = new AtomicFile(base);
 +
 +        @Override
 +        public String read() {
@@ -135,15 +149,31 @@ index 0000000000000000000000000000000000000000..5a217767b8455c09236efe67415f9be0
 +        @Override
 +        public boolean write(String digest) {
 +            FileOutputStream out = null;
++            boolean renamed = false;
 +            try {
 +                out = file.startWrite();
 +                out.write(digest.getBytes(StandardCharsets.UTF_8));
++                out.flush();
++                out.getFD().sync();
 +                file.finishWrite(out);
++                renamed = true;
++                if (!digest.equals(read())) {
++                    // The rename did not happen (finishWrite logs it and returns): what the file holds is not this boot's digest.
++                    Slog.w(TAG, "the guard of the screen's shape at boot is not in its file after the write");
++                    return false;
++                }
++                syncDirectory(base.getParentFile());
 +                return true;
-+            } catch (IOException | RuntimeException e) {
++            } catch (IOException | ErrnoException | RuntimeException e) {
 +                Slog.w(TAG, "the guard of the screen's shape at boot could not be written", e);
-+                if (out != null) {
-+                    file.failWrite(out);
++                if (!renamed) {
++                    if (out != null) {
++                        file.failWrite(out);
++                    }
++                } else if (digest.equals(read())) {
++                    // The digest is in the file but not known to be on storage: a guard that is reported as not written must not stay,
++                    // or a boot that applies nothing would find its own digest and refuse the value as a loop.
++                    file.delete();
 +                }
 +                return false;
 +            }
@@ -152,6 +182,21 @@ index 0000000000000000000000000000000000000000..5a217767b8455c09236efe67415f9be0
 +        @Override
 +        public void clear() {
 +            file.delete();
++            if (base.exists()) {
++                // A deletion that did not happen leaves a digest, which would refuse the value at the next boot as a loop: the file is
++                // emptied instead, and an empty guard holds no digest.
++                Slog.w(TAG, "the guard of the screen's shape at boot could not be deleted; it is emptied");
++                write("");
++            }
++        }
++
++        private static void syncDirectory(File directory) throws ErrnoException {
++            final FileDescriptor descriptor = Os.open(directory.getPath(), OsConstants.O_RDONLY, 0);
++            try {
++                Os.fsync(descriptor);
++            } finally {
++                Os.close(descriptor);
++            }
 +        }
 +    }
 +

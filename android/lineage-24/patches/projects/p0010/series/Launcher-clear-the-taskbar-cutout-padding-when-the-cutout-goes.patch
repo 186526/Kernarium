@@ -15,15 +15,19 @@ display's cutout when the taskbar is made, which a change of the
 display's shape can trail, so a taskbar made just before the cutout
 went kept the size of the cutout it saw (an inflated navigationBars
 frame under gesture navigation). They are calculated again when the
-window is given another cutout.
+window is first given a cutout (or none) and whenever it is given
+another. The calculation changes the provided insets in place, in
+arrays that the window's parameters share with the copy made for the
+last update, so that update found nothing different and skipped the
+window manager: the copy forgets them first.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../taskbar/TaskbarActivityContext.java       | 29 +++++++++++++++++--
- 1 file changed, 27 insertions(+), 2 deletions(-)
+ .../taskbar/TaskbarActivityContext.java       | 37 ++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 2 deletions(-)
 
 diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
-index 3a56f95b9e1b0f0d2df4044c5648c3a99b777a1b..a7994ef2d6b2677c04ec52fca1570a98039c4d2d 100644
+index 3a56f95b9e1b0f0d2df4044c5648c3a99b777a1b..759c471b91e35ebc4d3814dd3d9449095296287f 100644
 --- a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
 +++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
 @@ -67,6 +67,7 @@ import android.content.Intent;
@@ -34,16 +38,20 @@ index 3a56f95b9e1b0f0d2df4044c5648c3a99b777a1b..a7994ef2d6b2677c04ec52fca1570a98
  import android.graphics.PixelFormat;
  import android.graphics.Point;
  import android.graphics.Rect;
-@@ -300,6 +301,8 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
+@@ -300,6 +301,12 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
      private final boolean mIsNavbarHintEnabled;
  
      private boolean mIsDestroyed = false;
-+    /** The safe insets of the cutout that this taskbar's window was last given. */
-+    private Insets mCutoutSafeInsets = Insets.NONE;
++    /**
++     * The safe insets of the cutout that this taskbar's window was last given, or null before it was
++     * given any: the first delivery calculates the insets this taskbar provides again, whatever it
++     * holds, because they were calculated from the display's cutout when the taskbar was made.
++     */
++    private Insets mCutoutSafeInsets = null;
  
      // The bounds of the taskbar items relative to TaskbarDragLayer
      private final Rect mTransientTaskbarBounds = new Rect();
-@@ -395,11 +398,16 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
+@@ -395,11 +402,16 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
          StashedHandleView bubbleHandleView = mDragLayer.findViewById(R.id.stashed_bubble_handle);
  
          mDragLayer.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -62,7 +70,7 @@ index 3a56f95b9e1b0f0d2df4044c5648c3a99b777a1b..a7994ef2d6b2677c04ec52fca1570a98
              return insets;
          });
  
-@@ -1293,6 +1301,23 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
+@@ -1293,6 +1305,27 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
          });
      }
  
@@ -77,6 +85,10 @@ index 3a56f95b9e1b0f0d2df4044c5648c3a99b777a1b..a7994ef2d6b2677c04ec52fca1570a98
 +        mCutoutSafeInsets = safe;
 +        mDragLayer.post(() -> {
 +            if (!isDestroyed() && mDragLayer.isAttachedToWindow()) {
++                // The provided insets are calculated in place, in arrays that the window's
++                // parameters share with the copy made for the last update, so the update would find
++                // nothing different and skip the window manager: the copy forgets them first.
++                mLastUpdatedLayoutParams.providedInsets = null;
 +                mControllers.taskbarInsetsController
 +                        .onTaskbarOrBubblebarWindowHeightOrInsetsChanged();
 +            }

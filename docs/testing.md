@@ -1933,10 +1933,14 @@ a first request written the moment boot completes, and the shape at boot: in eac
 navigation mode a start told nothing, one told the shape and one told nothing again, read from
 the first moment adb exists (the shape is in force before the launcher's first frame with the
 control's configuration changes and none after it that carries a display or screen-layout bit,
-the start told nothing after it lays the taskbar out as the control does, and the host's first
-request only verifies), a start in safe mode and a start into recovery, which carries none, and
+the start told nothing after it lays the taskbar out as the control does, shows the geometry
+of a display that was told nothing at every read, and carries no argument of the name; and the host's first
+request only verifies), a shape taken away live while the taskbar is up, in each mode (the taskbar's
+window height and the navigationBars frame come back to the control's), data that an older image's helper left
+in slot A or B (told nothing, the start turns both off; told a shape, it replaces them), a start in safe mode
+and a start into recovery, which carries none, and
 passes every cutout string of the golden file to the framework's parser through
-`app_process`. A failed check does not stop the later ones, and any failure ends the run
+`app_process`. `--only` runs a comma list of the checks. A failed check does not stop the later ones, and any failure ends the run
 non-zero. An
 unsigned proof image qualifies the helper before a release carries it; the update
 case (the runner restarts one release over its own data) and the application-level
