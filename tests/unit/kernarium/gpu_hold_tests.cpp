@@ -56,12 +56,12 @@ public:
         return gate.hold(budget);
     }
     uml::gpu::RequestGate::QuietHold holdRequestsWhenQuiet(
-        std::chrono::milliseconds quiet, std::chrono::milliseconds limit, std::chrono::milliseconds drain) noexcept
+        std::chrono::milliseconds quiet, Clock::time_point deadline, std::chrono::milliseconds drain) noexcept
     {
         if (beforeClosing) beforeClosing();
         std::int64_t unset = -1;
         closedAt.compare_exchange_strong(unset, Clock::now().time_since_epoch().count());
-        return gate.holdWhenQuiet(quiet, limit, drain);
+        return gate.holdWhenQuiet(quiet, deadline, drain);
     }
     void releaseRequests() noexcept { gate.release(); }
     [[nodiscard]] bool requestsHeld() const noexcept { return gate.held(); }
@@ -321,6 +321,7 @@ void aBusyGuestIsHeldAtTheLimit()
     const int stuckResult = stuckRuntime.gate.setWhenIdle(100ms, 200ms, nullptr, saysNothing, report);
     require(stuckResult == 0 && report.outcome == IdleOutcome::limit, "held at the limit with the request still running");
     require(since(stuckBegan) >= 480ms && since(stuckBegan) < 1000ms, "after the limit and the drain, once");
+    require(report.waited >= 190ms && report.waited < 350ms, "the report ends at the closing, not after the drain");
     require(stuckRuntime.gate.set(kernarium::gpu_hold::atOnce, nullptr, saysNothing) == 0, "a later hold is told the same");
 }
 
@@ -388,10 +389,14 @@ void theCamerasWaitIsInsideTheLimit()
     wait = std::chrono::duration_cast<std::chrono::milliseconds>(roomyVideo.deadlines.at(0) - began);
     require(wait >= 980ms && wait < 1100ms, "a roomy limit leaves the camera its own bound");
 
+    /* A limit with nothing left (the display's wait used it all) still tells the camera its video ended, and waits for
+     * nothing. */
     Runtime none {halfTiming};
     RecordingVideo late;
+    began = Clock::now();
     (void)none.gate.setWhenIdle(50ms, 0ms, &late, saysNothing, report);
-    require(late.deadlines.empty() && late.abandons == 0, "a limit of nothing does not ask the camera");
+    require(late.deadlines.size() == 1 && late.abandons == 0, "a limit of nothing did not tell the camera its video ended");
+    require(late.deadlines[0] - began < 100ms, "and it was given no time to answer");
     require(none.gpu.requestsHeld() && none.lifecycle.gpuHoldRequested(), "and holds");
 
     /* A video that never stops costs the limit and not more: the wait is the limit's, and the hold follows at once. */
@@ -403,6 +408,77 @@ void theCamerasWaitIsInsideTheLimit()
     require(result == 1 && stubborn.gpu.requestsHeld(), "held");
     require(since(stubbornBegan) >= 290ms && since(stubbornBegan) < 600ms, "after the limit, once, not the limit twice");
     require(report.waited >= 290ms && report.waited < 600ms, "and the report counts the camera's wait");
+}
+
+/* The leave whose display wait used the whole limit still ends the guest's camera video: the real control gets its
+ * request, the worker is woken, and the hold is not held up for the answer. */
+void theCameraIsToldItsVideoEndedEvenWhenTheLimitIsUsedUp()
+{
+    Runtime runtime {halfTiming};
+    BackgroundVideo control;
+    std::atomic_int wakes {0};
+    control.attach([&] { wakes.fetch_add(1); });
+    IdleReport report;
+    const auto began = Clock::now();
+    const int result = runtime.gate.setWhenIdle(50ms, 0ms, &control, saysNothing, report);
+    require(result == 1 && runtime.gpu.requestsHeld(), "the hold is taken");
+    require(since(began) < 250ms, "the hold was held up for the camera");
+    require(wakes.load() == 1, "the camera's worker was not told its video ended");
+    std::uint64_t request = 0;
+    require(control.take(request) && request == 1, "the camera's request was not left for its worker");
+    control.detach();
+}
+
+/* A reader of the guest's graphics memory holds the runtime's mutex when the leave asks for the hold. The limit is a
+ * deadline from the call: the hold's wait for the mutex is part of it, and a request that tries to enter after it finds
+ * the gate closed. The guest here is never quiet (a request is owed behind a fence), so only the deadline closes the gate;
+ * its requests are real admissions at the gate. */
+void aHoldThatWaitsForTheRuntimeMutexStillMeetsItsDeadline()
+{
+    Runtime runtime {halfTiming};
+    runtime.gpu.gate.setOwed(1);
+    std::unique_lock reader(runtime.mutex);
+    const auto began = Clock::now();
+    std::atomic<std::int64_t> lastAdmitted {-1};
+    std::atomic<std::int64_t> firstRefused {-1};
+    std::thread guest([&] {
+        const auto until = Clock::now() + 5s;
+        while (Clock::now() < until) {
+            auto entry = runtime.gpu.gate.enter();
+            const auto at = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count();
+            if (!entry) {
+                firstRefused.store(at);
+                return;
+            }
+            lastAdmitted.store(at);
+            std::this_thread::sleep_for(2ms);
+        }
+    });
+    IdleReport report;
+    int result = -2;
+    std::thread hold([&] { result = runtime.gate.setWhenIdle(2000ms, 400ms, nullptr, saysNothing, report); });
+    std::this_thread::sleep_for(400ms);
+    reader.unlock();
+    hold.join();
+    guest.join();
+    require(result == 1 && report.outcome == IdleOutcome::limit, "the guest was never quiet: the hold was taken at the limit");
+    require(firstRefused.load() >= 0, "the gate never refused the guest's requests");
+    require(firstRefused.load() <= 400 + 250, "a request was admitted well after the deadline: the wait for the mutex was added to it");
+    require(lastAdmitted.load() < firstRefused.load(), "a request was admitted after the gate closed");
+    require(report.waited >= 390ms && report.waited < 400ms + 250ms, "the report counts from the call, and ends at the deadline");
+}
+
+/* The report's milliseconds are the structure's 32 bits, saturated. */
+void aReportedTimeSaturatesInTheStructure()
+{
+    using kernarium::gpu_hold::reportedMilliseconds;
+    constexpr std::uint32_t most = 0xFFFFFFFFU;
+    require(reportedMilliseconds(230ms) == 230U && reportedMilliseconds(0ms) == 0U, "a time that fits is as it is");
+    require(reportedMilliseconds(std::chrono::milliseconds {-3}) == 0U, "a time before the call is nothing");
+    require(reportedMilliseconds(std::chrono::milliseconds {4294967294LL}) == 4294967294U, "the last time below the limit is as it is");
+    require(reportedMilliseconds(std::chrono::milliseconds {4294967295LL}) == most, "the limit is the limit");
+    require(reportedMilliseconds(std::chrono::milliseconds {4294967296LL}) == most, "a time past it does not wrap");
+    require(reportedMilliseconds(std::chrono::milliseconds::max()) == most, "nor does the longest");
 }
 
 /* The edge's bound takes the hold at its time while the hold that waits for quiet is still waiting, and the main path is
@@ -703,6 +779,9 @@ int main(int argc, char** argv)
     ROW(aRequestOwedBehindAFenceIsBusy);
     ROW(aHoldWhenIdleWithNothingToWaitForSaysSo);
     ROW(theCamerasWaitIsInsideTheLimit);
+    ROW(theCameraIsToldItsVideoEndedEvenWhenTheLimitIsUsedUp);
+    ROW(aHoldThatWaitsForTheRuntimeMutexStillMeetsItsDeadline);
+    ROW(aReportedTimeSaturatesInTheStructure);
     ROW(theBoundMeetsAHoldThatWaitsForQuiet);
     ROW(theBoundHoldsByItsTimeAndTheMainPathEndsInsideTheEdge);
     ROW(aMainPathThatCameLateWaitsForTheCameraOnlyWhatTheEdgeLeaves);

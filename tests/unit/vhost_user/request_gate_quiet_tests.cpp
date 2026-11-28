@@ -41,6 +41,15 @@ std::chrono::milliseconds since(Clock::time_point began)
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began);
 }
 
+/* The hold with its limit counted from now, as for a caller that has just
+ * asked. */
+template <class Limit>
+RequestGate::QuietHold holdWhenQuiet(
+    RequestGate& gate, std::chrono::milliseconds quiet, Limit limit, std::chrono::milliseconds drainTime)
+{
+    return gate.holdWhenQuiet(quiet, Clock::now() + limit, drainTime);
+}
+
 /* A request that begins and ends: the gate sees an event at its end. */
 void aRequest(RequestGate& gate, std::chrono::milliseconds lasting = 0ms)
 {
@@ -58,7 +67,7 @@ void aGuestThatHasBeenStillIsHeldAtOnce()
 {
     RequestGate gate;
     const auto began = Clock::now();
-    const auto result = gate.holdWhenQuiet(200ms, farAway, drain);
+    const auto result = holdWhenQuiet(gate, 200ms, farAway, drain);
     require(result.outcome == Quiet::idle, "a gate that never saw a request was not quiet");
     require(result.waited < 100ms && since(began) < 100ms, "a still guest was made to wait");
     require(result.drained);
@@ -68,7 +77,7 @@ void aGuestThatHasBeenStillIsHeldAtOnce()
     gate.release();
     aRequest(gate);
     std::this_thread::sleep_for(60ms);
-    const auto later = gate.holdWhenQuiet(40ms, farAway, drain);
+    const auto later = holdWhenQuiet(gate, 40ms, farAway, drain);
     require(later.outcome == Quiet::idle && later.waited < 40ms,
             "a request that ended longer ago than the quiet time was waited for");
 }
@@ -80,7 +89,7 @@ void theQuietTimeRunsFromTheLastRequest()
     RequestGate gate;
     aRequest(gate);
     const auto began = Clock::now();
-    const auto result = gate.holdWhenQuiet(120ms, farAway, drain);
+    const auto result = holdWhenQuiet(gate, 120ms, farAway, drain);
     require(result.outcome == Quiet::idle);
     require(result.waited >= 110ms && result.waited < 1500ms,
             "the hold did not wait out the quiet time since the last request");
@@ -99,7 +108,7 @@ void busyThenQuiet()
         std::this_thread::sleep_for(150ms);
         entry.reset();
     });
-    const auto result = gate.holdWhenQuiet(60ms, farAway, drain);
+    const auto result = holdWhenQuiet(gate, 60ms, farAway, drain);
     ends.join();
     require(result.outcome == Quiet::idle, "a request that ended was not followed by a quiet hold");
     require(result.waited >= 195ms && result.waited < 3000ms,
@@ -116,7 +125,7 @@ void aRequestInTheQuietWindowStartsItAgain()
         std::this_thread::sleep_for(80ms);
         aRequest(gate);
     });
-    const auto result = gate.holdWhenQuiet(120ms, farAway, drain);
+    const auto result = holdWhenQuiet(gate, 120ms, farAway, drain);
     again.join();
     require(result.outcome == Quiet::idle);
     /* 80 ms to the second request, then a whole quiet time of 120 ms. */
@@ -142,7 +151,7 @@ void aGuestThatIsNeverQuietIsHeldAtTheLimit()
     while (!started.load())
         std::this_thread::sleep_for(1ms);
     const auto began = Clock::now();
-    const auto result = gate.holdWhenQuiet(150ms, 400ms, 500ms);
+    const auto result = holdWhenQuiet(gate, 150ms, 400ms, 500ms);
     stop.store(true);
     busy.join();
     require(result.outcome == Quiet::limit, "a busy guest was reported quiet");
@@ -161,7 +170,7 @@ void aHoldAtTheLimitWaitsForTheRunningRequestOnce()
     auto entry = std::make_unique<RequestGate::Entry>(gate.enter());
     require(static_cast<bool>(*entry));
     const auto began = Clock::now();
-    const auto result = gate.holdWhenQuiet(20ms, 100ms, 150ms);
+    const auto result = holdWhenQuiet(gate, 20ms, 100ms, 150ms);
     require(result.outcome == Quiet::limit);
     require(!result.drained, "a request still running was reported as drained");
     require(since(began) >= 240ms && since(began) < 2000ms,
@@ -175,13 +184,94 @@ void aLimitOfNothingHoldsAtOnce()
 {
     RequestGate busyGate;
     auto entry = std::make_unique<RequestGate::Entry>(busyGate.enter());
-    const auto busy = busyGate.holdWhenQuiet(100ms, 0ms, 0ms);
+    const auto busy = holdWhenQuiet(busyGate, 100ms, 0ms, 0ms);
     require(busy.outcome == Quiet::limit && busy.waited < 100ms && busyGate.held());
     entry.reset();
 
     RequestGate stillGate;
-    const auto still = stillGate.holdWhenQuiet(100ms, 0ms, 0ms);
+    const auto still = holdWhenQuiet(stillGate, 100ms, 0ms, 0ms);
     require(still.outcome == Quiet::idle && stillGate.held());
+}
+
+/* The deadline is the caller's, and a call that reaches the gate after it finds
+ * it passed: the gate closes at once, however much time the quiet wait would
+ * have had from the call. */
+void aDeadlineThatHasPassedClosesAtOnce()
+{
+    RequestGate busy;
+    aRequest(busy);
+    const auto passed = Clock::now() - 300ms;
+    const auto began = Clock::now();
+    const auto result = busy.holdWhenQuiet(2000ms, passed, 0ms);
+    require(result.outcome == Quiet::limit && busy.held(), "a deadline that had passed was waited for");
+    require(since(began) < 250ms, "the gate was not closed at once");
+
+    /* A request that enters after the closing is refused: real admission. */
+    require(!busy.enter(), "a request entered after the deadline");
+}
+
+/* A call that wakes late at the deadline has found the limit: the guest was
+ * quiet only if the quiet time was complete by then. The quiet time here ends at
+ * 30 ms and the deadline is at 20 ms; the call is made at 40 ms, when the guest
+ * has been still for the whole quiet time. */
+void aQuietTimeThatEndsPastTheDeadlineIsTheLimit()
+{
+    RequestGate gate;
+    const auto lastRequest = Clock::now();
+    aRequest(gate);
+    std::this_thread::sleep_for(40ms);
+    const auto result = gate.holdWhenQuiet(30ms, lastRequest + 20ms, 0ms);
+    require(result.outcome == Quiet::limit, "a quiet time that ended after the deadline was reported as quiet");
+    require(gate.held());
+
+    /* One that ends by the deadline is quiet, however late the call is. */
+    RequestGate early;
+    const auto first = Clock::now();
+    aRequest(early);
+    std::this_thread::sleep_for(60ms);
+    const auto quiet = early.holdWhenQuiet(30ms, first + 50ms, 0ms);
+    require(quiet.outcome == Quiet::idle, "a quiet time that was complete by the deadline was not quiet");
+}
+
+/* How long the call waited is the time to the closing: the wait for a request
+ * that still runs, after it, is not in it. */
+void theWaitedTimeEndsAtTheClosing()
+{
+    RequestGate gate;
+    auto entry = std::make_unique<RequestGate::Entry>(gate.enter());
+    require(static_cast<bool>(*entry));
+    const auto began = Clock::now();
+    const auto result = holdWhenQuiet(gate, 100ms, 0ms, 400ms);
+    require(result.outcome == Quiet::limit && !result.drained, "a request that runs was not waited for");
+    require(since(began) >= 380ms, "the drain was not waited for");
+    require(result.waited < 150ms, "the time of the drain was counted as waiting for quiet");
+    require(result.closedAt >= began && result.closedAt - began < 150ms, "the closing was not stamped when it happened");
+    entry.reset();
+    gate.release();
+}
+
+/* A call that closes the gate ends the wait of the others, whether it found the
+ * guest quiet or reached its limit. */
+void aCallThatClosesTheGateEndsTheWaitOfTheOthers()
+{
+    for (const bool byLimit : {false, true}) {
+        RequestGate gate;
+        /* The last request is just now, so that quiet is a time away. */
+        aRequest(gate);
+        gate.setOwed(byLimit ? 1 : 0);
+        std::atomic<Quiet> firstOutcome {Quiet::idle};
+        const auto began = Clock::now();
+        std::thread first([&] {
+            /* Quiet only after 3 s, and a deadline of 10 s: it would wait for one of them. */
+            firstOutcome.store(holdWhenQuiet(gate, 3000ms, 10000ms, 0ms).outcome);
+        });
+        std::this_thread::sleep_for(80ms);
+        const auto second = byLimit ? holdWhenQuiet(gate, 3000ms, 100ms, 0ms) : holdWhenQuiet(gate, 50ms, 10000ms, 0ms);
+        require(second.outcome == (byLimit ? Quiet::limit : Quiet::idle), "the second call did not close the gate");
+        first.join();
+        require(firstOutcome.load() == Quiet::alreadyHeld, "the call that waited did not find the gate closed");
+        require(since(began) < 1500ms, "the call that waited was not woken by the closing");
+    }
 }
 
 /* A request the device deferred behind a fence is the guest waiting on it: the
@@ -195,7 +285,7 @@ void aRequestOwedAnAnswerIsBusy()
         std::this_thread::sleep_for(150ms);
         gate.setOwed(0);
     });
-    const auto result = gate.holdWhenQuiet(60ms, farAway, drain);
+    const auto result = holdWhenQuiet(gate, 60ms, farAway, drain);
     answered.join();
     require(result.outcome == Quiet::idle);
     require(result.waited >= 195ms && result.waited < 3000ms && since(began) >= 195ms,
@@ -203,7 +293,7 @@ void aRequestOwedAnAnswerIsBusy()
 
     RequestGate stuck;
     stuck.setOwed(2);
-    const auto limit = stuck.holdWhenQuiet(20ms, 150ms, drain);
+    const auto limit = holdWhenQuiet(stuck, 20ms, 150ms, drain);
     require(limit.outcome == Quiet::limit && limit.waited >= 140ms,
             "a request owed an answer was taken for quiet");
     /* The count is what the server says, not a sum of the calls. */
@@ -211,7 +301,7 @@ void aRequestOwedAnAnswerIsBusy()
     stuck.setOwed(1);
     stuck.setOwed(1);
     stuck.setOwed(0);
-    require(stuck.holdWhenQuiet(0ms, 0ms, 0ms).outcome == Quiet::idle);
+    require(holdWhenQuiet(stuck, 0ms, 0ms, 0ms).outcome == Quiet::idle);
 }
 
 /* The gate is closed once, by the call that found the guest quiet; a hold that
@@ -219,16 +309,16 @@ void aRequestOwedAnAnswerIsBusy()
 void theHoldIsAppliedOnce()
 {
     RequestGate gate;
-    require(gate.holdWhenQuiet(0ms, 0ms, 0ms).outcome == Quiet::idle);
+    require(holdWhenQuiet(gate, 0ms, 0ms, 0ms).outcome == Quiet::idle);
     require(gate.state() == RequestGate::State::held);
-    const auto again = gate.holdWhenQuiet(100ms, farAway, drain);
+    const auto again = holdWhenQuiet(gate, 100ms, farAway, drain);
     require(again.outcome == Quiet::alreadyHeld && again.waited < 100ms,
             "a gate that was closed already was waited on");
     require(gate.state() == RequestGate::State::held);
 
     /* A discarding gate is closed too, and stays discarding. */
     require(gate.discard() && gate.discarding());
-    require(gate.holdWhenQuiet(0ms, farAway, drain).outcome == Quiet::alreadyHeld);
+    require(holdWhenQuiet(gate, 0ms, farAway, drain).outcome == Quiet::alreadyHeld);
     require(gate.discarding());
 
     /* Another thread closing the gate meanwhile ends the wait. */
@@ -239,7 +329,7 @@ void theHoldIsAppliedOnce()
         (void)other.hold(drain);
     });
     const auto began = Clock::now();
-    const auto result = other.holdWhenQuiet(50ms, farAway, drain);
+    const auto result = holdWhenQuiet(other, 50ms, farAway, drain);
     closes.join();
     require(result.outcome == Quiet::alreadyHeld, "the other hold did not end the wait");
     require(since(began) < 5000ms && other.held());
@@ -270,7 +360,7 @@ void noRequestSlipsBetweenTheDecisionAndTheHold()
                 std::this_thread::sleep_for(std::chrono::microseconds(random() % 3000));
             }
         });
-        const auto result = gate.holdWhenQuiet(2ms, 1500ms, 500ms);
+        const auto result = holdWhenQuiet(gate, 2ms, 1500ms, 500ms);
         returned.store(true);
         const int insideAtReturn = inside.load();
         std::this_thread::sleep_for(15ms);
@@ -288,7 +378,7 @@ void noRequestSlipsBetweenTheDecisionAndTheHold()
 void theReleaseLetsParkedWorkGo()
 {
     RequestGate gate;
-    require(gate.holdWhenQuiet(0ms, 0ms, 0ms).outcome == Quiet::idle);
+    require(holdWhenQuiet(gate, 0ms, 0ms, 0ms).outcome == Quiet::idle);
     require(!gate.enter());
     pollfd wake {.fd = gate.wakeDescriptor(), .events = POLLIN};
     require(::poll(&wake, 1, 0) == 0, "the hold woke the server");
@@ -324,7 +414,7 @@ void aRequestTheDeviceHoldsIsOwedAndAnswered()
         /* The request is not running, and the guest waits for its answer: busy
          * through the quiet time and to the limit. */
         std::this_thread::sleep_for(60ms);
-        const auto owed = gate->holdWhenQuiet(20ms, 250ms, drain);
+        const auto owed = holdWhenQuiet(*gate, 20ms, 250ms, drain);
         require(owed.outcome == Quiet::limit && owed.waited >= 240ms,
                 "a request the device holds was taken for quiet");
         gate->release();
@@ -336,7 +426,7 @@ void aRequestTheDeviceHoldsIsOwedAndAnswered()
             recorder->finish(1);
         });
         const auto began = Clock::now();
-        const auto quiet = gate->holdWhenQuiet(40ms, farAway, drain);
+        const auto quiet = holdWhenQuiet(*gate, 40ms, farAway, drain);
         answers.join();
         require(quiet.outcome == Quiet::idle, "the answer did not make the guest quiet");
         require(since(began) >= 150ms + 30ms);
@@ -349,11 +439,11 @@ void aRequestTheDeviceHoldsIsOwedAndAnswered()
         requests.postRequest(2);
         requests.writeKickPipe();
         awaitCondition([&] { return recorder->held() == 1; });
-        const auto busy = gate->holdWhenQuiet(20ms, 150ms, drain);
+        const auto busy = holdWhenQuiet(*gate, 20ms, 150ms, drain);
         require(busy.outcome == Quiet::limit, "the second request was taken for quiet");
         gate->release();
     });
-    const auto forgotten = gate->holdWhenQuiet(0ms, 0ms, 0ms);
+    const auto forgotten = holdWhenQuiet(*gate, 0ms, 0ms, 0ms);
     require(forgotten.outcome == Quiet::idle, "the end of the connection left a request owed");
 }
 
@@ -374,6 +464,10 @@ int main(int argc, char** argv)
         {"never-quiet", aGuestThatIsNeverQuietIsHeldAtTheLimit},
         {"limit-drain", aHoldAtTheLimitWaitsForTheRunningRequestOnce},
         {"limit-of-nothing", aLimitOfNothingHoldsAtOnce},
+        {"deadline-passed", aDeadlineThatHasPassedClosesAtOnce},
+        {"quiet-past-deadline", aQuietTimeThatEndsPastTheDeadlineIsTheLimit},
+        {"waited-to-closing", theWaitedTimeEndsAtTheClosing},
+        {"closing-wakes-others", aCallThatClosesTheGateEndsTheWaitOfTheOthers},
         {"owed-is-busy", aRequestOwedAnAnswerIsBusy},
         {"applied-once", theHoldIsAppliedOnce},
         {"no-slip", noRequestSlipsBetweenTheDecisionAndTheHold},

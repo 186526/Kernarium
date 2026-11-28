@@ -3175,8 +3175,7 @@ int runtimeHoldGpuWhenIdle(
 #endif
     if (report != nullptr) {
         report->outcome = static_cast<std::uint32_t>(idle.outcome);
-        report->waited_ms = static_cast<std::uint32_t>(
-            std::max<std::int64_t>(idle.waited.count(), 0));
+        report->waited_ms = gpu_hold::reportedMilliseconds(idle.waited);
     }
     return result;
 }

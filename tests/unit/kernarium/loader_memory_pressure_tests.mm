@@ -223,7 +223,7 @@ int fakeHoldGpuWhenIdle(std::uint32_t quiet, std::uint32_t limit, kernarium_runt
 }
 
 /* The loader's hold that waits for quiet says no guest runs with no runtime
- * (and touches no report that is too small), and with one forwards the times and
+ * (and refuses a report that is too small, touching nothing), and with one forwards the times and
  * hands the answer and the report back. */
 void gpuIdleHoldTests()
 {
@@ -236,8 +236,8 @@ void gpuIdleHoldTests()
     check(kernarium_runtime_loader_hold_gpu_when_idle(200U, 1500U, nullptr) == -1,
         "the hold with no report took effect with no runtime");
     kernarium_runtime_gpu_idle_hold tiny {4U, 99U, 99U};
-    check(kernarium_runtime_loader_hold_gpu_when_idle(200U, 1500U, &tiny) == -1 && tiny.outcome == 99U,
-        "a report too small to hold the outcome was written");
+    check(kernarium_runtime_loader_hold_gpu_when_idle(200U, 1500U, &tiny) == -EINVAL && tiny.outcome == 99U,
+        "a report too small is refused with no runtime as the runtime refuses it, and is not written");
     check(fakeIdleHold.calls == 0, "the hold reached a runtime with none loaded");
 
     static kernarium_runtime_api table;

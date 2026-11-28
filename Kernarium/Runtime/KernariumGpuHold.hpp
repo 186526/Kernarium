@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <type_traits>
 #include <utility>
@@ -67,10 +68,25 @@ enum class IdleOutcome : int {
 
 struct IdleReport final {
     IdleOutcome outcome {IdleOutcome::noGuest};
-    /* From the call to the closing (or to finding it closed), in
-     * milliseconds: the camera's wait and the quiet wait together. */
+    /* From the call to the closing of the gate (or to finding it closed), in
+     * milliseconds: the camera's wait, the wait for the runtime's mutex and
+     * the quiet wait together, and not the wait for a request that still runs
+     * once the gate is closed. */
     std::chrono::milliseconds waited {};
 };
+
+/* A report's time as the C structure counts it: milliseconds in 32 bits, which
+ * a time past them (or before the call) saturates. */
+[[nodiscard]] constexpr std::uint32_t reportedMilliseconds(
+    std::chrono::milliseconds time) noexcept
+{
+    const auto count = time.count();
+    if (count <= 0)
+        return 0;
+    if (count >= static_cast<std::chrono::milliseconds::rep>(UINT32_MAX))
+        return UINT32_MAX;
+    return static_cast<std::uint32_t>(count);
+}
 
 /* The hold on the guest's GPU service. `Gpu` is the in-process GPU service
  * (`holdRequests`, `releaseRequests`); `mutex` guards `gpu`, which is null when
@@ -78,6 +94,8 @@ struct IdleReport final {
 template <class Gpu>
 class Gate final {
 public:
+    using Clock = uml::gpu::RequestGate::Clock;
+
     Gate(std::mutex& mutex, Gpu*& gpu, restart::Lifecycle& lifecycle,
          Timing timing)
         : mutex_(mutex)
@@ -115,6 +133,14 @@ public:
      * service, so no request slips between them. A hold of the camera's wait
      * (`video`) comes first as in `set`, inside the limit.
      *
+     * The limit is a deadline fixed at the call, and every wait counts to it:
+     * the camera's, the one for the runtime's mutex (a reader of the guest's
+     * graphics memory may hold it) and the gate's own. What is left of it is
+     * looked at only once the mutex is held, so a call that was late to the
+     * mutex finds the deadline passed and closes the gate at once. The camera
+     * is told its video ended whatever is left: with nothing left it is asked
+     * and not waited for.
+     *
      * The runtime's mutex is held for the wait, which ends by the limit at
      * the latest: the bound the application arms for the edge, which takes the
      * hold at its deadline, meets this call at that same moment and finds the
@@ -124,29 +150,26 @@ public:
                     Video video, Log&& log, IdleReport& report)
     {
         static_cast<void>(log);
-        const auto began = std::chrono::steady_clock::now();
+        const auto began = Clock::now();
+        const auto deadline = began + limit;
         report = {};
         /* The application has asked: the next boot waits from here on. */
         lifecycle_.setGpuHoldRequested(true);
-        const auto left = [&] {
-            const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - began);
-            return std::max(limit - spent, std::chrono::milliseconds::zero());
-        };
         const auto closeWhenIdle = [&] {
-            const int result = closeWhenQuiet(quiet, left(), report);
+            Clock::time_point closed;
+            const int result = closeWhenQuiet(quiet, deadline, report, closed);
             report.waited = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - began);
+                closed - began);
             return result;
         };
         if constexpr (std::is_null_pointer_v<Video>) {
             return closeWhenIdle();
         } else {
-            const auto wait = std::min(
-                timing_.camera,
-                std::chrono::duration_cast<std::chrono::nanoseconds>(limit));
-            if (video == nullptr || wait <= std::chrono::nanoseconds::zero())
+            if (video == nullptr)
                 return closeWhenIdle();
+            const auto wait = std::clamp(
+                deadline - Clock::now(), Clock::duration::zero(),
+                std::chrono::duration_cast<Clock::duration>(timing_.camera));
             return uml::camera::holdAfterVideoEnds(
                        *video, closeWhenIdle, wait, std::forward<Log>(log))
                 .held;
@@ -203,12 +226,14 @@ public:
     }
 
 private:
-    /* `close`, for a service that holds when its requests are quiet. */
-    int closeWhenQuiet(std::chrono::milliseconds quiet, std::chrono::milliseconds limit,
-                       IdleReport& report)
+    /* `close`, for a service that holds when its requests are quiet. `closed`
+     * is when the gate was closed or found closed. */
+    int closeWhenQuiet(std::chrono::milliseconds quiet, Clock::time_point deadline,
+                       IdleReport& report, Clock::time_point& closed)
     {
         std::lock_guard lock(mutex_);
         lifecycle_.setGpuHoldRequested(true);
+        closed = Clock::now();
         if (gpu_ == nullptr) {
             report.outcome = IdleOutcome::noGuest;
             return -1;
@@ -217,7 +242,8 @@ private:
             report.outcome = IdleOutcome::alreadyHeld;
             return timedOut_ == gpu_ ? 0 : 1;
         }
-        const auto hold = gpu_->holdRequestsWhenQuiet(quiet, limit, timing_.drain);
+        const auto hold = gpu_->holdRequestsWhenQuiet(quiet, deadline, timing_.drain);
+        closed = hold.closedAt;
         using Quiet = uml::gpu::RequestGate::Quiet;
         switch (hold.outcome) {
         case Quiet::idle: report.outcome = IdleOutcome::idle; break;

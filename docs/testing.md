@@ -2259,13 +2259,17 @@ and not behind the closed gate. Its rows for the hold that waits for the guest's
 requests to be quiet (`setWhenIdle`) hold a guest that goes quiet, one whose
 request in the quiet window starts it again, one that is never quiet (held at
 the limit, said so), a fence owed, no guest, a gate held already, the camera's
-wait inside the limit and the bound meeting the wait.
+wait inside the limit, the camera told its video ended when the limit is used
+up, a hold whose wait for the runtime's mutex is inside the deadline (a request
+that tries to enter after it finds the gate closed), and the report's time
+ending at the closing.
 `vhost-user-request-gate-quiet` (unit) is the request gate's `holdWhenQuiet`:
 quiet at once, busy then quiet, a request in the quiet window, never quiet, a
-fence owed (the gate alone, and the server's count of the requests its device
-deferred, answered and reset), the one closing in the step that decides (no
-request enters after the call returns), and what waited running after the
-release.
+deadline already passed or passed before the quiet time was complete (the
+limit), a fence owed (the gate alone, and the server's count of the requests its
+device deferred, answered and reset), the one closing in the step that decides
+(no request enters after the call returns), a closing that ends the wait of
+the other callers, and what waited running after the release.
 `camera-background-video` (unit) is the ordering of the application's departure
 (video running: end, wait, hold; none: hold at once; a wait that runs out: hold
 and one log line; the wait inside the bound; a hold that lands first ends a

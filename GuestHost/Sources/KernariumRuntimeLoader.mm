@@ -669,7 +669,11 @@ extern "C" int kernarium_runtime_loader_hold_gpu_when_idle(
 {
     const kernarium_runtime_api* runtime = api();
     if (runtime == nullptr) {
-        if (report != nullptr && report->struct_size >= sizeof(*report)) {
+        /* No guest, so nothing was waited for; a report too small is refused
+         * as the runtime refuses it. */
+        if (report != nullptr) {
+            if (report->struct_size < sizeof(*report))
+                return -EINVAL;
             report->outcome = KERNARIUM_RUNTIME_GPU_IDLE_NO_GUEST;
             report->waited_ms = 0;
         }

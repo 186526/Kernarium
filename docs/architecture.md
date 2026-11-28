@@ -1127,9 +1127,10 @@ plain hold for the next guest. The gate also tells how busy the guest's
 requests are: one that runs, one the device deferred behind a renderer fence
 and has not answered (the server reports the count), and when a request last
 began or ended. `holdWhenQuiet()` closes the gate once none runs, none is owed
-and none began or ended for the quiet time, or at its limit, and reports which;
-the decision and the closing are one step under the gate's lock, and the gate is
-open until then.
+and none began or ended for the quiet time, or at the caller's deadline, and
+reports which (quiet counts only if its time was complete by the deadline); the
+decision and the closing are one step under the gate's lock, and the gate is
+open until then. A call that closes the gate ends the wait of the others.
 
 The [Virtio video devices](../darwin/device/video/README.md) bridge the shared
 V4L2 drivers to the platform VideoToolbox decoder and encoder over their own
@@ -1520,13 +1521,17 @@ off and a hold in the middle leaves the application in front waiting on a fence
 until the return. After the application turns the screen off, the call holds when
 no request has run, been owed an answer behind a fence, begun or ended for the
 quiet time (200 ms), or at its limit, whichever comes first, and reports which
-and how long it waited. The limit is what the edge's bound (1.5 s after the
-edge) has left, and the camera's wait of a hold of 1 runs inside it, so the gate
-is closed by the bound's time and drained 2.5 s after the edge at the latest, as
-for a hold that waits for nothing. The runtime's mutex is held for the wait: the
-bound that takes the hold at its deadline meets the call there and finds the gate
-closed. A hold that follows no screen-off (the pause modes, a Picture in Picture
-window) stays immediate. Work a Venus guest submits through its shared ring, not
+and how long it waited (to the closing of the gate). The limit is what the edge's
+bound (1.5 s after the edge) has left, and the camera's wait of a hold of 1 runs
+inside it, so the gate is closed by the bound's time and drained 2.5 s after the
+edge at the latest, as for a hold that waits for nothing. The limit is one
+deadline, fixed at the call: the wait for the runtime's mutex (a reader of the
+guest's graphics memory may hold it) counts to it, and a call that gets the
+mutex late closes the gate at once. The camera is told its video ended even when
+nothing is left of the limit, with no wait for the guest to stop it. The
+runtime's mutex is held for the wait: the bound that takes the hold at its
+deadline meets the call there and finds the gate closed. A hold that follows no
+screen-off (the pause modes, a Picture in Picture window) stays immediate. Work a Venus guest submits through its shared ring, not
 through a request, is not seen by the gate; the limit covers it.
 
 The kernel's whole-file disk locks pass through the host's guest-file registry

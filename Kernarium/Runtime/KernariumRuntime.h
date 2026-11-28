@@ -552,8 +552,10 @@ typedef struct kernarium_runtime_gpu_idle_hold {
     uint32_t struct_size;
     /* A KERNARIUM_RUNTIME_GPU_IDLE_ value. */
     uint32_t outcome;
-    /* From the call to the hold taken, in milliseconds: the camera's wait of a
-     * hold of 1 and the wait for quiet together. */
+    /* From the call to the hold taken, in milliseconds (the wait for a request
+     * that still runs once the hold is taken is not in it): the camera's wait
+     * of a hold of 1, the wait for the runtime's lock and the wait for quiet
+     * together. */
     uint32_t waited_ms;
 } kernarium_runtime_gpu_idle_hold;
 /* Takes the hold of set_gpu_hold(1) once the guest's GPU requests have been
@@ -567,7 +569,10 @@ typedef struct kernarium_runtime_gpu_idle_hold {
  * would hold, with the time its edge leaves as the limit: the limit also bounds
  * the camera wait of a hold of 1 (a camera video that runs ends first, as there)
  * and a hold at the limit waits one second for a request that is running, as
- * set_gpu_hold does. A `limit_ms` of 0 holds at once. Like set_gpu_hold it keeps
+ * set_gpu_hold does. The limit is a deadline fixed at the call: a wait for the
+ * runtime's own lock counts to it, and a call that gets the lock late holds at
+ * once. A `limit_ms` of 0 holds at once, and a camera video that runs is told to
+ * end all the same, with no wait for the guest to stop it. Like set_gpu_hold it keeps
  * a guest that restarts from booting, from the moment of the call, until the
  * requests are given back with set_gpu_hold(0).
  *

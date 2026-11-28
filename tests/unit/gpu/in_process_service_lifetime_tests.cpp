@@ -232,7 +232,8 @@ void holdRequestsWhenQuietHoldsTheServicesRequests()
     UniqueDescriptor transport {descriptorFromName(service.takeConnectionName())};
     UniqueDescriptor input {descriptorFromName(service.takeInputConnectionName())};
     const auto quiet = service.holdRequestsWhenQuiet(
-        std::chrono::milliseconds {20}, std::chrono::milliseconds {2000},
+        std::chrono::milliseconds {20},
+        RequestGate::Clock::now() + std::chrono::milliseconds {2000},
         std::chrono::milliseconds {100});
     require(quiet.outcome == RequestGate::Quiet::idle && quiet.drained,
         "a service with no request was not quiet");
@@ -242,7 +243,8 @@ void holdRequestsWhenQuietHoldsTheServicesRequests()
 
     require(service.holdRequests(std::chrono::milliseconds {100}));
     const auto held = service.holdRequestsWhenQuiet(
-        std::chrono::milliseconds {20}, std::chrono::milliseconds {2000},
+        std::chrono::milliseconds {20},
+        RequestGate::Clock::now() + std::chrono::milliseconds {2000},
         std::chrono::milliseconds {100});
     require(held.outcome == RequestGate::Quiet::alreadyHeld, "a held service was waited on");
     service.releaseRequests();
@@ -573,7 +575,8 @@ void aQuietHoldAfterTheGuestEndedDiscards()
     uml::device::notify_guest_end();
     require(!service.requestsHeld());
     const auto result = service.holdRequestsWhenQuiet(
-        std::chrono::milliseconds {20}, std::chrono::milliseconds {2000},
+        std::chrono::milliseconds {20},
+        RequestGate::Clock::now() + std::chrono::milliseconds {2000},
         std::chrono::milliseconds {100});
     require(result.outcome == RequestGate::Quiet::idle && service.requestsHeld());
 

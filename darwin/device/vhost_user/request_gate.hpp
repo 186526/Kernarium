@@ -68,8 +68,11 @@ public:
     struct QuietHold {
         Quiet outcome {Quiet::limit};
         /* How long the call waited before it closed the gate (or found it
-         * closed), to the millisecond. */
+         * closed), to the millisecond: the wait for a running call that a
+         * closing at the limit makes (`drain`) is not in it. */
         std::chrono::milliseconds waited {};
+        /* When the gate was closed, or found closed. */
+        Clock::time_point closedAt {};
         /* No device call was running when the call returned, as for hold(). */
         bool drained {true};
     };
@@ -99,47 +102,60 @@ public:
 
     /* Closes the gate once the guest's requests have been quiet: no device
      * call running, none owed an answer behind a fence, and none begun or
-     * ended for `quiet`. The wait is for the limit at most, and the gate is
+     * ended for `quiet`. The wait is to `deadline` at most, and the gate is
      * open meanwhile, so what the guest is finishing finishes. A request that
      * begins or ends during the quiet time starts it again.
      *
+     * The deadline is the caller's, fixed before anything it waited for
+     * before this call: a caller that was late to the gate finds it passed,
+     * and closes the gate at once. The guest counts as quiet only if the
+     * quiet time was complete by the deadline; a call that wakes late at the
+     * deadline is a call that found the limit.
+     *
      * The decision and the closing are one step under the gate's lock: a
      * request cannot enter between "quiet" and "closed", because entering
-     * takes the same lock and finds the gate closed. At the limit the gate is
-     * closed whatever is running, and `drain` is waited for a running call as
-     * hold() waits. A gate that was closed by another thread before or during
-     * the wait ends it at once, and is left as it is. */
+     * takes the same lock and finds the gate closed. At the deadline the gate
+     * is closed whatever is running, and `drain` is waited for a running call
+     * as hold() waits. A gate that was closed by another thread before or
+     * during the wait ends it at once, and is left as it is (`drained` is
+     * what that moment shows). A call that closes the gate ends the wait of
+     * the others. */
     [[nodiscard]] QuietHold holdWhenQuiet(
         std::chrono::milliseconds quiet,
-        std::chrono::milliseconds limit,
+        Clock::time_point deadline,
         std::chrono::milliseconds drain) noexcept
     {
         std::unique_lock lock(mutex_);
         const auto began = Clock::now();
-        const auto deadline = began + limit;
-        const auto waited = [&] {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(
-                Clock::now() - began);
-        };
         ++quietWaiters_;
         QuietHold result;
+        const auto closed = [&](Quiet outcome) {
+            state_.store(State::held, std::memory_order_release);
+            if (quietWaiters_ > 1)
+                idle_.notify_all();
+            result.outcome = outcome;
+            result.closedAt = Clock::now();
+            result.waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                result.closedAt - began);
+        };
         for (;;) {
+            const auto now = Clock::now();
             if (state_.load(std::memory_order_relaxed) != State::open) {
-                result = {Quiet::alreadyHeld, waited(), active_ == 0};
+                result = {Quiet::alreadyHeld,
+                          std::chrono::duration_cast<std::chrono::milliseconds>(now - began),
+                          now, active_ == 0};
                 break;
             }
-            const auto now = Clock::now();
             const bool still = active_ == 0 && owed_ == 0;
-            if (still && now - lastEvent_ >= quiet) {
-                state_.store(State::held, std::memory_order_release);
-                result = {Quiet::idle, waited(), true};
+            const auto quietAt = lastEvent_ + quiet;
+            if (still && quietAt <= now && quietAt <= deadline) {
+                closed(Quiet::idle);
                 break;
             }
             if (now >= deadline) {
-                state_.store(State::held, std::memory_order_release);
-                const bool drained =
+                closed(Quiet::limit);
+                result.drained =
                     idle_.wait_for(lock, drain, [this] { return active_ == 0; });
-                result = {Quiet::limit, waited(), drained};
                 break;
             }
             /* Nothing to wait for but time when the guest is still: the quiet
@@ -147,7 +163,7 @@ public:
              * answer wakes this. */
             auto wake = deadline;
             if (still)
-                wake = std::min(wake, lastEvent_ + quiet);
+                wake = std::min(wake, quietAt);
             idle_.wait_until(lock, wake);
         }
         --quietWaiters_;

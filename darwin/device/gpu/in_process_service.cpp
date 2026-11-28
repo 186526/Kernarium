@@ -92,10 +92,10 @@ public:
 
     RequestGate::QuietHold holdRequestsWhenQuiet(
         std::chrono::milliseconds quiet,
-        std::chrono::milliseconds limit,
+        RequestGate::Clock::time_point deadline,
         std::chrono::milliseconds drain) noexcept
     {
-        const auto result = requestGate_->holdWhenQuiet(quiet, limit, drain);
+        const auto result = requestGate_->holdWhenQuiet(quiet, deadline, drain);
         /* As for holdRequests(): a hold that lands after the guest said it
          * is ending discards too. */
         if (guestEnded_.load())
@@ -439,10 +439,10 @@ bool InProcessGpuService::holdRequests(
 
 RequestGate::QuietHold InProcessGpuService::holdRequestsWhenQuiet(
     std::chrono::milliseconds quiet,
-    std::chrono::milliseconds limit,
+    RequestGate::Clock::time_point deadline,
     std::chrono::milliseconds drain) noexcept
 {
-    return implementation_->holdRequestsWhenQuiet(quiet, limit, drain);
+    return implementation_->holdRequestsWhenQuiet(quiet, deadline, drain);
 }
 
 void InProcessGpuService::releaseRequests() noexcept

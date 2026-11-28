@@ -144,7 +144,7 @@ public:
     [[nodiscard]] bool holdRequests(
         std::chrono::milliseconds budget) noexcept;
     /* The same hold, taken once the guest's requests have been quiet for
-     * `quiet`, or at `limit` whichever comes first, and reported as which
+     * `quiet`, or at `deadline` whichever comes first, and reported as which
      * (RequestGate::holdWhenQuiet). The gate stays open until then, so the
      * work the guest is finishing finishes; "quiet" is no request running, no
      * request deferred behind a fence and not yet answered, and none begun or
@@ -153,7 +153,7 @@ public:
      * makes, as `budget` is for holdRequests(). */
     [[nodiscard]] RequestGate::QuietHold holdRequestsWhenQuiet(
         std::chrono::milliseconds quiet,
-        std::chrono::milliseconds limit,
+        RequestGate::Clock::time_point deadline,
         std::chrono::milliseconds drain) noexcept;
     void releaseRequests() noexcept;
     [[nodiscard]] bool requestsHeld() const noexcept;
