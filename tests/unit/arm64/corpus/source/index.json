@@ -280,6 +280,12 @@
       "file": "tests/unit/arm64/corpus/forced-cases.tsv",
       "sha256": "218c08a25f6fa3001f64a275e84eb5583c263a83747aa7f96fdd43ba7b2a78ef"
     },
+    "indirect_polymorphic": {
+      "cases": 6,
+      "script": "tools/arm64-tests/indirect-polymorphic-corpus.py",
+      "sha256": "450cc3cc1ca0abbba855d4fcd7f5300b5b12e9316a40158dbc3eac8f5867d742",
+      "top_byte_ignore_cases": 3
+    },
     "invalid_encoding": {
       "classifier": {
         "file": "tools/arm64-tests/invalid_encoding.py",
@@ -793,7 +799,8 @@
     "arm64-tbi-equivalence.jsonl",
     "arm64-control-target.jsonl",
     "arm64-exclusive-mismatch.jsonl",
-    "arm64-exclusive-lifetime.jsonl"
+    "arm64-exclusive-lifetime.jsonl",
+    "arm64-indirect-polymorphic.jsonl"
   ],
   "records": [
     {
@@ -4531,6 +4538,10 @@
     {
       "name": "arm64-exclusive-lifetime/4k",
       "file": "arm64-exclusive-lifetime.jsonl"
+    },
+    {
+      "name": "arm64-indirect-polymorphic/4k",
+      "file": "arm64-indirect-polymorphic.jsonl"
     }
   ]
 }
