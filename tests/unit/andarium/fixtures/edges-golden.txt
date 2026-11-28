@@ -398,17 +398,17 @@ answer	boot-off	boot	-	off	off	v=1 n=boot g=- d=off s=off
 
 # --- boot values: the grammar, the size and the length (no display) ---
 boot	boot-island-simulator	-	1/804x1748/0,28,250,73/322,68/124/124/37	804	1748	top=0,28,250,73 bottom=322,68 rt=124 rb=124 pad=37	05a92ada	made
-boot	boot-island-iphone-18-pro	-	1/804x1748/0,28,189,73/322,68/124/124/37	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34	made
+boot	boot-island-golden	-	1/804x1748/0,28,189,73/322,68/124/124/37	804	1748	top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37	0a829a34	made
 boot	boot-notch	-	1/780x1688/0,0,324,67/312,68/95/95/28	780	1688	top=0,0,324,67 bottom=312,68 rt=95 rb=95 pad=28	ffbce973	made
 boot	boot-cover-right-anchor	-	1/932x1356/r:0,57,135,78/372,68/118/118/35	932	1356	top=r:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	010502d8	made
 boot	boot-cover-left-anchor	-	1/932x1356/l:0,57,135,78/372,68/118/118/35	932	1356	top=l:0,57,135,78 bottom=372,68 rt=118 rb=118 pad=35	518c793f	made
 boot	boot-left-anchor-offset	-	1/932x1356/l:160,0,135,67/-/118/118/35	932	1356	top=l:160,0,135,67 bottom=- rt=118 rb=118 pad=35	fe6e1d90	made
 boot	boot-corners-only	-	1/1668x2420/-/-/64/64/19	1668	2420	top=- bottom=- rt=64 rb=64 pad=19	a2961108	made
-boot	boot-top-only	-	1/804x1748/0,28,189,73/-/124/124/37	804	1748	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	2f32610e	made
-boot	boot-band-only	-	1/804x1748/-/322,68/124/124/37	804	1748	top=- bottom=322,68 rt=124 rb=124 pad=37	ed789f9e	made
+boot	boot-top-only-grammar	-	1/804x1748/0,28,189,73/-/124/124/37	804	1748	top=0,28,189,73 bottom=- rt=124 rb=124 pad=37	2f32610e	made
+boot	boot-band-only-grammar	-	1/804x1748/-/322,68/124/124/37	804	1748	top=- bottom=322,68 rt=124 rb=124 pad=37	ed789f9e	made
 boot	boot-negative-x	-	1/804x1748/-1,28,251,73/322,68/124/124/37	804	1748	top=-1,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	a81a05ea	made
 boot	boot-negative-x-five-digits	-	1/804x1748/-99999,28,251,73/322,68/124/124/37	804	1748	top=-99999,28,251,73 bottom=322,68 rt=124 rb=124 pad=37	e38bcacf	made
-boot	boot-no-radius	-	1/804x1748/-/-/0/0/0	804	1748	top=- bottom=- rt=0 rb=0 pad=0	beca4146	made
+boot	boot-no-radius-grammar	-	1/804x1748/-/-/0/0/0	804	1748	top=- bottom=- rt=0 rb=0 pad=0	beca4146	made
 boot	boot-smallest-display	-	1/1x1/-/-/0/0/0	1	1	top=- bottom=- rt=0 rb=0 pad=0	beca4146	made
 boot	boot-largest-display	-	1/16384x16384/-/-/0/0/0	16384	16384	top=- bottom=- rt=0 rb=0 pad=0	beca4146	made
 boot	boot-landscape-display	-	1/1748x804/-/-/110/110/33	1748	804	top=- bottom=- rt=110 rb=110 pad=33	15ef3220	made
