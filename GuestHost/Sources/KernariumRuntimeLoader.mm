@@ -490,7 +490,8 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->set_audio_activity_callback == nullptr ||
         api->set_audio_background == nullptr ||
         api->get_audio_activity == nullptr ||
-        api->jit_matches_prepared == nullptr) {
+        api->jit_matches_prepared == nullptr ||
+        api->hold_gpu_when_idle == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -659,6 +660,22 @@ extern "C" int kernarium_runtime_loader_set_gpu_hold(int held)
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -1 : runtime->set_gpu_hold(held);
+}
+
+extern "C" int kernarium_runtime_loader_hold_gpu_when_idle(
+    uint32_t quietMs,
+    uint32_t limitMs,
+    kernarium_runtime_gpu_idle_hold* report)
+{
+    const kernarium_runtime_api* runtime = api();
+    if (runtime == nullptr) {
+        if (report != nullptr && report->struct_size >= sizeof(*report)) {
+            report->outcome = KERNARIUM_RUNTIME_GPU_IDLE_NO_GUEST;
+            report->waited_ms = 0;
+        }
+        return -1;
+    }
+    return runtime->hold_gpu_when_idle(quietMs, limitMs, report);
 }
 
 extern "C" int kernarium_runtime_loader_set_background_throttle(int enabled)

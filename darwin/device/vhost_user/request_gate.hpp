@@ -3,9 +3,11 @@
 
 #include "../../platform/descriptor.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <utility>
@@ -22,6 +24,12 @@ namespace uml::gpu {
  * every request it queued still waiting. Only the device calls the server
  * makes for a request are gated: a deferred request completing, a device's
  * event source and the control channel carry on.
+ *
+ * The gate also knows how busy the guest's requests are: a request that runs,
+ * one the device deferred behind a renderer fence and has not answered (`owed`,
+ * which the server reports), and when the last of either began or ended. That
+ * is what holdWhenQuiet() waits on, so that the hold lands between two requests
+ * of a guest that is finishing its work, not in the middle of it.
  *
  * One thing ends a hold's promise: the guest itself ending. A guest that is
  * shutting down finishes its GPU only after its rings drain, and a closed gate
@@ -43,6 +51,29 @@ public:
         discarding,
     };
 
+    using Clock = std::chrono::steady_clock;
+
+    /* How a call of holdWhenQuiet() found the guest. */
+    enum class Quiet : std::uint8_t {
+        /* No request ran and none was owed for the whole quiet time: the gate
+         * was closed in the step that decided it. */
+        idle,
+        /* The guest was never quiet for that long: the gate was closed at the
+         * limit. */
+        limit,
+        /* Someone else had closed the gate: nothing was done. */
+        alreadyHeld,
+    };
+
+    struct QuietHold {
+        Quiet outcome {Quiet::limit};
+        /* How long the call waited before it closed the gate (or found it
+         * closed), to the millisecond. */
+        std::chrono::milliseconds waited {};
+        /* No device call was running when the call returned, as for hold(). */
+        bool drained {true};
+    };
+
     RequestGate() : wake_("request gate wake") {}
 
     RequestGate(const RequestGate&) = delete;
@@ -56,9 +87,71 @@ public:
     [[nodiscard]] bool hold(std::chrono::milliseconds budget) noexcept
     {
         std::unique_lock lock(mutex_);
-        if (state_.load(std::memory_order_relaxed) == State::open)
+        if (state_.load(std::memory_order_relaxed) == State::open) {
             state_.store(State::held, std::memory_order_release);
+            /* A holdWhenQuiet() that waits meanwhile has nothing left to
+             * wait for. */
+            if (quietWaiters_ != 0)
+                idle_.notify_all();
+        }
         return idle_.wait_for(lock, budget, [this] { return active_ == 0; });
+    }
+
+    /* Closes the gate once the guest's requests have been quiet: no device
+     * call running, none owed an answer behind a fence, and none begun or
+     * ended for `quiet`. The wait is for the limit at most, and the gate is
+     * open meanwhile, so what the guest is finishing finishes. A request that
+     * begins or ends during the quiet time starts it again.
+     *
+     * The decision and the closing are one step under the gate's lock: a
+     * request cannot enter between "quiet" and "closed", because entering
+     * takes the same lock and finds the gate closed. At the limit the gate is
+     * closed whatever is running, and `drain` is waited for a running call as
+     * hold() waits. A gate that was closed by another thread before or during
+     * the wait ends it at once, and is left as it is. */
+    [[nodiscard]] QuietHold holdWhenQuiet(
+        std::chrono::milliseconds quiet,
+        std::chrono::milliseconds limit,
+        std::chrono::milliseconds drain) noexcept
+    {
+        std::unique_lock lock(mutex_);
+        const auto began = Clock::now();
+        const auto deadline = began + limit;
+        const auto waited = [&] {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                Clock::now() - began);
+        };
+        ++quietWaiters_;
+        QuietHold result;
+        for (;;) {
+            if (state_.load(std::memory_order_relaxed) != State::open) {
+                result = {Quiet::alreadyHeld, waited(), active_ == 0};
+                break;
+            }
+            const auto now = Clock::now();
+            const bool still = active_ == 0 && owed_ == 0;
+            if (still && now - lastEvent_ >= quiet) {
+                state_.store(State::held, std::memory_order_release);
+                result = {Quiet::idle, waited(), true};
+                break;
+            }
+            if (now >= deadline) {
+                state_.store(State::held, std::memory_order_release);
+                const bool drained =
+                    idle_.wait_for(lock, drain, [this] { return active_ == 0; });
+                result = {Quiet::limit, waited(), drained};
+                break;
+            }
+            /* Nothing to wait for but time when the guest is still: the quiet
+             * time runs from its last event. Otherwise a request's end or an
+             * answer wakes this. */
+            auto wake = deadline;
+            if (still)
+                wake = std::min(wake, lastEvent_ + quiet);
+            idle_.wait_until(lock, wake);
+        }
+        --quietWaiters_;
+        return result;
     }
 
     /* Opens the gate, discarding or not, and wakes the server, which then
@@ -170,7 +263,27 @@ public:
         if (state_.load(std::memory_order_acquire) != State::open)
             return {};
         ++active_;
+        lastEvent_ = Clock::now();
         return Entry {*this};
+    }
+
+    /* For the server: how many requests the device deferred behind a renderer
+     * fence and has not completed (the guest is waiting for each), as the
+     * server counts them. A count that changes is an event, and a gate waiting
+     * for the guest to be quiet looks again when it reaches zero. */
+    void setOwed(std::size_t count) noexcept
+    {
+        bool wake = false;
+        {
+            std::lock_guard lock(mutex_);
+            if (owed_ == count)
+                return;
+            owed_ = count;
+            lastEvent_ = Clock::now();
+            wake = count == 0 && quietWaiters_ != 0;
+        }
+        if (wake)
+            idle_.notify_all();
     }
 
     /* A descriptor that polls readable after release() or discard(), until
@@ -188,6 +301,7 @@ private:
         {
             std::lock_guard lock(mutex_);
             --active_;
+            lastEvent_ = Clock::now();
         }
         idle_.notify_all();
     }
@@ -197,6 +311,13 @@ private:
     std::condition_variable idle_;
     std::atomic<State> state_ {State::open};
     unsigned active_ {};
+    /* Requests the device deferred and has not completed (setOwed). */
+    std::size_t owed_ {};
+    /* When a request last began or ended, or the owed count last changed. The
+     * gate counts a guest as quiet from there. Never set means long ago. */
+    Clock::time_point lastEvent_ {};
+    /* Calls of holdWhenQuiet() that are waiting. */
+    unsigned quietWaiters_ {};
 };
 
 } // namespace uml::gpu

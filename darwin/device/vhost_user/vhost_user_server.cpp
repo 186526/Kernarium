@@ -588,6 +588,16 @@ void VhostUserServer::resetDeviceState() noexcept
     device_->reset();
     pendingRequests_.clear();
     heldCompletions_.clear();
+    changeDeferredOwed(0);
+}
+
+/* What the request gate is told of the requests the device still owes an
+ * answer: a guest that waits behind a renderer fence is not quiet. */
+void VhostUserServer::changeDeferredOwed(std::size_t count) noexcept
+{
+    deferredOwed_ = count;
+    if (requestGate_)
+        requestGate_->setOwed(count);
 }
 
 /* The one reset a guest's suspend can cause without a word, and it loses
@@ -1386,6 +1396,9 @@ void VhostUserServer::drainQueueCompletions()
             continue;
         }
         const auto queueIndex = found->second.queueIndex;
+        /* The device has answered, whether or not the ring can take it now. */
+        if (deferredOwed_ != 0)
+            changeDeferredOwed(deferredOwed_ - 1U);
         if (queueIndex < queues_.size() && !queues_[queueIndex].enabled &&
             device_->keepsDeferredRequestsWhileDisabled()) {
             /* The guest suspended its ring while the device held this
@@ -1833,6 +1846,9 @@ void VhostUserServer::processQueue(std::uint32_t index)
         case uml::virtio::VhostUserQueueAction::defer:
             if (!result.response.empty())
                 throw std::runtime_error("deferred request returned a response");
+            /* Counted before the gate entry ends, so that the guest is never
+             * seen quiet with this request neither running nor owed. */
+            changeDeferredOwed(deferredOwed_ + 1U);
             ++queue.lastAvailable;
             break;
         case uml::virtio::VhostUserQueueAction::complete:

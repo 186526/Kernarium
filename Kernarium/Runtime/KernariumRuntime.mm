@@ -3139,6 +3139,48 @@ int runtimeSetGpuHold(int held)
 #endif
 }
 
+static_assert(
+    KERNARIUM_RUNTIME_GPU_IDLE_NO_GUEST ==
+        static_cast<int>(kernarium::gpu_hold::IdleOutcome::noGuest) &&
+    KERNARIUM_RUNTIME_GPU_IDLE_QUIET ==
+        static_cast<int>(kernarium::gpu_hold::IdleOutcome::idle) &&
+    KERNARIUM_RUNTIME_GPU_IDLE_LIMIT ==
+        static_cast<int>(kernarium::gpu_hold::IdleOutcome::limit) &&
+    KERNARIUM_RUNTIME_GPU_IDLE_ALREADY_HELD ==
+        static_cast<int>(kernarium::gpu_hold::IdleOutcome::alreadyHeld));
+
+int runtimeHoldGpuWhenIdle(
+    std::uint32_t quietMs,
+    std::uint32_t limitMs,
+    kernarium_runtime_gpu_idle_hold* report)
+{
+    if (report != nullptr && report->struct_size < sizeof(*report))
+        return -EINVAL;
+    namespace gpu_hold = kernarium::gpu_hold;
+    gpu_hold::IdleReport idle;
+    const std::chrono::milliseconds quiet {quietMs};
+    const std::chrono::milliseconds limit {limitMs};
+#if KERNARIUM_RUNTIME_ANDROID_GUEST
+    /* The camera's video ends first, as for the plain hold, inside the limit. */
+    const int result = gpuGate.setWhenIdle(
+        quiet, limit, cameraBackgroundVideo().get(),
+        [](const std::string& line) {
+            std::fprintf(stderr, "Kernarium: %s; the GPU is held as it is\n",
+                         line.c_str());
+        },
+        idle);
+#else
+    const int result = gpuGate.setWhenIdle(
+        quiet, limit, nullptr, [](const std::string&) {}, idle);
+#endif
+    if (report != nullptr) {
+        report->outcome = static_cast<std::uint32_t>(idle.outcome);
+        report->waited_ms = static_cast<std::uint32_t>(
+            std::max<std::int64_t>(idle.waited.count(), 0));
+    }
+    return result;
+}
+
 int runtimeGuestDisplayActive()
 {
     std::lock_guard lock(activeGpuMutex);
@@ -3701,6 +3743,7 @@ const kernarium_runtime_api runtimeApi {
     .set_audio_background = runtimeSetAudioBackground,
     .get_audio_activity = runtimeGetAudioActivity,
     .jit_matches_prepared = runtimeJitMatchesPrepared,
+    .hold_gpu_when_idle = runtimeHoldGpuWhenIdle,
 };
 
 } // namespace

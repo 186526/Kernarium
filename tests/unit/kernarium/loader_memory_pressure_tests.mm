@@ -200,10 +200,72 @@ void jitQueryTests()
     selectedApi.store(nullptr);
 }
 
+/* What the fake runtime was asked by the GPU hold that waits for quiet. */
+struct FakeGpuIdleHold {
+    std::uint32_t quiet = 0;
+    std::uint32_t limit = 0;
+    int calls = 0;
+    int answer = 0;
+    std::uint32_t outcome = 0;
+    std::uint32_t waited = 0;
+} fakeIdleHold;
+
+int fakeHoldGpuWhenIdle(std::uint32_t quiet, std::uint32_t limit, kernarium_runtime_gpu_idle_hold* report)
+{
+    fakeIdleHold.quiet = quiet;
+    fakeIdleHold.limit = limit;
+    ++fakeIdleHold.calls;
+    if (report != nullptr) {
+        report->outcome = fakeIdleHold.outcome;
+        report->waited_ms = fakeIdleHold.waited;
+    }
+    return fakeIdleHold.answer;
+}
+
+/* The loader's hold that waits for quiet says no guest runs with no runtime
+ * (and touches no report that is too small), and with one forwards the times and
+ * hands the answer and the report back. */
+void gpuIdleHoldTests()
+{
+    selectedApi.store(nullptr);
+    kernarium_runtime_gpu_idle_hold report {sizeof(report), 99U, 99U};
+    check(kernarium_runtime_loader_hold_gpu_when_idle(200U, 1500U, &report) == -1,
+        "the hold took effect with no runtime");
+    check(report.outcome == KERNARIUM_RUNTIME_GPU_IDLE_NO_GUEST && report.waited_ms == 0U,
+        "the report did not say that no guest runs");
+    check(kernarium_runtime_loader_hold_gpu_when_idle(200U, 1500U, nullptr) == -1,
+        "the hold with no report took effect with no runtime");
+    kernarium_runtime_gpu_idle_hold tiny {4U, 99U, 99U};
+    check(kernarium_runtime_loader_hold_gpu_when_idle(200U, 1500U, &tiny) == -1 && tiny.outcome == 99U,
+        "a report too small to hold the outcome was written");
+    check(fakeIdleHold.calls == 0, "the hold reached a runtime with none loaded");
+
+    static kernarium_runtime_api table;
+    table = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    table.hold_gpu_when_idle = fakeHoldGpuWhenIdle;
+    selectedApi.store(&table);
+    fakeIdleHold.answer = 1;
+    fakeIdleHold.outcome = KERNARIUM_RUNTIME_GPU_IDLE_QUIET;
+    fakeIdleHold.waited = 230U;
+    report = {sizeof(report), 0U, 0U};
+    check(kernarium_runtime_loader_hold_gpu_when_idle(200U, 1500U, &report) == 1,
+        "the runtime's answer did not reach the caller");
+    check(fakeIdleHold.calls == 1 && fakeIdleHold.quiet == 200U && fakeIdleHold.limit == 1500U,
+        "the times were not forwarded as asked");
+    check(report.outcome == KERNARIUM_RUNTIME_GPU_IDLE_QUIET && report.waited_ms == 230U,
+        "the runtime's report did not reach the caller");
+    fakeIdleHold.answer = 0;
+    fakeIdleHold.outcome = KERNARIUM_RUNTIME_GPU_IDLE_LIMIT;
+    check(kernarium_runtime_loader_hold_gpu_when_idle(200U, 0U, nullptr) == 0 && fakeIdleHold.limit == 0U,
+        "a hold with no report and no time was not forwarded");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
- * added since version 39. Versions 49 and 50 are refused by name: 49 reads
- * every nonzero use_jit as a JIT request, and 50 is another table's number. */
+ * added since version 39. Versions 49, 50 and 51 are refused by name: 49 reads
+ * every nonzero use_jit as a JIT request, 50 is another table's number and 51
+ * has no hold that waits for quiet. */
 void tableTests()
 {
     kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
@@ -212,18 +274,22 @@ void tableTests()
     check(!validApi(nullptr, KERNARIUM_RUNTIME_GUEST_LINUX), "a null table was taken");
 
     for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, 49U, 50U,
-             KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+             51U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
-    api.struct_size = offsetof(kernarium_runtime_api, jit_matches_prepared);
+    api.struct_size = offsetof(kernarium_runtime_api, hold_gpu_when_idle);
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last entry was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
-    api.struct_size = offsetof(kernarium_runtime_api, get_audio_activity);
+    api.struct_size = offsetof(kernarium_runtime_api, jit_matches_prepared);
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last two entries was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, get_audio_activity);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last three entries was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.struct_size = offsetof(kernarium_runtime_api, set_audio_activity_callback);
@@ -256,9 +322,14 @@ void tableTests()
     check(api.struct_size == sizeof(api), "the table with no JIT query is not of full size");
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without jit_matches_prepared was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.hold_gpu_when_idle = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no idle hold is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without hold_gpu_when_idle was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
+    gpuIdleHoldTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);
