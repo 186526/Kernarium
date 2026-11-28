@@ -37,6 +37,7 @@ public final class EdgesModelTest {
     private static long lostAtBoot;
     private static long staleAtBoot;
     private static long adoptedBoots;
+    private static long unwrittenTakeovers;
     private static long toldBoots;
     private static long wakeRestarts;
 
@@ -266,7 +267,8 @@ public final class EdgesModelTest {
             String[] id = new String[1];
             boolean killed = operation(() -> id[0] = rig.send(mode, body));
             clearScripts();
-            if (!killed && body.equals("off") && rig.state().equals("off") && rig.ports.answer.contains("n=" + id[0] + " ")) {
+            // No answer at all is a request that was not served: the takeover of the boot's step could not be written, which a faulty store does.
+            if (!killed && body.equals("off") && rig.ports.answer.contains("n=" + id[0] + " ") && rig.state().equals("off")) {
                 offAt = rig.ports.log.size();
             }
         }
@@ -426,6 +428,13 @@ public final class EdgesModelTest {
                     check(rig.durable.phase() == EdgesState.Phase.OFF && rig.durable.goodSlot() == null, "the record is off: " + rig.describe());
                 }
                 adoptedBoots++;
+            }
+            if (value != null && faulty && rig.ports.bootResult.startsWith(EdgesBoot.APPLIED)
+                    && !rig.ports.boot.equals(rig.durable.adoptedBoot())) {
+                // A write that takes the boot's step over did not reach storage (or none was made): what the record holds is not applied to
+                // the shape the overlay manager put in force, so the helper commits nothing over it until the takeover is written.
+                check(rig.ports.count("commit") == committed, "nothing is committed over the boot's shape while its takeover is unwritten: " + rig.describe());
+                unwrittenTakeovers++;
             }
             if (random.nextInt(3) == 0) {
                 operation(() -> rig.engine.onBootCompleted());
@@ -637,9 +646,10 @@ public final class EdgesModelTest {
         System.out.println(checks + " checks, " + TRACES + " traces, " + events + " events, " + kills + " kills, " + reboots + " reboots, "
                 + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape, " + staleAtBoot + " of a stale one, " + wakeRestarts
                 + " deaths that only the wake answered");
-        System.out.println(toldBoots + " boots with the overlay manager's step, " + adoptedBoots + " taken over");
+        System.out.println(toldBoots + " boots with the overlay manager's step, " + adoptedBoots + " taken over, " + unwrittenTakeovers
+                + " whose takeover could not be written");
         if (events < (long) TRACES * STEPS || kills < 1000 || reboots < 1000 || hardStops < 300 || lostAtBoot < 100
-                || staleAtBoot < 20 || wakeRestarts < 1000 || toldBoots < 1000 || adoptedBoots < 500) {
+                || staleAtBoot < 20 || wakeRestarts < 1000 || toldBoots < 1000 || adoptedBoots < 500 || unwrittenTakeovers < 20) {
             throw new AssertionError("the traces reach what they are meant to: " + events + " events, " + kills + " kills, " + reboots
                     + " reboots, " + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape, " + staleAtBoot
                     + " of a stale one");

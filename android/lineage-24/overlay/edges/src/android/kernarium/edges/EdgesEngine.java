@@ -137,6 +137,8 @@ final class EdgesEngine {
     private final EdgesPorts ports;
     private final EdgesState state;
     private boolean reconciled;
+    /** The write that takes the boot's step over was due and did not reach storage: nothing is settled or served until it does. */
+    private boolean adoptionPending;
 
     EdgesEngine(EdgesPorts ports, EdgesState state) {
         this.ports = ports;
@@ -185,7 +187,7 @@ final class EdgesEngine {
         boolean ended = false;
         try {
             reconcile();
-            if (armed) {
+            if (armed && reconciled) {
                 answerBoot();
             }
             ended = true;
@@ -209,7 +211,7 @@ final class EdgesEngine {
             if (!reconciled) {
                 reconcile();
             }
-            if (armed) {
+            if (armed && reconciled) {
                 answerBoot();
             }
             ended = true;
@@ -310,10 +312,15 @@ final class EdgesEngine {
         if (!shouldAct()) {
             return;
         }
-        boolean first = !reconciled;
-        reconciled = true;
-        if (first) {
-            adoptBoot();
+        if (!reconciled) {
+            if (!adoptBoot()) {
+                // The record is the one the boot found, which a settling would apply to the shape the boot put in force: it is
+                // left as it is until the takeover can be written, and the wake asks again.
+                adoptionPending = true;
+                return;
+            }
+            adoptionPending = false;
+            reconciled = true;
         }
         checkDoubt();
         if (settle().status == Status.SETTLED) {
@@ -334,13 +341,18 @@ final class EdgesEngine {
      * is the helper's own. Nothing is taken over when the overlay manager said nothing (an image without the step, so that the
      * record follows the slots as before), when the record cannot be read, or when the slots are not as the result says
      * (the overlay manager failed after it said it): those are left to the settling that follows.
+     *
+     * <p>The write that takes it over is required: false is returned when it was due and did not reach storage, and nothing
+     * is settled or served until a later try writes it (a settling of what the record holds, a trial that a stop cut short, would
+     * be applied to the shape the boot put in force). The same write retires the request an earlier boot took and did not
+     * answer, so that the key, which still holds it, is not taken for a new request over the boot's shape.
      */
-    private void adoptBoot() {
+    private boolean adoptBoot() {
         final String boot = ports.bootToken();
         final String result = ports.bootResult();
         if (result == null || result.isEmpty() || boot.equals(state.adoptedBoot()) || state.unreadable()
                 || state.phase() == EdgesState.Phase.DOUBT) {
-            return;
+            return true;
         }
         EdgesPorts.Slots slots = ports.slots();
         String body = null;
@@ -353,6 +365,10 @@ final class EdgesEngine {
         }
         boolean consistent = applied ? body != null && slots.enabled(SLOT_A) && !slots.enabled(SLOT_B) : !any(slots);
         EdgesState.Tx tx = state.tx().adopted(boot);
+        final String taken = state.inProgressId();
+        if (taken != null && !boot.equals(state.inProgressBoot())) {
+            tx.retire(taken, boot);
+        }
         if (consistent) {
             EdgesState.Phase phase = state.phase();
             EdgesState.Trial trial = state.trial();
@@ -361,7 +377,7 @@ final class EdgesEngine {
             }
             tx.phase(applied ? ACTIVE : OFF).good(applied ? SLOT_A : null, body).clearTrial().clearFallback();
         }
-        tx.commit();
+        return tx.commit();
     }
 
     /**
@@ -370,7 +386,9 @@ final class EdgesEngine {
      */
     private void checkDoubt() {
         if (state.unreadable() || state.phase() == EdgesState.Phase.DOUBT) {
-            state.tx().phase(NEEDS_OFF).good(null, null).clearTrial().clearFallback().commit();
+            // The boot is recorded with the repair: a later settling of this boot (the process restarted) must not take the boot's
+            // shape over whatever a request put in force after it.
+            state.tx().phase(NEEDS_OFF).good(null, null).clearTrial().clearFallback().adopted(ports.bootToken()).commit();
         }
     }
 
@@ -388,7 +406,9 @@ final class EdgesEngine {
             if (!reconciled) {
                 reconcile();
             }
-            requests();
+            if (reconciled) {
+                requests();
+            }
             ended = true;
         } finally {
             end(ended);
@@ -406,6 +426,7 @@ final class EdgesEngine {
         begin();
         boolean ended = false;
         try {
+            final boolean late = adoptionPending;
             if (!reconciled) {
                 reconcile();
             } else {
@@ -414,7 +435,13 @@ final class EdgesEngine {
                     sync();
                 }
             }
-            requests();
+            if (reconciled) {
+                if (late) {
+                    // the boot's answer, owed since the takeover could not be written
+                    answerBoot();
+                }
+                requests();
+            }
             ended = true;
         } finally {
             end(ended);
@@ -426,7 +453,13 @@ final class EdgesEngine {
      * is due when the oldest commit in the window leaves it; work that failed is tried again after {@link #RETRY_MILLIS}.
      */
     synchronized long retryDelayMillis() {
-        if (!shouldAct() || state.phase().settled()) {
+        if (!shouldAct()) {
+            return -1;
+        }
+        if (adoptionPending) {
+            return RETRY_MILLIS;
+        }
+        if (state.phase().settled()) {
             return -1;
         }
         final String boot = ports.bootToken();
@@ -479,6 +512,14 @@ final class EdgesEngine {
         // The answer of an off request names `off`, not the digest of its body.
         final Req req = new Req(parsed, parsed.isOff() ? "off" : parsed.digest(), boot);
         writeIfChanged(req.line("pending"));
+        // The request is on record before the first change that is made for it (a shape registered, a phase written, a slot
+        // enabled): a stop leaves it, and the next boot, which finds the request in the key, gives it up at its own takeover and
+        // does not do it again over what it put in force. A check changes nothing and is not recorded. Without the record
+        // nothing is done and nothing is answered but `pending`: the host times out and keeps its safe area.
+        if (parsed.mode != 'c' && !(parsed.id.equals(state.inProgressId()) && boot.equals(state.inProgressBoot()))
+                && !state.tx().inProgress(parsed.id, boot).commit()) {
+            return false;
+        }
         Done done = decide(req);
         if (done == Done.SUPERSEDED) {
             return true;
@@ -531,21 +572,28 @@ final class EdgesEngine {
      */
     private Done check(Req req) {
         final String body = req.parsed.body == null ? null : req.parsed.canonical();
-        if (body != null && state.quarantined(body, ports.fingerprint(), req.boot)) {
-            return Done.say("refused:quarantined");
-        }
         EdgesVerifier.Target target = null;
+        EdgesVerifier.Result held = null;
+        EdgesPorts.Slots slots = ports.slots();
         if (body != null) {
             target = target(req.parsed.body, ports.display());
+            if (target != null) {
+                // A shape that is in force and shown is in force, whatever the quarantine says of earlier trials of its body.
+                held = holds(slots, body, target);
+                if (held.shown()) {
+                    return Done.say("applied");
+                }
+            }
+            if (state.quarantined(body, ports.fingerprint(), req.boot)) {
+                return Done.say("refused:quarantined");
+            }
             if (target == null) {
                 return Done.say("refused:range");
             }
         }
-        EdgesPorts.Slots slots = ports.slots();
         if (target == null) {
             return Done.say(any(slots) ? "lost" : "off");
         }
-        EdgesVerifier.Result held = holds(slots, body, target);
         return Done.say(held.shown() ? "applied" : held.inconclusive() ? "refused:range" : "lost");
     }
 
@@ -877,19 +925,21 @@ final class EdgesEngine {
             }
             sync();
         }
+        // A duplicate of what is in force only verifies; when the state does not hold the apply commits as new. What is in
+        // force and shown is verified before the quarantine is asked: the quarantine says of a body that its trials failed or were
+        // cut short, and a shape that the overlay manager put in force at boot (the takeover) is shown whatever they said.
+        EdgesVerifier.Target target = target(req.parsed.body, ports.display());
+        EdgesPorts.Slots slots = ports.slots();
+        EdgesVerifier.Result held = target == null ? null : holds(slots, body, target);
+        if (held != null && held.shown()) {
+            return Done.say("applied");
+        }
         // The settling can have quarantined this very body (the trial it ended was this body's): it is refused now.
         if (state.quarantined(body, ports.fingerprint(), req.boot)) {
             return Done.say("refused:quarantined");
         }
-        EdgesVerifier.Target target = target(req.parsed.body, ports.display());
         if (target == null) {
             return Done.say("refused:range");
-        }
-        // A duplicate of what is in force only verifies; when the state does not hold the apply commits as new.
-        EdgesPorts.Slots slots = ports.slots();
-        EdgesVerifier.Result held = holds(slots, body, target);
-        if (held.shown()) {
-            return Done.say("applied");
         }
         if (held.inconclusive()) {
             return Done.say("refused:range");

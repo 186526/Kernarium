@@ -245,7 +245,8 @@ public final class EdgesAdoptTest {
         boot(unreadable, "boot-2", VALUE);
         unreadable.store.unreadable = true;
         unreadable.engine.onBoot();
-        same(null, unreadable.durable.adoptedBoot(), "a record that cannot be read adopts nothing");
+        same("boot-2", unreadable.durable.adoptedBoot(), "a record that cannot be read adopts nothing, and the repair records the boot");
+        same(null, unreadable.durable.goodBody(), "no shape is taken over from the boot");
         check(!unreadable.ports.slots().enabled(A) && !unreadable.ports.slots().enabled(B), "and the shape is turned off, as for any doubt");
     }
 
@@ -300,6 +301,199 @@ public final class EdgesAdoptTest {
                 "a record of the shape adds no key but the boot's: " + keys);
     }
 
+
+    /** The helper's and the framework's first boots of a shape: the boot's step, then the first boot broadcast. */
+    private static void bootAndAnswer(Rig rig, String token, String value) {
+        boot(rig, token, value);
+        rig.engine.onBoot();
+    }
+
+    /**
+     * A shape that the framework applied at boot, that the helper took over and that the display shows, is verified by the first
+     * request for it, whatever the quarantine says of the trials of its body that earlier boots cut short or failed: the
+     * quarantine is about putting a shape in force, which the boot did, and not about one that is shown.
+     */
+    private static void quarantinedBootShape() {
+        for (int variant = 0; variant < 2; variant++) {
+            String how = variant == 0 ? "failed verifications" : "interrupted trials";
+            Rig rig = new Rig();
+            for (int n = 0; n < 2; n++) {
+                bootAndAnswer(rig, "trial-" + n, "");
+                if (variant == 0) {
+                    rig.ports.forcedMismatch = "display mismatch";
+                    same("error:verify", rig.apply(ISLAND), "a failed trial (" + how + ")");
+                    rig.ports.forcedMismatch = null;
+                } else {
+                    rig.killer().killOn = "store VERIFYING";
+                    check(rig.sendKilled("a", ISLAND), "the process is stopped in the trial (" + how + ")");
+                    bootAndAnswer(rig, "stopped-" + n, "");
+                    rig.engine.run();
+                }
+                rig.later(6000);
+            }
+            rig.mayBeQuarantined.add(Rig.canonical(ISLAND));
+            check(rig.quarantined(ISLAND), "the shape is quarantined after two of them (" + how + ")");
+            bootAndAnswer(rig, "framework", VALUE);
+            same("v=1 n=boot g=- d=" + digest(ISLAND) + " s=applied", rig.ports.answer, "the boot answer (" + how + ")");
+            rig.ports.clock += 6000;
+            int before = transactions(rig);
+            rig.send("a", ISLAND);
+            same("applied", rig.state(), "the first request for the shape in force verifies it (" + how + ")");
+            rig.send("c", ISLAND);
+            same("applied", rig.state(), "and a check says it is in force (" + how + ")");
+            same(before, transactions(rig), "and nothing is changed (" + how + ")");
+            // Not in force, it is refused as before.
+            rig.later(6000);
+            same("applied", rig.apply(CORNERS), "another shape goes in (" + how + ")");
+            rig.later(6000);
+            same("refused:quarantined", rig.apply(ISLAND), "the quarantined shape is refused when it is not in force (" + how + ")");
+            rig.quarantinesAreEarned("quarantined boot shape", ISLAND);
+            rig.invariants("quarantined boot shape", true);
+        }
+    }
+
+    /**
+     * The write that takes the boot's step over fails. The record is then the one the boot found: a stop in a trial of the very
+     * shape the boot applied must not be settled against it (the trial rolled back would turn the boot's shape off and
+     * quarantine it), and no request is served from it. The helper asks to be woken, and the boot's second broadcast or the wake
+     * does it once the storage writes again.
+     */
+    private static void failedAdoptionWrite() {
+        for (int entry = 0; entry < 3; entry++) {
+            Rig rig = new Rig();
+            rig.killer().killOn = "store VERIFYING";
+            check(rig.sendKilled("a", ISLAND), "stopped while the trial is verified");
+            boot(rig, "two", VALUE);
+            // the adoption is the next write; the request the key still holds must not be served while it is not made
+            rig.store.failFromCommit = rig.store.commits + 1;
+            int before = transactions(rig);
+            rig.engine.onBoot();
+            same(EdgesState.Phase.VERIFYING, rig.durable.phase(), "the record is the one the stop left");
+            same(1, rig.enabledCount(), "the boot's shape stays enabled");
+            same(false, rig.quarantined(ISLAND), "nothing is quarantined");
+            same(before, transactions(rig), "and nothing is changed in the overlay manager");
+            same("", rig.ports.answer, "no boot answer is written from a record the helper could not take over");
+            rig.engine.run();
+            same(before, transactions(rig), "no request is served over it");
+            check(rig.engine.retryDelayMillis() > 0, "a wake is asked for");
+            rig.store.failFromCommit = 0;
+            rig.later(EdgesEngine.RETRY_MILLIS);
+            if (entry == 0) {
+                rig.engine.wake();
+            } else if (entry == 1) {
+                rig.engine.onBootCompleted();
+            } else {
+                rig.engine.run();
+                rig.engine.onBootCompleted();
+            }
+            same(EdgesState.Phase.ACTIVE, rig.durable.phase(), "the retry takes the boot's step over (" + entry + ")");
+            same(A, rig.durable.goodSlot(), "in edges_a (" + entry + ")");
+            same(Rig.canonical(ISLAND), rig.durable.goodBody(), "with the boot's body (" + entry + ")");
+            same(null, rig.durable.trial() == null ? null : "trial", "the trial is cleared (" + entry + ")");
+            same(false, rig.quarantined(ISLAND), "the shape is not quarantined (" + entry + ")");
+            same(1, rig.enabledCount(), "and is enabled (" + entry + ")");
+            same(before, transactions(rig), "with no change of the overlay manager (" + entry + ")");
+            same("v=1 n=boot g=- d=" + digest(ISLAND) + " s=applied", rig.ports.answer, "and the boot is answered (" + entry + ")");
+            check(rig.engine.retryDelayMillis() < 0, "nothing is owed (" + entry + ")");
+            rig.invariants("failed adoption write", true);
+        }
+        // A failure of the write of a boot that adopts nothing (the record is the boot's and settled) holds the boot's work as well.
+        Rig rig = new Rig();
+        rig.apply(CORNERS);
+        boot(rig, "two", "");
+        rig.store.failFromCommit = rig.store.commits + 1;
+        rig.engine.onBoot();
+        same(null, rig.durable.adoptedBoot(), "the boot is not recorded");
+        rig.store.failFromCommit = 0;
+        check(rig.engine.retryDelayMillis() > 0, "and a wake is asked for, though the record is settled");
+        rig.later(EdgesEngine.RETRY_MILLIS);
+        rig.engine.wake();
+        same("two", rig.durable.adoptedBoot(), "the retry records it");
+        same(EdgesState.Phase.OFF, rig.durable.phase(), "and the record is off");
+        same("v=1 n=boot g=- d=off s=off", rig.ports.answer, "answered");
+    }
+
+    /**
+     * What the host asked for when the machine stopped is not taken again by the next boot: the key holds the request, the
+     * boot receiver reads it, and a request that the stop cut short (a shape registered and not recorded, an off whose phase was
+     * written) would be done over what the new boot's step put in force. The request is on record from before its first effect and
+     * is retired at the boot's takeover; a request that no process took, or one written after, is served.
+     */
+    private static void replayAfterAStop() {
+        // a shape cut short before its trial was recorded, then a boot with no value
+        Rig rig = new Rig();
+        rig.killer().killOn = "register edges_a";
+        check(rig.sendKilled("a", ISLAND), "stopped after the shape was registered");
+        bootAndAnswer(rig, "unshaped", "");
+        same("v=1 n=boot g=- d=off s=off", rig.ports.answer, "the boot with no value answers off");
+        rig.engine.run();
+        same(0, rig.enabledCount(), "the request that was cut short is not taken again");
+        same("v=1 n=boot g=- d=off s=off", rig.ports.answer, "and the boot answer stays");
+        rig.later(6000);
+        same("applied", rig.apply(CORNERS), "a new request is served");
+        rig.invariants("replay of a shape", true);
+        // an off cut short in its phase, then a boot with a value
+        Rig off = new Rig();
+        same("applied", off.apply(CORNERS), "a shape in force");
+        off.later(6000);
+        off.killer().killOn = "store DISABLING_OFF";
+        check(off.sendKilled("a", "off"), "stopped in the off");
+        bootAndAnswer(off, "two", VALUE);
+        off.engine.run();
+        same(1, off.enabledCount(), "the off that was cut short does not turn the boot's shape off");
+        same("v=1 n=boot g=- d=" + digest(ISLAND) + " s=applied", off.ports.answer, "and the answer is the boot's");
+        off.later(6000);
+        same("off", off.apply("off"), "a new off is served");
+        off.invariants("replay of an off", true);
+        // a request that no process took: written for the new boot, it is served
+        Rig fresh = new Rig();
+        bootAndAnswer(fresh, "next", VALUE);
+        fresh.ports.request = "v=1 n=0000ffff g=9 m=a " + CORNERS;
+        fresh.later(6000);
+        fresh.engine.run();
+        same("applied", fresh.state(), "a request that no process took is served");
+        same(Rig.canonical(CORNERS), fresh.durable.goodBody(), "and is in force");
+        // the request is on record before its first effect: a stop at the first one leaves it
+        Rig first = new Rig();
+        Killer killer = first.killer();
+        killer.killOn = "store -";
+        check(first.sendKilled("a", ISLAND), "stopped at the first write of the record");
+        check(killer.trace.get(killer.trace.size() - 1).equals("store -"), "the write that records the request: " + killer.trace);
+        check(killer.trace.stream().noneMatch(effect -> effect.startsWith("register") || effect.startsWith("unregister")
+                || effect.startsWith("commit")), "before any change of the overlay manager: " + killer.trace);
+        bootAndAnswer(first, "next", VALUE);
+        first.engine.run();
+        same(1, first.enabledCount(), "its request is retired at the boot's takeover");
+        // a stop in the same boot does not retire it: the restarted process answers the request
+        Rig same = new Rig();
+        same.killer().killOn = "register edges_a";
+        check(same.sendKilled("a", ISLAND), "stopped after the shape was registered");
+        same.restart();
+        same.engine.run();
+        check(same.ports.answer.endsWith("s=applied"), "the same boot's restart answers the request: " + same.ports.answer);
+    }
+
+    /**
+     * A record that could not be read is repaired, and the boot is recorded in the repair: a later settling of the same boot
+     * (the helper's process restarted) does not take over the boot's shape over what a request put in force after the repair.
+     */
+    private static void repairedRecordIsNotAdoptedLate() {
+        Rig rig = new Rig();
+        boot(rig, "boot-1", VALUE);
+        rig.store.unreadable = true;
+        rig.engine.onBoot();
+        same("boot-1", rig.durable.adoptedBoot(), "the repair records the boot");
+        rig.ports.clock += 6000;
+        same("applied", rig.apply(ISLAND_RIGHT), "another shape is put in force after the repair");
+        rig.restart();
+        rig.engine.onBootCompleted();
+        same(Rig.canonical(ISLAND_RIGHT), rig.durable.goodBody(), "a restart in the same boot keeps what the request put in force");
+        rig.ports.clock += 6000;
+        rig.send("c", ISLAND_RIGHT);
+        same("applied", rig.state(), "and a check of it says it is in force");
+        rig.invariants("repaired record", true);
+    }
+
     public static void main(String[] args) {
         adopts();
         anotherShape();
@@ -310,6 +504,10 @@ public final class EdgesAdoptTest {
         notAdopted();
         oncePerBoot();
         stateKeys();
+        quarantinedBootShape();
+        failedAdoptionWrite();
+        replayAfterAStop();
+        repairedRecordIsNotAdoptedLate();
         System.out.println("checks: " + checks);
         System.out.println("PASS");
     }

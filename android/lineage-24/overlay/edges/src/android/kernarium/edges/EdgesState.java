@@ -160,6 +160,13 @@ final class EdgesState {
     private static final String ANSWERED_BOOT = "answered.boot";
     /** The boot whose shape the helper took over from the overlay manager (see {@link EdgesEngine}); an older helper ignores the key. */
     private static final String ADOPTED_BOOT = "adopted.boot";
+    /**
+     * The request the helper took and has not answered finally, and the boot it took it in: on record before the first effect
+     * of the request, so that the next boot, which finds the request in the key, does not do it again over its own shape (the
+     * takeover retires it). An older helper ignores the keys.
+     */
+    private static final String IN_PROGRESS_ID = "inprogress.id";
+    private static final String IN_PROGRESS_BOOT = "inprogress.boot";
 
     private final Store store;
     /** Commits that were made without a record that reached storage, and the boot they were made in. */
@@ -222,6 +229,16 @@ final class EdgesState {
     /** The boot in which the overlay manager's step was taken over, or null. */
     String adoptedBoot() {
         return store.get(ADOPTED_BOOT);
+    }
+
+    /** The id of the request that was taken and not answered finally, or null. */
+    String inProgressId() {
+        return store.get(IN_PROGRESS_ID);
+    }
+
+    /** The boot that request was taken in. */
+    String inProgressBoot() {
+        return store.get(IN_PROGRESS_BOOT);
     }
 
     // ---- the quarantine
@@ -527,11 +544,34 @@ final class EdgesState {
             return this;
         }
 
+        /** A request is taken: it is on record before anything is done for it. */
+        Tx inProgress(String id, String boot) {
+            updates.put(IN_PROGRESS_ID, id);
+            updates.put(IN_PROGRESS_BOOT, boot);
+            return this;
+        }
+
+        /**
+         * A request of an earlier boot that was taken and not answered is given up: its id is the last answered one, with no
+         * answer line, so that a notification of the key that still holds it is not taken for a new request.
+         */
+        Tx retire(String id, String boot) {
+            updates.put(ANSWERED_ID, id);
+            updates.put(ANSWERED_LINE, null);
+            updates.put(ANSWERED_BOOT, boot);
+            updates.put(IN_PROGRESS_ID, null);
+            updates.put(IN_PROGRESS_BOOT, null);
+            return this;
+        }
+
         Tx answer(Answer answer) {
             if (answer != null) {
                 updates.put(ANSWERED_ID, answer.id);
                 updates.put(ANSWERED_LINE, answer.line);
                 updates.put(ANSWERED_BOOT, answer.boot);
+                // the final answer ends the request that was on record
+                updates.put(IN_PROGRESS_ID, null);
+                updates.put(IN_PROGRESS_BOOT, null);
             }
             return this;
         }

@@ -469,7 +469,9 @@ that names the word without `=` gives), or `invalid:<size|syntax|range|loop|erro
 A shape that crashes system_server is applied once: its digest is written to
 `/data/system/kernarium_edges_boot` before the shape is enabled and removed when
 boot completes, and the restarted system_server that finds its own digest there
-applies nothing (`invalid:loop`). A start that is stopped before boot completes
+applies nothing (`invalid:loop`); the write counts only when the digest is synced,
+read back and its directory synced, and a guard that cannot be confirmed applies
+nothing (`invalid:error`). A start that is stopped before boot completes
 does the same to the next start with that value, which then gets the shape from
 the host's first request after boot, as before. The overlay manager does not
 refresh the display itself: the shape reaches it when the system user starts,
@@ -478,14 +480,19 @@ ahead of the launcher.
 The helper takes over what the overlay manager did at the first settling of a
 boot, with no overlay change and nothing counted in its budget: a start with the
 shape records `edges_a` in force with that body, so the host's first request only
-verifies it, and any other start records off. A request for another shape is then
+verifies it (whatever the quarantine says of earlier trials of that body), and any
+other start records off. Nothing is settled or served until that write has reached
+storage, and the wake asks again until it has. The same write gives up the request
+that an earlier boot took and did not answer, which the key still holds, so that a
+stop in the middle of an exchange does not undo the next start's layout. A request for another shape is then
 an ordinary apply, a trial in `edges_b` with `edges_a` disabled in the same
 transaction and a rollback to `edges_a`, and nothing brings the boot's value back
 within the boot. A trial that a stop cut short is quarantined as before, unless it
 is the boot's own shape. The state file adds the key `adopted.boot`, which the
-helper of the release before ignores. A cutout that goes while the launcher's
-taskbar is up leaves no padding behind and the taskbar's insets are calculated
-again (a topic of route `p0010`, `TaskbarActivityContext`).
+helper of the release before ignores, and the keys `inprogress.id` and
+`inprogress.boot`. A cutout that goes while the launcher's taskbar is up leaves no
+padding behind and the taskbar's insets are calculated again, and made known to
+the window manager (a topic of route `p0010`, `TaskbarActivityContext`).
 
 `tests/tooling/android/test_edges_helper.py` holds the package contract and runs
 the helper's logic on a JVM (`android17-edges-helper`); the guest test is
