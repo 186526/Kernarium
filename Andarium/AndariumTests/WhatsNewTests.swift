@@ -115,15 +115,15 @@ struct WhatsNewTests {
     private static let buildElevenIDsOnAnIPad = buildElevenIDs.filter { $0 != "haptics" }
     private static let buildNineIDs = ["file-browser", "more-memory", "stability-fixes"]
 
-    /// The notes every build bundles, and so what this test run has: the next
-    /// release's notes on top of build 16's, which a build 16 does not announce.
-    @Test func theBundledNotesDecodeAndStartWithTheNextRelease() throws {
+    /// The notes every build bundles, and so what this test run has: build 19's
+    /// (version 1.2) on top of build 16's and the earlier ones.
+    @Test func theBundledNotesDecodeAndStartWithBuildNineteen() throws {
         let url = try #require(Bundle.main.url(forResource: "WhatsNew", withExtension: "json"))
         let releases = try WhatsNewCatalog.decode(Data(contentsOf: url))
         #expect(releases.map(\.build) == [19, 16, 12, 11, 9])
         #expect(releases.map(\.version) == ["1.2 (19)", "1.1 (16)", "1.0 (12)", "1.0 (11)", "1.0 (9)"])
         #expect(WhatsNewCatalog.load() == releases)
-        // The next release has seven entries: six features, and the fixes as
+        // Build 19 has seven entries: six features, and the fixes as
         // nine points under a title with no sentence of their own.
         let nineteen = try #require(releases.first?.entries)
         #expect(nineteen.map(\.id) == Self.buildNineteenIDs)
@@ -464,9 +464,9 @@ struct WhatsNewTests {
         #expect(answers == [true, false])
     }
 
-    /// The next release's Send feedback entry is announced to a build that has
-    /// it, where its receiver is named, and to no other; the rest of the
-    /// release is told to both, and Info lists it all either way, as written.
+    /// Build 19's Send feedback entry is announced to a build that has it,
+    /// where its receiver is named, and to no other; the rest of the release is
+    /// told to both, and Info lists it all either way, as written.
     @Test func theEntryAboutSendFeedbackIsShownExactlyWhereTheBuildHasIt() {
         func announced(address: String?) -> (ids: [String], ribbon: Bool, listed: [String]?) {
             withDefaultsReturning { defaults in
@@ -498,9 +498,9 @@ struct WhatsNewTests {
             "Info keeps it as written")
     }
 
-    /// A build 16 has the next release's notes bundled and does not announce
-    /// them: the notes of a build that is not out are no news.
-    @Test func aBuildBeforeTheNextReleaseDoesNotAnnounceItsNotes() {
+    /// A build 16 given build 19's notes does not announce them: a build tells
+    /// the notes up to its own number and no later ones.
+    @Test func aBuildBeforeNineteenDoesNotAnnounceBuildNineteensNotes() {
         withDefaults { defaults in
             WhatsNewStore(defaults: defaults).keep(WhatsNewRecord(seenBuild: 12))
             let model = model(on: host(maximumMiB: 4096))
