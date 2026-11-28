@@ -1787,7 +1787,8 @@ is on. `AndariumCore/Adb` speaks the protocol.
   and, while VoiceOver runs, every few seconds. While VoiceOver runs and the
   screen reader is off, a card over Android says that VoiceOver cannot read
   Android's screen, that the screen reader can and how to come back (touch the
-  side keys, on the edge they are on: the keys report it as they move), and
+  side keys, on the edge they are on: the keys report their side as they move;
+  open, or in the cover's column or the deck, they name no edge), and
   asks; nothing turns the screen reader on but the person's own action, and
   turning it off, in Settings or in Android, ends the asking for the run.
   Turning it on says so with the way back, and so does the first read of a run

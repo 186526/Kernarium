@@ -795,6 +795,15 @@ struct FoldSessionHostingTests {
                 #expect(!piece.frame.intersects(occlusion), "open keys: \(piece.label) at \(piece.frame) is under \(occlusion)")
             }
         }
+        // Open, the group stands beside the edge and a touch on the display's border reaches Android, which
+        // closes them: the way back names no edge, and speaks the words that name none.
+        let power = try #require(open.first { $0.label == "Power" })
+        #expect(model.session.keysEdge == nil, "open, the way back names \(String(describing: model.session.keysEdge))")
+        #expect(ScreenReaderWords.wayBack(model.session.keysEdge) == ScreenReaderWords.wayBack(nil))
+        #expect(
+            rig.reachesGuest(CGPoint(x: read.window.maxX - 1, y: power.frame.midY)),
+            "the display's border at Power's height is Android's")
+        #expect(!rig.reachesGuest(CGPoint(x: power.frame.midX, y: power.frame.midY)), "Power is the keys'")
         // They open from the edge the closed keys were on, as the group the plan places there.
         let group = open.filter { openKeys.contains($0.label) }.map(\.frame).reduce(CGRect.null) { $0.union($1) }
         let planned = try #require(model.sessionPlan)
@@ -808,6 +817,7 @@ struct FoldSessionHostingTests {
         model.session.closeSideKeys()
         try await settle()
         try await checkClosed("closed again")
+        #expect(model.session.keysEdge == .right, "closed again, the way back names \(String(describing: model.session.keysEdge))")
 
         // The closed keys move along the display's edge and to its other edge as VoiceOver's actions move them,
         // and stay on its edges, clear of the camera and the corners.
@@ -886,6 +896,38 @@ struct FoldSessionHostingTests {
                 (model.session.keysEdge != nil) == onAnEdge,
                 "\(pose): the way back names \(String(describing: model.session.keysEdge)) where the keys are \(onAnEdge ? "on an edge" : "a deck")")
         }
+    }
+
+    /// A fold that reverses before the keys' view has gone: bent to the deck and back to flat within the
+    /// transition, the keys' view survives and gets no callback, and the way back still names the right edge,
+    /// where a click on the display's border is the keys'.
+    @Test(arguments: [0.08, 0.15, 0.25])
+    func aFoldThatReversesBeforeTheDeckHasSettledLeavesTheWayBackNamingTheEdge(_ pause: Double) async throws {
+        let rig = try await Rig(.turnedFlat, whole: true, release: .noHelper, test: self)
+        defer { rig.end() }
+        let model = rig.model
+        model.session.sideKeysOpen = false
+        func labels() -> Set<String> { Set(rig.labelledApartFromDisplay().controls.map(\.label)) }
+        func isDeck() -> Bool {
+            if case .deck = model.sessionPlan?.keys { return true }
+            return false
+        }
+        #expect(await eventually { labels().contains("Side keys") }, "flat, the closed keys: \(labels())")
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(model.session.keysEdge == .right)
+        rig.pose = .turnedBook
+        rig.sceneDidChange()
+        try await Task.sleep(for: .seconds(pause))
+        #expect(isDeck(), "\(pause) s into the bend the plan is \(String(describing: model.sessionPlan?.keys))")
+        rig.pose = .turnedFlat
+        rig.sceneDidChange()
+        try await Task.sleep(for: .milliseconds(1200))
+        rig.controller.view.layoutIfNeeded()
+        #expect(!isDeck())
+        let keys = try #require(rig.labelledApartFromDisplay().controls.first { $0.label == "Side keys" }, "back flat: \(labels())")
+        #expect(model.session.keysEdge == .right, "\(pause) s: the way back names \(String(describing: model.session.keysEdge))")
+        let border = CGPoint(x: Pose.turnedFlat.reading.window.maxX - 1, y: keys.frame.midY)
+        #expect(!rig.reachesGuest(border), "\(pause) s: a click on the right border at the keys' height reaches Android")
     }
 
     /// The guest takes the strip the home indicator keeps only where a swipe from the bottom reaches it: a run in

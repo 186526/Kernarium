@@ -78,10 +78,27 @@ final class SessionState {
     /// The side keys are open. The session owns it because a touch on the
     /// guest's display, which is another view, closes them.
     var sideKeysOpen = false
-    /// The edge the side keys are on, which they report as they appear and
-    /// move; nil where they are not on an edge (the key rail). The words that
-    /// send a person back to the keys name it.
-    var keysEdge: KeysEdge?
+    /// The side the closed side keys are on, as they last chose it. They
+    /// report it as they appear and move, in whatever form the keys are at the
+    /// moment, so that a change of form that ends where it began leaves it.
+    var keysSide: KeysEdge = .right
+    /// Whether the keys are in a form that has a side: on an edge, and not the
+    /// cover's column or the deck's row. The plan says it (`SessionPlan.keys`).
+    var keysOnAnEdge = false
+    /// The edge the words that send a person back to the keys name
+    /// (`ScreenReaderWords.wayBack`), derived from the form, the side and
+    /// whether the keys are open: the side the closed keys are on. None where
+    /// the keys have no side (the column, the deck), and none while they are
+    /// open: the open group stands beside the edge, and a touch on the edge
+    /// itself reaches the guest and closes them. Setting it is the keys
+    /// reporting a side.
+    var keysEdge: KeysEdge? {
+        get { keysOnAnEdge && !sideKeysOpen ? keysSide : nil }
+        set {
+            keysOnAnEdge = newValue != nil
+            if let newValue { keysSide = newValue }
+        }
+    }
     /// Android's screen reader in this session: what Android last said of it,
     /// a change under way and the card that asks about it.
     let reader = ScreenReaderSession()

@@ -317,8 +317,9 @@ struct SideKeysOverlay: View {
             }
     }
 
-    /// The session says where the keys are, so the words that send a person back
-    /// to them name the edge they are on.
+    /// The session says which side the keys are on; the words that send a person
+    /// back to them are derived from it, the form of the keys and whether they
+    /// are open (`SessionState.keysEdge`).
     private func publishEdge() {
         model?.session.keysEdge = leading ? .left : .right
     }
@@ -570,8 +571,6 @@ struct KeyRail: View {
         .foregroundStyle(.primary)
         .environment(\.colorScheme, .dark)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
-        // The rail is not on an edge: the way back names none.
-        .onAppear { model?.session.keysEdge = nil }
     }
 
     private func pressed(_ action: () -> Void) {

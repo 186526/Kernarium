@@ -85,9 +85,11 @@ struct FoldSessionOverlay: View {
         .animation(.snappy, value: plan)
         // Only keys on an edge name one to the way back to VoiceOver
         // (`ScreenReaderWords.wayBack`); the column and the deck, which take
-        // their place, name none, whichever keys the person last moved.
+        // their place, name none. The form is the plan's, whether or not the
+        // keys' own view came and went with it: the side they chose is theirs
+        // (`SessionState.keysSide`) and stays through a change that returns.
         .onChange(of: plan.keys, initial: true) { _, keys in
-            if keys != .edge { model.session.keysEdge = nil }
+            model.session.keysOnAnEdge = keys == .edge
         }
     }
 

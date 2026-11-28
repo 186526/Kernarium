@@ -904,8 +904,9 @@ shape changes and once when the choice changes during a run, Home's
 Resolution following the choice picked in its sheet, and the rotation
 rule, and the cover under Whole screen before and after Android has been told
 the camera (the keys' column, then the closed keys on the display's own edge,
-opened from it and moved along it, the edge the way back to VoiceOver names), and
-the statistics read through each change of form (the strip, the keys on an
+opened from it and moved along it, the edge the way back to VoiceOver names while
+they are closed and none while they are open, also after a fold that reverses),
+and the statistics read through each change of form (the strip, the keys on an
 edge, the deck). `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
 a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
 repository poses the Simulator, which no Xcode control does) and checks nothing
