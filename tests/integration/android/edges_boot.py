@@ -19,9 +19,12 @@ The criteria of a boot with a value (design: the screen's shape at boot, section
   straddle t_L and is left out of the comparison);
 - no crash, no ANR, no fatal signal and no illegal instruction in the logs.
 
-For a boot with no value the state is `none` at every reading, no read shows the shape, and what the boot before it left
-(a cutout that the value persisted) shows nothing of itself: the taskbar's window height and the navigationBars frame
-equal those of the control boot's, in each navigation mode.
+For a boot with no value the state is `none` from the framework's boot line on (the line says `none` and is before t_L),
+every read of the display and the one after the observation equal the geometry of a display that was told nothing (no
+cutout, no strip, no corners, no padding: not "the shape that a boot before it showed"), the kernel command line has no
+argument of the name at all, there is at least one read before t_L, and what the boot before it left (a cutout that the value
+persisted) shows nothing of itself: the taskbar's window height and the navigationBars frame equal those of the control
+boot's, in each navigation mode, and were measured (a measurement that is missing on both sides compares nothing).
 """
 
 from __future__ import annotations
@@ -36,6 +39,11 @@ import time
 
 STATE_PROPERTY = "sys.kernarium.edges.boot"
 VALUE_PROPERTY = "ro.boot.kernarium.edges"
+ARGUMENT = "androidboot.kernarium.edges"
+# The state property is set by the framework's step, which logs its line first: a reading this many seconds after the line
+# is empty only when the property was not set.
+HOOK_SLACK = 2.0
+NOT_MEASURED = "(none)"
 PAD_COMMAND = "cmd overlay lookup --user 0 android android:dimen/rounded_corner_content_padding"
 POLL_INTERVAL = 0.2
 # One shell per poll: the uptime, `wm size`, the property, the padding, the layers of the system's own windows, the display
@@ -129,7 +137,7 @@ HEIGHT = re.compile(r"windowHeight=\d+")
 FRAME = re.compile(r"type=navigationBars frame=\[[^\]]*\]\[[^\]]*\]")
 
 
-def first_match(pattern: re.Pattern[str], text: str, none: str = "(none)") -> str:
+def first_match(pattern: re.Pattern[str], text: str, none: str = NOT_MEASURED) -> str:
     found = pattern.search(text)
     return found.group(0) if found else none
 
@@ -218,7 +226,8 @@ class EarlyWatch:
 @dataclasses.dataclass
 class Facts:
     """What the runner read of one boot, reduced to what is judged. `reads` is each poll's read of the display as
-    (guest uptime before, after, whether it shows the shape the row expects)."""
+    (guest uptime before, after, whether it equals the geometry the boot is to show: the shape for a value, the geometry of
+    a display that was told nothing for none)."""
     label: str
     value: str | None
     digest: str | None                                  # of the shape the value states
@@ -227,7 +236,7 @@ class Facts:
     sizes: list[str]                                    # the `wm size` answers
     states: list[tuple[float | None, str]]              # (uptime after the poll's display read, sys.kernarium.edges.boot)
     reads: list[tuple[float, float, bool]]
-    final_shows: bool | None                            # the display after the observation, None when it could not be read
+    final_shows: bool | None                            # the display after the observation equals the expected geometry; None when it could not be read
     final_note: str = ""
     t_l: float | None = None
     marks: dict[str, float | None] = dataclasses.field(default_factory=dict)
@@ -241,16 +250,37 @@ class Facts:
     offset: str = ""
 
 
+def cmdline_problem(cmdline: str, value: str | None) -> str | None:
+    """The kernel command line carries the argument once with exactly the value, or (for none) no argument of that name at all:
+    whole arguments are compared, so a stray argument with another value or a bare one is not taken for the run's."""
+    found = [argument for argument in cmdline.split() if argument.split("=", 1)[0] == ARGUMENT]
+    want = [f"{ARGUMENT}={value}"] if value else []
+    if found == want:
+        return None
+    return f"the kernel command line does not agree with the run (arguments {found}, expected {want}): {cmdline.strip()[-300:]}"
+
+
 def state_problems(facts: Facts) -> list[str]:
-    """The state property of the boot: applied:<digest> at every reading for a value, none for no value."""
+    """The state property of the boot: applied:<digest> for a value, none for no value, from its first non-empty reading on, and
+    never empty after the framework's boot line (the readings keep the empty ones: before the framework's step the property is
+    not set, and after it a reading that is empty is a property that was not set)."""
     want = f"applied:{facts.digest}" if facts.value else "none"
     if not facts.states:
         return [f"{STATE_PROPERTY} was never read"]
-    first = facts.states[0][1]
-    if first != want:
-        return [f"the first reading of {STATE_PROPERTY} is {first!r}, not {want!r}"]
-    odd = sorted({state for _, state in facts.states if state != want})
-    return [f"{STATE_PROPERTY} changed: {odd}"] if odd else []
+    given = [state for _, state in facts.states if state]
+    if not given:
+        return [f"{STATE_PROPERTY} was empty at all {len(facts.states)} readings"]
+    if given[0] != want:
+        return [f"the first reading of {STATE_PROPERTY} is {given[0]!r}, not {want!r}"]
+    problems = []
+    odd = sorted({state for state in given if state != want})
+    if odd:
+        problems.append(f"{STATE_PROPERTY} changed: {odd}")
+    if facts.hooks:
+        empty = [when for when, state in facts.states if not state and when is not None and when > facts.hooks[0][0] + HOOK_SLACK]
+        if empty:
+            problems.append(f"{STATE_PROPERTY} is empty at guest uptime {empty[:3]}, after the framework's boot line at {facts.hooks[0][0]}")
+    return problems
 
 
 def judge_boot(facts: Facts, control: Facts | None) -> tuple[list[str], list[str]]:
@@ -262,9 +292,9 @@ def judge_boot(facts: Facts, control: Facts | None) -> tuple[list[str], list[str
     label = facts.label
     lines.append(f"{label}: value {facts.value or '(none)'}; t_L {facts.t_l}; navigation {facts.mode}; "
                  f"marks {facts.marks}")
-    argument = f"androidboot.kernarium.edges={facts.value}"
-    if (argument in facts.cmdline) != bool(facts.value):
-        problems.append(f"the kernel command line does not agree with the run: {facts.cmdline.strip()[-300:]}")
+    problem = cmdline_problem(facts.cmdline, facts.value)
+    if problem:
+        problems.append(problem)
     expected_size = f"Physical size: {facts.width}x{facts.height}"
     sized = [size for size in facts.sizes if "size:" in size]
     if not sized:
@@ -272,18 +302,37 @@ def judge_boot(facts: Facts, control: Facts | None) -> tuple[list[str], list[str
     elif any(expected_size not in size or "Override" in size for size in sized):
         problems.append(f"`wm size` is not {expected_size} at every answer: {sorted(set(sized))}")
     problems += state_problems(facts)
-    shown = [(before, after) for before, after, shows in facts.reads if shows]
+    # the framework's own line of the boot, with a value and with none: it says what it did, and before t_L
+    want_hook = facts.digest if facts.value else "none"
+    if not facts.hooks:
+        problems.append("no `KernariumEdges` boot line of the framework in the log")
+    elif facts.t_l is not None and facts.hooks[0][0] >= facts.t_l:
+        problems.append(f"the framework's boot line ({facts.hooks[0][0]}) is not before t_L ({facts.t_l})")
+    elif facts.hooks[0][1] != want_hook:
+        problems.append(f"the framework's boot line names {facts.hooks[0][1]!r}, not {want_hook!r}")
+    if facts.t_l is not None and not any(after < facts.t_l for _, after, _ in facts.reads):
+        problems.append(f"no display read ends before t_L ({len(facts.reads)} reads)")
     if facts.value is None:
-        if shown:
-            problems.append(f"a display read shows the shape although none was told (guest uptime {shown[0][0]})")
-        if facts.final_shows:
-            problems.append("the display after the observation shows a shape although none was told")
-        elif facts.final_shows is None:
+        # Every read, and the one after the observation, equals the geometry of a display that was told nothing: a corner or
+        # a padding that is left is a difference, whether or not the rest of the previous shape is there.
+        differing = [before for before, _, equals in facts.reads if not equals]
+        if differing:
+            problems.append(f"{len(differing)} display read(s) differ from the geometry of a display that was told nothing "
+                            f"(guest uptime {differing[:4]})")
+        if facts.final_shows is None:
             problems.append(f"the display after the observation was not read{': ' + facts.final_note if facts.final_note else ''}")
+        elif not facts.final_shows:
+            problems.append("the display after the observation differs from the geometry of a display that was told nothing"
+                            f"{': ' + facts.final_note if facts.final_note else ''}")
+        for name, have in (("taskbar window height", facts.window_height), ("navigationBars frame", facts.frame)):
+            if have == NOT_MEASURED:
+                problems.append(f"the {name} was not measured")
         if control is not None:
             for name, have, want in (("taskbar window height", facts.window_height, control.window_height),
                                      ("navigationBars frame", facts.frame, control.frame)):
-                if have != want:
+                if want == NOT_MEASURED:
+                    problems.append(f"the control's {name} was not measured: nothing to compare with")
+                elif have != want:
                     problems.append(f"{name} {have} is not the control's {want}: the cutout of the boot before is still laid out")
             lines.append(f"{label}: taskbar {facts.window_height}, {facts.frame}; the control's {control.window_height}, {control.frame}")
     else:
@@ -304,13 +353,7 @@ def judge_boot(facts: Facts, control: Facts | None) -> tuple[list[str], list[str
         if facts.final_shows is None:
             problems.append(f"the display after the observation was not read{': ' + facts.final_note if facts.final_note else ''}")
         elif not facts.final_shows:
-            problems.append("the display after the observation does not show the shape")
-        if not facts.hooks:
-            problems.append("no `KernariumEdges` boot line of the framework in the log")
-        elif facts.t_l is not None and facts.hooks[0][0] >= facts.t_l:
-            problems.append(f"the framework's boot line ({facts.hooks[0][0]}) is not before t_L ({facts.t_l})")
-        elif facts.hooks[0][1] != facts.digest:
-            problems.append(f"the framework's boot line names {facts.hooks[0][1]!r}, not the digest {facts.digest}")
+            problems.append(f"the display after the observation does not show the shape{': ' + facts.final_note if facts.final_note else ''}")
         problems += configuration_problems(facts.configuration, control.configuration if control else None, facts.t_l)
         lines.append(f"{label}: configuration_changed {[mask for _, mask in facts.configuration]}")
     if facts.t_l is None:

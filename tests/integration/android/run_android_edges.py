@@ -1813,7 +1813,8 @@ def wait_for_launcher(guest: "base.Guest", seconds: float) -> str:
 
 
 def poll_shows(poll: "edges_boot.Poll", expected: Expected) -> bool:
-    """Whether one poll's read of the display shows the shape. A padding the poll could not read (the overlay service was not up
+    """Whether one poll's read of the display equals `expected` (the shape of a boot with a value, the geometry of a display that
+    was told nothing for none). A padding the poll could not read (the overlay service was not up
     yet) is not a difference of the cutout or the corners, which are what the first reads are about; the display after the
     observation is read with its padding."""
     if not poll.devices:
@@ -1842,11 +1843,14 @@ def observe_boot(run: Run, value: str | None, label: str, shape: Shape, safe_mod
     finally:
         watch.finish()
     guest = run.guest
-    expected = expected_for(shape.body, run.display)
+    # A boot that is told a value is judged against the shape; one that is told nothing against the geometry of a display that
+    # was told nothing (not against the shape of the boot before it, which a partial leftover would not equal).
+    expected = expected_for(shape.body if value else "off", run.display)
     final: bool | None = None
     note = ""
     try:
-        final = mismatch(expected, display_state(guest)) is None
+        note = mismatch(expected, display_state(guest)) or ""
+        final = not note
     except Failure as problem:
         note = str(problem)
     system_log = guest.shell(f"logcat -b all {edges_boot.LOGCAT_TIME} -d 2>&1 | grep -E 'KernariumEdges' | head -120", timeout=120)
@@ -1855,7 +1859,7 @@ def observe_boot(run: Run, value: str | None, label: str, shape: Shape, safe_mod
     windows = guest.shell("dumpsys window displays 2>&1", timeout=120)
     crashes = edges_boot.crash_lines(guest.shell(CRASH_COMMAND, timeout=120)) \
         + edges_boot.crash_lines(guest.log.read_text(errors="replace") if guest.log.is_file() else "")
-    states = [(poll.after, poll.state) for poll in watch.polls if poll.state]
+    states = [(poll.after, poll.state) for poll in watch.polls]
     return edges_boot.Facts(
         label=label, value=value, digest=shape.digest if value else None, width=run.display.width, height=run.display.height,
         sizes=[poll.size for poll in watch.polls if poll.size], states=states,

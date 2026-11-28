@@ -2029,14 +2029,16 @@ class BootRowTests(unittest.TestCase):
 
     def facts(self, value: str | None, **changes) -> "edges_boot.Facts":
         digest = "0a829a34"
+        # a boot with a value: the first read is before the framework's step (nothing shown yet), then the shape; a boot with none:
+        # every read equals the geometry of a display that was told nothing
         base = dict(
             label="x", value=value, digest=digest if value else None, width=804, height=1748,
             sizes=["Physical size: 804x1748|"] * 3,
-            states=[(12.9, f"applied:{digest}" if value else "none"), (20.0, f"applied:{digest}" if value else "none")],
-            reads=[(12.2, 12.5, False), (12.8, 13.1, bool(value)), (30.0, 30.2, bool(value))], final_shows=bool(value), t_l=48.0,
+            states=[(12.5, ""), (12.9, f"applied:{digest}" if value else "none"), (20.0, f"applied:{digest}" if value else "none")],
+            reads=[(12.2, 12.5, not value), (12.8, 13.1, True), (30.0, 30.2, True)], final_shows=True, t_l=48.0,
             marks={"wm_boot_animation_done": 36.0},
             configuration=[(14.1, 536894968), (15.6, 512), (48.5, edges_boot.ASSETS_PATHS)],
-            hooks=[(12.7, digest)] if value else [], crashes=[],
+            hooks=[(12.7, digest if value else "none")], crashes=[],
             cmdline="console=ttyS0 androidboot.kernarium.edges=VALUE" if value else "console=ttyS0",
             mode="threebutton", frame="type=navigationBars frame=[0,1612][804,1748]", window_height="windowHeight=96")
         base.update(changes)
@@ -2086,12 +2088,82 @@ class BootRowTests(unittest.TestCase):
         self.assertIn("taskbar window height windowHeight=104 is not the control's windowHeight=96", text)
         framed = self.facts(None, frame="type=navigationBars frame=[0,1612][804,1748] X")
         self.assertIn("navigationBars frame", "; ".join(edges_boot.judge_boot(framed, control)[0]))
-        shows = self.facts(None, reads=[(12.8, 13.1, True)], final_shows=True)
+        # a read, or the display after the observation, that is not the geometry of a display told nothing: the shape, or a part of it
+        shows = self.facts(None, reads=[(12.8, 13.1, False)], final_shows=False, final_note="corner 0 radius 124 is not 0")
         text = "; ".join(edges_boot.judge_boot(shows, control)[0])
-        self.assertIn("shows the shape although none was told", text)
-        self.assertIn("after the observation shows a shape", text)
+        self.assertIn("differ from the geometry of a display that was told nothing", text)
+        self.assertIn("after the observation differs from the geometry", text)
+        self.assertIn("corner 0 radius 124 is not 0", text)
         self.assertIn("is 'applied:0a829a34', not 'none'", "; ".join(edges_boot.judge_boot(
             self.facts(None, states=[(12.9, "applied:0a829a34")]), control)[0]).replace('"', "'"))
+
+    def test_a_boot_with_none_is_judged_against_a_display_that_was_told_nothing_not_against_the_previous_shape(self) -> None:
+        # What the old row compared with: the shape of the boot before. A display that shows only the corners (124 px, no cutout, no strip)
+        # is not that shape, so the old row found nothing shown; it is not a display that was told nothing either.
+        display = runner.Display("phone", 804, 1748, 320)
+        previous = runner.expected_for("top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", display)
+        told_nothing = runner.expected_for("off", display)
+        corners = ('DisplayDeviceInfo{"Built-in Screen": uniqueId="local:0", 804 x 1748, roundedCorners RoundedCorners['
+                   'RoundedCorner{position=TopLeft, radius=124, center=Point(124, 124)}, '
+                   'RoundedCorner{position=TopRight, radius=124, center=Point(680, 124)}, '
+                   'RoundedCorner{position=BottomRight, radius=124, center=Point(680, 1624)}, '
+                   'RoundedCorner{position=BottomLeft, radius=124, center=Point(124, 1624)}], touch INTERNAL}')
+        poll = edges_boot.Poll(1.0, 12.0, 12.5, "", "none", "", "37.0px", [corners])
+        self.assertFalse(runner.poll_shows(poll, previous), "the previous shape is not what a boot with only the corners shows")
+        self.assertFalse(runner.poll_shows(poll, told_nothing), "and it is not the geometry of a display told nothing either")
+        clean = edges_boot.Poll(1.0, 12.0, 12.5, "", "none", "", "0.0px",
+                                ['DisplayDeviceInfo{"Built-in Screen": uniqueId="local:0", 804 x 1748, touch INTERNAL}'])
+        self.assertTrue(runner.poll_shows(clean, told_nothing))
+        # The reads of such a boot are judged by what they equal: all of them the display's, or the boot has a problem.
+        control = self.facts(None)
+        partial = self.facts(None, reads=[(12.2, 12.5, True), (12.8, 13.1, runner.poll_shows(poll, told_nothing)),
+                                          (30.0, 30.2, runner.poll_shows(poll, told_nothing))],
+                             final_shows=runner.poll_shows(poll, told_nothing))
+        self.assertTrue(any("differ from the geometry" in problem for problem in edges_boot.judge_boot(partial, control)[0]))
+
+    def test_the_kernel_command_line_is_matched_by_whole_arguments(self) -> None:
+        control = self.facts(None)
+        for line in ("console=ttyS0 androidboot.kernarium.edges=1/804x1748/-/-/124/124/37",
+                     "console=ttyS0 androidboot.kernarium.edges=",
+                     "console=ttyS0 androidboot.kernarium.edges",
+                     "androidboot.kernarium.edges=None console=ttyS0"):
+            text = "; ".join(edges_boot.judge_boot(self.facts(None, cmdline=line), control)[0])
+            self.assertIn("does not agree", text, line)
+        self.assertEqual(edges_boot.cmdline_problem("console=ttyS0 androidboot.kernarium.edges_other=1 androidboot.kernarium.edges", None) is None, False)
+        self.assertIsNone(edges_boot.cmdline_problem("console=ttyS0 androidboot.kernarium.edgesx=1", None),
+                          "another argument of a longer name is not the argument")
+        # a value: exactly once, with exactly the value
+        for line in ("console=ttyS0", f"androidboot.kernarium.edges={self.VALUE}x", f"androidboot.kernarium.edges={self.VALUE} "
+                     f"androidboot.kernarium.edges={self.VALUE}", "androidboot.kernarium.edges=1/804x1748/-/-/0/0/0"):
+            self.assertIn("does not agree", "; ".join(edges_boot.judge_boot(self.facts(self.VALUE, cmdline=line), control)[0]), line)
+        self.assertEqual(edges_boot.cmdline_problem(f"console=ttyS0 androidboot.kernarium.edges={self.VALUE}", self.VALUE), None)
+
+    def test_a_boot_is_read_before_t_l_and_the_taskbar_is_measured(self) -> None:
+        control = self.facts(None)
+        # no read at all, or none that ended before t_L: nothing was observed of the boot
+        for reads in ([], [(50.0, 50.2, True)]):
+            self.assertIn("no display read ends before t_L", "; ".join(edges_boot.judge_boot(self.facts(None, reads=reads), control)[0]))
+        # a measurement that is missing on both sides compares nothing
+        missing = self.facts(None, window_height="(none)", frame="(none)")
+        text = "; ".join(edges_boot.judge_boot(missing, self.facts(None, window_height="(none)", frame="(none)"))[0])
+        self.assertIn("window height was not measured", text)
+        self.assertIn("navigationBars frame was not measured", text)
+        self.assertIn("the control's navigationBars frame was not measured", text)
+        self.assertIn("window height was not measured", "; ".join(edges_boot.judge_boot(missing, None)[0]))
+
+    def test_the_state_property_is_read_empty_before_the_frameworks_step_and_never_after_it(self) -> None:
+        control = self.facts(None)
+        # the readings that are empty before the framework's boot line (at 12.7) are the boot's; a reading that is empty after it
+        # (a property that was not set) is not
+        self.assertEqual(edges_boot.judge_boot(self.facts(None, states=[(11.0, ""), (12.0, ""), (13.5, "none")]), control)[0], [])
+        late = self.facts(None, states=[(12.0, ""), (13.5, "none"), (20.0, ""), (21.0, "none")])
+        self.assertIn("is empty at guest uptime", "; ".join(edges_boot.judge_boot(late, control)[0]))
+        self.assertIn("was empty at all", "; ".join(edges_boot.judge_boot(self.facts(None, states=[(12.0, ""), (30.0, "")]), control)[0]))
+        self.assertIn("was never read", "; ".join(edges_boot.judge_boot(self.facts(None, states=[]), control)[0]))
+        # the framework's boot line is required for none as well, says none, and is before t_L
+        self.assertIn("no `KernariumEdges` boot line", "; ".join(edges_boot.judge_boot(self.facts(None, hooks=[]), control)[0]))
+        self.assertIn("names 'invalid:range'", "; ".join(edges_boot.judge_boot(self.facts(None, hooks=[(12.7, "invalid:range")]), control)[0]))
+        self.assertIn("is not before t_L", "; ".join(edges_boot.judge_boot(self.facts(None, hooks=[(49.0, "none")]), control)[0]))
 
     def test_the_persistence_check_tells_the_restart_the_shape_and_the_first_request_only_verifies(self) -> None:
         island = runner.Shape("island", "phone", "top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", "", "0a829a34", "", None)
