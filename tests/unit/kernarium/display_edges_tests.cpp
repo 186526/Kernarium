@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -419,7 +420,9 @@ void anInvalidSetterValueClearsWhatWasHeldAndIsRefused()
 }
 
 /* The application calls the setter from its own threads while a restart
- * composes: every answer is one of the values set, whole. */
+ * composes: every answer is one of the values set, whole. The writer starts
+ * only after the reader has answered once, and the reader answers until the
+ * writer is done, so the test cannot pass on no answer at all. */
 void aCallThatRacesAComposeIsAnsweredWholeByOneBootOrTheNext()
 {
     NextBoot next;
@@ -427,8 +430,14 @@ void aCallThatRacesAComposeIsAnsweredWholeByOneBootOrTheNext()
         "1/932x1356/r:0,57,135,78/372,68/118/118/35", ""};
     next.begin(island);
     std::atomic<bool> stop {false};
+    std::atomic<bool> answered {false};
     std::thread writer([&] {
         Log log;
+        /* A bound on the wait: the reader answers at once or the test fails. */
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!answered.load() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+        require(answered.load(), "the reader answered");
         for (int round = 0; round < 20000; ++round)
             require(next.set(values[static_cast<std::size_t>(round) % values.size()].c_str(), log.file()) == 0,
                 "a valid value");
@@ -437,10 +446,11 @@ void aCallThatRacesAComposeIsAnsweredWholeByOneBootOrTheNext()
     std::set<std::string> allowed;
     for (const auto& value : values)
         allowed.insert(value.empty() ? std::string {} : prefix + value);
-    while (!stop.load()) {
+    do {
         const auto argument = next.argument(false, false);
         require(allowed.contains(argument), "a torn argument: " + argument);
-    }
+        answered = true;
+    } while (!stop.load());
     writer.join();
 }
 
