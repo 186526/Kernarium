@@ -320,6 +320,19 @@ a cold site; the cached sites of the gadget engine, which hold the same exit
 to the guest, are the unit tests' work (`arm64-pc-alignment-contract` and
 `arm64-gadget-indirect-links`).
 
+## Mid-block ordered-access cases
+
+STLR, STLUR, LDAPUR and the LDAPURS forms are single-copy atomic accesses with
+release or acquire ordering, and the JIT runs them inside the block like any
+other access. The other ordered cases run one such word and the SVC after it.
+[`ordered-inline-corpus.py`](../../../../tools/arm64-tests/ordered-inline-corpus.py)
+authors the `arm64-ordered-inline` record, which puts them among ordinary
+instructions (a store and a load of one location in the block, a base, source or
+SP written earlier in it, every size and sign form, loops whose blocks chain
+with their stores in flight) and faults after earlier instructions retired. The
+expectation is the architecture's, and `arm64-instruction-corpus-ordered-inline`
+re-derives it.
+
 ## Compare-retry exclusive cases
 
 A compare-and-swap loop (`LDXR; CMP; B.NE alt; STXR; CBNZ`) whose mismatch

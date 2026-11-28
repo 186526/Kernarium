@@ -310,6 +310,12 @@
       "script": "tools/arm64-tests/lse2-alignment-corpus.py",
       "sha256": "6e18fe890e0c5a36b06fe731f7db78d53e6ae114cdb011bee87ce9e0228bc631"
     },
+    "ordered_inline": {
+      "cases": 20,
+      "fault_cases": 7,
+      "script": "tools/arm64-tests/ordered-inline-corpus.py",
+      "sha256": "864f44fd7bb4a7938b6b3927fc00908ce14a10ca215984e4938e98ff7b271369"
+    },
     "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
     "retired_16k": {
       "carried_cases": 603,
@@ -793,7 +799,8 @@
     "arm64-tbi-equivalence.jsonl",
     "arm64-control-target.jsonl",
     "arm64-exclusive-mismatch.jsonl",
-    "arm64-exclusive-lifetime.jsonl"
+    "arm64-exclusive-lifetime.jsonl",
+    "arm64-ordered-inline.jsonl"
   ],
   "records": [
     {
@@ -4531,6 +4538,10 @@
     {
       "name": "arm64-exclusive-lifetime/4k",
       "file": "arm64-exclusive-lifetime.jsonl"
+    },
+    {
+      "name": "arm64-ordered-inline/4k",
+      "file": "arm64-ordered-inline.jsonl"
     }
   ]
 }

@@ -86,18 +86,18 @@
     "stripped_cases": 109494,
     "tbi_replacement_cases": 4284
   },
-  "cases": 156696,
+  "cases": 156716,
   "cases_by_event": {
     "breakpoint": 75,
     "floating-point-trap": 85,
     "illegal-instruction": 31116,
     "instruction-budget": 129,
-    "memory-fault": 8607,
+    "memory-fault": 8614,
     "pc-alignment": 15,
-    "system-call": 116669
+    "system-call": 116682
   },
   "cases_by_profile": {
-    "4k": 156696
+    "4k": 156716
   },
   "control_target": {
     "alignment_cases": 15,
@@ -206,12 +206,18 @@
     "script": "tools/arm64-tests/lse2-alignment-corpus.py",
     "sha256": "6e18fe890e0c5a36b06fe731f7db78d53e6ae114cdb011bee87ce9e0228bc631"
   },
-  "memory_blobs": 1114,
-  "pack_bytes": 11821571,
-  "pack_sha256": "8c2901cc31615726f0fb16eb0129fc7f565e9f92134b745a317ba05425b63091",
+  "memory_blobs": 1115,
+  "ordered_inline": {
+    "cases": 20,
+    "fault_cases": 7,
+    "script": "tools/arm64-tests/ordered-inline-corpus.py",
+    "sha256": "864f44fd7bb4a7938b6b3927fc00908ce14a10ca215984e4938e98ff7b271369"
+  },
+  "pack_bytes": 11823253,
+  "pack_sha256": "19160a6f384f07ee94a537a19d50d0df3cde45475558c4208ca72ee477720f2c",
   "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
-  "programs": 128415,
-  "records": 934,
+  "programs": 128435,
+  "records": 935,
   "retired_16k": {
     "carried_cases": 603,
     "dropped_cases": 27562,
@@ -258,7 +264,7 @@
     }
   },
   "state_minimization": {
-    "full": 37237,
+    "full": 37257,
     "narrow": 119459
   },
   "tbi_memory": {
