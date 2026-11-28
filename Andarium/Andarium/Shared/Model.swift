@@ -369,7 +369,7 @@ final class AppModel {
     /// (`GuestEdges.need`).
     var lastSettledNeed: EdgesNeed?
     /// The person dismissed the notice that Android was not told what the guest
-    /// takes; it shows until then, in the run it belongs to.
+    /// takes; it shows until then, in the boot it belongs to.
     var edgesNoticeDismissed = false
 
     /// What this scene needs of the guest's rectangle and of Android under the

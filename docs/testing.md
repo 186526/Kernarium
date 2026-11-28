@@ -933,9 +933,11 @@ Android is taken to hold, who may answer and the counter's wrap;
 `EdgesAreaRuleTests` the area and the notice for every combination;
 `EdgesLinkSearchTests` a search of every order of the events (a fold or a
 turn, a scene need that changes between a shape and one it covers with its
-settle apart from the change, a trigger, an answer that is late, repeated, of
-another id or boot, lost or refused without the shape's digest, a restart, the
-person dismissing the notice) through the real
+settle apart from the change, the runtime's looks at an exchange in flight (at
+the change, in the next turn and before its answer is judged, each a step of
+its own that a change or its undo can come between), a trigger, an answer that
+is late, repeated, of another id or boot, lost or refused without the shape's
+digest, a restart, the person dismissing the notice) through the real
 `EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
 safe area only while Android holds what covers the need (after an outside loss
 of what it holds, the Whole screen that stood at the next trigger may stand
@@ -953,8 +955,11 @@ foreground (also while the readings disagree, or queued behind an exchange), a
 burst of changes and a change undone inside the settle (also a change of the
 gesture deferral before the first screen's settle ends), a fold during an
 exchange (its answer, or its refusal for the display folded away, inside the
-settle, and a fold with its undo), the notice's dismissal ending with the boot
-it was for, what the link was sent
+settle, one that resumes before the look at the fold, and a fold with its undo,
+in one turn or two; the settle's wait is the test's to end, so the order is no
+matter of timing), the notice's dismissal ending with the boot it was for, also
+when the first exchange of the next boot is refused for the display folded
+away, what the link was sent
 against what was merely seen or queued, a failure and its notice, a release
 with no helper and the end of a run (no shell call after it), a trigger while the
 readings disagree, and the folding phone's cover and inner display.
