@@ -178,10 +178,10 @@ start, as Resolution's does.
   Android is told nothing, or `off` with the helper.
 - **Extend to bottom** carries the safe area down to the window's bottom edge
   and keeps every other inset, so that Android's status bar stays below the
-  housing and its keys sit above the strip's indicator. It is the default.
-  With the helper Android is told the strip (a band 0.4 of the guest's width,
-  the guest's whole width beside the cover's camera) and the corners the guest
-  meets, never a housing or a top piece.
+  housing and its keys sit above the strip's indicator. With the helper Android
+  is told the strip (a band 0.4 of the guest's width, the guest's whole width
+  beside the cover's camera) and the corners the guest meets, never a housing or
+  a top piece.
 - **Whole screen** takes every edge, and Android is told what the screen does
   not show so that its status bar, navigation bar and apps keep clear of it:
   the housing, the strip, and the corners' radii and padding, in the guest's own
@@ -190,17 +190,17 @@ start, as Resolution's does.
   without. A display without a housing (an iPad, the folding phone's inner
   display) lists two choices, and its whole screen is Extend to bottom's area;
   an iPad window keeps the guest in its safe area and is told the window's
-  corners. While the guest has the whole display, in a normal run (Android
-  told, the bottom edge deferred), the session's statistics capsule hangs
-  centred below the housing, a fixed gap under its bottom edge, and the notices
-  below it follow it (`HudPlacement`, `WholeScreenLayout.hud`, `SessionPlan.hud`
-  on the cover); every other state keeps them hanging from the safe area's top,
-  as does a window held sideways and a housing that is not over the safe area
-  (the cover's camera, in the strip beside it). The side keys stay where they
-  are.
+  corners. It is the default. While the guest has the whole display, in a
+  normal run (Android told, the bottom edge deferred), the session's statistics
+  capsule hangs centred below the housing, a fixed gap under its bottom edge,
+  and the notices below it follow it (`HudPlacement`, `WholeScreenLayout.hud`,
+  `SessionPlan.hud` on the cover); every other state keeps them hanging from
+  the safe area's top, as does a window held sideways and a housing that is not
+  over the safe area (the cover's camera, in the strip beside it). The side
+  keys stay where they are.
 
 One value is stored for every display (`ScreenAreaPreference`,
-`andarium.screenArea`: `safeArea`, `bottom` or `whole`; `bottom` by default), and
+`andarium.screenArea`: `safeArea`, `bottom` or `whole`; `whole` by default), and
 what a display makes of it is `ScreenArea.inForce`: the option the guest runs
 with, which rewrites nothing, so that a stored `whole` returns to Whole screen
 when the release gains the helper. A display that shows only two choices shows

@@ -235,8 +235,8 @@ struct FoldSessionHostingTests {
         /// `phase` is what the root shows; Home and the boot have no guest's
         /// display to wait for, `withoutGuest` is the screen before a virtual
         /// machine exists, and `withMachine` is Home with one to start. `whole` is whether the guest takes more than
-        /// the safe area: Home's "Extend to bottom" (the default) or its "Safe area", which the model is given
-        /// whatever the install stored. `release` is the release the model carries (it never reads the staged
+        /// the safe area: Home's "Extend to bottom" or its "Safe area", which the model is given whatever the
+        /// install stored. `release` is the release the model carries (it never reads the staged
         /// one's); by default it carries no helper, so nothing is asked of Android.
         init(
             _ pose: Pose, phase: Phase = .running(.normal), withoutGuest: Bool = false, withMachine: Bool = false,

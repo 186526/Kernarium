@@ -90,7 +90,7 @@ public struct ScreenAreaPreference {
     /// What a fresh install and an update that stored nothing start with: the
     /// one place the default is set. The model, the plans and the stored value
     /// all read it.
-    public static let defaultArea = ScreenArea.bottom
+    public static let defaultArea = ScreenArea.whole
 
     private let defaults: UserDefaults
 
@@ -109,9 +109,10 @@ public struct ScreenAreaPreference {
     }
 
     /// Carries the earlier switch over, once, where the new key is absent: a
-    /// switch that was off stores `safeArea`; one that was on, or never
-    /// stored, stores nothing, because the default is what it was on. The
-    /// earlier key is removed either way.
+    /// switch that was off stores `safeArea`, so that it never becomes the
+    /// default; one that was on, or never stored, stores nothing, because the
+    /// default gives the inner display the whole screen, as the switch did
+    /// when on. The earlier key is removed either way.
     public func migrate() {
         guard defaults.object(forKey: Self.legacyKey) != nil else { return }
         if defaults.object(forKey: Self.key) == nil, defaults.object(forKey: Self.legacyKey) as? Bool == false {

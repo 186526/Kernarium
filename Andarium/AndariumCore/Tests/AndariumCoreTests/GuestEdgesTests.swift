@@ -704,6 +704,29 @@ struct GuestEdgesOptionTwoTests {
         #expect(GuestEdges.outcome(for: iPhone18Pro, bottomDeferred: true, area: .safeArea) == .notOffered)
     }
 
+    /// A display that is not offered the option has no housing to tell, whatever the device: the whole screen is
+    /// then Extend to bottom's area, so that a never-stored install runs there as Extend to bottom, with the helper
+    /// and without it.
+    @Test func aDisplayThatIsNotOfferedTheOptionCountsAsHavingNoHousing() {
+        let se = ScreenReading(
+            device: .phone, window: rect(0, 0, 375, 667), safeArea: rect(0, 0, 375, 667), corners: .uniform(0),
+            cornersWindow: CGSize(width: 375, height: 667), model: "iPhone14,6", nativeScale: 2)
+        var mac = pad()
+        mac.device = .mac
+        var vision = pad()
+        vision.device = .vision
+        for (name, reading) in [("a phone with a home button", se), ("a Mac", mac), ("a Vision Pro", vision)] {
+            #expect(!GuestEdges.isOffered(reading), "\(name)")
+            #expect(reading.areaDisplay == .withoutHousing, "\(name)")
+            for helper in [true, false] {
+                let inForce = ScreenAreaPreference.defaultArea.inForce(on: reading.areaDisplay, releaseHasHelper: helper)
+                #expect(inForce == .bottom, "\(name), helper \(helper)")
+            }
+        }
+        // A phone that is offered it keeps its housing, whether or not it has an island.
+        #expect(iPhone18Pro.areaDisplay == .withHousing && iPhone13.areaDisplay == .withHousing)
+    }
+
     @Test func theDisplayClassIsTheHousingOfThePhoneAndTheCoverAndNoneElsewhere() {
         #expect(iPhone18Pro.areaDisplay == .withHousing && iPhone13.areaDisplay == .withHousing)
         #expect(cover().areaDisplay == .withHousing && leadingCover.areaDisplay == .withHousing)

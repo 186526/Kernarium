@@ -173,14 +173,14 @@ struct FoldPoseTests {
 }
 
 struct SessionPlanTests {
-    /// The plan with "Extend to bottom" (option 2), which is the default: the tests of this suite state the
-    /// option they run with, so that the default (`ScreenAreaPreference.defaultArea`) is one line to change.
+    /// The plan with "Extend to bottom" (option 2): the tests of this suite state the option they run with, so
+    /// that the default (`ScreenAreaPreference.defaultArea`) is one line to change.
     private func plan(_ pose: Pose, statusBarHidden: Bool = true) throws -> SessionPlan {
         try #require(SessionPlan(reading(pose, statusBarHidden: statusBarHidden), area: .bottom))
     }
 
     @Test func theDefaultAreaIsTheOneNamedConstant() throws {
-        #expect(ScreenAreaPreference.defaultArea == .bottom)
+        #expect(ScreenAreaPreference.defaultArea == .whole)
         for pose in [Pose.cover, .upright(bent: true), .upright(bent: false), .turned(bent: true), .turned(bent: false)] {
             #expect(
                 SessionPlan(reading(pose)) == SessionPlan(reading(pose), area: ScreenAreaPreference.defaultArea),
