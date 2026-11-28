@@ -931,8 +931,8 @@ vectors (`tests/unit/andarium/fixtures/edges-golden.txt`, which the image's own
 JVM test reads too) and require every request, body, digest and answer to parse
 and encode to the same bytes, and every shape the host can make to pass the
 helper's rules at every resolution (the `boot` rows are what the kernel argument
-at boot says of a value, read by the host's producer, the runtime's validator and
-the image's own test); `GuestEdgesTests` the shapes and layouts of
+at boot says of a value, read by the host's producer and the runtime's validator;
+the image's own JVM test skips them); `GuestEdgesTests` the shapes and layouts of
 each device class from the Simulator's readings, the housing table, the
 estimate's stated error and the settled-reading rule; `EdgesLinkTests` each
 event of the exchange's state in each state, the classification of a reply, what
