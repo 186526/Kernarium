@@ -28,7 +28,12 @@ its end meets them with registers and flags in flight:
 - a fault after earlier instructions retired: the retired instructions stay
   retired, the PC is the faulting word, and the access is the one that
   faulted (an unmapped or read-only page, a misaligned access that crosses a
-  16-byte block, one that crosses a page).
+  16-byte block, one that crosses a page); and
+- an SP base, which an ordered access checks for 16-byte alignment before it
+  adds an offset: every size and form of STLR, STLUR, LDAR, LDAPR, LDAPUR and
+  LDAPURS through an aligned SP (it completes, with the offset where the form
+  has one) and through an SP that is eight bytes off, where the access would
+  be aligned by its own address but faults at SP.
 
 The expectation is the architecture's. Accesses inside the data page that are
 not naturally aligned are the LSE2 alignment corpus's work
@@ -83,6 +88,8 @@ READ_ONLY_FLAGS = 17
 # A case's own window in the first page, at least a loop's 96 bytes.
 SLOT_BASE = DATA + 0x100
 SLOT = 0x80
+# Where the SP cases keep SP: a case has its own memory, so they share it.
+SP_WINDOW = DATA + 0x800
 # The corpus runner ends a case at 64 retired instructions, so the loops stay
 # below that.
 SVC = 0xD400_0001
@@ -131,6 +138,10 @@ def ldrh_w(rt: int, rn: int) -> int:
 
 def str_x(rt: int, rn: int) -> int:
     return 0xF900_0000 | rn << 5 | rt
+
+
+def ldapr(size: int, rt: int, rn: int) -> int:
+    return size << 30 | 0x38BF_C000 | rn << 5 | rt
 
 
 def stlr(size: int, rt: int, rn: int) -> int:
@@ -473,6 +484,59 @@ def cases() -> list[Case]:
               release_first)
     pair_case("stlur of the location, then its pair", stlur(3, 4, 1, 0),
               True, release_first)
+
+    # -- an SP base: aligned it completes, eight bytes off it faults at SP
+
+    # (name, encoding of the form on SP, size, store, offset, extension, native)
+    sp_forms: list[tuple[str, Callable[[int], int], int, bool, int, str,
+                         tuple[str, ...]]] = []
+    for size, suffix in enumerate(("b", "h", "w", "x")):
+        sp_forms += [
+            (f"stlr{suffix}", lambda rt, size=size: stlr(size, rt, 31), size,
+             True, 0, "zero", ()),
+            (f"stlur{suffix}", lambda rt, size=size: stlur(size, rt, 31, 8),
+             size, True, 8, "zero", ("lrcpc2",)),
+            (f"ldar{suffix}", lambda rt, size=size: ldar(size, rt, 31), size,
+             False, 0, "zero", ()),
+            (f"ldapr{suffix}", lambda rt, size=size: ldapr(size, rt, 31),
+             size, False, 0, "zero", ("lrcpc",)),
+            (f"ldapur{suffix}", lambda rt, size=size: ldapur(size, rt, 31, 8),
+             size, False, 8, "zero", ("lrcpc2",)),
+        ]
+    for size, suffix in enumerate(("b", "h", "w")):
+        sp_forms.append((f"ldapurs{suffix} x", lambda rt, size=size:
+                         ldapurs_x(size, rt, 31, 8), size, False, 8, "sx64",
+                         ("lrcpc2",)))
+    for size, suffix in enumerate(("b", "h")):
+        sp_forms.append((f"ldapurs{suffix} w", lambda rt, size=size:
+                         ldapurs_w(size, rt, 31, 8), size, False, 8, "sx32",
+                         ("lrcpc2",)))
+
+    def extended(value: int, size: int, how: str) -> int:
+        if how == "sx64":
+            return signed(value, 1 << size) & MASK64
+        if how == "sx32":
+            return signed(value, 1 << size) & mask(4)
+        return value & mask(1 << size)
+
+    # The access is aligned by its own address in both cases, so only the SP
+    # check tells them apart.
+    for name, encode, size, is_store, offset, how, native in sp_forms:
+        def run(memory, regs, offset=offset, size=size, how=how,
+                is_store=is_store):
+            regs[5] += 1
+            if is_store:
+                poke(memory, SP_WINDOW + offset, X3, 1 << size)
+            else:
+                regs[4] = extended(
+                    peek(memory, SP_WINDOW + offset, 1 << size), size, how)
+        words = [add_imm(5, 5, 1), encode(3 if is_store else 4), SVC]
+        add(Case(f"{name} through an aligned sp", words, {3: X3, 5: 7},
+                 sp=SP_WINDOW, run=run, native=native))
+        add(Case(f"{name} through an sp eight bytes off", words,
+                 {3: X3, 5: 7}, sp=SP_WINDOW + 8, run=fault_run(), retired=1,
+                 fault=(SP_WINDOW + 8, "write" if is_store else "read"),
+                 native=native))
 
     return result
 

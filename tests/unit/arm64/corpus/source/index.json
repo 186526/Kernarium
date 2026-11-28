@@ -311,10 +311,10 @@
       "sha256": "6e18fe890e0c5a36b06fe731f7db78d53e6ae114cdb011bee87ce9e0228bc631"
     },
     "ordered_inline": {
-      "cases": 29,
-      "fault_cases": 7,
+      "cases": 79,
+      "fault_cases": 32,
       "script": "tools/arm64-tests/ordered-inline-corpus.py",
-      "sha256": "0d8ee64e515f6f16da65fbd5216069401013a0f37e06d77aa40c14bcdcc8007e"
+      "sha256": "482e1acd1c35cbe9f519144abb59fc96237883cc6d1095aaef1d6f71e9a73e5d"
     },
     "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
     "retired_16k": {

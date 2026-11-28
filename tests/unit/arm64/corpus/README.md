@@ -330,9 +330,11 @@ authors the `arm64-ordered-inline` record, which puts them among ordinary
 instructions (a store and a load of one location in the block, a base, source or
 SP written earlier in it, every size and sign form, loops whose blocks chain
 with their stores in flight), ordered accesses around a store-exclusive pair
-(each a retry loop that accepts any number of retried passes) and faults after
-earlier instructions retired. The expectation is the architecture's, and `arm64-instruction-corpus-ordered-inline`
-re-derives it.
+(each a retry loop that accepts any number of retried passes), faults after
+earlier instructions retired, and every ordered form through an SP base: an
+SP that is 16-byte aligned completes, and one eight bytes off faults at SP even
+where the access is aligned by its own address. The expectation is the
+architecture's, and `arm64-instruction-corpus-ordered-inline` re-derives it.
 
 ## Compare-retry exclusive cases
 

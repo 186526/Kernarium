@@ -12,8 +12,11 @@ re-derives the contract from the current script and hand-written words:
 - a case that faults retires the instructions before the faulting one, stops
   with the PC at the faulting word and reports the address and access the
   architecture names; and
-- every case that runs STLUR or LDAPUR needs FEAT_LRCPC2 natively, and no
-  other case needs a feature.
+- every case that runs STLUR or LDAPUR needs FEAT_LRCPC2 natively, every one
+  that runs LDAPR needs FEAT_LRCPC, and no other case needs a feature; and
+- every ordered form has a case through an SP that is 16-byte aligned, which
+  completes, and one through an SP eight bytes off, which faults at SP with
+  the access the form makes.
 
 build-unit-corpus.py --check already refuses a pack whose recorded script
 hash is stale.
@@ -102,8 +105,29 @@ def without_invalid_bits(item: dict) -> dict:
                              for case in item["cases"]])
 
 
+SP_ALIGNED = " through an aligned sp"
+SP_OFF = " through an sp eight bytes off"
+# The forms that go through SP: STLR, STLUR, LDAR, LDAPR and LDAPUR at four
+# sizes, LDAPURS into X at three and into W at two.
+SP_FORMS = 25
+
+
 def is_ldapur_or_stlur(word: int) -> bool:
     return word & 0x3F20_0C00 == 0x1900_0000
+
+
+def is_ldapr(word: int) -> bool:
+    return word & 0x3FFF_FC00 == 0x38BF_C000
+
+
+def is_ordered_store(word: int) -> bool:
+    return word & 0x3FFF_FC00 == 0x089F_FC00 or \
+        word & 0x3FC0_0C00 == 0x1900_0000
+
+
+def is_ordered_load(word: int) -> bool:
+    return word & 0x3FFF_FC00 in (0x08DF_FC00, 0x38BF_C000) or \
+        (word & 0x3F20_0C00 == 0x1900_0000 and word >> 22 & 3 != 0)
 
 
 def check_record(gen, record: dict, meta: dict) -> int:
@@ -119,6 +143,7 @@ def check_record(gen, record: dict, meta: dict) -> int:
     programs = [[int(word, 16) for _offset, word in program["words"]]
                 for program in record["programs"]]
     names = set()
+    sp_forms: dict[str, dict[bool, int]] = {}
     faults = 0
     for case in record["cases"]:
         name = case["name"]
@@ -128,19 +153,41 @@ def check_record(gen, record: dict, meta: dict) -> int:
         expected = case["expected"]
         if case["invalid_encoding"] or "tbi_enabled" in initial:
             raise SystemExit(f"{name}: not a plain top-byte-ignore-off case")
-        # Only the unscaled forms need FEAT_LRCPC2, and every one does.
+        # The unscaled forms need FEAT_LRCPC2 and LDAPR needs FEAT_LRCPC.
         needs = ["lrcpc2"] if any(is_ldapur_or_stlur(word)
-                                  for word in words) else []
+                                  for word in words) else \
+            ["lrcpc"] if any(is_ldapr(word) for word in words) else []
         if case["native"] != needs:
             raise SystemExit(f"{name}: native {case['native']}, "
                              f"expected {needs}")
         if words[-1] != 0xD400_0001:
             raise SystemExit(f"{name}: the program does not end in SVC")
+        sp_form = None
+        for suffix in (SP_ALIGNED, SP_OFF):
+            if name.endswith(suffix):
+                # The access is the second word, through SP, and the SP
+                # alignment alone decides whether it completes.
+                sp = int(initial["sp"], 16)
+                word = words[1]
+                if len(words) != 3 or word >> 5 & 31 != 31 or not (
+                        is_ordered_store(word) or is_ordered_load(word)):
+                    raise SystemExit(f"{name}: not an ordered access "
+                                     "through SP")
+                if sp % 16 != (0 if suffix == SP_ALIGNED else 8):
+                    raise SystemExit(f"{name}: SP {sp:#x} is not the "
+                                     "alignment the name says")
+                sp_form = (name[:-len(suffix)], word, suffix == SP_ALIGNED)
+                sp_forms.setdefault(sp_form[0], {})[sp_form[2]] = word
         if case["event"] == "system-call":
             if int(expected["pc"], 16) != CODE_BASE + 4 * len(words) or \
                     "fault" in case:
                 raise SystemExit(f"{name}: not a completed program")
+            if sp_form is not None and not sp_form[2]:
+                raise SystemExit(f"{name}: an SP off by eight completed")
             continue
+        if sp_form is not None and (
+                sp_form[2] or int(case["fault"]["address"], 16) != sp):
+            raise SystemExit(f"{name}: an SP fault is not at SP")
         faults += 1
         # A fault: the words before the faulting one retired, the PC is the
         # faulting word, which is the second of these programs, and the
@@ -149,9 +196,8 @@ def check_record(gen, record: dict, meta: dict) -> int:
                 int(expected["pc"], 16) != CODE_BASE + 4:
             raise SystemExit(f"{name}: not a fault after one retired word")
         word = words[1]
-        store = word & 0x3FFF_FC00 == 0x089F_FC00 or \
-            word & 0x3FC0_0C00 == 0x1900_0000
-        load = word & 0x3FC0_0C00 == 0x1940_0000
+        store = is_ordered_store(word)
+        load = is_ordered_load(word)
         if not (store or load):
             raise SystemExit(f"{name}: the faulting word is not an ordered "
                              "access")
@@ -159,6 +205,11 @@ def check_record(gen, record: dict, meta: dict) -> int:
             raise SystemExit(f"{name}: the wrong access")
     if len(names) != len(record["cases"]):
         raise SystemExit("two cases share a name")
+    if len(sp_forms) != SP_FORMS or any(
+            set(pair) != {False, True} or pair[False] != pair[True]
+            for pair in sp_forms.values()) or \
+            len({pair[True] for pair in sp_forms.values()}) != SP_FORMS:
+        raise SystemExit("the SP cases are not each form, aligned and off")
     if faults != gen.counts()["fault_cases"] or faults == 0:
         raise SystemExit("the fault cases are not the script's")
     return len(record["cases"])
