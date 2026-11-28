@@ -382,8 +382,9 @@ guest's write-back before it (`RunStop`, `StopSettle`), and the update notice
 opened, the one request against an in-process network with no real address,
 the daily schedule and the record (a record edited on the device included), the
 model's moments, and its words in each language, and the tracked
-`sideload/source.json` read through that reader for the version and build the
-project builds), and
+`sideload/source.json` read through that reader against the version and build
+the project builds: the file is updated after a release is published, so its
+newest entry is the build or an older one, never a newer one), and
 `andarium-core` (unit, macOS) runs the Swift package `Andarium/AndariumCore`
 with `swift test` (it includes the hardware input's plug policy and pointer
 capture, the snapshot store on APFS clones of sparse
