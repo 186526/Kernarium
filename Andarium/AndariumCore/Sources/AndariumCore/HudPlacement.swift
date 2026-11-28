@@ -47,18 +47,25 @@ public enum HudPlacement {
     ///     coordinates (`EdgesShape.Top.frame(in:)`), nil where none is known.
     ///     A housing that does not reach over `controls` (the folding phone's
     ///     camera, in the strip beside the safe area) is not in the capsule's
-    ///     way and leaves the frame as it is.
+    ///     way and leaves the frame as it is. The rule does not know the
+    ///     capsule's width, so a housing over any part of `controls`' width
+    ///     counts, even one beside the centred capsule: the measured cover
+    ///     keeps its camera outside the safe area, and a camera inside it is
+    ///     cleared by hanging below it. A housing that is not a finite,
+    ///     non-empty rectangle is no housing.
     /// - Returns: `controls`, or `controls` with its top edge moved to where
     ///   the capsule's margin puts the capsule's top `housingGap` below the
     ///   housing. The safe area clears the housing, so the frame rises; it is
-    ///   never under the housing.
+    ///   never under the housing. Where the capsule would not fit above
+    ///   `controls`' bottom edge below the housing, it is `controls`.
     public static func frame(hangingFrom controls: CGRect, window: CGRect, housing: CGRect?) -> CGRect {
-        guard let housing, window.height > window.width, !housing.isNull, !housing.isInfinite,
+        guard let housing, window.height > window.width, housing.isFiniteAndNotEmpty,
               housing.minX < controls.maxX, housing.maxX > controls.minX else { return controls }
         let top = housing.maxY + housingGap - capsuleTop
+        guard top + capsuleTop + capsuleHeight <= controls.maxY else { return controls }
         var frame = controls
         frame.origin.y = top
-        frame.size.height = max(0, controls.maxY - top)
+        frame.size.height = controls.maxY - top
         return frame
     }
 
@@ -80,5 +87,13 @@ public enum HudPlacement {
     /// frame that hangs `lift` above it.
     public static func noticeTop(statsShowing: Bool, lift: CGFloat = 0) -> CGFloat {
         max(0, (statsShowing ? capsuleTop + capsuleHeight + noticeGap : noticeTopAlone) - lift)
+    }
+}
+
+extension CGRect {
+    /// A rectangle every number of which is finite, with room in it.
+    fileprivate var isFiniteAndNotEmpty: Bool {
+        origin.x.isFinite && origin.y.isFinite && size.width.isFinite && size.height.isFinite && size.width > 0
+            && size.height > 0
     }
 }

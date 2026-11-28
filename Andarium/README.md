@@ -194,10 +194,12 @@ start, as Resolution's does.
   normal run (Android told, the bottom edge deferred), the session's statistics
   capsule hangs centred below the housing, a fixed gap under its bottom edge,
   and the notices below it follow it (`HudPlacement`, `WholeScreenLayout.hud`,
-  `SessionPlan.hud` on the cover); every other state keeps them hanging from
-  the safe area's top, as does a window held sideways and a housing that is not
-  over the safe area (the cover's camera, in the strip beside it). The side
-  keys stay where they are.
+  `SessionPlan.hud` on the cover). Every other state keeps the placement of its
+  pose, as does a window held sideways and a housing that is not over the safe
+  area (the cover's camera, in the strip beside it): the statistics and the
+  notices hang from the safe area's top, or from the half or the deck of a
+  folding display, and the cover's statistics are in its strip until Android is
+  told the camera. The side keys stay where they are.
 
 One value is stored for every display (`ScreenAreaPreference`,
 `andarium.screenArea`: `safeArea`, `bottom` or `whole`; `whole` by default), and

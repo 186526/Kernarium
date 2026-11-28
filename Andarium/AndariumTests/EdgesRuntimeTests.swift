@@ -195,7 +195,7 @@ struct EdgesRuntimeTests {
         #expect(await until { model.hudLift > 0 })
     }
 
-    @Test func theStatisticsOfAFoldingDisplayAreThePlansAndNotALiftOfTheModel() async throws {
+    @Test func onTheCoverBesideItsStripTheStatisticsKeepTheirMarginAndTheModelLiftsNothing() async throws {
         let guest = FakeShell()
         let model = model(screen: ScreenFixtures.cover())
         let runtime = runtime(for: model, guest: guest)
@@ -205,6 +205,27 @@ struct EdgesRuntimeTests {
         #expect(model.hudLift == 0, "the plan's frame already holds the capsule")
         let plan = try #require(model.sessionPlan)
         #expect(plan.hud == plan.controls, "the camera is in the strip beside the safe area")
+    }
+
+    /// The plan's frame is the one that hangs the capsule below the camera, and the model adds nothing to it: a lift
+    /// as well would put the capsule and the notices below the camera twice.
+    @Test func aCameraOverTheCoversSafeAreaHasThePlanHangTheStatisticsBelowItAndTheModelLiftNothing() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.coverUnderItsCamera())
+        let runtime = runtime(for: model, guest: guest)
+        #expect(model.hudLift == 0 && model.sessionPlan?.hud == model.sessionPlan?.controls, "before Android answers")
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told && model.guestAreaKind == .whole })
+        let plan = try #require(model.sessionPlan)
+        #expect(plan.guest == CGRect(x: 0, y: 0, width: 466, height: 678), "the guest has the whole cover")
+        #expect(plan.hud.minY > plan.controls.minY, "the hanging frame is the plan's: below the camera")
+        // The camera Android is told is the reported one grown by a point: it ends at 29.33 + 37 + 1.
+        #expect(abs(plan.hud.minY + HudPlacement.capsuleTop - (29.33 + 37 + 1 + HudPlacement.housingGap)) < 0.001)
+        #expect(plan.hud.maxY == plan.controls.maxY)
+        #expect(model.hudLift == 0, "and the model's lift is not added to it")
+        #expect(StatsPlacement.capsuleTop(lift: model.hudLift) == StatsPlacement.top)
+        #expect(StatsPlacement.noticeTop(statsShowing: true, lift: model.hudLift) == StatsPlacement.noticeTop(statsShowing: true))
     }
 
     @Test func extendToBottomTakesTheBottomOnlyOnceTheFirstExchangeHasEnded() async throws {

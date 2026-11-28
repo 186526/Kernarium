@@ -121,6 +121,25 @@ struct HudPlacementRuleTests {
     @Test func aHousingThatIsNotARectangleChangesNothing() {
         #expect(HudPlacement.frame(hangingFrom: safe, window: window, housing: .null) == safe)
         #expect(HudPlacement.frame(hangingFrom: safe, window: window, housing: .infinite) == safe)
+        // Nor one with no room in it, or a number that is not finite: no housing.
+        #expect(HudPlacement.frame(hangingFrom: safe, window: window, housing: rect(200, 0, 0, 0)) == safe)
+        #expect(HudPlacement.frame(hangingFrom: safe, window: window, housing: rect(200, 0, 40, 0)) == safe)
+        #expect(HudPlacement.frame(hangingFrom: safe, window: window, housing: rect(200, 10, -40, 30)) == safe)
+        #expect(HudPlacement.frame(hangingFrom: safe, window: window, housing: rect(200, .nan, 40, 30)) == safe)
+        #expect(HudPlacement.frame(hangingFrom: safe, window: window, housing: rect(.infinity, 0, 40, 30)) == safe)
+    }
+
+    @Test func aHousingTheCapsuleCannotClearAboveTheFramesEndLeavesTheFrame() {
+        // Below the housing there is no room for the capsule and its margin: the ordinary place stands.
+        let low = rect(131.5, 800, 139, 66)
+        #expect(HudPlacement.frame(hangingFrom: safe, window: window, housing: low) == safe)
+        // Just enough room: the capsule's bottom edge is the frame's.
+        let room = safe.maxY - HudPlacement.capsuleHeight - HudPlacement.housingGap
+        let fits = HudPlacement.frame(hangingFrom: safe, window: window, housing: rect(131.5, room - 30, 139, 30))
+        #expect(fits.minY == room + HudPlacement.housingGap - HudPlacement.capsuleTop && fits.maxY == safe.maxY)
+        #expect(HudPlacement.frame(hangingFrom: safe, window: window, housing: rect(131.5, room - 29, 139, 30)) == safe)
+        // A frame with no height of its own is not hung from.
+        #expect(HudPlacement.frame(hangingFrom: rect(0, 62, 402, -25), window: window, housing: island) == rect(0, 62, 402, -25))
     }
 
     @Test func theCornerCheckFailsForACapsuleThatReachesAnIslandPhonesCorner() {
