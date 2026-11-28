@@ -69,6 +69,17 @@ DISPLAY_BITS = 0x80 | 0x100 | 0x400 | 0x800 | 0x1000
 ASSETS_PATHS = -2147483648
 
 
+# The window manager's safe-mode flag (dumpsys window prints `mSafeMode=true` for a start in Android's safe mode).
+SAFE_MODE_COMMAND = "dumpsys window | grep -o -m1 'mSafeMode=[a-z]*'"
+
+
+def safe_mode_problem(reading: str) -> str | None:
+    """None when the window manager says the start is a safe start; else what it said."""
+    if reading.strip() == "mSafeMode=true":
+        return None
+    return f"the start was not in safe mode (the window manager reads {reading.strip()!r})"
+
+
 def boot_form(body: str, width: int, height: int) -> str:
     """The golden body `top=.. bottom=.. rt=.. rb=.. pad=..` as the value of the kernel argument."""
     fields = [item.split("=", 1)[1] for item in body.split()]
@@ -125,9 +136,14 @@ def hook_lines(log: str) -> list[tuple[float, str]]:
     return [(float(match.group(1)), match.group(2) or match.group(3)) for match in found if match]
 
 
+# adbd logs the command of every shell it runs, and the command that reads the log for crashes names the words it looks for: its own line is
+# not a crash.
+OWN_COMMAND = re.compile(r"\badbd\s*:\s*adbd service requested\b")
+
+
 def crash_lines(text: str) -> list[str]:
     """The lines of a log that are a crash, an ANR, a fatal signal or an illegal instruction."""
-    return [line.strip()[:200] for line in text.splitlines() if CRASH_EVENTS.search(line)]
+    return [line.strip()[:200] for line in text.splitlines() if CRASH_EVENTS.search(line) and not OWN_COMMAND.search(line)]
 
 
 # ---- the dumps

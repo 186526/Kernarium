@@ -1993,6 +1993,58 @@ class BootRowTests(unittest.TestCase):
         # The same bits before t_L are the boot's own.
         self.assertEqual(edges_boot.configuration_problems([(10.0, 0x1D80)], None, 48.676), [])
 
+    def test_the_crash_reading_does_not_take_its_own_command_for_a_crash(self) -> None:
+        own = ("11-28 20:19:30.820   553   553 I adbd    : adbd service requested 'shell,v2,raw:logcat -b all -d 2>&1 | grep -E "
+               "'am_crash|am_anr|Fatal signal|SIGILL|Illegal instruction|FATAL EXCEPTION|ANR in ' | head")
+        real = "11-28 20:19:31.001  1234  1234 F libc    : Fatal signal 4 (SIGILL), code 1 in tid 1234 (system_server)"
+        self.assertEqual(edges_boot.crash_lines(own), [])
+        self.assertEqual(len(edges_boot.crash_lines(own + "\n" + real)), 1)
+        # the command that reads the log does not match the words it names
+        command = runner.CRASH_COMMAND
+        pattern = command.split("grep -E '", 1)[1].split("'", 1)[0]
+        import re as regex
+        self.assertIsNone(regex.search(pattern, command))
+        for word in ("am_crash", "am_anr", "Fatal signal", "SIGILL", "Illegal instruction", "FATAL EXCEPTION", "ANR in "):
+            self.assertIsNotNone(regex.search(pattern, word), word)
+
+    def test_a_safe_start_is_told_by_the_window_manager_and_not_by_a_property_the_shell_cannot_read(self) -> None:
+        self.assertIsNone(edges_boot.safe_mode_problem("mSafeMode=true\n"))
+        for reading in ("", "mSafeMode=false", "libc: Access denied finding property", "mSafeMode=truee"):
+            self.assertIsNotNone(edges_boot.safe_mode_problem(reading), reading)
+        self.assertIn("mSafeMode", edges_boot.SAFE_MODE_COMMAND)
+        self.assertNotIn("ro.sys.safemode", edges_boot.SAFE_MODE_COMMAND)
+
+    def test_the_recovery_row_reads_the_command_line_and_not_a_property_recoverys_shell_may_not_see(self) -> None:
+        shape = types.SimpleNamespace(body="top=0,28,189,73 bottom=322,68 rt=124 rb=124 pad=37", cutout="@bottom")
+        def run_row(cmdline: str, prop: str) -> None:
+            class Guest:
+                def adb_run(self, *args: str, timeout: float = 0) -> object:
+                    return types.SimpleNamespace(stdout=b"recovery\n")
+                def shell(self, command: str, timeout: float = 0) -> str:
+                    return cmdline if "cmdline" in command else prop
+            run = types.SimpleNamespace(guest=Guest(), options=None, adb="adb", private=None,
+                                        display=types.SimpleNamespace(width=804, height=1748), instance=None, shape_in_force="x", note=lambda text: None)
+            saved = (runner.start_guest, runner.stop, runner.restart, runner.boot_shape)
+            runner.start_guest = lambda *args, **kwargs: run.guest
+            runner.stop = lambda *args, **kwargs: None
+            runner.restart = lambda *args, **kwargs: None
+            runner.boot_shape = lambda *args: shape
+            try:
+                runner.check_boot_recovery(run)
+            finally:
+                runner.start_guest, runner.stop, runner.restart, runner.boot_shape = saved
+        plain = "ty=320 androidboot.serialno=1 virtio_uml.device=fd=10:16"
+        denied = 'libc: Access denied finding property "ro.boot.kernarium.edges"'
+        run_row(plain, denied)
+        run_row(plain, "")
+        # the argument on the line, a value in a readable property, and a stray bare argument are each the shape's arrival
+        with self.assertRaises(runner.Failure):
+            run_row(plain + " androidboot.kernarium.edges=1/804x1748/0,28,189,73/322,68/124/124/37", "")
+        with self.assertRaises(runner.Failure):
+            run_row(plain + " androidboot.kernarium.edges", "")
+        with self.assertRaises(runner.Failure):
+            run_row(plain, "1/804x1748/0,28,189,73/322,68/124/124/37")
+
     def test_the_frameworks_line_of_the_boot_is_read_in_both_forms(self) -> None:
         log = ("   12.703   630   700 I KernariumEdges: Andarium: Android is told the screen's shape at boot (0a829a34)\n"
                "   12.704   630   700 I KernariumEdges: Andarium: the screen's shape at boot: invalid:range\n"

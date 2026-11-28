@@ -1784,7 +1784,8 @@ def check_parser(run: Run) -> None:
 
 # How long after the launcher's first resumed activity a boot is watched: the changes that follow it are the point.
 SETTLE_AFTER_LAUNCHER = 40.0
-CRASH_COMMAND = ("logcat -b all -d 2>&1 | grep -E 'am_crash|am_anr|Fatal signal|SIGILL|Illegal instruction|FATAL EXCEPTION|ANR in ' "
+# The first letter of each word is in brackets, so that the command's own line in the log (adbd logs it) does not match what it looks for.
+CRASH_COMMAND = ("logcat -b all -d 2>&1 | grep -E '[a]m_crash|[a]m_anr|[F]atal signal|[S]IGILL|[I]llegal instruction|[F]ATAL EXCEPTION|[A]NR in ' "
                  "| head -40")
 
 
@@ -2031,9 +2032,10 @@ def check_boot_safe_mode(run: Run) -> None:
     for line in lines:
         run.note(line)
     problems = list(judged)
-    safe = run.guest.shell("getprop ro.sys.safemode", timeout=30).strip()
-    if safe != "1":
-        problems.append(f"the start was not in safe mode (ro.sys.safemode is {safe!r})")
+    # The window manager's own state: the shell may not read ro.sys.safemode, which init sets from the host's argument.
+    problem = edges_boot.safe_mode_problem(run.guest.shell(edges_boot.SAFE_MODE_COMMAND, timeout=60))
+    if problem:
+        problems.append(problem)
     run.shape_in_force = None
     if problems:
         raise Failure("; ".join(f"safe mode: {problem}" for problem in problems))
@@ -2057,8 +2059,12 @@ def check_boot_recovery(run: Run) -> None:
         restart(run)
     if state != "recovery":
         raise Failure(f"the start was not into recovery (adb state {state!r})")
-    if "kernarium.edges" in cmdline or prop:
-        raise Failure(f"recovery carries the shape: command line {cmdline.strip()[-300:]!r}, property {prop!r}")
+    # Recovery's shell may not read the property at all (libc says "Access denied finding property" for a name its context has no
+    # access to), which says nothing about the value: the command line is what init imports it from.
+    unreadable = prop.startswith("libc: Access denied")
+    problem = edges_boot.cmdline_problem(cmdline, None)
+    if problem or (prop and not unreadable):
+        raise Failure(f"recovery carries the shape: {problem or ''} property {prop!r}")
     run.shape_in_force = None
     run.note("boot shape: recovery's command line has no androidboot.kernarium.edges")
 
