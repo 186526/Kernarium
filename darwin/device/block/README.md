@@ -12,6 +12,13 @@ this README is what the host guarantees about those files. The macOS launcher
 The library also owns the launcher-set display density and the hardware timeout
 multiplier rule (3 from six vCPUs, 5 below), and it refuses a release argument
 that sets either, apart from the legacy multiplier `=5`, which it drops.
+`android_display_edges.hpp` is the pure rule of the argument that tells the guest
+the shape of its screen's edges at boot (`androidboot.kernarium.edges=`: the
+grammar, the 70-byte value, the 80 bytes a reader accepts, and the argument a
+boot carries, none for recovery), shared by the macOS launcher and the
+[Kernarium runtime](../../../Kernarium/README.md); a release's command line may
+not carry the prefix, and the golden vectors are
+`tests/unit/andarium/fixtures/edges-golden.txt`.
 
 ## The layout file
 
