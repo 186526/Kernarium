@@ -6,12 +6,9 @@ import SwiftUI
 
 /// A view that shows the guest's statistics.
 enum StatisticsViewer: Hashable {
-    /// The capsule over the session.
+    /// The statistics over the session: the capsule, or the figures in the
+    /// cover's strip.
     case pill
-    /// The figures in the cover's strip. A viewer of its own: where the cover's
-    /// keys change form the strip's figures and the capsule swap places, and the
-    /// one that goes must not take the one that comes with it.
-    case rail
     /// The Stats rows of the session's Settings.
     case settings
 }
@@ -1211,9 +1208,13 @@ final class AppModel {
 
     // MARK: Statistics state
 
-    /// The views that show the statistics. Nothing is read while there are
-    /// none.
-    private(set) var statisticsViewers: Set<StatisticsViewer> = []
+    /// How many views of each kind show the statistics now. Nothing is read
+    /// while there are none. A view that takes another's place (the capsule of
+    /// one form of the keys for another's) appears before the one it replaces
+    /// goes, so a kind is counted, never merely present.
+    private var statisticsViewCounts: [StatisticsViewer: Int] = [:]
+    /// The kinds of view that show the statistics.
+    var statisticsViewers: Set<StatisticsViewer> { Set(statisticsViewCounts.keys) }
     /// Whether the application is the active one. The readings stop when it
     /// is not, and start again with a new baseline.
     var applicationActive = true {
@@ -3052,9 +3053,9 @@ final class AppModel {
     /// (`StatsSampling.isWanted`), and one loop serves every view.
     func statistics(_ viewer: StatisticsViewer, visible: Bool) {
         if visible {
-            statisticsViewers.insert(viewer)
-        } else {
-            statisticsViewers.remove(viewer)
+            statisticsViewCounts[viewer, default: 0] += 1
+        } else if let count = statisticsViewCounts[viewer] {
+            statisticsViewCounts[viewer] = count > 1 ? count - 1 : nil
         }
         refreshStatistics()
     }
@@ -3063,7 +3064,7 @@ final class AppModel {
         var running = false
         if case .running = phase { running = true }
         return StatsSampling.isWanted(
-            viewers: statisticsViewers.count, applicationActive: applicationActive,
+            viewers: statisticsViewCounts.count, applicationActive: applicationActive,
             capable: capabilities.statistics, hasDriver: driver != nil, running: running
         )
     }

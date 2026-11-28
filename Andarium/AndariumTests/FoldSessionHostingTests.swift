@@ -700,6 +700,14 @@ struct FoldSessionHostingTests {
         model.screenArea = .whole
         model.session.showStats = true
         model.session.sideKeysOpen = false
+        model.statisticsSleep = { _ in try? await Task.sleep(for: .milliseconds(40)) }
+        /// The readings go on: the driver is asked again after each change of form has settled.
+        func reads(_ why: String) async {
+            let before = rig.driver.statisticsAsked
+            #expect(
+                await eventually { rig.driver.statisticsAsked >= before + 3 },
+                "\(why): the readings stopped at \(rig.driver.statisticsAsked), viewers \(model.statisticsViewers)")
+        }
         model.cameraAccess = .notDetermined
         model.cameraCaptureChanged(.blockedInUse)
         rig.sceneDidChange()
@@ -739,7 +747,8 @@ struct FoldSessionHostingTests {
         #expect(waiting.guest.maxX == safe.maxX)
         #expect(Set(openKeys).isSubset(of: Set(pieces().map(\.label))), "the column: \(pieces().map(\.label))")
         #expect(!pieces().contains { $0.label == "Side keys" }, "closed keys beside the column")
-        #expect(model.statisticsViewers.contains(.rail) && !model.statisticsViewers.contains(.pill))
+        #expect(model.statisticsViewers == [.pill], "the strip's figures: \(model.statisticsViewers)")
+        await reads("beside the column")
 
         // Android answers: the whole cover, and the closed keys of an edge.
         #expect(await told(), "once told the guest is at \(rig.guestFrame): \(why())")
@@ -766,6 +775,7 @@ struct FoldSessionHostingTests {
         try await checkClosed("told")
         #expect(
             await eventually { model.statisticsViewers == [.pill] }, "the capsule's readings: \(model.statisticsViewers)")
+        await reads("told")
 
         // A tap opens them into the keys of an iPhone, all in the safe area.
         model.session.sideKeysOpen = true
@@ -820,13 +830,49 @@ struct FoldSessionHostingTests {
         try await settle()
         #expect(Set(openKeys).isSubset(of: Set(pieces().map(\.label))), "the column again: \(pieces().map(\.label))")
         #expect(!pieces().contains { $0.label == "Side keys" })
-        #expect(await eventually { model.statisticsViewers == [.rail] }, "the strip's readings: \(model.statisticsViewers)")
+        #expect(await eventually { model.statisticsViewers == [.pill] }, "the strip's readings: \(model.statisticsViewers)")
+        await reads("fallen back")
 
         // And told again: the closed keys, the capsule read.
         #expect(await told(), "told again the guest is at \(rig.guestFrame): \(why())")
         try await settle()
         try await checkClosed("told again")
         #expect(await eventually { model.statisticsViewers == [.pill] }, "the capsule's readings: \(model.statisticsViewers)")
+        await reads("told again")
+    }
+
+    /// The statistics go on being read through every change between the keys on an edge and the deck of the
+    /// standing inner display: the view that comes appears before the one that goes disappears.
+    @Test func theReadingsGoOnThroughEveryChangeFromTheEdgeToTheDeckAndBack() async throws {
+        let rig = try await Rig(.turnedFlat, whole: true, release: .noHelper, test: self)
+        defer { rig.end() }
+        let model = rig.model
+        model.statisticsSleep = { _ in try? await Task.sleep(for: .milliseconds(40)) }
+        model.session.showStats = true
+        model.session.sideKeysOpen = false
+        func reads(_ why: String) async {
+            let before = rig.driver.statisticsAsked
+            #expect(
+                await eventually { rig.driver.statisticsAsked >= before + 3 },
+                "\(why): the readings stopped at \(rig.driver.statisticsAsked), viewers \(model.statisticsViewers)")
+        }
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(800))
+            rig.controller.view.layoutIfNeeded()
+        }
+        func labels() -> Set<String> { Set(rig.labelledApartFromDisplay().controls.map(\.label)) }
+        #expect(await eventually { labels().contains("Side keys") }, "flat, the closed keys: \(labels())")
+        try await settle()
+        #expect(model.statisticsViewers == [.pill])
+        await reads("flat")
+        for pose in [Pose.turnedBook, .turnedFlat, .turnedBook, .turnedFlat] {
+            rig.pose = pose
+            rig.sceneDidChange()
+            #expect(await eventually { pose == .turnedBook ? labels().contains("Power") : labels().contains("Side keys") }, "\(pose): \(labels())")
+            try await settle()
+            #expect(model.statisticsViewers == [.pill], "\(pose): the viewers are \(model.statisticsViewers)")
+            await reads("\(pose)")
+        }
     }
 
     /// The guest takes the strip the home indicator keeps only where a swipe from the bottom reaches it: a run in

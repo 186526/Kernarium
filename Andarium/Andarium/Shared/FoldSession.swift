@@ -128,8 +128,8 @@ struct RailStats: View {
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(readout.spoken(memoryMiB: memoryMiB, recovery: recovery))
-        .onAppear { model.statistics(.rail, visible: true) }
-        .onDisappear { model.statistics(.rail, visible: false) }
+        .onAppear { model.statistics(.pill, visible: true) }
+        .onDisappear { model.statistics(.pill, visible: false) }
     }
 
     /// The titles are plain strings: the capsule says CPU, RAM, VRAM and FPS
