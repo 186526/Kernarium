@@ -70,7 +70,8 @@ ASSETS_PATHS = -2147483648
 
 
 # The window manager's safe-mode flag (dumpsys window prints `mSafeMode=true` for a start in Android's safe mode).
-SAFE_MODE_COMMAND = "dumpsys window | grep -o -m1 'mSafeMode=[a-z]*'"
+# (dumpsys's complaint about the pipe that grep closes after the match goes to stderr, which the shell reading joins to the output.)
+SAFE_MODE_COMMAND = "dumpsys window 2>/dev/null | grep -o -m1 'mSafeMode=[a-z]*'"
 
 
 def safe_mode_problem(reading: str) -> str | None:
@@ -78,6 +79,15 @@ def safe_mode_problem(reading: str) -> str | None:
     if reading.strip() == "mSafeMode=true":
         return None
     return f"the start was not in safe mode (the window manager reads {reading.strip()!r})"
+
+
+SLOTS = ("edges_a", "edges_b")
+
+
+def slot_states(listed: dict[str, bool]) -> dict[str, bool]:
+    """The two slots as enabled or not: a slot the overlay manager does not list (the helper registers one the first time it
+    commits to it, so data that never used B has none) shows nothing, like a slot that is listed and disabled."""
+    return {name: bool(listed.get(name, False)) for name in SLOTS}
 
 
 def boot_form(body: str, width: int, height: int) -> str:

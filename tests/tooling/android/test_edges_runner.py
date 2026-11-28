@@ -2007,11 +2007,19 @@ class BootRowTests(unittest.TestCase):
         for word in ("am_crash", "am_anr", "Fatal signal", "SIGILL", "Illegal instruction", "FATAL EXCEPTION", "ANR in "):
             self.assertIsNotNone(regex.search(pattern, word), word)
 
+    def test_a_slot_the_overlay_manager_does_not_list_is_a_slot_that_shows_nothing(self) -> None:
+        self.assertEqual(edges_boot.slot_states({"edges_a": True}), {"edges_a": True, "edges_b": False})
+        self.assertEqual(edges_boot.slot_states({}), {"edges_a": False, "edges_b": False})
+        self.assertEqual(edges_boot.slot_states({"edges_b": True, "edges_a": False}), {"edges_a": False, "edges_b": True})
+        # the one that is enabled is still seen: an enabled slot is never read as off
+        self.assertNotEqual(edges_boot.slot_states({"edges_a": True}), edges_boot.slot_states({}))
+
     def test_a_safe_start_is_told_by_the_window_manager_and_not_by_a_property_the_shell_cannot_read(self) -> None:
         self.assertIsNone(edges_boot.safe_mode_problem("mSafeMode=true\n"))
         for reading in ("", "mSafeMode=false", "libc: Access denied finding property", "mSafeMode=truee"):
             self.assertIsNotNone(edges_boot.safe_mode_problem(reading), reading)
         self.assertIn("mSafeMode", edges_boot.SAFE_MODE_COMMAND)
+        self.assertIn("2>/dev/null", edges_boot.SAFE_MODE_COMMAND.split("|")[0])
         self.assertNotIn("ro.sys.safemode", edges_boot.SAFE_MODE_COMMAND)
 
     def test_the_recovery_row_reads_the_command_line_and_not_a_property_recoverys_shell_may_not_see(self) -> None:

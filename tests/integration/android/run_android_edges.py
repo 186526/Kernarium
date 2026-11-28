@@ -1998,7 +1998,7 @@ def check_boot_upgrade(run: Run) -> None:
             answered = run.edges.apply(body.body)
             if answered.state != "applied":
                 problems.append(f"{label}: the older helper's shape was answered {answered.line!r}")
-        left = overlays(run.guest)
+        left = edges_boot.slot_states(overlays(run.guest))
         if left != slots:
             problems.append(f"{label}: the data holds the slots {left}, not {slots}")
         run.guest.shell("sync; sleep 3; sync", timeout=60)
@@ -2011,7 +2011,7 @@ def check_boot_upgrade(run: Run) -> None:
         want = ("boot", "applied", first.digest) if value else ("boot", "off", "off")
         if answer is None or (answer["id"], answer["state"], answer["digest"]) != want:
             problems.append(f"{label}: the helper's answer after the start is {run.edges.property()!r}, not n=boot s={want[1]} d={want[2]}")
-        left = overlays(run.guest)
+        left = edges_boot.slot_states(overlays(run.guest))
         want_slots = {"edges_a": bool(value), "edges_b": False}
         if left != want_slots:
             problems.append(f"{label}: the slots after the start are {left}, not {want_slots}")
