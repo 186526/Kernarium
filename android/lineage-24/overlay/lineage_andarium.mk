@@ -579,6 +579,11 @@ PRODUCT_PACKAGES += KernariumSms kernarium_sms_listener kernarium_sms_wake_scrip
 # release manifest records as display_edges.
 PRODUCT_PACKAGES += KernariumEdges
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges=1
+# The overlay manager of the framework (route p0007) also takes the shape the
+# host states at boot (androidboot.kernarium.edges), so that the system comes
+# up in its final area; the property marks an image that does, which the
+# release manifest records as the boot option "edges".
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges_boot=1
 
 # Once boot completes, a script saves the virtual Wi-Fi network (VirtWifi, open)
 # the first time, and saves it again on a boot before the station first joins it

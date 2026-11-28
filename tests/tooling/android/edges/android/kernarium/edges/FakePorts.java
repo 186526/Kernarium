@@ -264,6 +264,52 @@ final class FakePorts implements EdgesPorts {
         event("answer " + line);
     }
 
+    /** What the host stated at boot and what the overlay manager made of it; empty for nothing (an image whose overlay manager has no such step). */
+    String bootValue = "";
+    String bootResult = "";
+
+    @Override
+    public String bootValue() {
+        return bootValue;
+    }
+
+    @Override
+    public String bootResult() {
+        return bootResult;
+    }
+
+    /**
+     * The overlay manager's step at the start of a boot, as the framework makes it (the helper's calls are not involved): both slots are
+     * turned off, and a value that is valid for this display puts its shape in {@code edges_a}, registered over what was there and
+     * enabled. The result is what the property says: {@code applied:<digest>}, {@code none}, or {@code invalid:<why>} (a value that is
+     * not valid, or that is not this display's). The value is the boot form, or empty for none.
+     */
+    void frameworkBoot(String value) {
+        bootValue = value;
+        outside = true;
+        try {
+            String before = shown();
+            for (FakeSlot slot : slots.values()) {
+                slot.enabled = false;
+            }
+            EdgesBoot.Decision decision = EdgesBoot.decide(value, display.width, display.height, display.densityDpi, display.maxWidth,
+                    display.maxHeight, null);
+            if (decision.applies()) {
+                FakeSlot created = new FakeSlot();
+                created.shape = EdgesShape.build(EdgesBoot.parse(value).body, display);
+                created.enabled = true;
+                created.everEnabled = true;
+                slots.put(EdgesEngine.SLOT_A, created);
+                earlierShape.put(EdgesEngine.SLOT_A, latestShape.get(EdgesEngine.SLOT_A));
+                latestShape.put(EdgesEngine.SLOT_A, created.shape);
+            }
+            noteVisible(before);
+            bootResult = decision.state;
+        } finally {
+            outside = false;
+        }
+    }
+
     @Override
     public int userId() {
         return user;

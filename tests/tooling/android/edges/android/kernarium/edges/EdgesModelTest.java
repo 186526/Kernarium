@@ -36,6 +36,8 @@ public final class EdgesModelTest {
     private static long hardStops;
     private static long lostAtBoot;
     private static long staleAtBoot;
+    private static long adoptedBoots;
+    private static long toldBoots;
     private static long wakeRestarts;
 
     private static String body(int i) {
@@ -43,6 +45,13 @@ public final class EdgesModelTest {
     }
 
     private static final String[] BODIES = {Rig.ISLAND, Rig.ISLAND_RIGHT, Rig.CORNERS, Rig.FLAT, body(7), body(61)};
+
+    /**
+     * What the host states at a boot that has the overlay manager's step: the shapes of the bodies above (at the display's size, which a
+     * trace may have changed since), a value that tells no shape, and values that are refused.
+     */
+    private static final String[] BOOT_VALUES = {"", "1/804x1748/0,28,189,73/322,68/124/124/37", "1/804x1748/3,28,189,73/322,68/124/124/37",
+        "1/804x1748/-/-/64/64/19", "1/804x1748/-/-/0/0/0", "garbage", "1/805x1748/-/-/0/0/0"};
 
     private static final long[] TIMES = {1000, 5000, 6000, 120000, WINDOW - 1, WINDOW + 1, 12 * 60000};
 
@@ -54,6 +63,8 @@ public final class EdgesModelTest {
         final Random stops;
         /** Decides alone whether a killed process is started again by the scheduler or only by its wake. */
         final Random deaths;
+        /** Decides alone whether a boot has the overlay manager's step, and what it is told. */
+        final Random told;
         final Killer killer;
         final List<String> history = new ArrayList<>();
         final String name;
@@ -72,6 +83,7 @@ public final class EdgesModelTest {
             this.random = new Random(SEED + index * 7919L);
             this.stops = new Random(SEED ^ (index * 104729L + 1));
             this.deaths = new Random(SEED ^ (index * 1299709L + 3));
+            this.told = new Random(SEED ^ (index * 15485863L + 5));
             rig.ports.commitLatency = 150;
             killer = rig.killer();
         }
@@ -377,9 +389,44 @@ public final class EdgesModelTest {
             failureSeen = rig.store.failFromCommit != 0;
             rig.restart();
             rig.ports.clock += random.nextInt(1000);
+            // A third of the boots have the overlay manager's step, which runs before the helper and counts for nothing in its budget.
+            String value = told.nextInt(3) == 0 ? BOOT_VALUES[told.nextInt(BOOT_VALUES.length)] : null;
+            final boolean faulty = failureSeen || storeFaultArmed() || rig.store.failWhenKey != null || rig.store.unreadable;
+            if (value != null) {
+                rig.ports.frameworkBoot(value);
+                String canonical = EdgesBoot.canonical(value);
+                if (canonical != null) {
+                    rig.sentBodies.put(EdgesRequest.digest(canonical), canonical);
+                }
+                toldBoots++;
+                if (faulty) {
+                    // The record cannot follow what the overlay manager did while writes fail: slots that the record does not name
+                    // are what an outside change leaves, and the invariants about them are not held for the rest of the trace.
+                    rig.outsideTouched = true;
+                    // And a rollback of a trial that the step enabled is a commit that is charged in memory only, at the time it began.
+                    rig.lossyBoots.add(rig.ports.boot);
+                }
+                say("the overlay manager is told <" + value + "> and says " + rig.ports.bootResult);
+            } else {
+                rig.ports.bootValue = "";
+                rig.ports.bootResult = "";
+            }
             int registered = rig.ports.count("register");
+            int committed = rig.ports.count("commit");
             operation(() -> rig.engine.onBoot());
             check(rig.ports.count("register") == registered, "the boot registers nothing: it applies no request");
+            if (value != null && !faulty) {
+                String result = rig.ports.bootResult;
+                check(rig.durable.adoptedBoot() != null && rig.durable.adoptedBoot().equals(rig.ports.boot), "the boot's step is taken over: " + rig.durable.adoptedBoot());
+                check(rig.ports.count("commit") == committed, "the helper commits nothing over the boot's step");
+                if (result.startsWith(EdgesBoot.APPLIED)) {
+                    check(rig.durable.phase() == EdgesState.Phase.ACTIVE && EdgesEngine.SLOT_A.equals(rig.durable.goodSlot())
+                            && EdgesBoot.canonical(value).equals(rig.durable.goodBody()), "the record is the boot's shape in edges_a: " + rig.describe());
+                } else {
+                    check(rig.durable.phase() == EdgesState.Phase.OFF && rig.durable.goodSlot() == null, "the record is off: " + rig.describe());
+                }
+                adoptedBoots++;
+            }
             if (random.nextInt(3) == 0) {
                 operation(() -> rig.engine.onBootCompleted());
             }
@@ -590,8 +637,9 @@ public final class EdgesModelTest {
         System.out.println(checks + " checks, " + TRACES + " traces, " + events + " events, " + kills + " kills, " + reboots + " reboots, "
                 + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape, " + staleAtBoot + " of a stale one, " + wakeRestarts
                 + " deaths that only the wake answered");
+        System.out.println(toldBoots + " boots with the overlay manager's step, " + adoptedBoots + " taken over");
         if (events < (long) TRACES * STEPS || kills < 1000 || reboots < 1000 || hardStops < 300 || lostAtBoot < 100
-                || staleAtBoot < 20 || wakeRestarts < 1000) {
+                || staleAtBoot < 20 || wakeRestarts < 1000 || toldBoots < 1000 || adoptedBoots < 500) {
             throw new AssertionError("the traces reach what they are meant to: " + events + " events, " + kills + " kills, " + reboots
                     + " reboots, " + hardStops + " hard stops, " + lostAtBoot + " boots of a lost shape, " + staleAtBoot
                     + " of a stale one");

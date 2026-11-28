@@ -19,6 +19,9 @@ package android.kernarium.edges;
  * process that dies at any step leaves a phase; the next start settles it from the slots, and work that is owed (a
  * rollback or an off that the ledger does not allow yet) is done as soon as it is allowed: {@link #retryDelayMillis}
  * says when to ask.
+ *
+ * <p>At the first settling of a boot the record takes over what the overlay manager did at that boot, which no run of
+ * this class counts: the shape the host stated is in {@link #SLOT_A}, or both slots are off ({@link #adoptBoot}).
  */
 final class EdgesEngine {
     /** The two slots, the only overlay names the helper uses. */
@@ -307,11 +310,58 @@ final class EdgesEngine {
         if (!shouldAct()) {
             return;
         }
+        boolean first = !reconciled;
         reconciled = true;
+        if (first) {
+            adoptBoot();
+        }
         checkDoubt();
         if (settle().status == Status.SETTLED) {
             sync();
         }
+    }
+
+    /**
+     * Takes over what the overlay manager did at this boot, once: it put the shape the host stated in force (the overlay
+     * {@code edges_a}, with {@code edges_b} off) or turned both slots off, and said which in {@link EdgesBoot#RESULT_PROPERTY}.
+     * The record follows it with no commit, so that the host's first request, which asks for that same shape, only verifies it
+     * and no overlay changes after the boot's own step: {@code applied} records {@code edges_a} in force with the value's body, any
+     * other result records off. What the record held before (a shape a run left, a trial that a stop cut short) is replaced; the
+     * body of a cut-short trial is quarantined as it would be, unless it is the boot's own shape, which the overlay manager
+     * judged anew and which a request for it must not be refused for. The boot's budget of changes is untouched.
+     *
+     * <p>It is taken over at the first settling of a boot only, and the boot is recorded with it: whatever a later request changes
+     * is the helper's own. Nothing is taken over when the overlay manager said nothing (an image without the step, so that the
+     * record follows the slots as before), when the record cannot be read, or when the slots are not as the result says
+     * (the overlay manager failed after it said it): those are left to the settling that follows.
+     */
+    private void adoptBoot() {
+        final String boot = ports.bootToken();
+        final String result = ports.bootResult();
+        if (result == null || result.isEmpty() || boot.equals(state.adoptedBoot()) || state.unreadable()
+                || state.phase() == EdgesState.Phase.DOUBT) {
+            return;
+        }
+        EdgesPorts.Slots slots = ports.slots();
+        String body = null;
+        boolean applied = result.startsWith(EdgesBoot.APPLIED);
+        if (applied) {
+            String canonical = EdgesBoot.canonical(ports.bootValue());
+            if (canonical != null && result.equals(EdgesBoot.APPLIED + EdgesRequest.digest(canonical))) {
+                body = canonical;
+            }
+        }
+        boolean consistent = applied ? body != null && slots.enabled(SLOT_A) && !slots.enabled(SLOT_B) : !any(slots);
+        EdgesState.Tx tx = state.tx().adopted(boot);
+        if (consistent) {
+            EdgesState.Phase phase = state.phase();
+            EdgesState.Trial trial = state.trial();
+            if (trial != null && (phase == ENABLING || phase == VERIFYING) && (body == null || !body.equals(trial.body))) {
+                record(tx, EdgesState.Outcome.INTERRUPTED);
+            }
+            tx.phase(applied ? ACTIVE : OFF).good(applied ? SLOT_A : null, body).clearTrial().clearFallback();
+        }
+        tx.commit();
     }
 
     /**

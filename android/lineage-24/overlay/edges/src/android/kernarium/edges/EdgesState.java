@@ -158,6 +158,8 @@ final class EdgesState {
     private static final String ANSWERED_ID = "answered.id";
     private static final String ANSWERED_LINE = "answered.line";
     private static final String ANSWERED_BOOT = "answered.boot";
+    /** The boot whose shape the helper took over from the overlay manager (see {@link EdgesEngine}); an older helper ignores the key. */
+    private static final String ADOPTED_BOOT = "adopted.boot";
 
     private final Store store;
     /** Commits that were made without a record that reached storage, and the boot they were made in. */
@@ -215,6 +217,11 @@ final class EdgesState {
     /** The boot the last final answer was given in: its line is only restored in that boot. */
     String answeredBoot() {
         return store.get(ANSWERED_BOOT);
+    }
+
+    /** The boot in which the overlay manager's step was taken over, or null. */
+    String adoptedBoot() {
+        return store.get(ADOPTED_BOOT);
     }
 
     // ---- the quarantine
@@ -512,6 +519,12 @@ final class EdgesState {
                 foldedUnrecorded = !unrecorded.isEmpty() && boot.equals(unrecordedBoot);
             }
             return ledger;
+        }
+
+        /** The overlay manager's step of this boot is taken over in this write. */
+        Tx adopted(String boot) {
+            updates.put(ADOPTED_BOOT, boot);
+            return this;
         }
 
         Tx answer(Answer answer) {

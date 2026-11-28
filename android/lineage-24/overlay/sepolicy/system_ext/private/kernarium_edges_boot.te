@@ -9,10 +9,14 @@
 # kernel command line, which the policy allows as it does for any property type (init may set every property_type).
 system_internal_prop(kernarium_edges_boot_prop)
 get_prop(system_server, kernarium_edges_boot_prop)
+# The display edges helper takes over what the overlay manager did at boot (its record follows the shape in force), so it reads
+# both: the value, which it compares with the digest in the result, and the result.
+get_prop(kernarium_edges, kernarium_edges_boot_prop)
 
 # What came of it: `applied:<digest>`, `none` or `invalid:<why>`. Only system_server and init set it, and the shell
 # reads it, which is how the host takes it over adb.
 system_internal_prop(kernarium_edges_boot_state_prop)
 set_prop(system_server, kernarium_edges_boot_state_prop)
 get_prop(shell, kernarium_edges_boot_state_prop)
+get_prop(kernarium_edges, kernarium_edges_boot_state_prop)
 neverallow { domain -system_server -init } kernarium_edges_boot_state_prop:property_service set;
