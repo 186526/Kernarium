@@ -250,6 +250,8 @@ struct AppEntry {
             // "Start in safe mode" is offered only where the image turns the argument on.
             model.rootSafeModeAvailable = carried?.root != nil && carried?.bootOptions.safeMode == true
             runtime.bluetoothOffered = carried?.bootOptions.bluetooth == true
+            // A release that names `edges` takes the screen's shape at boot: the start tells it (`AppModel.edgesToldAtBoot`).
+            model.releaseTakesEdgesAtBoot = carried?.bootOptions.edges == true
             // Home shows the Bluetooth row only in a build that has it, for a release that names it.
             model.bluetoothOffered = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
             model.driver = runtime

@@ -960,7 +960,10 @@ size runs with the suite; the full size is opt-in
 `swift test -c release -Xswiftc -enable-testing`); `FoldLayoutTests`
 the cover's guest once its camera is told. `EdgesRuntimeTests` (hosted) run
 `EdgesRuntime` over a guest shell that answers as the helper does: the first
-exchange and what the layout does at each point, the one follow-up, a restart
+exchange and what the layout does at each point, a boot that was told the shape
+(its area from the first frame, a fold or a failed check before and after it,
+what is handed on for the next boot), `EdgesBootStartTests` what a start
+tells and when it tells none, the one follow-up, a restart
 during an exchange and a boot begun in the turn of another, a return to the
 foreground (also while the readings disagree, or queued behind an exchange), a
 burst of changes and a change undone inside the settle (also a change of the

@@ -17,7 +17,9 @@ import UIKit
 ///
 /// Told, from the guest's start:
 /// - The guest has the safe area at every sample until its first exchange has ended. On a folding display the
-///   safe area is the plan's rectangle, not nil.
+///   safe area is the plan's rectangle, not nil. A boot that was told the shape (the release names `edges` among
+///   its boot options, `AppModel.releaseTakesEdgesAtBoot`) has its area from the first frame instead, and the first
+///   exchange is its check.
 /// - The helper's answer is the host's request's: its generation and digest, and the framework has the
 ///   cutout the host sent (`dumpsys display` reports bounds that contain the requested ones and reach at most
 ///   2 px beyond them, and the helper's overlay slot is enabled; `EdgesMeasuredBounds`, whose rule and parser
@@ -70,8 +72,8 @@ struct EdgesGuestTests {
         guard ProcessInfo.processInfo.environment["ANDARIUM_EDGES_TESTS"] == "1" else { return }
         try #require(ProcessInfo.processInfo.environment["ANDARIUM_GUEST_INSTANCE"] == "edges")
         let samples = Samples()
-        // Until its first exchange has ended a guest with a helper has the safe area; one without has what the
-        // option gives it at once, and nothing is ever asked of it.
+        // Until its first exchange has ended a guest with a helper has the safe area, unless the boot was told the
+        // shape; one without has what the option gives it at once, and nothing is ever asked of it.
         let sample: @MainActor (AppModel) -> Void = { [self] model in
             samples.count += 1
             if model.displayEdges >= 1 {
@@ -105,7 +107,7 @@ struct EdgesGuestTests {
             // Boot completed: the host asks, and the first answer or failure ends the wait. The sampler goes on
             // through it, so that an early grow while the helper is still pending is seen.
             let deadline = ContinuousClock.now + .seconds(120)
-            while model.edgesLink.outcome == .none, ContinuousClock.now < deadline {
+            while model.edgesLink.outcome == .none || model.edgesLink.outcome == .boot, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(50))
             }
             // The samples before the answer are the whole of the proof that the guest waits: at least one, or

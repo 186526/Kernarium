@@ -238,10 +238,17 @@ final class LiveRuntime: RuntimeDriver {
     private let preferences: PreferenceKeeper
     /// What Android is told of the screen's edges (`EdgesRuntime`), over the
     /// guest's own adb shell.
-    private(set) lazy var edges = EdgesRuntime(model: model!, shell: { [weak self] command, limit in
-        guard let self else { throw CancellationError() }
-        return try await self.operations.shell(command, limit: limit)
-    })
+    private(set) lazy var edges: EdgesRuntime = {
+        let runtime = EdgesRuntime(model: model!, shell: { [weak self] command, limit in
+            guard let self else { throw CancellationError() }
+            return try await self.operations.shell(command, limit: limit)
+        })
+        runtime.heldChanged = { [weak self] held in self?.tellNextBoot(held) }
+        return runtime
+    }()
+    /// The shape the runtime's next boot is told (`tellNextBoot`): what a restart in place begins with, so that the
+    /// guest does not shrink across the reboot. Nil is none.
+    private(set) var toldToNextBoot: EdgesPayload?
 
     private var pending: PendingRun? { didSet { publishSnapshotActivity() } }
     /// Which start the preparation in hand belongs to: a start the person
@@ -783,10 +790,12 @@ final class LiveRuntime: RuntimeDriver {
         let dataGiB = storage.dataGiB(for: run.guest)
         reachedBootCompleted = false
         normalRun = run.mode == .normal
-        // Nothing Android was told in an earlier run stands, and the person's
-        // dismissal of the notice was for that run.
-        model?.edgesRunBegan()
-        edges.begin()
+        // What Android is told of the screen's shape at this boot: the shape the start decided, for the size the
+        // guest's display has now, where the scene still needs it. Nothing Android was told in an earlier run
+        // stands, and the person's dismissal of the notice was for that run.
+        let edgesTold = model?.edgesBootTelling(width: Int(width), height: Int(height))
+        toldToNextBoot = edgesTold?.payload
+        edges.begin(told: edgesTold?.payload)
         beginPartialSweep()
         // The 120 Hz display is asked for at the start, for the size it boots
         // at, and the runtime decides once whether the run has it: the run
@@ -886,7 +895,7 @@ final class LiveRuntime: RuntimeDriver {
                 processorCount: processorCount, adbKeyLine: adbKeyLine, timeZone: timeZone,
                 sessionRecordPath: sessionRecordPath, hostFeatures: hostFeatures, cameraMode: cameraMode,
                 cameraPath: cameraPath, extras: extras, rootBoot: rootBoot,
-                safeBoot: safeBoot
+                safeBoot: safeBoot, edgesValue: edgesTold?.value
             )
             stop.end()
             Task { @MainActor in self.finished(result: result) }
@@ -900,9 +909,12 @@ final class LiveRuntime: RuntimeDriver {
         width: UInt32, height: UInt32, dotsPerInch: UInt32, memoryMiB: UInt32,
         processorCount: UInt32, adbKeyLine: String?, timeZone: String?, sessionRecordPath: String?,
         hostFeatures: UInt32, cameraMode: UInt32, cameraPath: String?, extras: StartExtras, rootBoot: Bool,
-        safeBoot: Bool
+        safeBoot: Bool, edgesValue: String?
     ) -> Int32 {
-        dataDiskPath.withCString { dataDisk in
+        // The text lives until the run returns, which is as long as the runtime reads the request.
+        let edgesText = edgesValue.flatMap { strdup($0) }
+        defer { free(edgesText) }
+        return dataDiskPath.withCString { dataDisk in
             releasePath.withCString { release in
                 withOptionalCString(adbKeyLine) { adbKey in
                     withOptionalCString(timeZone) { zone in
@@ -949,6 +961,8 @@ final class LiveRuntime: RuntimeDriver {
                                 request.android_root = rootBoot ? 1 : 0
                                 // The run's first boot starts in Android's safe mode (API 47).
                                 request.android_safe_mode = safeBoot ? 1 : 0
+                                // The shape of the screen's edges the run's first boot is told (API 53), or none.
+                                request.android_display_edges = UnsafePointer(edgesText)
                                 return withUnsafePointer(to: &request) { kernarium_runtime_loader_run(view, $0) }
                             }
                         }
@@ -1313,6 +1327,21 @@ final class LiveRuntime: RuntimeDriver {
         }
     }
 
+    /// Gives the runtime the value that the guest's next boot in this run carries (API 53): what Android is taken
+    /// to hold, for the guest display's size now, or none where it is unknown, forgotten or failed, or the release
+    /// does not take the shape at boot. A race with the restart's composition is harmless: the framework checks the
+    /// size against its display's, and the exchange after boot checks the rest.
+    private func tellNextBoot(_ held: EdgesPayload?) {
+        guard runActive else { return }
+        var value: String?
+        if model?.releaseTakesEdgesAtBoot == true, let held, let geometry {
+            let size = GuestInputCoordinateSpace.boundedDisplaySize(geometry.pixelSize)
+            value = EdgesBootValue.value(for: held, width: Int(size.width.rounded(.down)), height: Int(size.height.rounded(.down)))
+        }
+        toldToNextBoot = value == nil ? nil : held
+        _ = kernarium_runtime_loader_set_android_display_edges(value)
+    }
+
     func guestRestarted(_ event: GuestRestartEvent) {
         print("Andarium: \(event)")
         // The old guest is gone as the restart begins, and the replacement
@@ -1325,7 +1354,8 @@ final class LiveRuntime: RuntimeDriver {
         // The boot that follows is another one: it ends an update only by
         // reaching sys.boot_completed itself, and its console is read afresh.
         reachedBootCompleted = false
-        edges.begin()
+        // The boot that follows is told what Android held (`tellNextBoot`), so the guest keeps its area across it.
+        edges.begin(told: toldToNextBoot)
         console?.restarted()
         // No import outlives the restart (the browser stops its transfer
         // below and the guest's adb connections end with it), so the files of
