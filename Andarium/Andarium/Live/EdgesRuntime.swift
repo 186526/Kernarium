@@ -45,6 +45,10 @@ final class EdgesRuntime {
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The runtime's log line, without its prefix.
     var log: @MainActor (String) -> Void = { print("Andarium: \($0)") }
+    /// Runs a look at an exchange in flight in a turn of its own; a test holds it, to put an answer before it.
+    var scheduleLook: @MainActor (@escaping @MainActor () -> Void) -> Void = { look in
+        Task { @MainActor in look() }
+    }
 
     init(model: AppModel, makeID: @escaping () -> String = EdgesRequest.randomID, shell: @escaping Shell) {
         self.model = model
@@ -131,7 +135,7 @@ final class EdgesRuntime {
         // answer can resume before it, so the answer is looked at too, just before it is judged (`run`).
         if link.sending != nil {
             overtakeExchange()
-            Task { @MainActor [weak self] in self?.overtakeExchange() }
+            scheduleLook { [weak self] in self?.overtakeExchange() }
         }
         guard settling == nil else { return }
         settling = Task { @MainActor [weak self] in

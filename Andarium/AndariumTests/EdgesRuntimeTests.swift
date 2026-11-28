@@ -925,23 +925,29 @@ struct EdgesRuntimeTests {
         runtime.end()
     }
 
-    /// The answer resumes before the look that the fold queued: the gate is opened and the phone folds in one
-    /// turn, so the answer is the first to run.
+    /// The answer resumes before the look that the fold queued: the look is held (`EdgesRuntime.scheduleLook`) until
+    /// the answer has been judged, so the answer is the first to run in every run, not by the order of the turns.
     @Test func anAnswerThatResumesBeforeTheLookAtAFoldIsJudgedAfterTheFold() async throws {
         let guest = FakeShell()
         let gate = Gate()
         guest.behaviour = .parked(gate)
         let model = model(screen: ScreenFixtures.cover(), area: .whole)
         let (runtime, timers) = runtimeWithHeldSettle(for: model, guest: guest)
+        var queued: [@MainActor () -> Void] = []
+        runtime.scheduleLook = { queued.append($0) }
         runtime.begin()
         runtime.androidIsUp()
         #expect(await until { guest.requests.count == 1 })
         gate.open()
         fold(model, open: true)
+        #expect(!queued.isEmpty, "the fold queued its look for a turn of its own")
         #expect(await until { guest.answered == 1 && model.edgesLink.sending == nil })
+        // The look of the fold's own turn has not run: the answer was judged by the look just before it.
         #expect(model.edgesLink.outcome == .none && model.edgesLink.held == nil, "the cover's answer is not the inner display's")
         #expect(model.guestAreaKind == .safe, "it does not grow the inner display's guest")
         #expect(guest.requests.count == 1 && timers.pending.count == 1, "the settle states the shape")
+        for look in queued { look() }
+        #expect(guest.requests.count == 1 && timers.pending.count == 1, "the look that came after the answer changes nothing")
         timers.end()
         #expect(await until { guest.requests.count == 2 })
         await settled(model, guest)
@@ -951,12 +957,15 @@ struct EdgesRuntimeTests {
         runtime.end()
     }
 
+    /// As above, for a refusal: the look of the fold's own turn is held until the answer has been judged.
     @Test func aRefusalThatResumesBeforeTheLookAtAFoldIsNoFailureOfTheNewDisplay() async throws {
         let guest = FakeShell()
         let gate = Gate()
         guest.behaviour = .parkedRefusal(gate)
         let model = model(screen: ScreenFixtures.cover(), area: .whole)
         let (runtime, timers) = runtimeWithHeldSettle(for: model, guest: guest)
+        var queued: [@MainActor () -> Void] = []
+        runtime.scheduleLook = { queued.append($0) }
         runtime.begin()
         runtime.androidIsUp()
         #expect(await until { guest.requests.count == 1 })
@@ -965,6 +974,7 @@ struct EdgesRuntimeTests {
         #expect(await until { guest.answered == 1 && model.edgesLink.sending == nil })
         #expect(model.edgesLink.outcome != .failed && !model.edgesNoticeShowing, "no notice on the inner display for the cover's refusal")
         #expect(guest.requests.count == 1 && timers.pending.count == 1, "the settle states the shape")
+        for look in queued { look() }
         timers.end()
         #expect(await until { guest.requests.count == 2 })
         await settled(model, guest)
