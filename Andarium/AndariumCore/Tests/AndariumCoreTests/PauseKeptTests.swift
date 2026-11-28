@@ -638,6 +638,38 @@ struct PauseKeptThrottleTests {
         #expect(closed.calls == ["trim(false)", "hold", "audio(paused)", "quiesce(picture in picture closed,wait)"])
     }
 
+    @Test func theGuestsRecoveryFromAnUnderrunFlapsNothingInAWindow() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.clearCalls()
+        for _ in 0..<4 {
+            rig.controller.audioEvent(.outputStopped)
+            rig.controller.audioEvent(.outputReleased)
+            rig.timers.advance(by: 0.01)
+            #expect(!rig.controller.isThrottled)
+            rig.controller.audioEvent(.outputStarted)
+            rig.timers.advance(by: 5)
+        }
+        #expect(rig.calls.isEmpty)
+    }
+
+    @Test func aStandbyThrottlesAWindowOneSoundWindowAfterItsRelease() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.clearCalls()
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: OutputState.stopWindow - 0.1)
+        #expect(rig.calls.isEmpty)
+        rig.timers.advance(by: 0.2)
+        #expect(rig.calls == ["throttle(true)"])
+        #expect(rig.timers.pending == 0)
+    }
+
     @Test func aWindowWhoseGuestRestartedIsAskedAgainWhateverTheOldKernelWas() throws {
         let rig = try Rig.pictureInPicture()
         rig.controller.didEnterBackground()

@@ -89,10 +89,55 @@ struct MediaRuleTests {
         }
     }
 
-    @Test func aReleasedStreamEndsTheWindowAtOnce() {
+    @Test func aReleasedStreamThatRanStoppedAtThatMoment() {
+        // A standby's release leaves the window to run out from the release; it
+        // ends nothing at once.
         var state = mediaState(musicSession(), at: 100)
         state.apply(.outputReleased, at: 110)
+        #expect(state.output.stream == .stopped(at: 110))
+        for (after, expected) in [(0.0, true), (3.0, true), (3.01, false), (10.0, false)] {
+            #expect(MediaRule.verdict(run: .init(), state: state, now: 110 + after).keeps == expected, "\(after)")
+        }
+    }
+
+    @Test func aReleaseInsideTheWindowOfAStoppedStreamRestartsTheWindow() {
+        var state = mediaState(musicSession(), at: 100)
+        state.apply(.outputStopped, at: 110)
+        state.apply(.outputReleased, at: 112)
+        #expect(state.output.stream == .stopped(at: 112))
+        #expect(keeps(state, at: 115))
+        #expect(!keeps(state, at: 115.01))
+    }
+
+    @Test func aReleaseOutsideTheWindowOfAStoppedStreamLeavesNothing() {
+        var state = mediaState(musicSession(), at: 100)
+        state.apply(.outputStopped, at: 110)
+        state.apply(.outputReleased, at: 113.5)
+        #expect(state.output.stream == .idle)
+        #expect(MediaRule.verdict(run: .init(), state: state, now: 113.5) == .refuse(.noSound))
+    }
+
+    @Test func aReleaseOfAStreamThatNeverRanLeavesNothing() {
+        var state = mediaState(musicSession(), sounding: false, at: 100)
+        state.apply(.outputReleased, at: 110)
+        #expect(state.output.stream == .idle)
         #expect(MediaRule.verdict(run: .init(), state: state, now: 110) == .refuse(.noSound))
+        // Nor does a second release give a released stream a window.
+        var released = mediaState(musicSession(), at: 100)
+        released.apply(.outputReleased, at: 110)
+        released.apply(.outputReleased, at: 120)
+        #expect(released.output.stream == .idle)
+    }
+
+    @Test func theGuestsRecoveryFromAnUnderrunFlipsNothingAndItsStartKeepsTheOutput() {
+        // Stop, release, prepare and start within about ten milliseconds.
+        var state = mediaState(musicSession(), at: 100)
+        state.apply(.outputStopped, at: 110)
+        state.apply(.outputReleased, at: 110.002)
+        for at in [110.002, 110.008] { #expect(keeps(state, at: at), "\(at)") }
+        state.apply(.outputStarted, at: 110.01)
+        #expect(state.output.stream == .running)
+        #expect(keeps(state, at: 400))
     }
 
     @Test func aStreamThatStartedAgainCounts() {

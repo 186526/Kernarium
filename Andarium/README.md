@@ -850,7 +850,10 @@ address space holds, so this is a fallback.
   while sound reaches the output. The priority follows the output's sound
   window (a stream that runs, or stopped less than 3 s ago, and is not
   digitally silent): it lifts when sound starts and returns 3 s after it
-  stops, so a gap between two tracks changes nothing. Closing the window, a window that does not show, a call, a route
+  stops, so a gap between two tracks changes nothing. A release counts as a
+  stop at that moment, so the guest's recovery from an underrun (stop, release,
+  prepare, start within milliseconds) flips nothing, and a standby's release
+  returns the priority 3 s after it. Closing the window, a window that does not show, a call, a route
   lost that nothing could end, a pause for space and the return end it. In
   both running modes the microphone stays closed in the
   background, a call pauses the guest, and the Now Playing passthrough stays;

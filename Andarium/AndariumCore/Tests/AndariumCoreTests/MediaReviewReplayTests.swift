@@ -379,7 +379,7 @@ struct MediaReviewReplayTests {
     }
 
     @Test func foundAToggleThatWakesTheGuestIsAPlayWhateverPlaysWhenItGoesOut() {
-        let sim = replay([.aPlay, .started, .released, .enterBackground, .cmdToggle, .started, .resumeReturns])
+        let sim = replay([.aPlay, .started, .released, .wait4, .enterBackground, .cmdToggle, .started, .resumeReturns])
         #expect(count(sim, .pause) == 0)
     }
 
@@ -691,7 +691,7 @@ struct MediaReviewReplayTests {
     }
 
     @Test func soakAPlayAskedUnderAnotherSettingStillSupersedesTheStopThatWaitedInTheWake() {
-        let sim = replay([.aTitle, .started, .released, .enterBackground, .cmdPlay, .cmdStop, .modePause, .cmdPlay,
+        let sim = replay([.aTitle, .started, .released, .wait4, .enterBackground, .cmdPlay, .cmdStop, .modePause, .cmdPlay,
                           .started, .modeMedia, .resumeReturns])
         #expect(count(sim, .stop, to: Frames.a) == 0)
     }

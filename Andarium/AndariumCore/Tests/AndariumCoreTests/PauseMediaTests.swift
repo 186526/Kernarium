@@ -228,6 +228,14 @@ private struct Rig {
 
     func clearCalls() { log.calls.removeAll() }
 
+    /// Android's output goes to standby: the stream stops and is released, and
+    /// the sound window that leaves runs out, so that nothing sounds.
+    func standby() {
+        controller.audioEvent(.outputStopped)
+        controller.audioEvent(.outputReleased)
+        timers.advance(by: OutputState.stopWindow + 0.06)
+    }
+
     /// The edge with media playing, as most tests begin.
     func leaveWhilePlaying() {
         play()
@@ -659,7 +667,7 @@ struct PauseMediaGraceTests {
             let rig = try Rig()
             rig.leaveWhilePlaying()
             rig.controller.mediaSessionDidChange(musicSession(state: waiting))
-            rig.controller.audioEvent(.outputReleased)
+            rig.standby()
             rig.timers.advance(by: 24.9)
             #expect(rig.controller.phase == .media, "\(waiting)")
             rig.timers.advance(by: 0.2)
@@ -697,8 +705,9 @@ struct PauseMediaGraceTests {
     @Test func aGraceThatBecomesLongerCountsFromTheLoss() throws {
         let rig = try Rig()
         rig.leaveWhilePlaying()
-        rig.controller.audioEvent(.outputReleased)
-        // Lost at once; ten seconds, since the session plays.
+        rig.standby()
+        // Lost at the end of the sound window; ten seconds, since the session
+        // plays.
         rig.timers.advance(by: 6)
         rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.buffering))
         rig.timers.advance(by: 18.9)
@@ -711,7 +720,7 @@ struct PauseMediaGraceTests {
         let rig = try Rig()
         rig.play(musicSession(state: AndroidPlayback.buffering))
         rig.controller.didEnterBackground()
-        rig.controller.audioEvent(.outputReleased)
+        rig.standby()
         rig.timers.advance(by: 12)
         #expect(rig.controller.phase == .media)
         // It has already waited longer than the shorter grace allows.
@@ -720,13 +729,19 @@ struct PauseMediaGraceTests {
         #expect(rig.controller.phase == .paused)
     }
 
-    @Test func aReleasedOutputStartsTheGrace() throws {
+    @Test func aReleasedOutputStartsTheGraceWhenItsSoundWindowEnds() throws {
         let rig = try Rig()
         rig.leaveWhilePlaying()
         rig.clearCalls()
         rig.controller.audioEvent(.outputReleased)
-        // Nothing plays: the grace starts and the vCPUs go to background
-        // priority for what is left of the stay.
+        // A release is a stop at that moment: the window it leaves still
+        // sounds, so a start that follows at once flips nothing.
+        #expect(rig.calls.isEmpty)
+        rig.timers.advance(by: OutputState.stopWindow - 0.1)
+        #expect(rig.calls.isEmpty)
+        // Nothing plays after it: the grace starts and the vCPUs go to
+        // background priority for what is left of the stay.
+        rig.timers.advance(by: 0.2)
         #expect(rig.calls == ["task:media-grace", "throttle(true)"])
         rig.timers.advance(by: 10.1)
         #expect(rig.controller.phase == .paused)
@@ -1316,10 +1331,42 @@ struct PauseMediaThrottleTests {
         #expect(rig.controller.phase == .media)
     }
 
+    @Test func theGuestsRecoveryFromAnUnderrunFlapsNothingBehindTheEdge() throws {
+        // Stop, release, prepare and start within about ten milliseconds, as
+        // often as the host's output runs dry: no throttle for the gap.
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        for _ in 0..<4 {
+            rig.controller.audioEvent(.outputStopped)
+            rig.controller.audioEvent(.outputReleased)
+            rig.timers.advance(by: 0.01)
+            #expect(!rig.controller.isThrottled)
+            rig.controller.audioEvent(.outputStarted)
+            rig.timers.advance(by: 5)
+        }
+        #expect(rig.calls.isEmpty)
+        #expect(rig.controller.phase == .media)
+    }
+
+    @Test func aStandbyThrottlesOneSoundWindowAfterItsRelease() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 0.5)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: OutputState.stopWindow - 0.1)
+        #expect(!rig.controller.isThrottled)
+        rig.timers.advance(by: 0.2)
+        #expect(rig.controller.isThrottled)
+        #expect(rig.calls == ["task:media-grace", "throttle(true)"])
+    }
+
     @Test func soundThatStartsAgainLiftsTheThrottleAtOnce() throws {
         let rig = try Rig()
         rig.leaveWhilePlaying()
-        rig.controller.audioEvent(.outputReleased)
+        rig.standby()
         #expect(rig.controller.isThrottled)
         rig.clearCalls()
         rig.controller.audioEvent(.outputStarted)
@@ -1341,13 +1388,13 @@ struct PauseMediaThrottleTests {
     @Test func aThrottledGuestIsRestoredBeforeItIsQuiescedOrReturned() throws {
         let quiesced = try Rig()
         quiesced.leaveWhilePlaying()
-        quiesced.controller.audioEvent(.outputReleased)
+        quiesced.standby()
         quiesced.clearCalls()
         quiesced.timers.advance(by: 10.1)
         #expect(quiesced.calls.prefix(2) == ["throttle(false)", "trim(false)"])
         let returned = try Rig()
         returned.leaveWhilePlaying()
-        returned.controller.audioEvent(.outputReleased)
+        returned.standby()
         returned.clearCalls()
         returned.controller.willEnterForeground()
         #expect(returned.calls == [
@@ -1514,6 +1561,7 @@ struct PauseMediaRemoteTests {
             actions: [.seekTo], positionMs: 60_000, updatedMs: 0, durationMs: 3_600_000, source: .bridge))
         rig.controller.audioEvent(.outputStopped)
         rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: OutputState.stopWindow + 0.1)
         rig.controller.didEnterBackground()
         #expect(rig.controller.phase == .paused)
         rig.timers.advance(by: 240)
@@ -2235,8 +2283,7 @@ struct PauseMediaSequenceTests {
         rig.play(full())
         rig.controller.didEnterBackground()
         rig.controller.mediaSessionDidChange(full(state: AndroidPlayback.buffering))
-        rig.controller.audioEvent(.outputStopped)
-        rig.controller.audioEvent(.outputReleased)
+        rig.standby()
         rig.timers.advance(by: 9)
         rig.controller.guestDidRestart()
         rig.timers.advance(by: 0.9)
