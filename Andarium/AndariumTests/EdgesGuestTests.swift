@@ -65,6 +65,9 @@ struct EdgesGuestTests {
     private final class Samples: @unchecked Sendable {
         var count = 0
         var wrong: [String] = []
+        /// How many samples were of a boot that was told the shape, and the digest of what it told.
+        var told = 0
+        var toldDigest: String?
     }
 
     @Test(.timeLimit(.minutes(25)))
@@ -77,6 +80,16 @@ struct EdgesGuestTests {
         let sample: @MainActor (AppModel) -> Void = { [self] model in
             samples.count += 1
             if model.displayEdges >= 1 {
+                if model.edgesLink.outcome == .boot {
+                    // A boot that was told the shape has its area from the first frame.
+                    samples.told += 1
+                    if samples.toldDigest == nil { samples.toldDigest = model.edgesLink.held?.digest }
+                    if model.areaInForce == .whole, model.edgesNeed?.layout != nil,
+                       rectangle(of: model) == safeRectangle(of: model) {
+                        samples.wrong.append("a boot that was told the shape has the safe area, not its own")
+                    }
+                    return
+                }
                 guard model.edgesLink.outcome == .none else { return }
                 if rectangle(of: model) != safeRectangle(of: model) {
                     samples.wrong.append("the guest is at \(String(describing: rectangle(of: model))) before Android was told")
@@ -121,6 +134,13 @@ struct EdgesGuestTests {
             #expect(answer.state == .applied || answer.state == .off)
             let digest: EdgesAnswer.Digest = held == .off ? .off : .value(held.digest)
             #expect(answer.digest == digest, "the answer's digest is not the request's")
+            // A boot that was told the shape reports that it applied it: the digest of what it was told.
+            if let toldDigest = samples.toldDigest {
+                let boot = try await operations.shell("getprop sys.kernarium.edges.boot", limit: .seconds(15))
+                #expect(
+                    boot.text.trimmingCharacters(in: .whitespacesAndNewlines) == "applied:\(toldDigest)",
+                    "the framework's report of the boot is not the told shape's: \(boot.text)")
+            }
             if model.areaInForce == .whole, model.edgesNeed?.layout != nil {
                 #expect(rectangle(of: model) != safeRectangle(of: model), "the guest stays in the safe area after the answer")
             }

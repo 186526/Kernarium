@@ -470,9 +470,9 @@ private struct LinkSearch {
         // trigger since the loss may stand until the exchange sent after it is answered (one exchange of exposure);
         // it is not raised again by coverage once dropped, nor by an answer older than that trigger.
         // A boot that was told the shape has its area from the first frame, and if Android did not apply the value (the
-        // framework's own check can refuse it) the helper holds nothing until the boot's first exchange has ended: the
-        // one exposure of a told boot, which that exchange ends, and which I14 and I15 hold to the told shape.
-        if a == .whole, !(w.outcome == .boot && w.lossActive), let d = w.areaNeed, !w.helper.allSatisfy({ NeedShape.covers($0, d) }) {
+        // framework's own check can refuse it) the helper holds nothing until the boot's first exchange has delivered:
+        // the one exposure of a told boot, which that exchange ends, and which I14 and I15 hold to the told shape.
+        if a == .whole, !(w.outcome == .boot && w.lossActive && !w.freshDelivered), let d = w.areaNeed, !w.helper.allSatisfy({ NeedShape.covers($0, d) }) {
             let residual = w.lossActive && (!w.triggerSinceLoss || (w.standingAtTrigger && !w.freshDelivered))
             check(residual, "I1 whole over a helper that does not cover it", "after \(e) from \(w0) to \(w)")
             if w0.area != .whole { check(w.lossActive && !w.triggerSinceLoss, "I1 whole raised after a trigger that followed a loss", "after \(e)") }
