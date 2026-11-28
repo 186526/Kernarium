@@ -12,6 +12,9 @@ import Foundation
 /// | Whole screen (helper, housing) | safe | whole | bottom | safe |
 /// | Extend to bottom (no helper) | bottom from the start | | | |
 ///
+/// A boot that was told the shape (`EdgesLink.Outcome.boot`) counts as told for the area, so the guest takes the
+/// area from its first frame, and as none for the notice: nothing has failed.
+///
 /// Whole screen without a housing or without the helper is Extend to bottom (`ScreenArea.inForce`). The bottom area of a
 /// window is its safe area (`bottomIsSafe`).
 public enum EdgesAreaRule {
@@ -42,11 +45,11 @@ public enum EdgesAreaRule {
         case .safeArea:
             return .safe
         case .bottom:
-            // Strict boot: nothing beyond the safe area before the boot's first outcome. After a failure the area
-            // stands, told nothing.
+            // Strict boot: nothing beyond the safe area before the boot's first outcome, unless the boot was told.
+            // After a failure the area stands, told nothing.
             return outcome == .none || bottomIsSafe ? .safe : .bottom
         case .whole:
-            guard outcome == .told else { return .safe }
+            guard outcome == .told || outcome == .boot else { return .safe }
             return covered ? .whole : .bottom
         }
     }

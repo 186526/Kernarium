@@ -946,7 +946,9 @@ settle apart from the change, the runtime's looks at an exchange in flight (at
 the change, in the next turn and before its answer is judged, each a step of
 its own that a change or its undo can come between), a trigger, an answer that
 is late, repeated, of another id or boot, lost or refused without the shape's
-digest, a restart, the person dismissing the notice) through the real
+digest, a restart, a first boot that was told the shape, the full size also
+one that Android did not apply and a restart into either, the person
+dismissing the notice) through the real
 `EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
 safe area only while Android holds what covers the need (after an outside loss
 of what it holds, the Whole screen that stood at the next trigger may stand

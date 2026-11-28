@@ -20,6 +20,12 @@ import Testing
 // of its own (`.overtake`), and a change can be undone before it; the search checks that no answer after a change
 // counts as current (I13), and that each of the three looks is needed.
 //
+// A start can tell Android the shape at its boot (`EdgesLink.startTold`): the guest then has the option's area from its
+// first frame, and Android holds the shape until its first exchange ends, or has not applied it (a value the framework
+// refused, a boot loop it guarded against): the area stands until the first exchange of the boot is answered, the one
+// exchange of exposure that an outside loss has too. The ordinary search starts the run's first boot told and applied;
+// the full search also has it not applied, and restarts into a boot of each kind from any state.
+//
 // The ordinary suite runs a reduced search (no outside loss, one quarantine variant). The full size takes minutes,
 // and is opt-in: `ANDARIUM_EDGES_SEARCH=full swift test -c release -Xswiftc -enable-testing --filter EdgesLinkSearch`.
 
@@ -86,7 +92,8 @@ private enum HelperAnswer: CaseIterable {
 }
 
 private enum LinkEvent: Hashable {
-    case restart(keepQuarantine: Bool), up, fold, window, unsettle, settle, elapse, foreground, resize, overtake
+    case restart(keepQuarantine: Bool), restartTold(applied: Bool), up, fold, window, unsettle, settle, elapse, foreground
+    case resize, overtake
     case answer(Int), deliver, redeliver, wrongId, staleDeliver, lose, dismiss
 }
 
@@ -171,7 +178,13 @@ private struct LinkWorld {
         var bits: UInt64 = 0
         func put(_ value: Int, _ width: Int) { bits = bits << UInt64(width) | UInt64(value) }
         put(link.up ? 1 : 0, 1)
-        put(link.outcome == .none ? 0 : (link.outcome == .told ? 1 : 2), 2)
+        // Every outcome has its own value: `.boot` must not alias `.failed`.
+        switch link.outcome {
+        case .none: put(0, 3)
+        case .told: put(1, 3)
+        case .failed: put(2, 3)
+        case .boot: put(3, 3)
+        }
         put(NeedShape.of(link.held).map { $0.rawValue + 1 } ?? 0, 3)
         put(NeedShape.of(link.sending?.request.payload).map { $0.rawValue + 1 } ?? 0, 3)
         put(link.again ? 1 : 0, 1)
@@ -241,9 +254,9 @@ private struct LinkWorld {
         if first { standingAtTrigger = area == .whole }
     }
 
-    mutating func restartBoot(keepQuarantine: Bool) {
+    mutating func restartBoot(keepQuarantine: Bool, told: NeedShape? = nil) {
         if let sending = link.sending { stale = sending }
-        link.guestStarted()
+        if let told { link.startTold(told.payload) } else { link.guestStarted() }
         answer = nil; owed = false; triggeredInFlight = false; changedInFlight = false; pending = false
         dismissed = false
         if !keepQuarantine { quarantined = nil }
@@ -271,8 +284,8 @@ private struct LinkSearch {
 
     var events: [LinkEvent] {
         var events: [LinkEvent] = [.restart(keepQuarantine: false)]
-        if full { events += [.restart(keepQuarantine: true)] }
-        events += [.up, .fold, .window, .unsettle, .settle, .elapse, .foreground, .resize]
+        if full { events += [.restart(keepQuarantine: true), .restartTold(applied: true), .restartTold(applied: false)] }
+        events += [.up, .fold, .window, .unsettle, .settle, .elapse, .foreground, .resize, .overtake]
         events += (0..<HelperAnswer.allCases.count).map { .answer($0) }
         events += [.deliver, .redeliver, .wrongId, .staleDeliver, .dismiss]
         if full { events.append(.lose) }
@@ -302,11 +315,28 @@ private struct LinkSearch {
         case .restart(let keep):
             // A launch, a restart in the process, the end of a run: the person's dismissal was for the boot before.
             w.restartBoot(keepQuarantine: keep)
+        case .restartTold(let applied):
+            // A start that tells Android the shape at its boot: the helper's release takes the boot option, the scene
+            // needs a shape and says so before the guest's first frame. Android has applied it, or has not (the
+            // framework's own check refused it): then nothing covers it, which is an outside loss that ends with the
+            // answer to the first exchange.
+            guard w.helperPresent, w.option != .safeArea, let need = w.need, need != .O else { return nil }
+            w.restartBoot(keepQuarantine: false, told: need)
+            w.lossActive = false; w.triggerSinceLoss = false; w.standingAtTrigger = false; w.freshDelivered = false
+            w.inflightFresh = false
+            if applied {
+                w.helper = [need]
+            } else {
+                w.helper = [.O]
+                w.lossActive = true
+            }
         case .up:
             // Without the helper the runtime never asks the link.
             guard !w.link.up, w.helperPresent else { return nil }
-            if w.lossActive && !w.triggerSinceLoss { w.triggerSinceLoss = true; w.freshDelivered = false }
+            let first = w.lossActive && !w.triggerSinceLoss
+            if first { w.triggerSinceLoss = true; w.freshDelivered = false }
             w.up()
+            if first { w.standingAtTrigger = w.area == .whole }
         case .fold, .window, .unsettle:
             // A fold or a window change makes the readings disagree until they settle on the new display; the settle
             // that follows is the trigger that owes the exchange.
@@ -439,9 +469,12 @@ private struct LinkSearch {
         // I1 housing, with the residual of an outside loss stated exactly: the Whole screen that stood at the first
         // trigger since the loss may stand until the exchange sent after it is answered (one exchange of exposure);
         // it is not raised again by coverage once dropped, nor by an answer older than that trigger.
-        if a == .whole, let d = w.areaNeed, !w.helper.allSatisfy({ NeedShape.covers($0, d) }) {
+        // A boot that was told the shape has its area from the first frame, and if Android did not apply the value (the
+        // framework's own check can refuse it) the helper holds nothing until the boot's first exchange has ended: the
+        // one exposure of a told boot, which that exchange ends, and which I14 and I15 hold to the told shape.
+        if a == .whole, !(w.outcome == .boot && w.lossActive), let d = w.areaNeed, !w.helper.allSatisfy({ NeedShape.covers($0, d) }) {
             let residual = w.lossActive && (!w.triggerSinceLoss || (w.standingAtTrigger && !w.freshDelivered))
-            check(residual, "I1 whole over a helper that does not cover it", "after \(e)")
+            check(residual, "I1 whole over a helper that does not cover it", "after \(e) from \(w0) to \(w)")
             if w0.area != .whole { check(w.lossActive && !w.triggerSinceLoss, "I1 whole raised after a trigger that followed a loss", "after \(e)") }
         }
         if a == .whole { check(w.areaNeed != nil, "I1 whole with no settled need", "") }
@@ -482,6 +515,16 @@ private struct LinkSearch {
         if !w.helperPresent { check(w.notice == nil && w.link.sending == nil, "I8 notice or exchange without the helper", "") }
         // I9 a re-check never shrinks a standing Whole screen while it runs.
         if e == .foreground, w0.area == .whole { check(a == .whole, "I9 re-check shrank the whole screen", "") }
+        // I14 a boot that was told holds the shape it was told only while the scene still needs no more: a need it does
+        // not cover makes the link forget it before Android is up, once the settle has stated it.
+        if w.outcome == .boot, !w.link.up, w.settled, !w.pending, let need = w.need, let held = w.link.held {
+            check(NeedShape.covers(NeedShape.of(held), need), "I14 a told shape is held for a need it does not cover", "\(need)")
+        }
+        // I15 a boot that was told, with the helper, takes the option's area from its first frame, whatever Android does
+        // with the value, until an exchange of the boot says otherwise.
+        if e == .restartTold(applied: true) || e == .restartTold(applied: false) {
+            check(a == (o == .whole ? .whole : (w.windowed ? .safe : .bottom)), "I15 a boot that was told lacks its area", "\(a) \(o)")
+        }
         // I12 while an exchange is in flight the held shape is nil or covers the shape sent.
         if let sending = w.link.sending, let held = w.link.held {
             check(
@@ -538,6 +581,15 @@ private struct LinkSearch {
                 var w = LinkWorld()
                 w.helperPresent = helper; w.stored = option; w.housing = housing
                 if seen.insert(w.key).inserted { stack.append(w) }
+                // The run's first boot is told the shape and Android applied it: the start of the guest with the helper
+                // and an option that takes more than the safe area. The full search also has the value not applied (an
+                // outside loss from the first frame, which multiplies the states) and restarts into either from any state.
+                for applied in full ? [true, false] : [true] {
+                    guard let told = step(w, .restartTold(applied: applied)) else { continue }
+                    transitions += 1
+                    invariants(w, .restartTold(applied: applied), told)
+                    if seen.insert(told.key).inserted { stack.append(told) }
+                }
             }
             while let w0 = stack.popLast() {
                 if only == nil || only == "I10 ", let why = converges(w0) {
@@ -592,7 +644,7 @@ struct EdgesLinkSearchTests {
         }
     }
 
-    /// The full size, which takes minutes (about 6 million states).
+    /// The full size, which takes minutes.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ANDARIUM_EDGES_SEARCH"] == "full"))
     func theFullSearchFindsNoViolation() {
         var search = LinkSearch(full: true)
