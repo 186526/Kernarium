@@ -362,8 +362,8 @@ struct LaunchEnvironmentTests {
     }
 
     /// A harness that states only the environment's setting (the JIT's) is a harness: it starts the screen area
-    /// on the default and keeps nothing, like every other choice, so a stored whole screen neither shows in its
-    /// run nor is replaced by it.
+    /// on the default and keeps nothing, like every other choice, so a stored Extend to bottom neither shows in
+    /// its run nor is replaced by it.
     @MainActor
     @Test func theModelOfAJitOnlyLaunchDoesNotInheritOrKeepTheScreenAreaChoice() {
         let defaults = UserDefaults.standard
@@ -371,7 +371,7 @@ struct LaunchEnvironmentTests {
         defer {
             if let kept { defaults.set(kept, forKey: ScreenAreaPreference.key) } else { defaults.removeObject(forKey: ScreenAreaPreference.key) }
         }
-        ScreenAreaPreference(defaults: defaults).keep(.whole)
+        ScreenAreaPreference(defaults: defaults).keep(.bottom)
         let entry = AppEntry(overrides: LaunchOverrides())
         let harness = entry.makeModel(environment: ["ANDARIUM_JIT": "0"])
         #expect(harness.screenArea == ScreenAreaPreference.defaultArea)
@@ -380,8 +380,8 @@ struct LaunchEnvironmentTests {
         harness.setScreenArea(.safeArea)
         #expect(harness.screenAreaToKeep == nil, "what a harness run sets is not kept")
         let person = entry.makeModel(environment: [:])
-        #expect(person.screenArea == .whole)
-        #expect(person.screenAreaToKeep == .whole)
+        #expect(person.screenArea == .bottom)
+        #expect(person.screenAreaToKeep == .bottom)
     }
 
     /// A harness launch can state the Screen area it starts with, by name or as the preview's `-screenArea`: it is
@@ -393,19 +393,19 @@ struct LaunchEnvironmentTests {
         defer {
             if let kept { defaults.set(kept, forKey: ScreenAreaPreference.key) } else { defaults.removeObject(forKey: ScreenAreaPreference.key) }
         }
-        ScreenAreaPreference(defaults: defaults).keep(.whole)
+        ScreenAreaPreference(defaults: defaults).keep(.bottom)
         var states = LaunchOverrides()
         states.screenArea = .safeArea
         let model = AppEntry(overrides: states).makeModel(environment: [:])
         #expect(model.screenArea == .safeArea)
         #expect(model.screenAreaDecidedByLaunch && model.screenAreaToKeep == nil)
-        #expect(ScreenAreaPreference(defaults: defaults).area == .whole, "the stored choice stays")
+        #expect(ScreenAreaPreference(defaults: defaults).area == .bottom, "the stored choice stays")
         let named = LaunchOverrides(environment: ["ANDARIUM_SCREEN_AREA": "safeArea", "ANDARIUM_START": "normal"], processorCount: 6)
         #expect(named.screenArea == .safeArea && named.start == .normal)
     }
 
     /// The input probe's model is a harness's too: it starts on the default with nothing kept, so a preference
-    /// written for another setting (Show on screen) never replaces the stored whole screen with the default.
+    /// written for another setting (Show on screen) never replaces the stored Extend to bottom with the default.
     @MainActor
     @Test func theInputProbeModelNeitherInheritsNorWritesTheScreenAreaChoice() {
         let defaults = UserDefaults.standard
@@ -413,7 +413,7 @@ struct LaunchEnvironmentTests {
         defer {
             if let kept { defaults.set(kept, forKey: ScreenAreaPreference.key) } else { defaults.removeObject(forKey: ScreenAreaPreference.key) }
         }
-        ScreenAreaPreference(defaults: defaults).keep(.whole)
+        ScreenAreaPreference(defaults: defaults).keep(.bottom)
         let probe = AppEntry(overrides: LaunchOverrides()).makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1"])
         #expect(probe.screenArea == ScreenAreaPreference.defaultArea)
         #expect(probe.screenAreaDecidedByLaunch)
@@ -421,9 +421,9 @@ struct LaunchEnvironmentTests {
         let suite = "InputProbeScreenArea.\(UUID().uuidString)"
         let store = UserDefaults(suiteName: suite)!
         defer { store.removePersistentDomain(forName: suite) }
-        ScreenAreaPreference(defaults: store).keep(.whole)
+        ScreenAreaPreference(defaults: store).keep(.bottom)
         PreferenceKeeper(model: probe, defaults: store).keep()
-        #expect(ScreenAreaPreference(defaults: store).area == .whole, "a write for another setting leaves it")
+        #expect(ScreenAreaPreference(defaults: store).area == .bottom, "a write for another setting leaves it")
     }
 
     /// The input probe honours the Screen area a launch states, like the ordinary harness launch: it is that
@@ -435,13 +435,13 @@ struct LaunchEnvironmentTests {
         defer {
             if let kept { defaults.set(kept, forKey: ScreenAreaPreference.key) } else { defaults.removeObject(forKey: ScreenAreaPreference.key) }
         }
-        ScreenAreaPreference(defaults: defaults).keep(.whole)
+        ScreenAreaPreference(defaults: defaults).keep(.bottom)
         var states = LaunchOverrides()
         states.screenArea = .safeArea
         let probe = AppEntry(overrides: states).makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1"])
         #expect(probe.screenArea == .safeArea)
         #expect(probe.screenAreaDecidedByLaunch && probe.screenAreaToKeep == nil)
-        #expect(ScreenAreaPreference(defaults: defaults).area == .whole, "the stored choice stays")
+        #expect(ScreenAreaPreference(defaults: defaults).area == .bottom, "the stored choice stays")
     }
 
     /// The person's own launch carries over what the earlier switch stored; a harness launch leaves it.

@@ -15,7 +15,7 @@ struct ScreenAreaPreferenceTests {
     @Test func theKeyAndTheDefaultAreTheNamedConstants() {
         #expect(ScreenAreaPreference.key == "andarium.screenArea")
         #expect(ScreenAreaPreference.legacyKey == "andarium.wholeInnerDisplay")
-        #expect(ScreenAreaPreference.defaultArea == .bottom)
+        #expect(ScreenAreaPreference.defaultArea == .whole)
         #expect(ScreenArea.allCases.map(\.rawValue) == ["safeArea", "bottom", "whole"])
     }
 
@@ -49,12 +49,13 @@ struct ScreenAreaPreferenceTests {
     // MARK: Migration
 
     /// An install of release 1.1 stored nothing; one that had the unreleased switch off stores `safeArea`, one
-    /// that had it on, or never stored, stores nothing. The earlier key is gone in every case.
+    /// that had it on, or never stored, stores nothing and starts on the default, the whole screen. The earlier
+    /// key is gone in every case.
     @Test func theMigrationTable() {
         // earlier switch, stored value, the value the launch starts with, what stays stored
         let table: [(Bool?, ScreenArea?, ScreenArea, ScreenArea?)] = [
-            (nil, nil, .bottom, nil),
-            (true, nil, .bottom, nil),
+            (nil, nil, .whole, nil),
+            (true, nil, .whole, nil),
             (false, nil, .safeArea, .safeArea),
             // The new key wins over the old one wherever both exist.
             (false, .whole, .whole, .whole),
@@ -77,7 +78,7 @@ struct ScreenAreaPreferenceTests {
     @Test func anEarlierValueThatIsNoBooleanStoresNothing() {
         let store = defaults()
         store.set("off", forKey: ScreenAreaPreference.legacyKey)
-        #expect(ScreenAreaPreference(defaults: store).launch(automated: false).area == .bottom)
+        #expect(ScreenAreaPreference(defaults: store).launch(automated: false).area == .whole)
         #expect(store.object(forKey: ScreenAreaPreference.legacyKey) == nil)
         #expect(store.object(forKey: ScreenAreaPreference.key) == nil)
     }
@@ -90,6 +91,37 @@ struct ScreenAreaPreferenceTests {
         preference.keep(.bottom)
         #expect(preference.launch(automated: false).area == .bottom)
         #expect(store.object(forKey: ScreenAreaPreference.legacyKey) == nil)
+    }
+
+    /// The earlier switch was "Use the whole inner screen". Off, it must stay clear of the whole screen on every
+    /// display and every release, so it is stored as the safe area and the default never reaches it.
+    @Test func anEarlierSwitchThatWasOffNeverBecomesTheWholeScreen() {
+        let store = defaults()
+        store.set(false, forKey: ScreenAreaPreference.legacyKey)
+        let launch = ScreenAreaPreference(defaults: store).launch(automated: false)
+        #expect(launch == ScreenAreaPreference.Launch(area: .safeArea, keepsChanges: true))
+        #expect(store.string(forKey: ScreenAreaPreference.key) == ScreenArea.safeArea.rawValue)
+        for display in [ScreenAreaDisplay.withHousing, .withoutHousing] {
+            for helper in [true, false] {
+                let row = "\(display), helper \(helper)"
+                #expect(launch.area.inForce(on: display, releaseHasHelper: helper) == .safeArea, "\(row)")
+                #expect(launch.area.ticked(on: display, releaseHasHelper: helper) == .safeArea, "\(row)")
+            }
+        }
+    }
+
+    /// On, it gave the inner display the whole screen; the default gives it the same area, and ticks the same row.
+    @Test func anEarlierSwitchThatWasOnTakesTheDefaultAndGivesTheInnerDisplayWhatItGave() {
+        let store = defaults()
+        store.set(true, forKey: ScreenAreaPreference.legacyKey)
+        let launch = ScreenAreaPreference(defaults: store).launch(automated: false)
+        #expect(launch == ScreenAreaPreference.Launch(area: ScreenAreaPreference.defaultArea, keepsChanges: true))
+        #expect(store.object(forKey: ScreenAreaPreference.key) == nil, "what nobody chose stays unstored")
+        for helper in [true, false] {
+            let inForce = launch.area.inForce(on: .withoutHousing, releaseHasHelper: helper)
+            #expect(inForce == .bottom, "the area the switch gave")
+            #expect(launch.area.ticked(on: .withoutHousing, releaseHasHelper: helper) == .whole)
+        }
     }
 
     // MARK: Launch
@@ -114,7 +146,7 @@ struct ScreenAreaPreferenceTests {
         let store = defaults()
         store.set(false, forKey: ScreenAreaPreference.legacyKey)
         let launch = ScreenAreaPreference(defaults: store).launch(automated: true)
-        #expect(launch == ScreenAreaPreference.Launch(area: .bottom, keepsChanges: false))
+        #expect(launch == ScreenAreaPreference.Launch(area: .whole, keepsChanges: false))
         #expect(store.object(forKey: ScreenAreaPreference.legacyKey) as? Bool == false)
         #expect(store.object(forKey: ScreenAreaPreference.key) == nil)
     }
@@ -122,6 +154,17 @@ struct ScreenAreaPreferenceTests {
     @Test func aFreshInstallsOwnLaunchStartsOnTheDefaultAndKeepsWhatItSets() {
         let launch = ScreenAreaPreference(defaults: defaults()).launch(automated: false)
         #expect(launch == ScreenAreaPreference.Launch(area: ScreenAreaPreference.defaultArea, keepsChanges: true))
+    }
+
+    /// Every launch that stored nothing, the person's own and a harness's, starts on the whole screen.
+    @Test func aLaunchThatStoredNothingStartsOnTheWholeScreen() {
+        for automated in [false, true] {
+            let store = defaults()
+            let launch = ScreenAreaPreference(defaults: store).launch(automated: automated)
+            let row = "automated \(automated)"
+            #expect(launch == ScreenAreaPreference.Launch(area: .whole, keepsChanges: !automated), "\(row)")
+            #expect(store.object(forKey: ScreenAreaPreference.key) == nil, "\(row)")
+        }
     }
 
     // MARK: The option in force
@@ -142,6 +185,23 @@ struct ScreenAreaPreferenceTests {
             #expect(
                 stored.inForce(on: display, releaseHasHelper: helper) == expected,
                 "\(stored) on \(display), helper \(helper)")
+        }
+    }
+
+    /// An install that never stored a value: the whole screen wherever a housing is told it; Extend to bottom's
+    /// area on a release without the helper and on a display with no housing, where the row ticked is Whole screen.
+    @Test func aNeverStoredInstallRunsTheWholeScreenWhereItIsInForce() {
+        let fresh = ScreenAreaPreference(defaults: defaults()).area
+        #expect(fresh == .whole)
+        // display, helper, option in force, choice ticked
+        let table: [(ScreenAreaDisplay, Bool, ScreenArea, ScreenArea)] = [
+            (.withHousing, true, .whole, .whole), (.withHousing, false, .bottom, .bottom),
+            (.withoutHousing, true, .bottom, .whole), (.withoutHousing, false, .bottom, .whole),
+        ]
+        for (display, helper, inForce, ticked) in table {
+            #expect(fresh.inForce(on: display, releaseHasHelper: helper) == inForce, "\(display), helper \(helper)")
+            #expect(fresh.ticked(on: display, releaseHasHelper: helper) == ticked, "\(display), helper \(helper)")
+            #expect(ScreenArea.choices(on: display).contains(ticked), "\(display), helper \(helper)")
         }
     }
 
@@ -211,7 +271,8 @@ struct ScreenAreaPreferenceTests {
     }
 
     /// On a display without a housing a stored `bottom` is shown as the whole screen; saving with that row still
-    /// ticked writes nothing, so the cover keeps the owner's default, and picking another row stores it.
+    /// ticked writes nothing, so the cover keeps the Extend to bottom that was chosen, and picking another row
+    /// stores it.
     @Test func aProjectedValueSurvivesASaveThatChangesNothing() {
         let display = ScreenAreaDisplay.withoutHousing
         let opened = ScreenArea.bottom.ticked(on: display, releaseHasHelper: true)
