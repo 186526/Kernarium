@@ -83,6 +83,12 @@ struct FoldSessionOverlay: View {
         }
         .ignoresSafeArea()
         .animation(.snappy, value: plan)
+        // Only keys on an edge name one to the way back to VoiceOver
+        // (`ScreenReaderWords.wayBack`); the column and the deck, which take
+        // their place, name none, whichever keys the person last moved.
+        .onChange(of: plan.keys, initial: true) { _, keys in
+            if keys != .edge { model.session.keysEdge = nil }
+        }
     }
 
     /// The statistics capsule and the notices below it, from the top of

@@ -749,6 +749,7 @@ struct FoldSessionHostingTests {
         #expect(!pieces().contains { $0.label == "Side keys" }, "closed keys beside the column")
         #expect(model.statisticsViewers == [.pill], "the strip's figures: \(model.statisticsViewers)")
         await reads("beside the column")
+        #expect(model.session.keysEdge == nil, "the column names no edge: \(String(describing: model.session.keysEdge))")
 
         // Android answers: the whole cover, and the closed keys of an edge.
         #expect(await told(), "once told the guest is at \(rig.guestFrame): \(why())")
@@ -776,6 +777,12 @@ struct FoldSessionHostingTests {
         #expect(
             await eventually { model.statisticsViewers == [.pill] }, "the capsule's readings: \(model.statisticsViewers)")
         await reads("told")
+        // The way back to VoiceOver names the right edge, and a touch there, at the keys' height, is the keys'.
+        #expect(model.session.keysEdge == .right, "the edge the way back names: \(String(describing: model.session.keysEdge))")
+        let atTheEdge = try #require(pieces().first { $0.label == "Side keys" })
+        let touch = CGPoint(x: read.window.maxX - 1, y: atTheEdge.frame.midY)
+        #expect(!rig.reachesGuest(touch), "a touch at the display's right edge at the keys' height reaches Android: \(touch)")
+        #expect(rig.reachesGuest(CGPoint(x: touch.x, y: atTheEdge.frame.maxY + 40)), "the edge below the keys is Android's")
 
         // A tap opens them into the keys of an iPhone, all in the safe area.
         model.session.sideKeysOpen = true
@@ -841,9 +848,10 @@ struct FoldSessionHostingTests {
         await reads("told again")
     }
 
-    /// The statistics go on being read through every change between the keys on an edge and the deck of the
-    /// standing inner display: the view that comes appears before the one that goes disappears.
-    @Test func theReadingsGoOnThroughEveryChangeFromTheEdgeToTheDeckAndBack() async throws {
+    /// The statistics go on being read, and the way back to VoiceOver names no edge where the keys are not on
+    /// one, through every change between the keys on an edge and the deck of the standing inner display: the
+    /// view that comes appears before the one that goes disappears.
+    @Test func theReadingsAndTheWayBackFollowTheKeysFromTheEdgeToTheDeckAndBack() async throws {
         let rig = try await Rig(.turnedFlat, whole: true, release: .noHelper, test: self)
         defer { rig.end() }
         let model = rig.model
@@ -865,6 +873,7 @@ struct FoldSessionHostingTests {
         try await settle()
         #expect(model.statisticsViewers == [.pill])
         await reads("flat")
+        #expect(model.session.keysEdge == .right)
         for pose in [Pose.turnedBook, .turnedFlat, .turnedBook, .turnedFlat] {
             rig.pose = pose
             rig.sceneDidChange()
@@ -872,6 +881,10 @@ struct FoldSessionHostingTests {
             try await settle()
             #expect(model.statisticsViewers == [.pill], "\(pose): the viewers are \(model.statisticsViewers)")
             await reads("\(pose)")
+            let onAnEdge = pose != .turnedBook
+            #expect(
+                (model.session.keysEdge != nil) == onAnEdge,
+                "\(pose): the way back names \(String(describing: model.session.keysEdge)) where the keys are \(onAnEdge ? "on an edge" : "a deck")")
         }
     }
 
