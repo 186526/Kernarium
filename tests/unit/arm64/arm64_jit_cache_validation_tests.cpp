@@ -999,6 +999,9 @@ void full_saved_word_arena_runs_blocks_unvalidated()
 	require(diagnostics.validation_hits == 2);
 	require(diagnostics.validation_mismatches == 1);
 	require(diagnostics.saved_word_shortfalls == 2);
+	/* The unrelated change kept every link, but nothing was compared for
+	 * this block: its mismatch is no ranged miss. */
+	require(diagnostics.link_ranged_misses == 0);
 }
 
 void arena_reset_recompiles_link_descriptors()
