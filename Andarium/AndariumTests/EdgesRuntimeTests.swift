@@ -831,13 +831,18 @@ struct EdgesRuntimeTests {
         let model = model(screen: ScreenFixtures.cover(), area: .whole)
         let runtime = runtime(for: model, guest: guest)
         let coverFold = try #require(ScreenFixtures.cover().fold)
-        let safe = try #require(model.sessionPlan).guest
+        let waiting = try #require(model.sessionPlan)
+        let safe = waiting.guest
+        // Beside the camera's column the keys are the always-open column in it.
+        if case .rail = waiting.keys {} else { Issue.record("before the answer the keys are \(waiting.keys)") }
         runtime.begin()
         runtime.androidIsUp()
-        // The cover: the camera's column is told, then the guest takes the whole cover.
+        // The cover: the camera's column is told, then the guest takes the whole cover, and the keys leave the
+        // column for the closed keys of an edge.
         #expect(await until { model.edgesLink.outcome == .told })
         let whole = try #require(SessionPlan(coverFold, area: .whole, housingCovered: true)).guest
         #expect(model.sessionPlan?.guest == whole && whole != safe)
+        #expect(model.sessionPlan?.keys == .edge)
         // The phone opens: the inner display has no housing, and its area is Extend to bottom's, which the guest
         // takes at once, as Android has been told before; the shape the display needs is stated all the same.
         let gate = Gate()
@@ -849,6 +854,7 @@ struct EdgesRuntimeTests {
         model.screen = ScreenFixtures.inner()
         #expect(await until { guest.requests.count == 2 })
         #expect(model.sessionPlan?.guest == inner && inner != innerSafe, "the inner display's area while its shape is stated")
+        #expect(model.sessionPlan?.keys == .edge, "the inner display's keys are on an edge")
         gate.open()
         await settled(model, guest)
         #expect(guest.requests.count == 2 && model.edgesLink.outcome == .told)
