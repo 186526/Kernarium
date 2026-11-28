@@ -78,6 +78,11 @@ template <bool Aot>
     mapping_changes_ = sequences.mapping_changes;
   }
   prepare_links(generation, sequences.code_changes);
+  /* Translated A64 indirect branches look their targets up here after
+   * their site's cells; the table is the executor's, made once. */
+  if (indirect_targets_ == nullptr) [[unlikely]]
+    indirect_targets_ = std::make_unique<JitIndirectTarget[]>(
+        jit_indirect_target_count);
   /*
    * A PC with a bit that a translation key reserves for its own state is
    * no mapped address; leaving it to the lookup below would run the
@@ -308,6 +313,8 @@ template <bool Aot>
             : std::uint8_t{0};
     JitChainState chain{
         .stores = tracked_stores ? tracked_store_ranges_.data() : nullptr,
+        .indirect_targets = indirect_targets_.get(),
+        .indirect_target_tag = link_epoch_,
     };
     if (block->accesses_fp_state) {
       cpu.access_fp_state();

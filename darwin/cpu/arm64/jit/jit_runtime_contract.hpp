@@ -197,13 +197,16 @@ struct JitChainState final {
   /* The translation key of the indirect site that missed. */
   std::uint64_t indirect_source_pc{};
   /* The executor's table of trained indirect targets (JitIndirectTarget),
-   * for the AArch32 translations, whose indirect branches look there after
-   * their site's cells; A64 code does not read it. */
+   * where the indirect branches of the AArch32 translations and of the A64
+   * translations in SVCR mode zero look after their site's cells. */
   const void *indirect_targets{};
-  /* The link epoch of the translation context the chain runs in, shifted to
-   * the bits above an AArch32 key (jit_indirect_target_tag()): a table entry
-   * trained under another context or another address space names a
-   * translation of other guest memory and must not match. */
+  /* The link epoch of the translation context the chain runs in: a table
+   * entry trained under another context or another address space names a
+   * translation of other guest memory and must not match. An AArch32 entry
+   * carries it in its key, shifted to the bits above an AArch32 key
+   * (jit_indirect_target_tag()), and this field is that shifted value; an A64
+   * entry's record holds the epoch it was activated in, which the lookup
+   * compares with this field holding the epoch itself. */
   std::uint64_t indirect_target_tag{};
 };
 
