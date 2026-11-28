@@ -205,8 +205,13 @@ struct Sim {
                 if world.gpuHeld { fail("I1: holdGPU while held") }
                 // A hold that follows the screen's going off in the same edge
                 // is the hold that waits for quiet: the windows the screen
-                // tears down are still finishing their requests.
-                if effects[..<index].contains(.waitDisplayOff) { fail("I16: an immediate hold after the screen went off") }
+                // tears down are still finishing their requests. The key
+                // alone is enough to tell, whether or not its wait was
+                // emitted.
+                let before = effects[..<index]
+                if before.contains(.pressPowerKey) || before.contains(.waitDisplayOff) {
+                    fail("I16: an immediate hold after the screen went off")
+                }
                 world.gpuHeld = true
             case .holdGPUWhenIdle:
                 if world.gpuHeld { fail("I1: holdGPUWhenIdle while held") }
@@ -215,8 +220,21 @@ struct Sim {
                 if !effects[..<index].contains(where: { if case .armGPUHold = $0 { true } else { false } }) {
                     fail("I16: a hold that waits for quiet with no bound armed")
                 }
-                if world.display, !effects[..<index].contains(.waitDisplayOff) {
-                    fail("I16: a hold that waits for quiet where the screen was not asked to go off")
+                // The screen as the edge found it: lit, and the key is
+                // pressed and its wait comes before the hold; dark, and
+                // neither is emitted (the key has toggled the world's display
+                // by now, so the world's display is not the one to judge by).
+                let before = effects[..<index]
+                if env.displayActive == true {
+                    guard let key = before.firstIndex(of: .pressPowerKey),
+                        let wait = before.firstIndex(of: .waitDisplayOff), key < wait
+                    else {
+                        fail("I16: a hold that waits for quiet where the screen was not asked to go off")
+                        world.gpuHeld = true
+                        continue
+                    }
+                } else if before.contains(.pressPowerKey) || before.contains(.waitDisplayOff) {
+                    fail("I16: a screen that was off already was asked to go off")
                 }
                 world.gpuHeld = true
             case .releaseGPU:
