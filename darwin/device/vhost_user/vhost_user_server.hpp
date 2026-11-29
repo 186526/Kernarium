@@ -9,6 +9,7 @@
 #include "vhost_user_protocol.hpp"
 #include "../../memory/shared_backing.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -131,6 +132,21 @@ private:
         std::vector<std::uint8_t> response;
     };
 
+    /* A request the gate held and the device did not answer, for a device that
+     * parks them (VhostUserDevice::parksRequestsWhileHeld). Its ring entry is
+     * taken, so that the requests behind it can be answered, and `pendingRequests_`
+     * has its chain under `requestId`. It is run when the gate opens, or
+     * completed as discarded when the guest ends. */
+    struct ParkedRequest {
+        std::uint64_t requestId {};
+        std::uint32_t queueIndex {};
+        std::vector<std::uint8_t> request;
+        /* How many pieces of held work the device had taken when it came. */
+        std::uint64_t keptBefore {};
+        /* The device said the requests that must not overtake it wait for it. */
+        bool blocksLater {};
+    };
+
     void resetConnection() noexcept;
     void resetDeviceState() noexcept;
     /* Drops every shared-memory range this backend published from the host
@@ -182,6 +198,18 @@ private:
      * Returns whether none is left, which it is not when the gate closes
      * again meanwhile. */
     [[nodiscard]] bool runDeviceHeldWork();
+    /* The device has held work, or requests are parked. */
+    [[nodiscard]] bool holdsWork() const noexcept;
+    /* Runs the oldest parked request, as a request taken from its ring runs.
+     * False when it cannot run now: its ring is disabled, or the device asks
+     * to be offered it again once what it waits for is done. */
+    [[nodiscard]] bool runParkedFront(
+        std::array<bool, protocol::vhostVringIndexMask + 1U>& completedQueues);
+    void forgetParkedFront() noexcept;
+    /* Completes every parked request as the gate discards it, without running
+     * it, on the queues that are enabled; those of a disabled ring stay for its
+     * enabling. */
+    void discardParked();
     /* Runs queue `index` after its kick was answered, with the guest's kicks
      * suppressed meanwhile, until no buffer is waiting that the guest added
      * while kicks were off. */
@@ -198,6 +226,8 @@ private:
      * last did, as the gate holds it; `logWaitingRequests` says all that
      * waits, as the gate opens. */
     void logParkedRequests(std::uint32_t index);
+    void logParkedBatch(
+        std::uint32_t index, const std::vector<std::string>& texts);
     void logWaitingRequests();
     [[nodiscard]] std::string describeWaiting(
         std::uint32_t index, std::size_t from, std::size_t& count);
@@ -275,6 +305,11 @@ private:
     /* How many waiting requests of each queue the debug log has told of. */
     std::vector<std::size_t> heldLogged_;
     std::unordered_map<std::uint64_t, PendingRequest> pendingRequests_;
+    /* The requests parked while the gate is held, in arrival order, the bytes
+     * of their requests and how many of them block later ones. */
+    std::deque<ParkedRequest> parked_;
+    std::size_t parkedBytes_ {};
+    std::size_t parkedBlocking_ {};
     /* How many requests the device deferred and has not completed: the ones
      * of `pendingRequests_` that the device still owes an answer. The request
      * gate is told each time it changes (`setOwed`). */

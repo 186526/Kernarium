@@ -98,6 +98,47 @@ inline constexpr std::chrono::milliseconds heldQuietTime {250};
     return submitOf(context, fence, words);
 }
 
+/* The contexts other than the first that a row's guest makes, for the
+ * commands of "another app". */
+inline constexpr std::uint32_t otherContextA = 5;
+inline constexpr std::uint32_t otherContextB = 6;
+
+/* `request` with the fence `fence` asked for in its header. */
+[[nodiscard]] inline std::vector<std::uint8_t> withFence(
+    std::vector<std::uint8_t> request, std::uint64_t fence)
+{
+    protocol::GpuControlHeader header {};
+    std::memcpy(&header, request.data(), sizeof(header));
+    header.flags |= protocol::gpuFlagFence;
+    header.fenceId = fence;
+    std::memcpy(request.data(), &header, sizeof(header));
+    return request;
+}
+
+/* What a render thread sends for glFinish on a context with nothing pending,
+ * as the phone's host log showed it: a submission of the padding of
+ * END_TRANSFERS (command 44) and SET_SUB_CTX (28), with the fence the thread
+ * waits for. The phone's was 4104 bytes; a guest page here holds a few
+ * requests, and the device looks at the commands, not the padding's length. */
+[[nodiscard]] inline std::vector<std::uint8_t> glFinishSubmit(
+    std::uint32_t context, std::uint64_t fence)
+{
+    std::vector<std::uint32_t> words(34, 0);
+    words[0] = virglCommand(44, 31);
+    words[32] = virglCommand(28, 1);
+    return submitOf(context, fence, words);
+}
+
+/* A submission of the PIPE_RESOURCE_CREATE command (48), the first thing a
+ * client's new rendering context sends (the host log shows 48 bytes), with no
+ * fence. */
+[[nodiscard]] inline std::vector<std::uint8_t> pipeResourceCreateSubmit(std::uint32_t context)
+{
+    std::vector<std::uint32_t> words(12, 0);
+    words[0] = virglCommand(48, 11);
+    return submitOf(context, 0, words);
+}
+
 /* The bits of a Virgl resource's bind that put its storage in the guest's own
  * pages (VIRGL_BIND_CUSTOM, VIRGL_BIND_STAGING), and the target of a buffer
  * (PIPE_BUFFER) and of a texture (PIPE_TEXTURE_2D). */

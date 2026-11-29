@@ -171,16 +171,26 @@ public:
     struct HeldAnswer {
         bool answered {};
         std::vector<std::uint8_t> response;
+        /* A request left unanswered carries a fence: the fenced requests
+         * that come after it wait for it. */
+        bool fenced {};
     };
+    /* `fenceBlocked` says that an earlier request that carries a fence waits
+     * (it is parked): a request that carries a fence is not answered before
+     * it, whatever it is, and one that carries none is answered as usual. */
     [[nodiscard]] HeldAnswer processHeld(
         std::span<const std::uint8_t> request,
         bool cursorQueue,
         bool fencesOwed,
+        bool fenceBlocked,
         std::size_t responseCapacity);
     [[nodiscard]] bool hasSpooledWork() const noexcept
     {
         return !spool_.empty();
     }
+    /* How many commands the spool has taken and run or dropped in all. */
+    [[nodiscard]] std::uint64_t spoolAdded() const noexcept { return spoolAdded_; }
+    [[nodiscard]] std::uint64_t spoolRun() const noexcept { return spoolRun_; }
     /* Runs the oldest kept command, on the renderer, without the fence it
      * carried; a command that fails is counted and the next one runs. Called
      * with the gate open, and once the spool is empty the device's view of
@@ -397,6 +407,8 @@ private:
      * them (true) or not, and a resource's backing. Cleared when they have. */
     std::deque<std::vector<std::uint8_t>> spool_;
     std::size_t spoolBytes_ {};
+    std::uint64_t spoolAdded_ {};
+    std::uint64_t spoolRun_ {};
     std::unordered_map<std::uint32_t, bool> heldContexts_;
     std::unordered_map<std::uint32_t, std::optional<bool>> heldResources_;
     HeldFigures heldFigures_;

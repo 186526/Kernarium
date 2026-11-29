@@ -1560,6 +1560,7 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
     std::span<const std::uint8_t> request,
     bool cursorQueue,
     bool fencesOwed,
+    bool fenceBlocked,
     std::size_t responseCapacity)
 {
     /* The device has no cursor plane: its commands are consumed. */
@@ -1579,20 +1580,23 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
     }
     const protocol::GpuControlHeader header = *headerPointer;
     const bool fenced = (header.flags & protocol::gpuFlagFence) != 0;
+    /* A request that is not answered waits for the gate's opening; if it
+     * carries a fence, so do the fenced requests after it. */
+    const HeldAnswer waits {.fenced = fenced};
 
     switch (static_cast<protocol::GpuCommand>(header.type)) {
     case protocol::GpuCommand::getCapsetInfo:
     case protocol::GpuCommand::getCapset:
         if (!capsetReadyWithoutRenderer(request, header))
-            return {};
+            return waits;
         [[fallthrough]];
     case protocol::GpuCommand::getDisplayInfo:
     case protocol::GpuCommand::getEdid:
     case protocol::GpuCommand::umlGetMemory: {
         /* An answer that carries a fence retires it, so it waits for the
          * fences owed before it, as every fence does. */
-        if (fenced && fencesOwed)
-            return {};
+        if (fenced && (fencesOwed || fenceBlocked))
+            return waits;
         auto result = processWithDeferredFence(
             request, false, 0, responseCapacity);
         ++heldFigures_.answered;
@@ -1602,15 +1606,16 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
         break;
     }
 
-    if (fencesOwed || spool_.size() >= UML_GPU_HELD_SPOOL_ENTRIES ||
+    if (fencesOwed || (fenced && fenceBlocked) ||
+        spool_.size() >= UML_GPU_HELD_SPOOL_ENTRIES ||
         request.size() > UML_GPU_HELD_SPOOL_BYTES - spoolBytes_) {
-        if (!fencesOwed)
+        if (!fencesOwed && !(fenced && fenceBlocked))
             heldFigures_.boundReached = true;
-        return {};
+        return waits;
     }
     const auto effect = heldEffect(request, header);
     if (!effect)
-        return {};
+        return waits;
     /* The view of the numbers the kept commands made and ended is released
      * when the spool is empty, which a gate that closes again before then
      * never lets it be: it is bounded as the spool is, and a command that
@@ -1624,7 +1629,7 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
             heldContexts_.size() + heldResources_.size() >=
                 UML_GPU_HELD_SPOOL_ENTRIES) {
             heldFigures_.boundReached = true;
-            return {};
+            return waits;
         }
     }
     try {
@@ -1655,9 +1660,10 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
             throw;
         }
     } catch (const std::bad_alloc&) {
-        return {};
+        return waits;
     }
     spoolBytes_ += request.size();
+    ++spoolAdded_;
     ++heldFigures_.spooled;
     heldFigures_.peakEntries =
         std::max(heldFigures_.peakEntries, spool_.size());
@@ -1675,6 +1681,7 @@ std::optional<std::uint32_t> VirtioGpuDevice::replayOneSpooled() noexcept
     auto bytes = std::move(spool_.front());
     spool_.pop_front();
     spoolBytes_ -= bytes.size();
+    ++spoolRun_;
     /* The guest's answer, and the fence it carried, went when the command was
      * kept. */
     protocol::GpuControlHeader header {};
@@ -1723,6 +1730,7 @@ std::optional<std::uint32_t> VirtioGpuDevice::replayOneSpooled() noexcept
 
 void VirtioGpuDevice::discardSpool() noexcept
 {
+    spoolRun_ = spoolAdded_;
     spool_.clear();
     spoolBytes_ = 0;
     heldContexts_.clear();

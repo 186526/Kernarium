@@ -339,21 +339,39 @@ public:
     [[nodiscard]] HeldAnswer answerWhileHeld(
         std::uint32_t index,
         std::span<const std::uint8_t> request,
-        std::size_t responseCapacity) override
+        std::size_t responseCapacity,
+        bool blockedAhead) override
     {
         const bool cursorQueue = index == protocol::gpuCursorQueue;
         auto answer = gpu_.processHeld(
-            request, cursorQueue, !fences_.empty(), responseCapacity);
+            request, cursorQueue, !fences_.empty(), blockedAhead, responseCapacity);
         if (!answer.answered) {
             if (heldFirstParked_.empty())
                 heldFirstParked_ = describeRequest(index, request);
-            return {};
+            return {.blocksLater = answer.fenced};
         }
         /* The evaluation of the memory report is a timer that waits in the
          * event source, which a held gate does not read. */
         if (isMemoryQuery(cursorQueue, request))
             armMemoryDeadline();
         return {.answered = true, .response = std::move(answer.response)};
+    }
+
+    /* What the device does not answer while the gate is held is taken out of
+     * its ring, so that a glFinish or a teardown behind it is answered. */
+    [[nodiscard]] bool parksRequestsWhileHeld() const noexcept override
+    {
+        return true;
+    }
+
+    [[nodiscard]] std::uint64_t heldWorkAdded() const noexcept override
+    {
+        return gpu_.spoolAdded();
+    }
+
+    [[nodiscard]] std::uint64_t heldWorkRun() const noexcept override
+    {
+        return gpu_.spoolRun();
     }
 
     [[nodiscard]] bool hasHeldWork() const noexcept override

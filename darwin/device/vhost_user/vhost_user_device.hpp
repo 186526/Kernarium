@@ -128,21 +128,48 @@ public:
     /* What a device does with a request while the gate is held
      * (request_gate.hpp), when it can answer without the host's GPU: the
      * request is `answered`, and the response is what it completes with (empty
-     * for a request that has none), or it stays where it is, in the ring, until
-     * the gate opens. Called on the server's thread for a request on an enabled
-     * queue, in the order the guest sent them, and never for one behind a
-     * request that stayed: a device's answers keep the guest's order. */
+     * for a request that has none), or it is not, and waits for the gate's
+     * opening. Called on the server's thread for a request on an enabled
+     * queue, in the order the guest sent them.
+     *
+     * A request that is not answered stays in its ring with the ones behind it
+     * unless the device parks requests (parksRequestsWhileHeld()), in which
+     * case the server takes it out of the ring, keeps it in arrival order
+     * with what the device answered, and the requests behind it are offered
+     * to the device as well. `blockedAhead` says that a parked request that
+     * `blocksLater` is still waiting: a request that must not be answered
+     * before it (a guest's fences retire in order) is left unanswered too. */
     struct HeldAnswer final {
         bool answered {};
         std::vector<std::uint8_t> response;
+        /* For a request left unanswered: whether the requests that must not
+         * be answered before it have to wait for it. */
+        bool blocksLater {};
     };
     [[nodiscard]] virtual HeldAnswer answerWhileHeld(
         std::uint32_t /* queueIndex */,
         std::span<const std::uint8_t> /* request */,
-        std::size_t /* responseCapacity */)
+        std::size_t /* responseCapacity */,
+        bool /* blockedAhead */)
     {
         return {};
     }
+    /* Whether the server parks what the device does not answer while the gate
+     * is held, so that later requests can be answered. The requests wait in
+     * the server, not in the ring, in the order they came, and run when the
+     * gate opens, each in its place among what the device answered
+     * meanwhile (heldWorkRun()). A device that does not opt in has what it
+     * does not answer, and everything behind it, stay in the ring. */
+    [[nodiscard]] virtual bool parksRequestsWhileHeld() const noexcept
+    {
+        return false;
+    }
+    /* How many pieces of held work (hasHeldWork()) the device has taken in all
+     * and how many it has run or dropped, which only grow: the server runs a
+     * parked request once the device has run as many as it had taken when the
+     * request arrived. */
+    [[nodiscard]] virtual std::uint64_t heldWorkAdded() const noexcept { return 0; }
+    [[nodiscard]] virtual std::uint64_t heldWorkRun() const noexcept { return 0; }
     /* Whether the device holds work it answered while the gate was held and has
      * yet to do. The server has it run before any request it takes once the
      * gate is open, one call of runHeldWork() in each entry of the gate, so

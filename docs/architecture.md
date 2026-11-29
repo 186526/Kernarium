@@ -1115,7 +1115,9 @@ partly pending, is asked for again every 100 ms until it is claimed in full.
 **Request gate.** A service can be given a request gate, which another thread
 closes to hold the device's requests back: a closed gate lets no request reach
 the device, waits a bounded time for the one the device is running, and leaves
-later requests in their rings. Kernarium closes the GPU's gate as it enters the
+later requests in their rings, except that a device that parks (the GPU) has
+the requests it cannot answer taken out of the ring and kept in order with the
+ones it answered, so that those behind them are answered. Kernarium closes the GPU's gate as it enters the
 background, because a request that reached Metal after iOS revokes the host GPU
 would make the renderer's Vulkan device lost for good. A guest that ends cannot
 wait behind a held gate: the kernel reports its end through

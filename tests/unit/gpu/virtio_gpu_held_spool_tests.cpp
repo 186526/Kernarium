@@ -93,8 +93,8 @@ void queriesAreAnsweredFromTheDevicesOwnFigures()
 /* A query for a capability set that the guest has fetched already is
  * answered from the device's copy, with nothing asked of the renderer, and so
  * is one of a kind the device does not offer, which it refuses; a set it has
- * not fetched stays in its ring, with the requests behind it, and runs when
- * the gate opens.
+ * not fetched waits and runs when the gate opens, and a request behind it that
+ * the device can answer is answered meanwhile.
  * Mutant: the capability sets are not kept (the device asks the renderer
  * each time, so the cached query waits as the uncached one does). */
 void aCachedCapsetIsAnsweredAndAnUncachedOneWaits()
@@ -117,9 +117,13 @@ void aCachedCapsetIsAnsweredAndAnUncachedOneWaits()
         const auto behind = send(held, capsetInfoQuery(protocol::virglCapsetIndex), room);
         held.guest.kickControl();
         settle(held.socket);
-        require(held.answered() == 2 && held.calls() == 0,
+        awaitCondition([&] { return held.answered() >= 3; });
+        settle(held.socket);
+        require(held.answered() == 3 && held.calls() == 0,
                 "an unfetched capability set was answered, or the renderer asked, while the gate was closed");
-        releaseAndRequireAnswersInOrder(held, {cached, refused, uncached, behind});
+        require(held.guest.responseType(behind) == GpuResponse::okCapsetInfo,
+                "the request behind an unfetched capability set was not answered while held");
+        releaseAndRequireAnswersInOrder(held, {cached, refused, behind, uncached});
         require((held.events() == Events {"capset " + std::to_string(protocol::virgl2CapsetId)}),
                 "the renderer was asked for something other than the unfetched set, once");
         require(held.guest.responseType(uncached) == GpuResponse::okCapsetInfo);
@@ -260,9 +264,20 @@ void aBlobsEndIsKeptUnlessItIsVenus()
     }, setup);
 }
 
-/* A request the device cannot answer without the host stays in its ring,
- * with a request behind it that the device could have kept, and both run, in
- * order, when the gate opens. */
+/* Whether a request carries a fence. */
+[[nodiscard]] bool carriesAFence(const std::vector<std::uint8_t>& request)
+{
+    protocol::GpuControlHeader header {};
+    require(request.size() >= sizeof(header));
+    std::memcpy(&header, request.data(), sizeof(header));
+    return (header.flags & protocol::gpuFlagFence) != 0;
+}
+
+/* A request the device cannot answer without the host is not answered while
+ * the gate is closed, and runs, answered, when it opens. A request behind it
+ * that the device could keep is answered at once, unless the waiting request
+ * carries a fence that it must not overtake: then it waits too, and the two
+ * are answered in the order they came. */
 void requireItWaits(
     const char* what,
     const std::vector<std::uint8_t>& request,
@@ -272,8 +287,15 @@ void requireItWaits(
     withClosedGate([&](Held& held) {
         const auto waiting = send(held, request, room);
         const auto behind = send(held, fencedEmptySubmit(heldContextId, heldFenceId));
-        requireNoAnswer(held, what);
-        releaseAndRequireAnswersInOrder(held, {waiting, behind});
+        if (carriesAFence(request)) {
+            requireNoAnswer(held, what);
+            releaseAndRequireAnswersInOrder(held, {waiting, behind});
+        } else {
+            requireAnsweredWithoutTheGpu(held, 1, what);
+            require(held.guest.responseTo(behind).fenceId == heldFenceId,
+                    "the request behind a waiting one was not answered while held");
+            releaseAndRequireAnswersInOrder(held, {behind, waiting});
+        }
     }, setup);
 }
 
@@ -448,6 +470,35 @@ void theSpoolsBytesAreBounded()
     }, setup);
 }
 
+/* A command that names a resource whose creation is parked is parked too, and
+ * everything runs in the order it came: the device's view of the numbers has
+ * not seen the creation, and a kept command is judged by the view, so the
+ * backing and the end of such a buffer are not kept ahead of its creation.
+ * A draw sent after them is answered meanwhile.
+ * Mutant: a command that names an unknown number is kept. */
+void aCommandNamingAParkedCreationIsParkedToo()
+{
+    withClosedGate([](Held& held) {
+        const auto create = send(held, resourceCreate3d(heldContextId, 30, pipeBuffer, virglBindCustom));
+        const auto attach = send(held, resourceAttachBacking(30));
+        const auto attachContext = send(held, contextAttachResource(heldContextId, 30));
+        const auto end = send(held, resourceUnref(30));
+        const auto draw = send(held, fencedEmptySubmit(heldContextId, heldFenceId));
+        requireAnsweredWithoutTheGpu(held, 1,
+            "a command was answered ahead of the creation it names, or the draw behind it was not");
+        require(held.guest.responseTo(draw).fenceId == heldFenceId);
+        held.renderer.retireFences();
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 5; });
+        settle(held.socket);
+        require(held.answered() == 5, "a request was answered twice");
+        requireAnswersInOrder(held, {draw, create, attach, attachContext, end});
+        require(held.guest.responseType(create) == GpuResponse::okNoData &&
+                    held.guest.responseType(end) == GpuResponse::okNoData,
+                "the parked creation, or what names it, was refused when the gate opened");
+    }, creationsSucceed);
+}
+
 /* A buffer the renderer keeps in the guest's own pages (a PIPE_BUFFER with the
  * CUSTOM or the STAGING bind) reads and writes those pages when it is created,
  * backed, unbacked and ended, and so does an inline write into it, and the
@@ -504,7 +555,7 @@ void theViewOfKeptNumbersIsBoundedAcrossReHolds()
     require(!device.process(context, false).empty());
     constexpr auto room = sizeof(protocol::GpuControlHeader);
     const auto keep = [&](const std::vector<std::uint8_t>& request) {
-        return device.processHeld(request, false, false, room).answered;
+        return device.processHeld(request, false, false, false, room).answered;
     };
     std::size_t kept = 0;
     require(keep(fencedEmptySubmit(heldContextId, heldFenceId)));
@@ -540,8 +591,8 @@ void aReplayedContextEndIsReported()
     VirtioGpuDevice device {renderer, noGuestReads, noGuestMappings};
     require(!device.process(contextCreate(heldContextId), false).empty());
     constexpr auto room = sizeof(protocol::GpuControlHeader);
-    require(device.processHeld(contextDestroy(heldContextId), false, false, room).answered);
-    require(device.processHeld(contextCreate(heldContextId), false, false, room).answered);
+    require(device.processHeld(contextDestroy(heldContextId), false, false, false, room).answered);
+    require(device.processHeld(contextCreate(heldContextId), false, false, false, room).answered);
     const auto ended = device.replayOneSpooled();
     require(ended.has_value() && *ended == heldContextId,
             "the replay of a context's end did not report the context");
@@ -743,6 +794,7 @@ int main(int argc, char** argv)
         {"bound-bytes", theSpoolsBytesAreBounded},
         {"replay-order", theSpoolRunsInOrderWithoutItsFences},
         {"guest-page-buffers", aBufferInTheGuestsPagesWaits},
+        {"named-by-parked", aCommandNamingAParkedCreationIsParkedToo},
         {"bound-view", theViewOfKeptNumbersIsBoundedAcrossReHolds},
         {"replay-context-end", aReplayedContextEndIsReported},
         {"re-hold", aGateThatClosesAgainStopsTheReplay},

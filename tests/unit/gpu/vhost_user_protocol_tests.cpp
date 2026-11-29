@@ -1179,6 +1179,58 @@ public:
         drained_.fetch_add(1, std::memory_order_release);
     }
 
+    /* The request carrying `value` is the one this device answers while the
+     * gate is held (0xb0 plus its byte), whatever else is waiting; with
+     * `parks` it also takes what it does not answer out of the ring. */
+    void answerWhileHeld(std::uint8_t value, bool parks, bool blocksLater = false)
+    {
+        answersHeld_ = value;
+        parks_ = parks;
+        blocks_ = blocksLater;
+    }
+    [[nodiscard]] HeldAnswer answerWhileHeld(
+        std::uint32_t index,
+        std::span<const std::uint8_t> request,
+        std::size_t,
+        bool blockedAhead) override
+    {
+        require(index == 0);
+        require(request.size() == 1);
+        {
+            std::lock_guard lock(mutex_);
+            blockedAheadSeen_.push_back(blockedAhead);
+        }
+        if (answersHeld_ != 0 && request.front() == answersHeld_) {
+            return {
+                .answered = true,
+                .response = {static_cast<std::uint8_t>(0xb0U + request.front())},
+            };
+        }
+        return {.blocksLater = blocks_};
+    }
+    /* What the server said, for each request it offered while held, of the
+     * requests that must not be overtaken: waiting ahead of it. */
+    [[nodiscard]] std::vector<bool> blockedAheadSeen() const
+    {
+        std::lock_guard lock(mutex_);
+        return blockedAheadSeen_;
+    }
+    void forgetBlockedAhead()
+    {
+        std::lock_guard lock(mutex_);
+        blockedAheadSeen_.clear();
+    }
+    [[nodiscard]] bool parksRequestsWhileHeld() const noexcept override
+    {
+        return parks_;
+    }
+    /* A parked request is one the device owes an answer, as the GPU's are:
+     * a disable of the ring does not reset the device under it. */
+    [[nodiscard]] bool keepsDeferredRequestsWhileDisabled() const noexcept override
+    {
+        return parks_;
+    }
+
     void raise() const { signalReadiness(); }
     [[nodiscard]] unsigned drained() const noexcept
     {
@@ -1213,6 +1265,10 @@ public:
 private:
     bool keeps_;
     bool answersFirst_;
+    std::uint8_t answersHeld_ {};
+    bool parks_ {};
+    bool blocks_ {};
+    std::vector<bool> blockedAheadSeen_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     std::vector<std::uint8_t> calls_;
@@ -1449,6 +1505,290 @@ void heldRequestsRunInOrderAfterRelease()
         require(std::ranges::equal(
             recorder->calls(), std::array<std::uint8_t, 3> {1, 2, 3}));
     });
+}
+
+/* A device that does not park keeps a request it does not answer in its
+ * ring with everything behind it, as the server always has: the second
+ * request, which the device would answer while held, waits behind the first,
+ * and all run in order when the gate opens. Every other vhost-user device is
+ * this one.
+ * Mutant: the server parks what a device does not answer, whatever the
+ * device says. */
+void aDeviceThatDoesNotParkLeavesEveryRequestBehindAWaitingOne()
+{
+    auto device = std::make_unique<OrderedRequestDevice>(false, false);
+    const auto* recorder = device.get();
+    device->answerWhileHeld(2, false);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    const OrderedRequestRing requests {3};
+    require(gate->hold(std::chrono::milliseconds {100}));
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        writeKick(channels.kick);
+        require(nothingRuns(requests, *recorder, channels.call.readEnd.get()));
+
+        gate->release();
+        awaitCall(channels.call.readEnd.get());
+        requests.requireAnswered(3);
+        require(std::ranges::equal(
+            recorder->calls(), std::array<std::uint8_t, 3> {1, 2, 3}));
+    });
+}
+
+/* A device that parks has the requests behind a waiting one offered to it:
+ * the second is answered while the gate is held, ahead of the first and the
+ * third, which run, in order, when it opens.
+ * Mutant: the server leaves a parked request in its ring. */
+void aDeviceThatParksIsAnsweredBehindAWaitingRequest()
+{
+    auto device = std::make_unique<OrderedRequestDevice>(true, false);
+    const auto* recorder = device.get();
+    device->answerWhileHeld(2, true);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    const OrderedRequestRing requests {3};
+    require(gate->hold(std::chrono::milliseconds {100}));
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        writeKick(channels.kick);
+        awaitCall(channels.call.readEnd.get());
+        require(requests.ring().usedIndex() == 1 && recorder->calls().empty(),
+                "the request behind the waiting one was not answered alone");
+        require(requests.ring().usedElement(0).id == 2U &&
+                    requests.ring().memory()[OrderedRequestRing::responseOffset + 1U] == 0xb2U,
+                "the request answered while held is not the second");
+
+        gate->release();
+        awaitCondition([&] { return requests.ring().usedIndex() == 3; });
+        require(std::ranges::equal(recorder->calls(), std::array<std::uint8_t, 2> {1, 3}));
+        require(requests.ring().usedElement(1).id == 0U && requests.ring().usedElement(2).id == 4U,
+                "the parked requests did not run in the order they came");
+    });
+}
+
+/* Four requests arrive while the gate is held, a device that parks answers
+ * the second and parks the others; `body` then does what a row tests with the
+ * rings and the gate. The used ring holds the second request's answer first,
+ * and the others have not run. */
+template<typename Body>
+void withAParkedList(Body&& body, bool blocksLater = false)
+{
+    auto device = std::make_unique<OrderedRequestDevice>(true, false);
+    auto* recorder = device.get();
+    device->answerWhileHeld(2, true, blocksLater);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    const OrderedRequestRing requests {4};
+    require(gate->hold(std::chrono::milliseconds {100}));
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        writeKick(channels.kick);
+        awaitCall(channels.call.readEnd.get());
+        require(requests.ring().usedIndex() == 1 && recorder->calls().empty(),
+                "the second request was not answered alone");
+        body(socket, channels, requests, *recorder, *gate);
+    });
+}
+
+/* What the used ring of `requests` holds at `position`: the head of the
+ * request, and the byte it was answered with. */
+void requireUsed(
+    const OrderedRequestRing& requests,
+    std::uint16_t position,
+    std::uint16_t request,
+    std::uint8_t answer)
+{
+    require(requests.ring().usedElement(position).id == 2U * request,
+            "the used ring holds another request than the expected one");
+    require(requests.ring().memory()[OrderedRequestRing::responseOffset + request] == answer,
+            "the request was answered with another byte than the expected one");
+}
+
+/* The gate opens, and closes again while the first parked request runs: the
+ * rest of the parked list stays parked, in its order, and runs when the gate
+ * opens again, each request once.
+ * Mutant: the server runs the parked list to its end although the gate closed
+ * again, or drops what it has not run. */
+void aGateThatClosesAgainKeepsTheRestOfTheParkedList()
+{
+    withAParkedList([](int, const auto& channels, const OrderedRequestRing& requests,
+                       OrderedRequestDevice& recorder, RequestGate& gate) {
+        recorder.blockNextRequest();
+        gate.release();
+        recorder.awaitBlocked();
+        /* Closed, with a request inside the device: not yet quiet. */
+        require(!gate.hold(std::chrono::milliseconds {50}));
+        recorder.unblock();
+        require(gate.hold(std::chrono::seconds {2}));
+        awaitCall(channels.call.readEnd.get());
+        require(std::ranges::equal(recorder.calls(), std::array<std::uint8_t, 1> {1}));
+        pollfd call {.fd = channels.call.readEnd.get(), .events = POLLIN};
+        require(::poll(&call, 1, 200) == 0);
+        require(requests.ring().usedIndex() == 2 && recorder.calls().size() == 1,
+                "the parked list ran on after the gate closed again");
+
+        gate.release();
+        awaitCondition([&] { return requests.ring().usedIndex() == 4; });
+        require(std::ranges::equal(recorder.calls(), std::array<std::uint8_t, 3> {1, 3, 4}));
+        requireUsed(requests, 0, 1, 0xb2U);
+        requireUsed(requests, 1, 0, 0xa1U);
+        requireUsed(requests, 2, 2, 0xa3U);
+        requireUsed(requests, 3, 3, 0xa4U);
+    });
+}
+
+/* A gate that discards completes the parked requests, in the order they came,
+ * each once with the answer for a request that did not run, and the device
+ * runs none of them; opening the gate afterwards completes nothing again.
+ * Mutant: the discarded requests are completed twice, or run. */
+void aDiscardingGateCompletesTheParkedListOnce()
+{
+    withAParkedList([](int, const auto& channels, const OrderedRequestRing& requests,
+                       OrderedRequestDevice& recorder, RequestGate& gate) {
+        require(gate.discard());
+        awaitCall(channels.call.readEnd.get());
+        awaitCondition([&] { return requests.ring().usedIndex() == 4; });
+        requireUsed(requests, 0, 1, 0xb2U);
+        requireUsed(requests, 1, 0, 0xd1U);
+        requireUsed(requests, 2, 2, 0xd3U);
+        requireUsed(requests, 3, 3, 0xd4U);
+        require(recorder.calls().empty());
+
+        gate.release();
+        pollfd call {.fd = channels.call.readEnd.get(), .events = POLLIN};
+        (void)::poll(&call, 1, 200);
+        require(requests.ring().usedIndex() == 4 && recorder.calls().empty(),
+                "a discarded request completed again, or ran, when the gate opened");
+    });
+}
+
+/* The guest's suspend disables the ring while requests are parked, and
+ * enabling it again changes nothing while the gate is closed: the parked
+ * requests are not completed, not run and not lost, and run in their order
+ * once the gate is open and the ring enabled, also when the gate opens first.
+ * Mutant: a disabled ring completes the parked requests empty, or the parked
+ * list runs on a disabled ring. */
+void aDisabledRingKeepsTheParkedListUntilItIsEnabled()
+{
+    withAParkedList([](int socket, const auto& channels, const OrderedRequestRing& requests,
+                       OrderedRequestDevice& recorder, RequestGate& gate) {
+        const protocol::VringState disabled {.index = 0, .value = 0};
+        sendRequestAndReadAcknowledgement(
+            socket, protocol::VhostRequest::setVringEnable, bytesOf(disabled));
+        writeKick(channels.kick);
+        sendRequestAndReadAcknowledgement(
+            socket, protocol::VhostRequest::setVringEnable, bytesOf(disabled));
+        pollfd call {.fd = channels.call.readEnd.get(), .events = POLLIN};
+        require(::poll(&call, 1, 200) == 0 && requests.ring().usedIndex() == 1 &&
+                    recorder.calls().empty(),
+                "a disabled ring completed or ran a parked request");
+
+        /* The gate opens while the ring is disabled: the parked requests wait
+         * for the ring, whatever they were doing there. */
+        gate.release();
+        require(::poll(&call, 1, 200) == 0 && requests.ring().usedIndex() == 1 &&
+                    recorder.calls().empty(),
+                "the parked list ran on a disabled ring");
+
+        const protocol::VringState enabled {.index = 0, .value = 1};
+        sendRequestAndReadAcknowledgement(
+            socket, protocol::VhostRequest::setVringEnable, bytesOf(enabled));
+        awaitCondition([&] { return requests.ring().usedIndex() == 4; });
+        require(std::ranges::equal(recorder.calls(), std::array<std::uint8_t, 3> {1, 3, 4}));
+        requireUsed(requests, 1, 0, 0xa1U);
+        requireUsed(requests, 2, 2, 0xa3U);
+        requireUsed(requests, 3, 3, 0xa4U);
+    });
+}
+
+/* The front-end stops the ring (GET_VRING_BASE) with requests parked: they are
+ * the driver's no more, so they are neither completed nor run when the gate
+ * opens.
+ * Mutant: the parked list outlives the stopped ring. */
+void aStoppedRingDropsTheParkedList()
+{
+    withAParkedList([](int socket, const auto& channels, const OrderedRequestRing& requests,
+                       OrderedRequestDevice& recorder, RequestGate& gate) {
+        const protocol::VringState state {.index = 0, .value = 0};
+        sendRequest(socket, protocol::VhostRequest::getVringBase, bytesOf(state), {}, false);
+        (void)readValueReply<protocol::VringState>(socket, protocol::VhostRequest::getVringBase);
+
+        gate.release();
+        pollfd call {.fd = channels.call.readEnd.get(), .events = POLLIN};
+        require(::poll(&call, 1, 300) == 0 && requests.ring().usedIndex() == 1 &&
+                    recorder.calls().empty(),
+                "a request parked on a stopped ring was completed or run");
+    });
+}
+
+/* A gate that discards while the ring is disabled leaves the parked requests
+ * of that ring alone, as it does the requests still in a disabled ring, and
+ * completes them, discarded and not run, when the ring is enabled.
+ * Mutant: the discard completes, or forgets, the requests of a disabled ring. */
+void aDiscardingGateLeavesTheParkedListOfADisabledRingAlone()
+{
+    withAParkedList([](int socket, const auto& channels, const OrderedRequestRing& requests,
+                       OrderedRequestDevice& recorder, RequestGate& gate) {
+        const protocol::VringState disabled {.index = 0, .value = 0};
+        sendRequestAndReadAcknowledgement(
+            socket, protocol::VhostRequest::setVringEnable, bytesOf(disabled));
+        require(gate.discard());
+        pollfd call {.fd = channels.call.readEnd.get(), .events = POLLIN};
+        require(::poll(&call, 1, 300) == 0 && requests.ring().usedIndex() == 1,
+                "the discard completed the parked requests of a disabled ring");
+
+        const protocol::VringState enabled {.index = 0, .value = 1};
+        sendRequestAndReadAcknowledgement(
+            socket, protocol::VhostRequest::setVringEnable, bytesOf(enabled));
+        awaitCondition([&] { return requests.ring().usedIndex() == 4; });
+        requireUsed(requests, 1, 0, 0xd1U);
+        requireUsed(requests, 2, 2, 0xd3U);
+        requireUsed(requests, 3, 3, 0xd4U);
+        require(recorder.calls().empty());
+    });
+}
+
+/* A ring the front-end stopped and started again begins with no parked
+ * request: what the server tells the device of the requests that wait ahead
+ * of one does not outlive them.
+ * Mutant: the count of the waiting requests that block the later ones is kept
+ * across the stop. */
+void aRestartedRingHasNoParkedListBehindIt()
+{
+    withAParkedList([](int socket, const auto&, const OrderedRequestRing& requests,
+                       OrderedRequestDevice& recorder, RequestGate&) {
+        /* The first request is parked and blocks the later ones: the offers
+         * that followed it were told so, and it was not offered itself. */
+        const auto seen = recorder.blockedAheadSeen();
+        require(seen.size() >= 4 && !seen[0] && seen[1] && seen[2],
+                "the server did not tell the device of a waiting request ahead");
+
+        const protocol::VringState state {.index = 0, .value = 0};
+        sendRequest(socket, protocol::VhostRequest::getVringBase, bytesOf(state), {}, false);
+        (void)readValueReply<protocol::VringState>(socket, protocol::VhostRequest::getVringBase);
+        recorder.forgetBlockedAhead();
+        /* The front-end starts the ring at its first request again. */
+        sendRequestAndReadAcknowledgement(
+            socket, protocol::VhostRequest::setVringBase, bytesOf(state));
+        const auto restarted = startQueue(socket, requests.ring());
+        writeKick(restarted.kick);
+        awaitCondition([&] { return !recorder.blockedAheadSeen().empty(); });
+        require(!recorder.blockedAheadSeen().front(),
+                "a request waiting before the ring was stopped still blocks the ones after it");
+    }, true);
 }
 
 /* The guest's suspend disables its rings. A request held meanwhile is not
@@ -1734,11 +2074,12 @@ void aDiscardingGateAnswersGpuRequestsWithTheirFences()
     constexpr std::size_t stride = 0x40;
     constexpr std::uint32_t both =
         protocol::gpuFlagFence | protocol::gpuFlagInfoRingIndex;
-    /* Two requests wait, one arrives afterwards, and a fourth, a flush of a
-     * resource that does not exist, runs; the queue holds four chains. */
+    /* Two requests wait, the second behind the first because both carry
+     * fences, and one arrives afterwards. A display query, which the device
+     * answers while the gate is held, is not one of them. */
     const std::array<DiscardedControlRequest, 3> discarded {{
         {protocol::GpuCommand::submit3d, both, 0x1000'0000'0000'0001ULL, 7, 2},
-        {protocol::GpuCommand::getDisplayInfo, 0, 0, 0, 0},
+        {protocol::GpuCommand::resourceFlush, protocol::gpuFlagFence, 0x66, 0, 0},
         {protocol::GpuCommand::resourceFlush, protocol::gpuFlagFence, 0x77, 0, 0},
     }};
     const SplitRing ring;
@@ -2689,6 +3030,14 @@ void runVhostUserProtocolTests()
     aDiscardingGateAnswersGpuRequestsWithTheirFences();
     aClosedGateCompletesCursorCommandsEmpty();
     heldRequestsRunInOrderAfterRelease();
+    aDeviceThatDoesNotParkLeavesEveryRequestBehindAWaitingOne();
+    aDeviceThatParksIsAnsweredBehindAWaitingRequest();
+    aGateThatClosesAgainKeepsTheRestOfTheParkedList();
+    aDiscardingGateCompletesTheParkedListOnce();
+    aDisabledRingKeepsTheParkedListUntilItIsEnabled();
+    aStoppedRingDropsTheParkedList();
+    aDiscardingGateLeavesTheParkedListOfADisabledRingAlone();
+    aRestartedRingHasNoParkedListBehindIt();
     answeredKickRunsAfterItsReply();
     unansweredKickWaitsForTheQueue();
     kickWithoutAcknowledgementRunsTheQueue();
