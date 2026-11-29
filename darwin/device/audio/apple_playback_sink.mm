@@ -821,6 +821,9 @@ public:
         } @catch (NSException*) {
         }
         handBackRest();
+        // A restart from the rest ends with the stream: a recovery that
+        // follows is not it.
+        restartWatch_.retire();
         state_->underruns.forget();
         running_ = false;
 #if TARGET_OS_IPHONE
@@ -1538,7 +1541,7 @@ private:
             measureOutputLatency();
             // The first period the output consumes from here is the one a
             // restart from the rest reports (watchRestart).
-            if (restartWatch_.active)
+            if (restartWatch_.active())
                 state_->watchFirstConsumed.store(
                     true, std::memory_order_release);
             leaveMute();
@@ -1548,10 +1551,7 @@ private:
         if (playing) {
             faulted_ = false;
             lastResumed_ = Clock::now();
-            if (restartWatch_.active) {
-                restartWatch_.started = true;
-                restartWatch_.startedAt = lastResumed_;
-            }
+            restartWatch_.started(lastResumed_);
             if (muteLogged_) {
                 const auto milliseconds =
                     std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2423,7 +2423,7 @@ private:
         muteStarted_ = now;
         muteLogged_ = false;
         muteClock_ = clock;
-        restartWatch_ = {.active = true, .began = now};
+        restartWatch_.begin(now);
         state_->firstConsumed.store(0, std::memory_order_release);
         state_->watchFirstConsumed.store(false, std::memory_order_release);
         armMute();
@@ -2439,42 +2439,34 @@ private:
      * output consumed. */
     void watchRestart() noexcept
     {
-        if (!restartWatch_.active || !restartWatch_.started)
+        if (!restartWatch_.running())
             return;
         const auto first =
             state_->firstConsumed.load(std::memory_order_acquire);
         if (first == 0)
             return;
-        const auto consumed = std::chrono::steady_clock::time_point(
-            std::chrono::nanoseconds(first - 1U));
-        std::fprintf(stderr,
-            "Audio engine restarted: output running after %lld ms, first "
-            "period consumed after %lld ms\n",
-            static_cast<long long>(inMilliseconds(
-                restartWatch_.startedAt - restartWatch_.began)),
-            static_cast<long long>(
-                inMilliseconds(consumed - restartWatch_.began)));
-        restartWatch_ = {};
-    }
-
-    template <class Duration>
-    [[nodiscard]] static std::int64_t inMilliseconds(Duration span) noexcept
-    {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(span)
-            .count();
+        // steadyNanoseconds() counts one nanosecond ahead of the clock.
+        if (const auto report = restartWatch_.consumed(
+                std::chrono::steady_clock::time_point(
+                    std::chrono::nanoseconds(first - 1U)))) {
+            std::fprintf(stderr,
+                "Audio engine restarted: output running after %lld ms, first "
+                "period consumed after %lld ms\n",
+                static_cast<long long>(report->running.count()),
+                static_cast<long long>(report->consumed.count()));
+        }
     }
 
     /* A restart from the rest that did not give an output: says so, and ends
      * the watch. */
     void restartFailed(const char* reason) noexcept
     {
-        if (!restartWatch_.active)
-            return;
-        std::fprintf(stderr, "Audio engine did not restart after %lld ms: %s\n",
-            static_cast<long long>(inMilliseconds(
-                std::chrono::steady_clock::now() - restartWatch_.began)),
-            reason);
-        restartWatch_ = {};
+        if (const auto took =
+                restartWatch_.failed(std::chrono::steady_clock::now())) {
+            std::fprintf(stderr,
+                "Audio engine did not restart after %lld ms: %s\n",
+                static_cast<long long>(took->count()), reason);
+        }
     }
 
     // The stream or the output ends: no rest, and no restart to report.
@@ -2482,7 +2474,7 @@ private:
     {
         rest_.forget();
         disarmRestTimer();
-        restartWatch_ = {};
+        restartWatch_.retire();
     }
 
     /* A rest that ends without the engine (a stop, or a start that follows
@@ -2677,13 +2669,7 @@ private:
     BackgroundMode effective_ {BackgroundMode::front};
     std::uint64_t decided_ {};
     // A restart from the rest under way or not yet reported (watchRestart).
-    struct RestartWatch final {
-        bool active {};
-        // The engine runs and the periods are the player's.
-        bool started {};
-        std::chrono::steady_clock::time_point began {};
-        std::chrono::steady_clock::time_point startedAt {};
-    } restartWatch_;
+    RestartWatch restartWatch_;
     std::uint64_t modeSeen_ {};
     std::uint64_t ackGeneration_ {};
     bool configured_ {};

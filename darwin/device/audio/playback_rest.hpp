@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace uml::audio {
@@ -227,6 +228,78 @@ private:
     // A rest ended since the last one began (or since the stream's
     // parameters): the next waits for `silenceAfterRestart`.
     bool restarted_ {};
+};
+
+/* What the sink says of a restart from the rest: whether the output really
+ * started and how long it took, from the end of the rest to the engine running
+ * and to the first period the output consumed. It is for that restart alone: a
+ * stop of the stream, a release or a pause retires it, so that a recovery that
+ * follows (an interruption's) is not timed as the restart. Device thread only. */
+class RestartWatch final {
+public:
+    using Clock = MuteClock::Clock;
+
+    struct Report {
+        std::chrono::milliseconds running;
+        std::chrono::milliseconds consumed;
+    };
+
+    [[nodiscard]] bool active() const noexcept { return active_; }
+
+    // The rest ended at `now`: the restart is under way.
+    void begin(Clock::time_point now) noexcept
+    {
+        *this = {};
+        active_ = true;
+        began_ = now;
+    }
+
+    // The engine runs and the periods are the player's, at `now`.
+    void started(Clock::time_point now) noexcept
+    {
+        if (!active_)
+            return;
+        started_ = true;
+        startedAt_ = now;
+    }
+
+    // The stream ends or stops, or the output is paused: nothing to report.
+    void retire() noexcept { *this = {}; }
+
+    // Whether the engine runs, so that a period consumed is the restart's.
+    [[nodiscard]] bool running() const noexcept { return active_ && started_; }
+
+    // The first period the output consumed after the start, at `at`; once.
+    [[nodiscard]] std::optional<Report> consumed(Clock::time_point at) noexcept
+    {
+        if (!running())
+            return std::nullopt;
+        const Report report {
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                startedAt_ - began_),
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                at - began_)};
+        retire();
+        return report;
+    }
+
+    // The restart gave no output: how long it took, once.
+    [[nodiscard]] std::optional<std::chrono::milliseconds> failed(
+        Clock::time_point now) noexcept
+    {
+        if (!active_)
+            return std::nullopt;
+        const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - began_);
+        retire();
+        return took;
+    }
+
+private:
+    bool active_ {};
+    bool started_ {};
+    Clock::time_point began_ {};
+    Clock::time_point startedAt_ {};
 };
 
 } // namespace uml::audio

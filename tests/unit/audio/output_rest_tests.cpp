@@ -666,6 +666,46 @@ void theOutputsLatencyIsAddedToTheBound()
         "the 47th period begins the rest");
 }
 
+/* The restart is reported once, with the time to the engine running and to
+ * the first period the output consumed; a stop of the stream during the
+ * restart retires it, so that the recovery that follows an interruption is
+ * not timed as the restart; a restart that gave no output says so once. */
+void aRestartIsReportedOnceAndEndsWithTheStream()
+{
+    using uml::audio::RestartWatch;
+    const auto at = [](int milliseconds) {
+        return origin + std::chrono::milliseconds(milliseconds);
+    };
+    RestartWatch watch;
+    require(!watch.active() && !watch.consumed(at(10)) && !watch.failed(at(10)),
+        "nothing to report before a restart");
+    watch.begin(at(100));
+    require(watch.active() && !watch.running(), "under way, not running");
+    require(!watch.consumed(at(150)), "a period before the start is not it");
+    watch.started(at(190));
+    const auto report = watch.consumed(at(350));
+    require(report && report->running == milliseconds(90) &&
+            report->consumed == milliseconds(250),
+        "the engine ran after 90 ms and the first period was consumed after 250");
+    require(!watch.active() && !watch.consumed(at(400)), "said once");
+
+    // A stop during the restart retires it: the interruption's recovery that
+    // follows starts the engine and the player consumes, and nothing is said.
+    watch.begin(at(1000));
+    watch.retire();
+    watch.started(at(1500));
+    require(!watch.active() && !watch.running(),
+        "a recovery that follows a stop is not the restart");
+    require(!watch.consumed(at(1700)) && !watch.failed(at(1700)),
+        "and it reports nothing, neither a time nor a failure");
+
+    // A restart that gave no output says so once.
+    watch.begin(at(2000));
+    const auto took = watch.failed(at(2300));
+    require(took && *took == milliseconds(300), "the failure took 300 ms");
+    require(!watch.failed(at(2400)) && !watch.consumed(at(2400)), "once");
+}
+
 } // namespace
 
 int main()
@@ -688,5 +728,6 @@ int main()
     theClockPassesToTheSinkWhereItStands();
     aClickEveryTwoHundredMillisecondsRestsOnce();
     theOutputsLatencyIsAddedToTheBound();
+    aRestartIsReportedOnceAndEndsWithTheStream();
     return 0;
 }
