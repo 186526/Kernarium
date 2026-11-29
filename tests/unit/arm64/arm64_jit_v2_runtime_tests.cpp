@@ -1061,6 +1061,52 @@ void top_byte_ignore_probes_the_untagged_address()
 	}
 }
 
+/* The AOT step enters a unit past its charge: a memory unit retires what it
+ * runs, through a refill, and a terminal exit retires the instructions
+ * before it and the helper's own. */
+void a_step_through_a_memory_unit_retires_what_it_runs()
+{
+	alignas(4096) static std::array<std::uint64_t, 512> host_page{};
+	host_page = {};
+	host_page[2] = 0x0bad'cafe'0bad'cafeULL;
+	refill_host_page = reinterpret_cast<std::uintptr_t>(host_page.data());
+	constexpr std::uint64_t guest_page = 0x6000'0000'1000ULL;
+	for (const bool refuses : {false, true}) {
+		Fixture fixture;
+		refill_seen = {};
+		terminal_seen = {};
+		terminal_event = Event::memory_fault;
+		terminal_retired = 0;
+		fixture.context.entries.refill = refuses ? &refusing_refill : &plain_refill;
+		fixture.context.entries.terminal = &recording_terminal;
+		constexpr std::uint32_t length = 4;
+		UnitBuilder unit{unit_pc, length};
+		unit.emit(add_x0_one);
+		lower_access(unit, 0xf940'0820U, 1);  // ldr x0, [x1, #16]
+		unit.emit(add_x0_one);
+		unit.emit(add_x0_one);
+		unit.exit(ExitKind::end, 3, unit_pc + 16);
+		const auto *code = fixture.install(unit);
+		record_sites(fixture.context, unit, code);
+		CpuState cpu{};
+		cpu.registers[0] = 100;
+		cpu.registers[1] = guest_page;
+		const auto outcome =
+			unpack(v2::enter(cpu, *fixture.tlb, fixture.context, code, length, true));
+		if (refuses) {
+			require(outcome.event == Event::memory_fault);
+			require(outcome.retired == 1 && terminal_seen.calls == 1);
+			require(cpu.pc == unit_pc + 4 && cpu.registers[0] == 101);
+		} else {
+			require(outcome.event == Event::continued);
+			require(outcome.retired == length && refill_seen.calls == 1);
+			/* add, the load that replaced x0, then two adds. */
+			require(cpu.registers[0] == 0x0bad'cafe'0bad'cafeULL + 2);
+			require(cpu.pc == unit_pc + 16);
+		}
+	}
+}
+
 /* A misaligned SP leaves for the stub before the access even when the TLB
  * holds the page: the check is the unit's own, and the stub's refill, which
  * sees the SP, leaves for the terminal exit. */
@@ -1159,5 +1205,6 @@ int main(int argc, char **argv)
 	ROW(the_terminal_exit_reports_the_instruction_and_its_count);
 	ROW(top_byte_ignore_probes_the_untagged_address);
 	ROW(a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached);
+	ROW(a_step_through_a_memory_unit_retires_what_it_runs);
 	return 0;
 }
