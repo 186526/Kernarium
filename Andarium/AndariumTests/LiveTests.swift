@@ -74,6 +74,13 @@ struct ConsoleSinkTests {
         }
     }
 
+    private nonisolated final class Count: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var n: Int { lock.withLock { value } }
+        func bump() { lock.withLock { value += 1 } }
+    }
+
     @Test func milestonesArriveFromAnyThreadInOrder() async {
         let collector = Collector()
         let sink = ConsoleSink { collector.add($0, $1, $2) }
@@ -92,6 +99,20 @@ struct ConsoleSinkTests {
         #expect(collector.recoveryStarts == 1)
         sink.feed(Data("init: processing action (sys.boot_completed=1) from (/x:1)\n".utf8))
         #expect(collector.bootCompletions == 1 && collector.recoveryStarts == 1)
+    }
+
+    @Test func initsReportOfAPowerCtlIsHeardOnceHoweverTheConsoleSplitsIt() {
+        let collector = Collector()
+        let down = Count()
+        let sink = ConsoleSink(report: { collector.add($0, $1, $2) }, goingDown: { down.bump() })
+        sink.feed(Data("init: processing action (sys.boot_completed=1) from (/x:1)\n".utf8))
+        sink.feed(Data("libbinder: Shutdown prevented by forcePersist override flag.\n".utf8))
+        #expect(down.n == 0, "no other line is a power-off")
+        sink.feed(Data("[  127.889770][   T84] init: Received sys.power".utf8))
+        #expect(down.n == 0, "a line is read when it is complete")
+        sink.feed(Data("ctl='shutdown,' from pid: 571 (system_server)\n".utf8))
+        #expect(down.n == 1)
+        #expect(collector.bootCompletions == 1, "and the power-off is no boot completion")
     }
 }
 

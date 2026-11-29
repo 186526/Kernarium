@@ -20,6 +20,8 @@ import Observation
 ///   repair as any other.
 /// - What Android is taken to hold is handed on whenever it changes (`heldChanged`), so that a restart in place
 ///   begins with it told.
+/// - Once Android has begun to power off or restart (`androidGoingDown`), nothing more is sent in the boot, and the
+///   reply to the exchange that runs changes nothing.
 /// - A release whose image carries no helper (`SystemInfo.displayEdges`) is asked nothing.
 @MainActor
 final class EdgesRuntime {
@@ -110,6 +112,17 @@ final class EdgesRuntime {
         let ticket = link.trigger(need, makeID: makeID)
         if ticket == nil { lastTold = nil }
         run(ticket)
+    }
+
+    /// Android has begun to power off or restart (the console's `sys.powerctl`): the exchange that runs is let go and
+    /// nothing more is sent until the next boot begins, so that the guest going away is no failure (`EdgesLink`). The
+    /// scene is still watched and settled, which states nothing.
+    func androidGoingDown() {
+        guard running, !link.goingDown else { return }
+        if link.sending != nil { log("EDGES: Android is going down; the exchange in flight is let go") }
+        exchange?.cancel()
+        link.androidGoingDown()
+        publish()
     }
 
     /// The run ended: nothing of it stands.

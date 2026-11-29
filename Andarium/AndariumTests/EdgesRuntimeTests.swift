@@ -45,6 +45,8 @@ struct EdgesRuntimeTests {
             /// Refuses the shape as out of range once the gate is open, as the helper does for a display that
             /// changed under its verification, and answers as the helper does for every request after it.
             case parkedRefusal(Gate)
+            /// The adb shell is gone once the gate is open, as it is when Android powers off while a request waits.
+            case parkedUnreachable(Gate)
         }
         var behaviour = Behaviour.helper
         private(set) var commands: [String] = []
@@ -67,6 +69,10 @@ struct EdgesRuntimeTests {
                 return ShellResult(stdout: Data("nostart idle\n".utf8), exitCode: 3)
             case .parked(let gate):
                 await gate.wait()
+            case .parkedUnreachable(let gate):
+                await gate.wait()
+                answered += 1
+                throw CancellationError()
             case .parkedRefusal(let gate):
                 behaviour = .helper
                 await gate.wait()
@@ -518,6 +524,103 @@ struct EdgesRuntimeTests {
         await settled(model, guest)
         #expect(model.guestArea == whole && model.edgesLink.outcome == .told && !model.edgesNoticeShowing)
         #expect(guest.requests.count == 2 && guest.requests[1].id != guest.requests[0].id)
+    }
+
+    // MARK: Android going down
+
+    /// An exchange waits for the guest's shell, Android begins to power off or restart (its console says so), and the
+    /// shell is gone: what happens at the runtime, in the order the guest gives it.
+    @Test func anExchangeThatRunsIntoAndroidGoingDownChangesNothingAndNothingMoreIsSentInTheBoot() async throws {
+        let guest = FakeShell()
+        let gate = Gate()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        var lines: [String] = []
+        runtime.log = { lines.append($0) }
+        var handed: [EdgesPayload?] = []
+        runtime.heldChanged = { handed.append($0) }
+        let need = try #require(model.edgesNeed)
+        runtime.begin(told: need.payload)
+        guest.behaviour = .parkedUnreachable(gate)
+        runtime.androidIsUp()
+        #expect(await until { guest.requests.count == 1 })
+        #expect(model.guestAreaKind == .whole && model.edgesLink.sending != nil)
+        // Android begins to go down while its first exchange is in flight, and its shell goes with it.
+        runtime.androidGoingDown()
+        #expect(model.edgesLink.sending == nil && model.edgesLink.goingDown, "the exchange is let go")
+        gate.open()
+        #expect(await until { guest.answered == 1 }, "the shell did end")
+        await settled(model, guest)
+        #expect(!model.edgesNoticeShowing && model.guestAreaKind == .whole, "no fallback is recorded or shown")
+        #expect(model.edgesLink.outcome == .boot && model.edgesLink.held == need.payload, "what the boot came to stands")
+        #expect(handed.isEmpty, "nothing is forgotten for the next boot: \(handed)")
+        let said = lines.filter { $0.hasPrefix("EDGES:") }
+        #expect(said == ["EDGES: Android is going down; the exchange in flight is let go"], "no failure is logged: \(lines)")
+        // A return and a settle state nothing: the boot is going away.
+        runtime.foreground()
+        runtime.settleNow()
+        await settled(model, guest)
+        #expect(guest.requests.count == 1 && model.edgesLink.sending == nil && !model.edgesNoticeShowing)
+        runtime.androidGoingDown()
+        #expect(lines.filter { $0.hasPrefix("EDGES:") }.count == 1, "heard once")
+        // The restart's boot starts clean, and is told what Android held.
+        runtime.begin(told: model.edgesLink.held)
+        #expect(!model.edgesLink.goingDown && model.edgesLink.outcome == .boot && model.guestAreaKind == .whole)
+        guest.behaviour = .helper
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        #expect(guest.requests.count == 2)
+        runtime.end()
+    }
+
+    @Test func aFailureBeforeAndroidGoesDownKeepsItsNoticeAndTheNextBootAsksAgain() async throws {
+        let guest = FakeShell()
+        guest.behaviour = .notWritten
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesNoticeShowing })
+        runtime.androidGoingDown()
+        #expect(model.edgesNoticeShowing && model.edgesLink.outcome == .failed, "a fallback of the running boot stays announced")
+        runtime.foreground()
+        await settled(model, guest)
+        #expect(guest.requests.count == 1, "and nothing more is asked of it")
+        guest.behaviour = .helper
+        runtime.begin()
+        #expect(!model.edgesNoticeShowing)
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        runtime.end()
+    }
+
+    @Test func androidGoingDownBeforeTheRunBeganOrAfterItEndedIsNoEvent() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.androidGoingDown()
+        #expect(model.edgesLink == EdgesLink() && !runtime.link.goingDown, "no run, nothing to go down")
+        runtime.begin()
+        runtime.end()
+        runtime.androidGoingDown()
+        #expect(!runtime.link.goingDown)
+    }
+
+    @Test func aBootAndroidCompletesAgainAfterItBeganToGoDownIsAskedAgain() async throws {
+        // A restart of Android's userspace, which the guest survives: its adb goes and returns.
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        runtime.androidGoingDown()
+        runtime.foreground()
+        await settled(model, guest)
+        #expect(guest.requests.count == 1)
+        runtime.androidIsUp()
+        #expect(await until { guest.requests.count == 2 && model.edgesLink.outcome == .told && !model.edgesLink.goingDown })
+        runtime.end()
     }
 
     // MARK: Without an answer, without a helper, after the run
