@@ -22,10 +22,13 @@ public enum BluetoothReport {
         public var session: BluetoothSessionSnapshot?
         /// Starts of the run that had no Bluetooth because nothing said the start used the installation's identity.
         public var unconfirmedStarts: Int
+        /// The launch made Bluetooth LE available (`BluetoothLEAvailability`). Said only when it did not.
+        public var availability: BluetoothLEAvailability
 
         public init(
             switchOn: Bool, authorization: BluetoothAuthorization, releaseOffers: Bool, requested: Bool,
-            session: BluetoothSessionSnapshot?, unconfirmedStarts: Int = 0
+            session: BluetoothSessionSnapshot?, unconfirmedStarts: Int = 0,
+            availability: BluetoothLEAvailability = .on
         ) {
             self.switchOn = switchOn
             self.authorization = authorization
@@ -33,6 +36,7 @@ public enum BluetoothReport {
             self.requested = requested
             self.session = session
             self.unconfirmedStarts = unconfirmedStarts
+            self.availability = availability
         }
     }
 
@@ -46,6 +50,8 @@ public enum BluetoothReport {
         lines.add("iOS bluetooth access: \(words(for: input.authorization))")
         lines.add("Android release offers bluetooth: \(yes(input.releaseOffers))")
         lines.add("this run asked for bluetooth: \(yes(input.requested))")
+        // Said only when it is off: the report of a launch that offers Bluetooth keeps its text.
+        if !input.availability.isOn { lines.add("bluetooth LE in this launch: not available") }
         // Said only when it happened: the report of any other run keeps its text.
         if input.unconfirmedStarts > 0 { lines.count("starts without bluetooth, identity not confirmed", input.unconfirmedStarts) }
         guard let session = input.session else {

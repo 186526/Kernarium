@@ -463,7 +463,9 @@ reads, as Debug does. A launch that sets no `ANDARIUM_` or
   `NSBluetoothAlwaysUsageDescription` in both (the prompt's text, with its
   translations in `InfoPlist.xcstrings`); `AndariumPreview` inherits the
   condition but has no `Live/` code and no usage key. The feature is central
-  only, with no background mode. `check-release-archive.py` requires the usage
+  only, with no background mode, and is not offered unless the launch says so
+  (`ANDARIUM_BLUETOOTH_LE=on`); the usage text and the CoreBluetooth load stay in
+  every archive. `check-release-archive.py` requires the usage
   text, and a load command for the system's CoreBluetooth (its install name,
   strong or weak) in every slice of the executable the Info.plist names, or of
   its own `<executable>.debug.dylib` where a debug build keeps its code; the
@@ -1167,10 +1169,11 @@ channel reads at most once
 
   The application on a device runs it
   (`ANDARIUM_BLUETOOTH`, [Configurations](#configurations)), for a run that
-  asks for it: the guest's Bluetooth switch is on, iOS allows Bluetooth, the
-  Android release offers it (`ReleaseBootOptions.bluetooth`) and this is not
-  the Simulator, which has no radio and never makes a central manager
-  (`BluetoothStart`). `BluetoothSession` is the run's one object: each boot
+  asks for it: Bluetooth LE is available in the launch
+  (`BluetoothLEAvailability`, below), the guest's Bluetooth switch is on, iOS
+  allows Bluetooth, the Android release offers it
+  (`ReleaseBootOptions.bluetooth`) and this is not the Simulator, which has no
+  radio and never makes a central manager (`BluetoothStart`). `BluetoothSession` is the run's one object: each boot
   gets its own radio, gate, bridge, controller and stream, and its counters
   and the run's totals are what the bug report says. The first round of
   attempts to open the guest's stream starts with the boot, tries every
@@ -1211,7 +1214,9 @@ channel reads at most once
   carries `andarium/bluetooth.txt` (`BluetoothReport`): the switch, iOS's
   access, what the release offers, whether the run asked, and the counters of
   the session, controller, bridge, gate and radio, as fixed words and
-  numbers.
+  numbers. Where Bluetooth LE is not available it reads the switch as off,
+  says the run asked for nothing and adds "bluetooth LE in this launch: not
+  available".
 - **Location.** Location is a per-guest switch under Capabilities on Home,
   off for a new guest and for one stored before. iOS is asked, for
   when-in-use access, only when the person turns it on; Andarium has no
@@ -1316,9 +1321,14 @@ channel reads at most once
   `CameraGuestTests` boots one through this runtime on the synthetic camera and
   reads the vendor SKU, the camera IDs and the lens cover of a live and a
   blocked session.
-- **Bluetooth LE switch.** Bluetooth LE is a per-guest switch under Capabilities
-  on Home, after Camera and before Haptics; it is off for a new guest and for one
-  stored before. Its tile shows the Bluetooth mark, a template image of the
+- **Bluetooth LE switch.** Bluetooth LE exists behind the launch setting
+  `ANDARIUM_BLUETOOTH_LE=on` (`BluetoothLEAvailability`) for testing and is not
+  offered: without it no row names it, no session is made, no Core Bluetooth
+  controller is made (so iOS is never asked), the boot request carries no
+  Bluetooth bit, the feedback has no line for it and a guest's stored switch is
+  neither read into behaviour nor changed. With the setting, Bluetooth LE is a
+  per-guest switch under Capabilities on Home, after Camera and before Haptics;
+  it is off for a new guest and for one stored before. Its tile shows the Bluetooth mark, a template image of the
   asset catalog (`BluetoothMark.imageset`, a stroke drawn from the mark's
   geometry: SF Symbols has no public glyph for it), where the other rows show
   symbols. The row exists only in a build that has Bluetooth
@@ -1338,7 +1348,7 @@ channel reads at most once
   manager) the row is off and disabled with a note and keeps the person's
   choice. The preview shows each state (`-screen home-bluetooth-on`, `-denied`,
   `-restricted`, `-unavailable`, `-alert`, `-restricted-alert` and
-  `-not-offered`). The information block of a feedback mail ends with a line
+  `-not-offered`, each with `-bluetoothLE on`). The information block of a feedback mail ends with a line
   for it, in English.
 - **Root.** Root is a per-guest switch in a section of its own on Home, after
   Capabilities (`RootSection`; the guest's `RootState`, off for a new guest and
@@ -2223,6 +2233,10 @@ an image without the command.
 `ANDARIUM_ANDROID_APPS_PROBE=1`, with the probe, gives its session the played list of
 made-up Android apps that Add to Home Screen's preview screens use, in the cache and
 the App Shortcuts, so that Apple's Shortcuts shows their tiles under Andarium.
+`ANDARIUM_BLUETOOTH_LE=on` makes Bluetooth LE available for the run
+(`BluetoothLEAvailability`, read once at the launch); any other value, and none,
+leaves it off. It states nothing else, so a launch that states only it is still
+the person's own, and the Preview takes `-bluetoothLE on`.
 `ANDARIUM_BLUETOOTH_REPORT_SECONDS` (5 to 600; a Debug build only) prints the run's
 Bluetooth report on the console every that many seconds while a normal run goes on
 and once more when it ends, each line behind `Andarium bluetooth report: `.

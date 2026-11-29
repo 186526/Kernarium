@@ -134,7 +134,9 @@ final class LiveRuntime: RuntimeDriver {
         identityFile: { [unowned self] in InstanceFiles(directory: storage.locations.directory).identity },
         // The access the Bluetooth row holds, which a start reads again first (`SystemBluetoothSource` is the one
         // place that reads Core Bluetooth's authorization).
-        authorization: { [unowned self] in model?.bluetoothAccess.authorization ?? .notDetermined })
+        authorization: { [unowned self] in model?.bluetoothAccess.authorization ?? .notDetermined },
+        // The launch's value, which the model holds: without it the run asks for nothing and says so in the report.
+        availability: { [unowned self] in model?.bluetoothLE ?? .off })
     #endif
     #if ANDARIUM_BLUETOOTH && DEBUG
     /// The run's Bluetooth report on the console, for a harness launch that states its period
@@ -411,8 +413,8 @@ final class LiveRuntime: RuntimeDriver {
         model.camera = CameraController(model: model, source: SystemCameraSource())
         #if ANDARIUM_BLUETOOTH
         // Bluetooth is read once, when the guest starts, as the camera is: reading the access asks nothing and makes
-        // no manager.
-        model.bluetooth = BluetoothController(model: model, source: SystemBluetoothSource())
+        // no manager. Without the launch's value there is no controller, so Core Bluetooth is not read at all.
+        if model.bluetoothLE.isOn { model.bluetooth = BluetoothController(model: model, source: SystemBluetoothSource()) }
         #endif
         #if ANDARIUM_BLUETOOTH && DEBUG
         bluetoothReportConsole.report = { [weak self] in

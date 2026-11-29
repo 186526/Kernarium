@@ -39,17 +39,23 @@ final class BluetoothRun {
     private var unconfirmedStarts = 0
     private let authorization: () -> BluetoothAuthorization
     private let simulator: Bool
+    /// Whether the launch offers Bluetooth LE (`BluetoothLEAvailability`): without it the run asks for nothing, whatever
+    /// the guest stored, and the report says so.
+    private let availability: () -> BluetoothLEAvailability
 
     /// `identityFile` is where the runtime keeps the installation's identity, whose sibling holds its Bluetooth address
-    /// and salt. `authorization` and `simulator` are iOS's and the device's own, and a test's to set.
+    /// and salt. `authorization` and `simulator` are iOS's and the device's own, and a test's to set; `availability` is
+    /// the launch's, off unless it is given.
     init(
         identityFile: @escaping () -> URL,
         authorization: @escaping () -> BluetoothAuthorization = { RadioMapping.currentAuthorization },
-        simulator: Bool = BluetoothRun.inSimulator
+        simulator: Bool = BluetoothRun.inSimulator,
+        availability: @escaping () -> BluetoothLEAvailability = { .off }
     ) {
         self.identityFile = identityFile
         self.authorization = authorization
         self.simulator = simulator
+        self.availability = availability
     }
 
     static var inSimulator: Bool {
@@ -60,8 +66,8 @@ final class BluetoothRun {
         #endif
     }
 
-    /// The run begins: does it ask for Bluetooth. True only when the person's switch is on, iOS allows it, the Android
-    /// release offers it, and the device is not the Simulator.
+    /// The run begins: does it ask for Bluetooth. True only when the launch offers Bluetooth LE, the person's switch is
+    /// on, iOS allows it, the Android release offers it, and the device is not the Simulator.
     func begin(switchOn: Bool, releaseOffers: Bool) -> Bool {
         endSession()
         // What the run before it said is no more: its late snapshot is refused, and the report has none until this
@@ -69,7 +75,7 @@ final class BluetoothRun {
         _ = mailbox.beginRun()
         requested = BluetoothStart.requested(
             switchOn: switchOn, authorization: authorization(), releaseOffers: releaseOffers, compiledIn: true,
-            simulator: simulator)
+            simulator: simulator, availability: availability())
         identity = nil
         snapshot = nil
         unconfirmedStarts = 0
@@ -139,10 +145,13 @@ final class BluetoothRun {
     }
 
     func reportEntry(switchOn: Bool, releaseOffers: Bool) -> BugReportArchive.Entry {
-        BluetoothReport.entry(
+        let availability = availability()
+        return BluetoothReport.entry(
             .init(
-                switchOn: switchOn, authorization: authorization(), releaseOffers: releaseOffers,
-                requested: requested, session: snapshot, unconfirmedStarts: unconfirmedStarts))
+                // A stored switch is read as off without the launch's value, as the start reads it.
+                switchOn: switchOn && availability.isOn, authorization: authorization(), releaseOffers: releaseOffers,
+                requested: requested, session: snapshot, unconfirmedStarts: unconfirmedStarts,
+                availability: availability))
     }
 }
 

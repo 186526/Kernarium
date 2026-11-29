@@ -563,7 +563,13 @@ Camera is off, drawn in a window) play iOS's
 permission with a fake and open no camera;
 the Simulator has no camera and `simctl privacy` cannot grant or revoke one, so
 the denied, restricted and absent states are shown by the preview
-(`-systemCamera` asks the Simulator's own permission). The Bluetooth setting's
+(`-systemCamera` asks the Simulator's own permission). Bluetooth LE is
+available only with `ANDARIUM_BLUETOOTH_LE=on` (`BluetoothLEAvailability`): the
+rows of the feature run with it (a hosted test sets it on the model, the preview
+takes `-bluetoothLE on`), and the rows of the value off (`BluetoothAvailabilityTests`,
+`BluetoothSwitchTests`, `BluetoothReportTests`, `BluetoothRowUITests`) check no
+row, no session, no controller, no feedback line and the stored switch left as it
+was. The Bluetooth setting's
 hosted tests (`BluetoothFlowTests`, `BluetoothWordsTests` and
 `BluetoothOfferTests` of `AndariumTests`, `BluetoothRowAccessibilityTests` for
 the row's order, label and hints in the accessibility tree, and

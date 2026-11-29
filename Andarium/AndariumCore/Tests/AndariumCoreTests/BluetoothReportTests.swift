@@ -206,6 +206,26 @@ struct BluetoothReportTests {
         #expect(!BluetoothReport.text(input()).contains("identity not confirmed"))
     }
 
+    /// A launch that does not offer Bluetooth LE says so, once, and no other launch's report gains a line. The switch
+    /// is as the run read it (off, whatever the guest stored) and the run asked for nothing.
+    @Test func aLaunchWithoutBluetoothLESaysSoAndOtherReportsKeepTheirText() {
+        let text = BluetoothReport.text(
+            .init(
+                switchOn: false, authorization: .notDetermined, releaseOffers: true, requested: false, session: nil,
+                availability: .off))
+        #expect(text == """
+            bluetooth switch: off
+            iOS bluetooth access: not asked
+            Android release offers bluetooth: yes
+            this run asked for bluetooth: no
+            bluetooth LE in this launch: not available
+            bluetooth session in this run: none
+
+            """)
+        #expect(!BluetoothReport.text(input()).contains("in this launch"))
+        #expect(!BluetoothReport.text(input(session: BluetoothSessionSnapshot())).contains("in this launch"))
+    }
+
     @Test func everyAccessAndPowerHasItsOwnWords() {
         let accesses: [BluetoothAuthorization] = [.notDetermined, .restricted, .denied, .allowedAlways]
         let access = accesses.map {

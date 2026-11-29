@@ -80,9 +80,55 @@ struct BluetoothSwitchTests {
             for access in all {
                 let asked = BluetoothStart.requested(
                     switchOn: on, authorization: access.authorization, releaseOffers: true, compiledIn: true,
-                    simulator: false)
+                    simulator: false, availability: .on)
                 #expect(asked == (on && access == .allowed), "switch \(on), \(access)")
             }
+        }
+    }
+
+    // MARK: Bluetooth LE is not available unless the launch says so
+
+    @Test func onlyTheLaunchValueOnMakesBluetoothLEAvailable() {
+        #expect(!BluetoothLEAvailability.off.isOn)
+        #expect(BluetoothLEAvailability.on.isOn)
+        #expect(BluetoothLEAvailability(launchValue: "on") == .on)
+        for stated in [nil, "", "ON", "On", "1", "0", "true", "yes", "off", " on", "on ", "on\n"] as [String?] {
+            #expect(BluetoothLEAvailability(launchValue: stated) == .off, "\(String(describing: stated))")
+        }
+    }
+
+    @Test func withBluetoothLEOffNoStartAsksForBluetoothWhateverElseHolds() {
+        let all: [BluetoothAccess] = [.unavailable, .notDetermined, .restricted, .denied, .allowed]
+        for on in [false, true] {
+            for access in all {
+                for offers in [false, true] {
+                    for simulator in [false, true] {
+                        // The stored switch and a radio that is allowed do not matter: nothing is asked.
+                        let comment = "switch \(on), \(access), release \(offers), simulator \(simulator)"
+                        #expect(
+                            !BluetoothStart.requested(
+                                switchOn: on, authorization: access.authorization, releaseOffers: offers,
+                                compiledIn: true, simulator: simulator, availability: .off), "\(comment)")
+                        // A start that is not told the launch's value is off too.
+                        #expect(
+                            !BluetoothStart.requested(
+                                switchOn: on, authorization: access.authorization, releaseOffers: offers,
+                                compiledIn: true, simulator: simulator), "\(comment), no value")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func aStoredSwitchIsKeptWhateverTheAvailabilityIs() throws {
+        for availability in [BluetoothLEAvailability.off, .on] {
+            var guest = Guest.fresh(on: host)
+            guest.bluetooth = true
+            // The value is read by the start's rule and by nothing that writes the guest.
+            _ = BluetoothStart.requested(
+                switchOn: guest.bluetooth, authorization: .allowedAlways, releaseOffers: true, compiledIn: true,
+                simulator: false, availability: availability)
+            #expect(try JSONDecoder().decode(Guest.self, from: JSONEncoder().encode(guest)).bluetooth, "\(availability)")
         }
     }
 }

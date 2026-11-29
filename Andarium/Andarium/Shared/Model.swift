@@ -1135,11 +1135,20 @@ final class AppModel {
     /// mode" only then. The device application reads it from the staged
     /// release; nothing else sets it.
     var rootSafeModeAvailable = false
+    /// Whether the launch offers Bluetooth LE for the guest
+    /// (`BluetoothLEAvailability`): off in every shipped build, on only where a
+    /// harness launch says so. Without it nothing shows the row or makes a
+    /// session, iOS is never asked, and the guest's stored switch is neither
+    /// read into behaviour nor changed.
+    var bluetoothLE = BluetoothLEAvailability.off
     /// The build has Bluetooth for the guest and the release this copy carries
-    /// names it (`ReleaseBootOptions.bluetooth`): Home shows the Bluetooth row
-    /// only then. The device application reads it from the staged release; a
-    /// preview screen sets it.
-    var bluetoothOffered = false
+    /// names it (`ReleaseBootOptions.bluetooth`). The device application reads
+    /// it from the staged release; a preview screen sets it.
+    var bluetoothReleaseOffers = false
+    /// Whether Bluetooth LE is offered here: the launch makes it available and
+    /// the build and release have it. Home shows the Bluetooth row, and the
+    /// feedback says where it stands, only then.
+    var bluetoothOffered: Bool { bluetoothLE.isOn && bluetoothReleaseOffers }
     /// The alert that asks before a safe start is up (`Model+Root.swift`).
     var rootSafeStartAlertShowing = false
     /// The boot of `bootRun` that the person started in safe mode: Android's
@@ -3092,7 +3101,7 @@ final class AppModel {
     /// question is under way. Access that was refused or taken away, or a
     /// device without Bluetooth, shows it off.
     var bluetoothShownOn: Bool {
-        guard guest?.bluetooth == true else { return false }
+        guard bluetoothLE.isOn, guest?.bluetooth == true else { return false }
         switch bluetoothAccess {
         case .allowed: return true
         case .notDetermined: return bluetoothAsking
@@ -3106,7 +3115,9 @@ final class AppModel {
     /// told why and, where Settings has the way out, offered Andarium's page
     /// there.
     func setBluetooth(_ on: Bool) {
-        guard guest != nil else { return }
+        // With Bluetooth LE not available nothing draws the row, and what the
+        // guest stored stays as it is for the version that offers it.
+        guard bluetoothLE.isOn, guest != nil else { return }
         guard on else {
             bluetoothAwaitsSettings = false
             bluetoothAsking = false
@@ -3138,6 +3149,9 @@ final class AppModel {
     /// device without Bluetooth keeps it; access the person went to Settings to
     /// give turns the switch they tapped on.
     func bluetoothAccessChanged(_ access: BluetoothAccess) {
+        // Nothing reads iOS's access without the launch's value, and a stored
+        // switch is not taken back by an access nobody asked about.
+        guard bluetoothLE.isOn else { return }
         bluetoothAccess = access
         switch access {
         case .unavailable:

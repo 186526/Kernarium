@@ -11,7 +11,7 @@ struct BluetoothRunTests {
     private func run(authorization: BluetoothAuthorization = .allowedAlways, simulator: Bool = false) -> BluetoothRun {
         BluetoothRun(
             identityFile: { URL(fileURLWithPath: "/nonexistent/identity.json") }, authorization: { authorization },
-            simulator: simulator)
+            simulator: simulator, availability: { .on })
     }
 
     @Test func whatTheRunAskedForIsStillItsFactAfterTheRunEnded() {
@@ -59,7 +59,8 @@ struct BluetoothRunTests {
         let (files, remove) = try installation(dataDisk: false)
         defer { remove() }
         let run = BluetoothRun(
-            identityFile: { files.identity }, authorization: { .allowedAlways }, simulator: false)
+            identityFile: { files.identity }, authorization: { .allowedAlways }, simulator: false,
+            availability: { .on })
         #expect(run.begin(switchOn: true, releaseOffers: true))
         // The runtime made the data disk and could not replace the identity file: the old pair stays as it was.
         try Data([0]).write(to: files.data)
@@ -79,7 +80,8 @@ struct BluetoothRunTests {
         let (files, remove) = try installation(dataDisk: false)
         defer { remove() }
         let run = BluetoothRun(
-            identityFile: { files.identity }, authorization: { .allowedAlways }, simulator: false)
+            identityFile: { files.identity }, authorization: { .allowedAlways }, simulator: false,
+            availability: { .on })
         #expect(run.begin(switchOn: true, releaseOffers: true))
         try Data([0]).write(to: files.data)
         try Self.identityText(serial: "f9e8d7c6b5a40312").write(to: files.identity, atomically: true, encoding: .utf8)
@@ -96,7 +98,8 @@ struct BluetoothRunTests {
         let (files, remove) = try installation(dataDisk: true)
         defer { remove() }
         let run = BluetoothRun(
-            identityFile: { files.identity }, authorization: { .allowedAlways }, simulator: false)
+            identityFile: { files.identity }, authorization: { .allowedAlways }, simulator: false,
+            availability: { .on })
         #expect(run.begin(switchOn: true, releaseOffers: true))
         run.runStarted()
         #expect(controllerAddresses(run).contains([0x0a, 0x51, 0x62, 0x73, 0x84, 0x95]))
@@ -107,7 +110,8 @@ struct BluetoothRunTests {
         let (files, remove) = try installation(dataDisk: true)
         defer { remove() }
         let run = BluetoothRun(
-            identityFile: { files.identity }, authorization: { .allowedAlways }, simulator: false)
+            identityFile: { files.identity }, authorization: { .allowedAlways }, simulator: false,
+            availability: { .on })
         #expect(run.begin(switchOn: true, releaseOffers: true))
         // The runtime kept the pair that was there; another one took the names before the application read.
         try Self.identityText(serial: "f9e8d7c6b5a40312").write(to: files.identity, atomically: true, encoding: .utf8)

@@ -114,6 +114,21 @@ nonisolated enum BackgroundModesLaunch {
     }
 }
 
+/// Whether a harness launch offers Bluetooth LE for the guest
+/// (`ANDARIUM_BLUETOOTH_LE=on`; `BluetoothLEAvailability`). Anything else, and
+/// no setting, leaves it off, as in every shipped build: no row names it, no
+/// session is made, iOS is never asked for Bluetooth, and the guest's stored
+/// switch stays as it is. It is read once, at the launch, and is no setting
+/// that `LaunchOverrides` holds, so a launch that states only it is still the
+/// person's own.
+nonisolated enum BluetoothLELaunch {
+    static let environmentName = "ANDARIUM_BLUETOOTH_LE"
+
+    static func availability(in environment: [String: String]) -> BluetoothLEAvailability {
+        BluetoothLEAvailability(launchValue: environment[environmentName])
+    }
+}
+
 /// A harness launch's silent phone (`ANDARIUM_HAPTICS=0`): for that launch the
 /// device plays none of the guest's haptics, as it does while the person's
 /// Haptics switch is off, and the stored switch stays as it is. Anything else

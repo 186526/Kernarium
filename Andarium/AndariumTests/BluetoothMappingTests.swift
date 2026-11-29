@@ -222,7 +222,8 @@ struct BluetoothMappingTests {
     // MARK: The start
 
     @Test func aRunAsksForBluetoothOnlyWithTheSwitchOnTheReleaseAndAnAllowedDevice() {
-        let run = BluetoothRun(identityFile: { URL(fileURLWithPath: "/nonexistent/identity.json") })
+        let run = BluetoothRun(
+            identityFile: { URL(fileURLWithPath: "/nonexistent/identity.json") }, availability: { .on })
         // Nothing here is allowed by iOS yet in a test process, and the Simulator has no radio.
         #expect(!run.begin(switchOn: false, releaseOffers: true))
         #expect(!run.begin(switchOn: true, releaseOffers: false))

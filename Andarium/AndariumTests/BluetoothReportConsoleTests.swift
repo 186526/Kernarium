@@ -233,6 +233,8 @@ struct BluetoothReportConsoleTests {
             system: SystemInfo(version: "17", release: "r2", kernel: "Linux", architecture: "arm64", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
         model.launchApplied = true
+        // The report of a launch that offers Bluetooth LE, as the rows below read it.
+        model.bluetoothLE = .on
         let runtime = LiveRuntime(
             model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")),
             environment: environment)

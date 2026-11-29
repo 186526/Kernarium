@@ -175,7 +175,8 @@ struct OptionRowAccessibilityTests {
                 version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
         model.driver = StubDriver(plan: .normal)
-        model.bluetoothOffered = true
+        model.bluetoothReleaseOffers = true
+        model.bluetoothLE = .on
         return model
     }
 
