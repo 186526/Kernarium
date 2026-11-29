@@ -242,8 +242,9 @@ struct MediaBackgroundGuestTests {
         try await heldGPUStay(seconds: Self.gpuHoldSeconds, retrigger: false)
     }
 
-    /// The same, for a quarter of an hour or more, with the trims sent again
-    /// at a third and two thirds of the stay: Android's own garbage
+    /// The same, for a quarter of an hour or more, with the memory pressure
+    /// raised again at a third and two thirds of the stay (`am` refuses a trim
+    /// level that is not higher than the one set): Android's own garbage
     /// collection and its minute ticks reach the render threads on their own
     /// over such a stay, which a minute and a half skips, and the commands
     /// the host keeps meanwhile stay within its bounds.
@@ -336,7 +337,7 @@ struct MediaBackgroundGuestTests {
                 let elapsed = Self.seconds(since: left)
                 if retrigger, retriggered < 2, elapsed >= stayLength * (retriggered + 1) / 3 {
                     retriggered += 1
-                    let result = try await operations.shell(triggers[0].1, limit: .seconds(60))
+                    let result = try await operations.shell(triggers[1].1, limit: .seconds(60))
                     Self.say("trigger again at +\(elapsed) s: rc \(String(describing: result.exitCode)) \(result.text.replacingOccurrences(of: "\n", with: " | "))")
                 }
                 if retrigger, elapsed % 60 < 10 {
