@@ -529,11 +529,6 @@ struct BackgroundMediaMachine {
     /// lift for its sound (`syncBoost`), and are given back before the
     /// throttle holds them down and before the measures end.
     private(set) var boosted = false
-    /// Whether the guest's page cache is trimmed: what the runtime was last
-    /// told. A guest that runs unseen is trimmed exactly while it is throttled,
-    /// that is, while no sound is lifted (`setTrim`): the trim drops the cache a
-    /// playing guest reads again at once, and a sound is no time for it.
-    private(set) var trimmed = false
     /// Whether the measures of a guest that runs unseen stand
     /// (`applyMeasures` to `removeMeasures`).
     private var measured = false
@@ -836,16 +831,8 @@ struct BackgroundMediaMachine {
     /// service (`syncBoost`).
     private mutating func applyMeasures() {
         measured = true
+        out.append(.setTrim(true))
         setThrottle(!soundPlays)
-    }
-
-    /// The page cache is trimmed while the measures stand and the throttle
-    /// holds (`trimmed`); a quiesce trims once by itself, whether or not the
-    /// guest was trimmed before.
-    private mutating func setTrim(_ on: Bool) {
-        guard trimmed != on else { return }
-        trimmed = on
-        out.append(.setTrim(on))
     }
 
     /// Whether the guest's sound reaches the output, on the output's own
@@ -881,9 +868,7 @@ struct BackgroundMediaMachine {
             if on { syncBoost() }
             out.append(.setThrottle(on))
         }
-        // The trim goes with the throttle, and the raise begins after the
-        // throttle's end and the trim's.
-        setTrim(measured && throttled)
+        // And begins after the throttle's end.
         syncBoost()
     }
 
@@ -985,10 +970,6 @@ struct BackgroundMediaMachine {
         cancelTimer(.outputRecheck)
         forgetSoundExpected()
         measured = false
-        // The trim goes off before the throttle's end settles it, so that the
-        // request below is the one the guest gets, as on main: whatever the
-        // machine believes was delivered, a return or an end asks again.
-        trimmed = false
         setThrottle(false)
         out.append(.setTrim(false))
     }
@@ -1111,10 +1092,9 @@ struct BackgroundMediaMachine {
         endAssertion(.window)
         if hadMeasures { removeMeasures() }
         if case .backgroundKept(let kept, _) = run { removeKeptMeasures(kept) }
-        // Nothing applied to the guest outlives it, whatever run it ended in.
+        // No raise outlives the guest, whatever run it ended in.
         measured = false
         syncBoost()
-        setTrim(false)
         openMicrophone()
         screenTurnedOff = false
         emitAudio(.front)
@@ -1149,10 +1129,8 @@ struct BackgroundMediaMachine {
         resetMedia()
         personPaused = nil
         ledger.discharge()
-        // The new kernel's vCPUs have no policy, whatever the old one's had, and
-        // it boots with its page cache untrimmed.
+        // The new kernel's vCPUs have no policy, whatever the old one's had.
         throttled = false
-        trimmed = false
         forgetSoundExpected()
         switch run {
         case .foreground(.resuming, .none):

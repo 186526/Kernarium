@@ -235,7 +235,7 @@ struct PauseKeptWindowTests {
         rig.clearCalls()
         rig.controller.windowDidStart()
         // iOS keeps the GPU and the process while the window is up.
-        #expect(rig.calls == ["task-end:picture-in-picture", "release", "throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["task-end:picture-in-picture", "release", "trim(true)", "throttle(true)"])
         #expect(rig.controller.phase == .pictureInPicture)
         rig.timers.advance(by: 120)
         #expect(rig.controller.phase == .pictureInPicture)
@@ -247,7 +247,7 @@ struct PauseKeptWindowTests {
         rig.settings.window = .active
         rig.controller.didEnterBackground()
         #expect(rig.calls == [
-            "mic(closed)", "audio(media)", "hold", "flush-wait", "release", "throttle(true)", "trim(true)",
+            "mic(closed)", "audio(media)", "hold", "flush-wait", "release", "trim(true)", "throttle(true)",
         ])
         #expect(rig.timers.pending == 0)
     }
@@ -538,7 +538,7 @@ struct PauseKeptThrottleTests {
         let rig = try Rig.pictureInPicture()
         rig.controller.didEnterBackground()
         rig.controller.windowDidStart()
-        #expect(rig.calls.suffix(2) == ["throttle(true)", "trim(true)"])
+        #expect(rig.calls.suffix(2) == ["trim(true)", "throttle(true)"])
         #expect(rig.controller.isThrottled)
     }
 
@@ -548,7 +548,7 @@ struct PauseKeptThrottleTests {
         rig.controller.didEnterBackground()
         rig.clearCalls()
         rig.controller.windowDidStart()
-        #expect(rig.calls == ["task-end:picture-in-picture", "release"])
+        #expect(rig.calls == ["task-end:picture-in-picture", "release", "trim(true)"])
         #expect(!rig.controller.isThrottled)
         rig.timers.advance(by: 120)
         #expect(rig.controller.phase == .pictureInPicture)
@@ -560,7 +560,7 @@ struct PauseKeptThrottleTests {
         rig.play()
         rig.settings.window = .active
         rig.controller.didEnterBackground()
-        #expect(rig.calls == ["mic(closed)", "audio(media)", "hold", "flush-wait", "release"])
+        #expect(rig.calls == ["mic(closed)", "audio(media)", "hold", "flush-wait", "release", "trim(true)"])
         #expect(!rig.controller.isThrottled)
     }
 
@@ -581,7 +581,7 @@ struct PauseKeptThrottleTests {
         rig.timers.advance(by: 0.4)
         #expect(rig.calls.isEmpty)
         rig.timers.advance(by: 0.2)
-        #expect(rig.calls == ["throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["throttle(true)"])
         #expect(rig.controller.isThrottled)
         #expect(rig.timers.pending == 0)
     }
@@ -592,14 +592,14 @@ struct PauseKeptThrottleTests {
         rig.controller.windowDidStart()
         rig.clearCalls()
         rig.controller.audioEvent(.outputStarted)
-        #expect(rig.calls == ["throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["throttle(false)"])
         rig.controller.audioEvent(.outputStopped)
         // The sound window of the stream that stopped is the hold: the throttle
         // returns when it has run out, with no input to say so.
         rig.timers.advance(by: OutputState.stopWindow - 0.1)
-        #expect(rig.calls == ["throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["throttle(false)"])
         rig.timers.advance(by: 0.2)
-        #expect(rig.calls == ["throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["throttle(false)", "throttle(true)"])
         #expect(rig.controller.isThrottled)
         #expect(rig.timers.pending == 0)
     }
@@ -627,20 +627,20 @@ struct PauseKeptThrottleTests {
         rig.controller.windowDidStart()
         rig.clearCalls()
         rig.controller.audioEvent(.silence)
-        #expect(rig.calls == ["throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["throttle(true)"])
         rig.controller.audioEvent(.sound)
-        #expect(rig.calls == ["throttle(true)", "trim(true)", "throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["throttle(true)", "throttle(false)"])
     }
 
-    @Test func aWindowThatPlaysIsRestoredWithOnlyTheTrimOffAskedAgain() throws {
+    @Test func aWindowThatPlaysIsRestoredWithNothingToUndo() throws {
         let rig = try Rig.pictureInPicture()
         rig.play()
         rig.controller.didEnterBackground()
         rig.controller.windowDidStart()
         rig.clearCalls()
         rig.controller.willEnterForeground()
-        #expect(rig.calls.prefix(3) == ["trim(false)", "audio(front)", "mic(open)"])
-        #expect(!rig.calls.contains("throttle(false)"), "the throttle was never on")
+        #expect(rig.calls.prefix(2) == ["trim(false)", "audio(front)"])
+        #expect(!rig.calls.contains("throttle(false)"))
         let closed = try Rig.pictureInPicture()
         closed.play()
         closed.controller.didEnterBackground()
@@ -678,7 +678,7 @@ struct PauseKeptThrottleTests {
         rig.timers.advance(by: OutputState.stopWindow - 0.1)
         #expect(rig.calls.isEmpty)
         rig.timers.advance(by: 0.2)
-        #expect(rig.calls == ["throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["throttle(true)"])
         #expect(rig.timers.pending == 0)
     }
 
@@ -703,12 +703,12 @@ struct PauseKeptThrottleTests {
     @Test func aSessionTheReaderReportsPlayingLiftsAWindowsThrottleBeforeTheOutputStarts() throws {
         let rig = try pausedWindow()
         rig.controller.mediaSessionDidChange(musicSession())
-        #expect(rig.calls == ["throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["throttle(false)"])
         #expect(!rig.controller.isThrottled)
         // The output starts: its own sound window is the hold from here on.
         rig.controller.audioEvent(.outputStarted)
         rig.timers.advance(by: 60)
-        #expect(rig.calls == ["throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["throttle(false)"])
         #expect(rig.timers.pending == 0)
     }
 
@@ -716,9 +716,9 @@ struct PauseKeptThrottleTests {
         let rig = try pausedWindow()
         rig.controller.mediaSessionDidChange(musicSession())
         rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound - 0.1)
-        #expect(rig.calls == ["throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["throttle(false)"])
         rig.timers.advance(by: 0.2)
-        #expect(rig.calls == ["throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["throttle(false)", "throttle(true)"])
         #expect(rig.timers.pending == 0)
     }
 
@@ -726,7 +726,7 @@ struct PauseKeptThrottleTests {
         let rig = try pausedWindow()
         rig.controller.mediaSessionDidChange(musicSession())
         rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
-        #expect(rig.calls == ["throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["throttle(false)", "throttle(true)"])
         #expect(rig.timers.pending == 0)
     }
 
@@ -750,7 +750,7 @@ struct PauseKeptThrottleTests {
         #expect(rig.calls.isEmpty)
         #expect(rig.controller.isThrottled)
         rig.controller.mediaSessionDidChange(musicSession())
-        #expect(rig.calls == ["throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["throttle(false)"])
     }
 
     @Test func aSessionThatPlaysNoMediaLiftsNothing() throws {
@@ -810,7 +810,7 @@ struct PauseKeptThrottleTests {
         rig.timers.advance(by: OutputState.stopWindow - 0.1)
         rig.controller.mediaSessionDidChange(musicSession())
         rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
-        #expect(rig.calls == ["throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["throttle(true)"])
         #expect(rig.timers.pending == 0)
     }
 
@@ -835,7 +835,7 @@ struct PauseKeptThrottleTests {
     @Test func aSessionThatFlapsBetweenWaitingAndPlayingIsLiftedForTheBoundInAll() throws {
         let rig = try pausedWindow()
         rig.controller.mediaSessionDidChange(musicSession())
-        #expect(rig.calls == ["throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["throttle(false)"])
         // A flap inside the bound goes on with the same lift.
         rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound - 0.5)
         rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.buffering))
@@ -860,11 +860,11 @@ struct PauseKeptThrottleTests {
         let rig = try pausedWindow()
         rig.controller.mediaSessionDidChange(musicSession())
         rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
-        #expect(rig.calls == ["throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["throttle(false)", "throttle(true)"])
         rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
         rig.controller.mediaSessionDidChange(musicSession())
         rig.timers.advance(by: 1)
-        #expect(rig.calls == ["throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["throttle(false)", "throttle(true)"])
         // An output that started is the next sound's own: its window runs out,
         // and the reader's next announcement lifts again.
         rig.controller.audioEvent(.outputStarted)
@@ -875,7 +875,7 @@ struct PauseKeptThrottleTests {
         rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
         rig.clearCalls()
         rig.controller.mediaSessionDidChange(musicSession())
-        #expect(rig.calls == ["throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["throttle(false)"])
     }
 
     // MARK: A Play of the person in a window
@@ -883,13 +883,13 @@ struct PauseKeptThrottleTests {
     @Test func aPlayInAWindowLiftsTheThrottleForTheBound() throws {
         let rig = try pausedWindow()
         rig.controller.remoteCommand(.play)
-        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
         #expect(!rig.controller.isThrottled)
         // No output starts: the lift ends at its bound and the throttle returns.
         rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound - 0.1)
-        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
         rig.timers.advance(by: 0.2)
-        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)"])
         #expect(rig.timers.pending == 0)
     }
 
@@ -897,15 +897,12 @@ struct PauseKeptThrottleTests {
         let rig = try pausedWindow()
         rig.controller.mediaSessionDidChange(musicSession())
         rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
-        #expect(rig.calls == ["throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["throttle(false)", "throttle(true)"])
         // The person's Play always has a fresh bound.
         rig.controller.remoteCommand(.play)
-        #expect(rig.calls == [
-            "throttle(false)", "trim(false)", "throttle(true)", "trim(true)", "dispatch(play)", "throttle(false)",
-            "trim(false)",
-        ])
+        #expect(rig.calls == ["throttle(false)", "throttle(true)", "dispatch(play)", "throttle(false)"])
         rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
-        #expect(rig.calls.suffix(4) == ["throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls.suffix(2) == ["throttle(false)", "throttle(true)"])
         #expect(rig.timers.pending == 0)
     }
 
@@ -929,14 +926,14 @@ struct PauseKeptThrottleTests {
         rig.controller.mediaSessionDidChange(musicSession())
         rig.controller.audioEvent(.outputStarted)
         rig.timers.advance(by: 60)
-        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
         #expect(rig.timers.pending == 0)
     }
 
     @Test func aReportInAPlaysLiftDoesNotEndItNorSpendTheReadersLift() throws {
         let rig = try pausedWindow()
         rig.controller.remoteCommand(.play)
-        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
         // The command settles: Android says buffering, then paused, inside the
         // lift, as a streaming resume does before it plays.
         rig.timers.advance(by: 0.2)
@@ -944,18 +941,15 @@ struct PauseKeptThrottleTests {
         rig.timers.advance(by: 0.8)
         rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
         #expect(!rig.controller.isThrottled)
-        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "trim(false)"])
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
         // The Play's own lift ends at its bound.
         rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound - 1.0 + 0.1)
-        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)"])
         // Playing after it is the reader's report, and has the reader's one lift.
         rig.controller.mediaSessionDidChange(musicSession())
-        #expect(rig.calls == [
-            "dispatch(play)", "throttle(false)", "trim(false)", "throttle(true)", "trim(true)", "throttle(false)",
-            "trim(false)",
-        ])
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)", "throttle(false)"])
         rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
-        #expect(rig.calls.suffix(4) == ["throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls.suffix(2) == ["throttle(false)", "throttle(true)"])
         #expect(rig.timers.pending == 0)
     }
 
@@ -963,16 +957,13 @@ struct PauseKeptThrottleTests {
         let rig = try pausedWindow()
         rig.controller.remoteCommand(.play)
         rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
-        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)"])
         // A tap inside Android's own screen: the session plays, and the
         // reader's allowance is whole.
         rig.controller.mediaSessionDidChange(musicSession())
-        #expect(rig.calls == [
-            "dispatch(play)", "throttle(false)", "trim(false)", "throttle(true)", "trim(true)", "throttle(false)",
-            "trim(false)",
-        ])
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)", "throttle(false)"])
         rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
-        #expect(rig.calls.suffix(4) == ["throttle(false)", "trim(false)", "throttle(true)", "trim(true)"])
+        #expect(rig.calls.suffix(2) == ["throttle(false)", "throttle(true)"])
         #expect(rig.timers.pending == 0)
     }
 
@@ -1706,6 +1697,23 @@ struct PauseKeptBoostTests {
         #expect(rig.lift == ["boost(false)", "throttle(true)"])
         rig.controller.audioEvent(.sound)
         #expect(rig.lift == ["boost(false)", "throttle(true)", "throttle(false)", "boost(true)"])
+    }
+
+    /// The trim stands with the measures of a window too, whatever the sound
+    /// does to the throttle; the return asks it off.
+    @Test func theTrimOfAWindowStandsWhateverTheSoundDoes() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        #expect(rig.calls.contains("trim(true)"))
+        rig.clearCalls()
+        rig.controller.audioEvent(.silence)
+        rig.controller.audioEvent(.sound)
+        #expect(!rig.calls.contains { $0.hasPrefix("trim") })
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.calls.filter { $0.hasPrefix("trim") } == ["trim(false)"])
     }
 
     @Test func aWindowWaitedForIsNeverRaisedAndTheEndOfAWindowEndsTheRaiseBeforeTheQuiesce() throws {
