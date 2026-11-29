@@ -196,6 +196,8 @@ private struct Rig {
     let log: Log
     let settings: Settings
     let clock: GuestRunClock
+    /// The marker's directory, removed when the rig goes.
+    private let scratch: ScratchDirectory
 
     init(mode: BackgroundMode = .media) throws {
         log = Log()
@@ -205,10 +207,8 @@ private struct Rig {
         settings = Settings()
         settings.mode = mode
         clock = GuestRunClock()
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("andarium-pause-media-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        marker = PauseMarker(url: directory.appendingPathComponent("pause.json"))
+        scratch = try ScratchDirectory("andarium-pause-media-")
+        marker = PauseMarker(url: scratch.url.appendingPathComponent("pause.json"))
         let settings = settings
         let timers = timers
         controller = PauseController(
@@ -645,8 +645,10 @@ struct PauseMediaEdgeTests {
     @Test func aControllerWithNoMediaIsAsItWas() throws {
         let log = Log()
         let effects = PauseFake(log)
-        let marker = PauseMarker(url: FileManager.default.temporaryDirectory
-            .appendingPathComponent("andarium-no-media-\(UUID().uuidString)/pause.json"))
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-no-media-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = PauseMarker(url: directory.appendingPathComponent("pause.json"))
         let controller = PauseController(effects: effects, marker: marker, spaceWait: { _ in })
         controller.guestDidStart()
         controller.mediaSessionDidChange(musicSession())

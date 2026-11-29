@@ -129,14 +129,14 @@ private final class ShellRig {
     let timers = ShellTimers()
     var controller: PauseController?
     var guest: PauseController { controller! }
+    /// The marker's directory, removed when the rig goes.
+    private let scratch: ScratchDirectory
 
     init() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("andarium-pause-shell-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        scratch = try ScratchDirectory("andarium-pause-shell-")
         let timers = timers
         controller = PauseController(
-            effects: effects, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")),
+            effects: effects, marker: PauseMarker(url: scratch.url.appendingPathComponent("pause.json")),
             runClock: GuestRunClock(), spaceWait: { _ in },
             media: MediaBackground(
                 effects: media, timers: timers, mode: { .media }, run: { MediaRunConditions() },

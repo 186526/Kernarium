@@ -39,8 +39,23 @@ public final class FileStoreTest {
         return out;
     }
 
+    /** The directories {@link #directory} made: {@link #main} removes them whatever the checks did. */
+    private static final List<File> CREATED = new ArrayList<>();
+
     private static File directory() throws IOException {
-        return Files.createTempDirectory("uml-edges-store-").toFile();
+        File made = Files.createTempDirectory("uml-edges-store-").toFile();
+        CREATED.add(made);
+        return made;
+    }
+
+    private static void remove(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                remove(child);
+            }
+        }
+        file.delete();
     }
 
     /** I5: the readable state is what the file holds, for every key, after a commit that returned true. */
@@ -196,12 +211,18 @@ public final class FileStoreTest {
     }
 
     public static void main(String[] args) throws IOException {
-        roundTrip();
-        failedWrite();
-        directorySync();
-        createdDirectories();
-        unreadable();
-        System.out.println(checks + " checks");
-        System.out.println("PASS");
+        try {
+            roundTrip();
+            failedWrite();
+            directorySync();
+            createdDirectories();
+            unreadable();
+            System.out.println(checks + " checks");
+            System.out.println("PASS");
+        } finally {
+            for (File made : CREATED) {
+                remove(made);
+            }
+        }
     }
 }
