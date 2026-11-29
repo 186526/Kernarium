@@ -408,9 +408,10 @@ extension Sim {
     /// What the person's own Play does to a guest that runs unseen for media,
     /// from what the machine sent: a Play that went to the guest lifts the
     /// vCPUs' throttle until an output starts or the bound passes, and restarts
-    /// the grace that runs, once. The lift ends with an output's start and with
-    /// the run behind the edge; a grace is a new one when the rule failed again
-    /// after it held, and keeps its start otherwise.
+    /// the grace that runs, once. The lift is the Play's own: no report of the
+    /// session ends it. It ends with an output's start and with the run behind
+    /// the edge; a grace is a new one when the rule failed again after it held,
+    /// and keeps its start otherwise.
     private mutating func trackPlayLift(before: Sim, event: Ev?, effects: [M.Effect]) {
         // A new kernel has nothing of the old one's, and the output's start is
         // the sound that was awaited.
@@ -423,10 +424,17 @@ extension Sim {
         let sentPlay = (event == .cmdPlay || event == .cmdToggle)
             && effects.contains { if case .dispatch(.play, _) = $0 { true } else { false } }
         var restarts = false
-        // A guest that keeps its media plays already: only the grace is lifted.
-        if sentPlay, case .backgroundMedia(.inGrace, _) = before.machine.run {
-            observed.liftUntil = now + M.soundExpectedBound
+        // A guest that keeps its media plays already, and a grace that is due
+        // is left to end: the Play does nothing there. In a grace that runs, it
+        // lifts the throttle unless the output runs and sounds, and restarts the
+        // grace once.
+        if sentPlay, case .backgroundMedia(.inGrace(let start, let lasts, _), _) = before.machine.run, now < start + lasts {
+            if !(before.ghost.live && before.ghost.outputRunning && !before.ghost.silent) {
+                observed.liftUntil = now + M.soundExpectedBound
+            }
             restarts = !before.observed.graceRestarted
+        }
+        if sentPlay, case .backgroundMedia(.inGrace, _) = before.machine.run {
             // The grace's timer is armed again by the Play that restarts it,
             // and by no other.
             let armed = effects.contains { if case .armTimer(.grace, _, _, _) = $0 { true } else { false } }
