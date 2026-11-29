@@ -6,6 +6,7 @@
 #include "memory/domain_heap.hpp"
 #include "memory/guest_ram_commitment.hpp"
 #include "platform/audio_figures.hpp"
+#include "platform/background_figures.hpp"
 #include "platform/frame_figures.hpp"
 #include "platform/gpu_memory_figures.hpp"
 #include "platform/host_state_figures.hpp"
@@ -200,6 +201,10 @@ RunFigures run_figures(bool session_begins) noexcept
 	}
 	figures.sources |= RunFigures::audio;
 	figures.audio_underruns = ::uml::platform::audioFigures().underruns;
+	const auto background = ::uml::platform::backgroundFigures();
+	figures.sources |= RunFigures::background;
+	figures.throttle_ns = background.throttle_ns;
+	figures.raise_ns = background.raise_ns;
 	return figures;
 }
 

@@ -493,7 +493,9 @@ decides what the lifecycle edges do and acts only through
   each frame marked to show at once, before it. It needs the `audio` background mode in
   `Info.plist` and a playback audio session that mixes with other audio.
 - A guest kept running has its vCPU threads at background priority
-  (`set_background_throttle`) and trims its page cache periodically
+  (`set_background_throttle`; `set_background_qos` raises them to the
+  user-initiated quality of service instead, which Andarium asks for while a
+  sound plays) and trims its page cache periodically
   (`set_page_cache_trimming`). `BackgroundPolicy.swift` and `GuestGPUHold.swift`
   document the order of the edges.
 
