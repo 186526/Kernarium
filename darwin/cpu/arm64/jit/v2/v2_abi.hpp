@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include "cpu/arm64/cpu_state.hpp"
+#include "cpu/arm64/jit/v2/v2_layout.h"
+#include "cpu/arm64/layout/assembly_offsets.h"
+#include "cpu/execution_types.hpp"
+
+#include <cstddef>
+#include <cstdint>
+
+/*
+ * The contract between a v2 unit, the trampoline that enters it
+ * (v2_trampolines.S) and the executor. The README of cpu/arm64/jit states
+ * what v2 is; this is the register map, the frame, and the exits.
+ */
+namespace uml::cpu::arm64::jit::v2 {
+
+using Event = ::uml::cpu::EngineEvent;
+
+/* Host registers a unit uses besides the ones that hold the guest's. */
+inline constexpr unsigned host_zero = 31;
+inline constexpr unsigned host_guest_sp = 23;
+inline constexpr unsigned host_budget = 24;
+inline constexpr unsigned host_tlb = 25;
+inline constexpr unsigned scratch0 = 26;
+inline constexpr unsigned scratch1 = 27;
+inline constexpr unsigned scratch2 = 28;
+inline constexpr unsigned scratch_count = 3;
+
+/* Whether guest x`guest` lives in the host register of the same number: x0-x17,
+ * x19-x22 and x30. The others (x18, which is Darwin's; x23, which the guest's
+ * SP replaces; x24-x28, the budget, the TLB and the scratch; x29, the host
+ * frame pointer) live in the frame. */
+[[nodiscard]] constexpr bool guest_in_host(unsigned guest) noexcept
+{
+	return guest <= 17U || (guest >= 19U && guest <= 22U) || guest == 30U;
+}
+
+/* The slot of a guest register that lives in the frame, as an offset from sp. */
+[[nodiscard]] constexpr unsigned guest_slot(unsigned guest) noexcept
+{
+	return UML_V2_SLOT_GUEST + 8U * (guest == 18U ? 0U : guest - 22U);
+}
+
+static_assert(guest_slot(18) == UML_V2_SLOT_GUEST);
+static_assert(guest_slot(23) == UML_V2_SLOT_GUEST + 8);
+static_assert(guest_slot(29) == UML_V2_SLOT_GUEST + 8 * (UML_V2_GUEST_SLOTS - 1));
+static_assert(UML_V2_SLOT_GUEST + 8 * UML_V2_GUEST_SLOTS == UML_V2_SLOT_HOST);
+static_assert(UML_V2_SLOT_HOST + 8 * 10 == UML_V2_FRAME_BYTES);
+static_assert(UML_V2_FRAME_BYTES % 16 == 0);
+static_assert(UML_V2_SLOT_CPU + 8 == UML_V2_SLOT_B0);
+static_assert(offsetof(CpuState, registers) == UML_GADGET_CPU_X0);
+static_assert(offsetof(CpuState, sp) == UML_GADGET_CPU_SP);
+static_assert(offsetof(CpuState, pc) == UML_GADGET_CPU_PC);
+static_assert(offsetof(CpuState, nzcv) == UML_GADGET_CPU_NZCV);
+static_assert(static_cast<int>(Event::system_call) == UML_GADGET_EVENT_SYSCALL);
+static_assert(static_cast<int>(Event::memory_fault) ==
+	      UML_GADGET_EVENT_MEMORY_FAULT);
+static_assert(static_cast<int>(Event::illegal_instruction) ==
+	      UML_GADGET_EVENT_ILLEGAL);
+static_assert(static_cast<int>(Event::breakpoint) ==
+	      UML_GADGET_EVENT_BREAKPOINT);
+static_assert(static_cast<int>(Event::continued) == 0);
+
+/* A unit begins with its charge, `sub budget, budget, #L` and a test of the
+ * sign, so a unit entered past those two words has charged nothing. */
+inline constexpr unsigned charge_words = 2;
+inline constexpr std::uint64_t charge_bytes = 4U * charge_words;
+
+/* The budget of a dispatch, and the instructions a dispatch may retire in all
+ * (jit_runtime_contract.hpp). A unit is at most 64 instructions, so the first
+ * unit's charge can never fail and every dispatch makes progress. */
+inline constexpr std::int64_t dispatch_budget = 4096;
+
+/* The AOT step enters past the charge with a budget no charge can empty
+ * (2^40): the step never chains, and retires exactly what it runs. Its b0 is
+ * the unit's instruction count less that budget, so the charge that was
+ * skipped counts as paid. */
+inline constexpr std::int64_t step_budget = -(std::int64_t{1} << 40);
+
+[[nodiscard]] constexpr std::int64_t step_b0(std::size_t instructions) noexcept
+{
+	return static_cast<std::int64_t>(instructions) + step_budget;
+}
+
+/* Every way a unit leaves. `retired = b0 - (budget + refund)`: the unit's
+ * charge took its whole length off the budget, so each exit adds back what it
+ * did not run, and one more for an instruction that does not retire. */
+enum class ExitKind : std::uint8_t {
+	/* The charge failed: the unit's start, nothing run. */
+	budget,
+	/* A conditional branch taken. */
+	conditional,
+	/* A unit's end: the fall-through to its next word, a direct branch, an
+	 * indirect branch (resolved by the dispatcher in v2's first steps). */
+	end,
+	/* SVC: the instruction after it. */
+	system_call,
+	/* BRK, and a word that is not an instruction: the word itself, counted
+	 * as the legacy backend counts them. */
+	breakpoint,
+	illegal,
+	/* A data or alignment fault: the faulting word, not retired. */
+	fault,
+	/* A semantic operation that completed: the instruction after it. */
+	semantic,
+	/* An exclusive left to the dispatcher: the word itself, not retired. */
+	deferred_exclusive,
+	/* An ISB that found the code changed: the instruction after it. */
+	code_changed,
+};
+
+enum class Resume : std::uint8_t {
+	unit_start,
+	target,
+	instruction,
+	next_instruction,
+};
+
+struct ExitRow final {
+	Event event;
+	Resume resume;
+	/* Whether the instruction the exit is at counts as retired. */
+	bool counted;
+};
+
+[[nodiscard]] constexpr ExitRow exit_row(ExitKind kind) noexcept
+{
+	switch (kind) {
+	case ExitKind::budget:
+		return {Event::continued, Resume::unit_start, false};
+	case ExitKind::conditional:
+	case ExitKind::end:
+		return {Event::continued, Resume::target, true};
+	case ExitKind::system_call:
+		return {Event::system_call, Resume::next_instruction, true};
+	case ExitKind::breakpoint:
+		return {Event::breakpoint, Resume::instruction, true};
+	case ExitKind::illegal:
+		return {Event::illegal_instruction, Resume::instruction, true};
+	case ExitKind::fault:
+		return {Event::memory_fault, Resume::instruction, false};
+	case ExitKind::semantic:
+	case ExitKind::code_changed:
+		return {Event::continued, Resume::next_instruction, true};
+	case ExitKind::deferred_exclusive:
+		return {Event::continued, Resume::instruction, false};
+	}
+	return {Event::fatal, Resume::instruction, false};
+}
+
+/* What the exit at instruction `index` of a unit of `length` adds back to the
+ * budget: the instructions after it, and it too when it does not retire. */
+[[nodiscard]] constexpr std::uint32_t exit_refund(
+	ExitKind kind, std::uint32_t length, std::uint32_t index) noexcept
+{
+	return length - index - (exit_row(kind).counted ? 1U : 0U);
+}
+
+/* The guest PC an exit resumes at. `unit_pc` is the unit's first word,
+ * `index` the instruction the exit is at, `target` where a branch goes. */
+[[nodiscard]] constexpr std::uint64_t exit_resume_pc(
+	ExitKind kind, std::uint64_t unit_pc, std::uint32_t index,
+	std::uint64_t target) noexcept
+{
+	const auto pc = unit_pc + 4U * std::uint64_t{index};
+	switch (exit_row(kind).resume) {
+	case Resume::unit_start:
+		return unit_pc;
+	case Resume::target:
+		return target;
+	case Resume::instruction:
+		return pc;
+	case Resume::next_instruction:
+		return pc + 4U;
+	}
+	return pc;
+}
+
+/* Where the exit that leaves with `event` begins in a slab's thunk copy
+ * (v2_trampolines.S); the events it serves are those of the exit table above.
+ * Every offset is zero for an event the thunk has no exit for, and
+ * thunk_has_exit() says which. */
+[[nodiscard]] bool thunk_has_exit(Event event) noexcept;
+[[nodiscard]] std::uint32_t thunk_exit_offset(Event event) noexcept;
+
+} // namespace uml::cpu::arm64::jit::v2

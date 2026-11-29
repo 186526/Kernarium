@@ -322,7 +322,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             exclusive_run_contention
             reservation_life
             v2_switch
-            v2_fixup)
+            v2_fixup
+            v2_runtime)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
         if(JIT_TEST STREQUAL "cache_validation" OR
            JIT_TEST STREQUAL "a64_indirect_targets")
