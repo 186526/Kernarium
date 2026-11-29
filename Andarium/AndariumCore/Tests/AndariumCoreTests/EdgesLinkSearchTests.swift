@@ -26,10 +26,10 @@ import Testing
 // exchange of exposure that an outside loss has too. The ordinary search starts the run's first boot told and applied;
 // the full search also has it not applied, and restarts into a boot of each kind from any state.
 //
-// The ordinary suite runs a reduced search (no outside loss, one quarantine variant); the two paths to a shape that
-// the host holds and Android has lost, with nothing in flight (an overtaken answer after the loss, and a fold that is
-// undone while the readings disagree), are rows of their own, which a runtime that looks only at an exchange in flight
-// fails. The full size takes minutes, and is opt-in:
+// The ordinary suite runs a reduced search (no outside loss, one quarantine variant, and every order of the first events
+// after one state of an outside loss); the two paths to a shape that the host holds and Android has lost, with nothing in
+// flight (an overtaken answer after the loss, and a fold that is undone while the readings disagree), are rows of their
+// own, which a runtime that looks only at an exchange in flight fails. The full size takes minutes, and is opt-in:
 // `ANDARIUM_EDGES_SEARCH=full swift test -c release -Xswiftc -enable-testing --filter EdgesLinkSearch`.
 
 /// The needs, as shapes that cover only themselves, but for `Cs`, which `C` covers. `O` is nothing told, and needed of
@@ -611,6 +611,34 @@ private struct LinkSearch {
         return w
     }
 
+    /// How many events after the state after the loss the reduced search follows.
+    static let afterTheLossDepth = 10
+
+    /// Every order of the events from the state after the loss, up to `depth` of them: the part of an outside loss that
+    /// the reduced search keeps, whose whole is the full search's (the states after a loss are twice the reduced
+    /// search's, without a bound). Returns the states reached.
+    mutating func afterTheLoss(depth: Int) -> Int {
+        var start = LinkWorld()
+        start.stored = .whole
+        start.forgetsHeld = forgetsHeld
+        guard let seed = stateAfterTheLoss(from: start) else { return 0 }
+        var seen: Set<UInt64> = [seed.key]
+        var frontier = [seed]
+        for _ in 0..<depth {
+            var next: [LinkWorld] = []
+            for w0 in frontier {
+                for e in events {
+                    guard let w = step(w0, e) else { continue }
+                    transitions += 1
+                    invariants(w0, e, w)
+                    if seen.insert(w.key).inserted { next.append(w) }
+                }
+            }
+            frontier = next
+        }
+        return seen.count
+    }
+
     /// Runs the search; returns the numbers and the failures.
     mutating func run() -> (states: Int, transitions: Int, stuck: Int) {
         var totalStates = 0, totalStuck = 0
@@ -649,6 +677,7 @@ private struct LinkSearch {
             }
             totalStates += seen.count
         }
+        if !full { totalStates += afterTheLoss(depth: Self.afterTheLossDepth) }
         return (totalStates, transitions, totalStuck)
     }
 }
@@ -715,6 +744,17 @@ struct EdgesLinkSearchTests {
             #expect(search.failures.isEmpty == forgetsHeld, "forgets \(forgetsHeld): \(search.failures)")
             #expect(forgetsHeld ? w.link.held == nil && w.area == .bottom : w.area == .whole)
         }
+    }
+
+    /// The reduced search follows every order of the first events after the state after the loss, and finds the same
+    /// violation without the look within six of them.
+    @Test func aRuntimeThatDoesNotForgetAHeldShapeIsCaughtWithinSixEventsOfTheStateAfterTheLoss() {
+        var without = LinkSearch(full: false, forgetsHeld: false)
+        _ = without.afterTheLoss(depth: 6)
+        #expect(without.failures.keys.contains { $0.hasPrefix("I1 whole") }, "\(without.failures)")
+        var with = LinkSearch(full: false)
+        _ = with.afterTheLoss(depth: 6)
+        #expect(with.failures.isEmpty, "\(with.failures)")
     }
 
     /// The same on a folding cover: a return rechecks the shape, Android loses what it held with the answer in transit,

@@ -965,9 +965,10 @@ until the check after it is answered, and is not raised again meanwhile; a boot
 that was told the shape and Android did not apply is exposed only until its
 first exchange is judged), that no answer after a change of the scene under its
 exchange counts as current, that the notice follows the outcome, and that every
-order converges. Its reduced size runs with the suite; two traces after an
-outside loss (a shape held with nothing in flight, and a fold that is undone
-while the readings disagree) are rows of their own; the full size is opt-in
+order converges. Its reduced size runs with the suite, with every order of the
+first ten events after one state of an outside loss; two traces after a loss (a
+shape held with nothing in flight, and a fold that is undone while the readings
+disagree) are rows of their own; the full size is opt-in
 (`ANDARIUM_EDGES_SEARCH=full`, optimised:
 `swift test -c release -Xswiftc -enable-testing`); `FoldLayoutTests`
 the cover's guest once its camera is told and the form of its keys in each
