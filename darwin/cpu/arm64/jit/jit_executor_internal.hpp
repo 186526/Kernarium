@@ -492,10 +492,6 @@ private:
   bool aot_selected_{};
   /* The options selected the second A64 backend (cpu/arm64/jit/v2). */
   bool v2_{};
-  /* What a v2 unit reaches through its frame: the entries of its memory slow
-   * path and the sites of its cold stubs; made with the executor when it is
-   * a v2 one. */
-  std::unique_ptr<jit::v2::RuntimeContext> v2_context_;
   CpuState *current_cpu_{};
   std::uint32_t floating_point_syndrome_{};
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -511,6 +507,10 @@ private:
 #endif
   bool link_sequence_initialized_{};
   ::uml::cpu::HostCapabilities host_capabilities_;
+  /* What a v2 unit reaches through its frame: the entries of its memory slow
+   * path and the sites of its cold stubs; made with the executor when it is
+   * a v2 one. Last, so that no other member moves. */
+  std::unique_ptr<jit::v2::RuntimeContext> v2_context_;
 };
 
 #if UML_AOT
