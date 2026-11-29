@@ -172,14 +172,16 @@ public enum FoldPose: Equatable, Sendable {
 ///
 /// - Cover: the guest is today's phone, 382 points wide, the strip beside it
 ///   kept for the camera; under option 3, until Android has been told the
-///   camera, and the whole cover from then on. Beside the strip, the strip
-///   holds the side keys, always open in one column, and the statistics above
-///   them; notices hang from the safe area's top. Once the guest takes the
-///   camera's column too, nothing of Andarium's is in it: the keys are the
-///   closed ones, on the display's own edge below the camera's block, as on an
-///   iPhone (`keysFrame`), and the statistics and the notices hang from the
-///   safe area's top, or below the camera where the camera is over them
-///   (`HudPlacement`).
+///   camera, and the whole cover from then on. Under option 3 the keys are
+///   the closed ones, on the display's own edge below the camera's block, as
+///   on an iPhone (`keysFrame`), from the start of a run: the strip holds
+///   only their handle until the guest takes the camera's column too, and
+///   the statistics and the notices hang from the safe area's top, or below
+///   the camera where the camera is over them (`HudPlacement`). Under the
+///   other options, and after a failed exchange
+///   (`EdgesAreaRule.coverKeysOnTheEdge`), the strip holds the side keys,
+///   always open in one column, and the statistics above them; notices hang
+///   from the safe area's top.
 /// - Inner, upright, bent or flat: the guest is one display across both
 ///   halves, so the hinge never resizes Android. The keys stay on the edge of
 ///   the session's safe area, closed until tapped. Bent, the statistics and the

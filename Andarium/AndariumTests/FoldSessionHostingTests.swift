@@ -970,6 +970,50 @@ struct FoldSessionHostingTests {
         #expect(!rig.reachesGuest(border), "\(pause) s: a click on the right border at the keys' height reaches Android")
     }
 
+    /// The keys' place left as high as it goes on the inner display (whose range starts higher than the cover's) is
+    /// kept to the range of the cover's frame when the phone folds: the keys' view survives the fold, and the first
+    /// move on the cover has to start from where they are drawn, not from the place that was left.
+    @Test func aPlaceLeftHighOnTheInnerDisplayIsKeptToTheCoversRangeWhenThePhoneFolds() async throws {
+        let rig = try await Rig(.turnedFlat, whole: true, release: .helperBeforeAnswer, test: self)
+        defer { rig.end() }
+        let model = rig.model
+        model.screenArea = .whole
+        model.session.sideKeysOpen = false
+        func keys() -> (label: String, frame: CGRect)? { rig.labelledApartFromDisplay().controls.first { $0.label == "Side keys" } }
+        func act(_ name: String) async throws -> Bool {
+            rig.controller.view.layoutIfNeeded()
+            let node = FoldSessionHostingTests.labelledNodes(in: rig.controller.view).first { $0.accessibilityLabel == "Side keys" }
+            guard let action = node?.accessibilityCustomActions?.first(where: { $0.name == name }) else { return false }
+            _ = action.actionHandler?(action)
+            try await Task.sleep(for: .milliseconds(600))
+            rig.controller.view.layoutIfNeeded()
+            return true
+        }
+        #expect(await eventually { keys() != nil }, "the closed keys on the inner display")
+        var moves = 0
+        while moves < 8, try await act("Move up") { moves += 1 }
+        #expect(moves > 0, "the keys offered no move up")
+        rig.pose = .cover
+        rig.sceneDidChange()
+        #expect(await eventually { model.foldPose == .cover && keys() != nil }, "folded, the keys are \(String(describing: keys()))")
+        try await Task.sleep(for: .milliseconds(800))
+        rig.controller.view.layoutIfNeeded()
+        let top = try #require(keys()).frame
+        let plan = try #require(model.sessionPlan)
+        #expect(plan.keys == .edge)
+        // Drawn at the highest place the cover's frame gives the keys.
+        let range = ClosedKeysPlacement.fractions(inHeight: plan.keysFrame.height, clearance: plan.keysClearance)
+        let drawn = ClosedKeysPlacement.frame(
+            in: plan.keysFrame.size, leading: false, fraction: range.lowerBound, clearance: plan.keysClearance)
+            .offsetBy(dx: plan.keysFrame.minX, dy: plan.keysFrame.minY)
+        #expect(abs(top.minY - drawn.minY) < 1.5, "the keys at \(top), not at the highest place \(drawn)")
+        // The first move down goes a whole step from there, not the few points left of a step from the old place.
+        #expect(try await act("Move down"), "the keys offered no move down")
+        let moved = try #require(keys()).frame
+        let step = 0.15 * plan.keysFrame.height
+        #expect(moved.minY - top.minY > step - 4, "the first move down went \(moved.minY - top.minY) pt, not about \(step)")
+    }
+
     /// The guest takes the strip the home indicator keeps only where a swipe from the bottom reaches it: a run in
     /// a scene that does not fill its screen defers no edge, and nor does Recovery. The switch stays on, and the
     /// guest is above the strip until the run defers the edge again.

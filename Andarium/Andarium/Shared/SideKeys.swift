@@ -137,7 +137,10 @@ struct SideKeysOverlay: View {
         GeometryReader { geo in
             keys(in: geo.size)
                 // The keys move with the size: they come back whole, and wait again.
-                .onChange(of: geo.size) { wake += 1 }
+                .onChange(of: geo.size) {
+                    wake += 1
+                    keepFractionInRange(of: geo.size)
+                }
         }
         .ignoresSafeArea(.keyboard)
         .interfaceFeedback(.impact(weight: .light), trigger: keyPresses)
@@ -153,6 +156,15 @@ struct SideKeysOverlay: View {
                 if open { focus = .power }
             }
         }
+    }
+
+    /// The place the keys were left in stays within the range their frame has now: a taller frame's (the inner
+    /// display's, whose range starts higher than the cover's) would otherwise be a place they are not drawn at, and
+    /// the next drag or move would start from it.
+    private func keepFractionInRange(of size: CGSize) {
+        let range = ClosedKeysPlacement.fractions(inHeight: size.height, clearance: clearance)
+        let kept = min(max(range.lowerBound, fraction), range.upperBound)
+        if kept != fraction { fraction = kept }
     }
 
     @ViewBuilder
