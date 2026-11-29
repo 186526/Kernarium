@@ -272,6 +272,112 @@ void a_changed_word_compiles_the_unit_again()
 	require(diagnostics.validation_mismatches == 1);
 }
 
+/* A unit that is warm in the cache is not entered by a dispatch the legacy
+ * backend owns: under a single step, or with a floating-point trap enabled,
+ * the one instruction runs on the legacy path and the unit stays as it was;
+ * once the state allows, the same unit is entered from the cache. */
+void a_warm_unit_is_not_entered_under_a_step_or_a_trap()
+{
+	Program program{7110, 0xa9'0000, {add_x0_one, add_x0_one, svc}};
+	auto executor = make_executor(JitBackend::v2);
+	StaticGuestMemory memory;
+	arm64::CpuState cpu{};
+	cpu.pc = program.base();
+	auto run = run_once(executor, memory, program.generation(), cpu);
+	require(run.event == Event::continued && run.executed == 2);
+	auto diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
+
+	/* A single step runs the first instruction alone. */
+	executor.set_single_step(true);
+	cpu = {};
+	cpu.pc = program.base();
+	run = run_once(executor, memory, program.generation(), cpu);
+	require(run.event == Event::continued && run.executed == 1);
+	require(cpu.registers[0] == 1 && cpu.pc == program.base() + 4);
+	executor.set_single_step(false);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
+	require(diagnostics.v2_handoffs_step == 1 &&
+		diagnostics.v2_handoffs_trap == 0);
+
+	/* So does an enabled invalid-operation trap (FPCR.IOE). */
+	cpu = {};
+	cpu.pc = program.base();
+	cpu.fp_loaded = true;
+	cpu.fpcr = 0x100U;
+	run = run_once(executor, memory, program.generation(), cpu);
+	require(run.event == Event::continued && run.executed == 1);
+	require(cpu.registers[0] == 1 && cpu.pc == program.base() + 4);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
+	require(diagnostics.v2_handoffs_step == 1 &&
+		diagnostics.v2_handoffs_trap == 1);
+
+	/* With neither, the warm unit is entered again from the cache. */
+	cpu = {};
+	cpu.pc = program.base();
+	run = run_once(executor, memory, program.generation(), cpu);
+	require(run.event == Event::continued && run.executed == 2);
+	require(cpu.registers[0] == 2 && cpu.pc == program.base() + 8);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 2);
+}
+
+/* A unit that spans two guest pages is held to the words of both: a word on
+ * its second page that changes compiles it again, and until then the unit is
+ * entered from the cache. */
+void a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes()
+{
+	constexpr unsigned long generation = 7111;
+	constexpr std::uint64_t base = 0xaa'0000;
+	constexpr std::size_t page = DARWIN_UML_GUEST_PAGE_SIZE;
+	JitBacking backing{2};
+	/* The last two words of the first page, then two more and an SVC. */
+	backing.put32(page - 8, add_x0_one);
+	backing.put32(page - 4, add_x0_one);
+	backing.put32(page, add_x0_one);
+	backing.put32(page + 4, add_x0_one);
+	backing.put32(page + 8, svc);
+	JitMapping mapping{generation, base, backing, 2};
+	auto executor = make_executor(JitBackend::v2);
+	StaticGuestMemory memory;
+	const std::uint64_t start = base + page - 8;
+	arm64::CpuState cpu{};
+	cpu.pc = start;
+	auto run = run_once(executor, memory, generation, cpu);
+	require(run.event == Event::continued && run.executed == 4);
+	require(cpu.registers[0] == 4 && cpu.pc == base + page + 8);
+	auto diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_units == 1 && diagnostics.v2_guest_instructions == 4);
+
+	/* Unchanged, the unit is served from the cache. */
+	cpu = {};
+	cpu.pc = start;
+	run = run_once(executor, memory, generation, cpu);
+	require(run.executed == 4 && cpu.registers[0] == 4);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 2);
+
+	/* A word of the second page changes: add x0, x0, #2. */
+	void *destination = nullptr;
+	require(darwin_uml_static_vm_translate(generation, base + page,
+					       DARWIN_UML_STATIC_WRITE,
+					       &destination) ==
+		DARWIN_UML_STATIC_TRANSLATED);
+	const std::uint32_t changed = 0x9100'0800U;
+	std::memcpy(destination, &changed, sizeof(changed));
+	darwin_uml_static_vm_invalidate_code(base + page);
+	cpu = {};
+	cpu.pc = start;
+	run = run_once(executor, memory, generation, cpu);
+	require(run.event == Event::continued && run.executed == 4);
+	require(cpu.registers[0] == 5 && cpu.pc == base + page + 8);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_units == 2 && diagnostics.v2_dispatches == 3);
+	require(diagnostics.validation_mismatches == 1);
+}
+
 /* A full arena is recycled for a v2 unit as for a legacy block, and the units
  * after the reset leave through the thunk copy that the reset wrote again. */
 void a_full_arena_resets_and_the_next_units_run()
@@ -321,6 +427,8 @@ int main()
 	an_unlinked_unit_returns_to_the_dispatcher_at_each_branch();
 	a_unit_of_64_instructions_runs_whole();
 	a_changed_word_compiles_the_unit_again();
+	a_warm_unit_is_not_entered_under_a_step_or_a_trap();
+	a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes();
 	a_full_arena_resets_and_the_next_units_run();
 	return 0;
 }
