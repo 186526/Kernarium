@@ -46,6 +46,8 @@ public final class GlueTest {
 
     private static final String BOOT_ANSWER = "answer v=1 n=boot g=- d=off s=off";
     private static StubScheduler scheduler;
+    /** The files directories {@link #reset} made: {@link #main} removes them whatever the checks did. */
+    private static final List<java.io.File> CREATED = new java.util.ArrayList<>();
 
     /**
      * Each scenario starts as a new process: the engine the glue keeps is dropped, and the helper's files directory
@@ -74,6 +76,7 @@ public final class GlueTest {
         Context context = new Context();
         Context.application = context;
         Context.filesDir = java.nio.file.Files.createTempDirectory("uml-edges-glue-").toFile();
+        CREATED.add(Context.filesDir);
         Context.services.clear();
         Context.services.put(JobScheduler.class, scheduler);
         Context.services.put(android.content.om.OverlayManager.class, new android.content.om.OverlayManager());
@@ -551,18 +554,34 @@ public final class GlueTest {
                 "a request is answered though the scheduler refuses the timer: " + SystemProperties.values);
     }
 
+    private static void remove(java.io.File file) {
+        java.io.File[] children = file.listFiles();
+        if (children != null) {
+            for (java.io.File child : children) {
+                remove(child);
+            }
+        }
+        file.delete();
+    }
+
     public static void main(String[] args) throws InterruptedException, java.io.IOException, ReflectiveOperationException {
-        guard();
-        successor();
-        refusal();
-        stop();
-        boot();
-        wake();
-        recovery();
-        readsOneDisplayState();
-        readsGeometryAndPaddingOfOneState();
-        checkTimeIncludesSetUp();
-        System.out.println(checks + " checks");
-        System.out.println("PASS");
+        try {
+            guard();
+            successor();
+            refusal();
+            stop();
+            boot();
+            wake();
+            recovery();
+            readsOneDisplayState();
+            readsGeometryAndPaddingOfOneState();
+            checkTimeIncludesSetUp();
+            System.out.println(checks + " checks");
+            System.out.println("PASS");
+        } finally {
+            for (java.io.File made : CREATED) {
+                remove(made);
+            }
+        }
     }
 }
