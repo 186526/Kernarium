@@ -830,7 +830,12 @@ address space holds, so this is a fallback.
   (`hold_gpu_when_idle`, runtime API 52), at that deadline at the latest: the
   app in front tears its windows down as the screen goes off. A hold that
   follows no screen-off (the pause modes, a Picture in Picture window) is
-  immediate. The media channel reads at most once
+  immediate. While the GPU is held the host answers what needs none of it and
+keeps in order what only changes the guest's graphics state (queries, Virgl
+state and teardown commands, a fence with them), so that Android's UI threads
+do not wait for the release on them; what needs the GPU waits for it
+([`darwin/device/gpu/README.md`](../darwin/device/gpu/README.md)). The media
+channel reads at most once
   a second (the request is stamped when the channel asks, so two source entries
   can be closer when the main actor was busy), gives a read 15 s and drops its
   late answer by the clock at receipt, asks a source nothing
