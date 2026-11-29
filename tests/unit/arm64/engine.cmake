@@ -140,6 +140,13 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             --assume-host-feature frintts --assume-host-feature fcma
             --assume-host-feature jscvt)
 
+    # The JIT's v2 backend runs the cases whose programs hold a word it lowers
+    # (the integer data-processing forms, ADR, ADRP and the branches) beside
+    # the gadget and legacy JIT lanes, and its outcomes must equal theirs.
+    uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2
+        COMMAND uml_arm64_instruction_corpus_tests
+            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2)
+
     # A store-exclusive may fail without cause (a host interrupt ends the
     # monitor the engines use), and a corpus case that discards the status
     # runs once; the runner runs it again while the only difference from the

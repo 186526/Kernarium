@@ -21,6 +21,7 @@ the lowering contracts that are not obvious from the code; the
 | `a32/` | Lowers A32 and T32 beside the A64 compiler and without changing it. |
 | `jit_executor*.cpp`, `jit_linking.*` | The translation cache and the links. |
 | `jit_semantic_*.cpp` | The semantic slow path for what the compiler does not lower. |
+| `v2/`, `jit_executor_v2.cpp` | The second A64 backend (below). |
 
 The target is `uml_arm64_jit`.
 
@@ -164,6 +165,15 @@ while any vCPU holds a reservation, as a tracked block would be), the TLB, and
 `resolve_aot_step`, which runs the JIT's one block at the PC with chaining
 stopped (`unlinked_chain_selector`) so the series ends after a step. A32 and
 T32 never reach it, and neither does a guest in an SME mode.
+
+## Second backend
+
+`DARWIN_UML_A64_JIT_BACKEND=v2` makes an executor compile A64 into the units
+of `v2/` where it can: the integer data-processing words, ADR, ADRP and the
+branches, each branch ending its unit and returning to the dispatcher. Every
+other word, a guest in an SME mode, a single step and trapped floating point
+stay on the backend above, which is the default (`legacy`); the units are
+denser, which has the effect of a larger cache.
 
 ## Streaming mode
 

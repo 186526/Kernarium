@@ -15,7 +15,9 @@
 #include "cpu/arm64/gadgets/executor.hpp"
 #include "cpu/arm64/gadgets/sme_support.hpp"
 #include "cpu/arm64/jit/jit_sme_support.hpp"
+#include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 #include "cpu/engine.hpp"
 #include "cpu/engine_factory.hpp"
@@ -1067,8 +1069,9 @@ private:
 /* ------------------------------------------------------------------------ */
 /* Engines                                                                    */
 
-/* The production engines. */
-enum class Lane : std::uint8_t { gadgets, jit };
+/* The production engines: the gadget engine, the JIT with its legacy
+ * backend, and the JIT with the v2 backend (DARWIN_UML_A64_JIT_BACKEND). */
+enum class Lane : std::uint8_t { gadgets, jit, jit_v2 };
 
 [[nodiscard]] std::string_view lane_name(Lane lane) noexcept {
   switch (lane) {
@@ -1076,6 +1079,8 @@ enum class Lane : std::uint8_t { gadgets, jit };
     return "gadgets";
   case Lane::jit:
     return "jit";
+  case Lane::jit_v2:
+    return "jit-v2";
   }
   return "?";
 }
@@ -1086,6 +1091,7 @@ enum class Lane : std::uint8_t { gadgets, jit };
   case Lane::gadgets:
     return arm64::gadgets::sme_support;
   case Lane::jit:
+  case Lane::jit_v2:
     return arm64::jit::sme_support;
   }
   return arm64::SmeSupport::none;
@@ -1107,8 +1113,10 @@ struct Outcome final {
 /* The production engines for one harness option set. */
 class Engines final {
 public:
-  Engines(std::uint16_t options, ::uml::platform::HostCapabilities host)
-      : host_{std::move(host)} {
+  /* `with_v2` makes the v2 backend's engine too, a second live executor. */
+  Engines(std::uint16_t options, ::uml::platform::HostCapabilities host,
+          bool with_v2 = false)
+      : host_{std::move(host)}, with_v2_{with_v2} {
     if ((options & without_afp_option) != 0U)
       host_.supported.reset(static_cast<std::size_t>(ArmFeature::afp));
     if ((options & without_sme_option) != 0U) {
@@ -1119,14 +1127,24 @@ public:
     /* No virtual CPU has SVE, whatever the host reports. */
     host_ = ::uml::platform::without_sve(std::move(host_));
     gadgets_ = Gadgets{options, host_};
-    if (::uml::cpu::cpu_engine_available(EngineKind::jit))
+    if (::uml::cpu::cpu_engine_available(EngineKind::jit)) {
       jit_ = ::uml::cpu::make_cpu_engine(
           EngineKind::jit, ::uml::cpu::EngineConfiguration{
                                .host_capabilities = host_,
+                               .jit_backend = ::uml::cpu::JitBackend::legacy,
                            });
+      if (with_v2)
+        jit_v2_ = ::uml::cpu::make_cpu_engine(
+            EngineKind::jit, ::uml::cpu::EngineConfiguration{
+                                 .host_capabilities = host_,
+                                 .jit_backend = ::uml::cpu::JitBackend::v2,
+                             });
+    }
   }
 
-  [[nodiscard]] bool jit_available() const noexcept { return jit_ != nullptr; }
+  [[nodiscard]] bool jit_available() const noexcept {
+    return jit_ != nullptr && (jit_v2_ != nullptr || !with_v2_);
+  }
 
   /* The host the engines translate for. */
   [[nodiscard]] const ::uml::platform::HostCapabilities &host() const noexcept {
@@ -1188,6 +1206,8 @@ private:
     };
     if (lane == Lane::jit)
       return jit_->run(request);
+    if (lane == Lane::jit_v2)
+      return jit_v2_->run(request);
     return gadgets_->run(request);
   }
 
@@ -1234,6 +1254,8 @@ private:
   ::uml::platform::HostCapabilities host_;
   std::optional<Gadgets> gadgets_;
   std::unique_ptr<::uml::cpu::CpuEngine> jit_;
+  std::unique_ptr<::uml::cpu::CpuEngine> jit_v2_;
+  bool with_v2_{};
 };
 
 /* ------------------------------------------------------------------------ */
@@ -1509,6 +1531,10 @@ struct Options final {
   std::vector<std::uint32_t> ordinals;
   bool run_gadgets{true};
   bool run_jit{true};
+  /* The v2 backend's lane (--engine jit-v2): it runs, against the gadget and
+   * legacy lanes it is compared with, the cases whose programs hold a word
+   * v2 lowers. */
+  bool run_jit_v2{};
   std::size_t max_failures{25};
   bool list{};
   bool emitted_registers{};
@@ -1527,6 +1553,19 @@ struct Counts final {
   std::size_t cases{};
   std::size_t gadgets{};
   std::size_t jit{};
+  /* The v2 lane: cases it ran; of them, those whose first word v2 lowers
+   * (a unit runs it) and those whose first word the legacy backend runs
+   * (the unit starts later, if any); the program words it lowers and does
+   * not; the cases left out for holding no word v2 lowers; and the outcomes
+   * compared with the other lanes'. */
+  std::size_t jit_v2{};
+  std::size_t v2_entry_lowered{};
+  std::size_t v2_entry_handed{};
+  std::size_t v2_words_lowered{};
+  std::size_t v2_words_handed{};
+  std::size_t v2_cases_without_lowered_words{};
+  std::size_t v2_lane_comparisons{};
+  std::size_t v2_mismatches{};
   std::size_t jit_skipped_host_feature{};
   std::size_t gadgets_skipped_host_feature{};
   std::size_t jit_unavailable{};
@@ -1629,7 +1668,8 @@ public:
     for (const auto *record : records) {
       if (!engine_options.has_value() || *engine_options != record->options) {
         engines.reset();
-        engines = std::make_unique<Engines>(record->options, host_);
+        engines = std::make_unique<Engines>(record->options, host_,
+                                            options_.run_jit_v2);
         engine_options = record->options;
       }
       if (!run_record(*record, *engines))
@@ -1716,7 +1756,21 @@ private:
      * implement it. */
     const auto &native = corpus_.native_sets[test_case.native];
 
-    for (const auto lane : {Lane::gadgets, Lane::jit}) {
+    /* The v2 backend lowers a part of the A64 words (v2/v2_compiler.hpp):
+     * its lane runs, with the lanes it is compared with, the cases whose
+     * programs hold such a word, and counts the words by who runs them. */
+    std::size_t lowered_words = 0;
+    for (const auto &word : program.words)
+      lowered_words += ::uml::cpu::arm64::jit::v2::lowers(word.word);
+    if (options_.run_jit_v2 && lowered_words == 0U) {
+      ++counts_.v2_cases_without_lowered_words;
+      return true;
+    }
+    /* What each lane that passed its own check produced, for the lane
+     * comparison below. */
+    std::array<std::optional<Outcome>, 3> produced;
+
+    for (const auto lane : {Lane::gadgets, Lane::jit, Lane::jit_v2}) {
       const auto lacking =
           virtual_cpu_lacks(record, native, engines.host(), lane);
       if (lane == Lane::gadgets) {
@@ -1746,8 +1800,8 @@ private:
           continue;
         }
       }
-      if (lane == Lane::jit) {
-        if (!options_.run_jit)
+      if (lane == Lane::jit || lane == Lane::jit_v2) {
+        if (!(lane == Lane::jit ? options_.run_jit : options_.run_jit_v2))
           continue;
         if (!engines.jit_available()) {
           ++counts_.jit_unavailable;
@@ -1791,8 +1845,18 @@ private:
       if (fault_ != nullptr &&
           (!lost.has_value() || !fault_fits(fault_->fault, *lost, regions)))
         continue;
-      ++(lane == Lane::gadgets ? counts_.gadgets : counts_.jit);
+      if (lane == Lane::jit_v2) {
+        ++counts_.jit_v2;
+        ++(::uml::cpu::arm64::jit::v2::lowers(program.entry_word)
+               ? counts_.v2_entry_lowered
+               : counts_.v2_entry_handed);
+        counts_.v2_words_lowered += lowered_words;
+        counts_.v2_words_handed += program.words.size() - lowered_words;
+      } else {
+        ++(lane == Lane::gadgets ? counts_.gadgets : counts_.jit);
+      }
       std::optional<std::string> failure;
+      std::optional<Outcome> last;
       bool lost_attempt = false;
       unsigned attempts = 0;
       do {
@@ -1826,7 +1890,28 @@ private:
                               outcome, regions, sme, &*lost);
         if (lost_attempt)
           ++counts_.exclusive_lost;
+        last = std::move(outcome);
       } while (lost_attempt && attempts < exclusive_attempts);
+      if (!failure.has_value() && last.has_value()) {
+        /* The v2 lane's outcome must be the others': a case that loses a
+         * store-exclusive may not (it runs on the legacy backend either
+         * way), SME state is compared with the pack's alone, and a case with
+         * a validator names results (a host counter) that differ by run. */
+        if (lane == Lane::jit_v2 && !lost.has_value() && record.svl == 0U &&
+            test_case.validator == no_validator) {
+          for (const auto reference : {Lane::gadgets, Lane::jit}) {
+            const auto &other = produced[static_cast<std::size_t>(reference)];
+            if (!other.has_value())
+              continue;
+            ++counts_.v2_lane_comparisons;
+            failure = lane_difference(test_case, reference, *other, *last);
+            if (failure.has_value())
+              break;
+          }
+        }
+        if (!failure.has_value())
+          produced[static_cast<std::size_t>(lane)] = std::move(last);
+      }
       if (attempts > 1U) {
         ++counts_.exclusive_retried;
         if (!failure.has_value())
@@ -1839,6 +1924,7 @@ private:
                             "each of " + std::to_string(attempts) + " attempts)"
                           : " (attempt " + std::to_string(attempts) + ")";
         report(record, index, lane, *failure);
+        counts_.v2_mismatches += lane == Lane::jit_v2;
         if (++counts_.failures == options_.max_failures)
           return false;
       }
@@ -1940,6 +2026,39 @@ private:
     for (const auto &region : regions)
       if (auto failure = region->check(unwritten))
         return failure;
+    return std::nullopt;
+  }
+
+  /* How the v2 lane's outcome differs from a reference lane's, which both
+   * agree with the pack on: the event, the faulting address and access, the
+   * floating-point syndrome, the instructions retired where the pack counts
+   * them exactly, and the architectural state. */
+  [[nodiscard]] static std::optional<std::string>
+  lane_difference(const CorpusCase &test_case, Lane reference,
+                  const Outcome &expected, const Outcome &actual) {
+    const std::string against = "differs from the " +
+                                std::string{lane_name(reference)} + " lane: ";
+    if (actual.event != expected.event)
+      return against + "event " + std::string{event_name(expected.event)} +
+             " against " + std::string{event_name(actual.event)};
+    if (test_case.retired.kind == Retirement::Kind::exact &&
+        actual.instructions != expected.instructions)
+      return against + "retired " + std::to_string(expected.instructions) +
+             " against " + std::to_string(actual.instructions);
+    if (actual.event == Event::memory_fault &&
+        (actual.fault.address != expected.fault.address ||
+         actual.fault.access != expected.fault.access))
+      return against + "fault " + hex(expected.fault.address) + " against " +
+             hex(actual.fault.address);
+    if (actual.syndrome != expected.syndrome)
+      return against + "syndrome " + hex(expected.syndrome) + " against " +
+             hex(actual.syndrome);
+    auto left = expected.cpu;
+    auto right = actual.cpu;
+    left.access_fp_state();
+    right.access_fp_state();
+    if (const auto difference = first_architecture_difference(left, right))
+      return against + *difference;
     return std::nullopt;
   }
 
@@ -2221,7 +2340,9 @@ void usage() {
       "  --case TEXT        run cases whose name contains TEXT (repeatable)\n"
       "  --ordinal N        run the case exported by producer check N\n"
       "                     (repeatable, with --producer)\n"
-      "  --engine NAME      run only the gadgets or jit lane\n"
+      "  --engine NAME      run only the gadgets or jit lane; jit-v2 runs the\n"
+      "                     v2 backend's lane against both, on the cases\n"
+      "                     whose programs hold a word v2 lowers\n"
       "  --assume-host-feature TOKEN\n"
       "                     translate as if the host had feature TOKEN\n"
       "                     (repeatable); cases needing it natively still\n"
@@ -2273,10 +2394,11 @@ void usage() {
       else if (argument == "--case")
         options.cases.push_back(*text);
       else if (argument == "--engine") {
-        if (*text != "gadgets" && *text != "jit")
+        if (*text != "gadgets" && *text != "jit" && *text != "jit-v2")
           return std::nullopt;
-        options.run_gadgets = *text == "gadgets";
-        options.run_jit = *text == "jit";
+        options.run_jit_v2 = *text == "jit-v2";
+        options.run_gadgets = *text == "gadgets" || options.run_jit_v2;
+        options.run_jit = *text == "jit" || options.run_jit_v2;
       } else {
         char *end = nullptr;
         const auto number = std::strtoull(argv[index], &end, 10);
@@ -2539,6 +2661,10 @@ int main(int argc, char **argv) {
     }
     if (options->inject)
       return inject_faults(corpus, *options, records) ? 0 : 1;
+    /* The v2 lane runs beside the legacy JIT's, two live executors. */
+    if (options->run_jit_v2 &&
+        !arm64::set_jit_cache_budget(std::size_t{2} * 256U * 1024U * 1024U, 2))
+      throw std::runtime_error{"cannot publish a two-executor JIT budget"};
     /* The runner owns a full software TLB; keep it off the main stack. */
     const auto runner = std::make_unique<Runner>(corpus, *options);
     std::optional<InterruptStorm> storm;
@@ -2568,6 +2694,17 @@ int main(int argc, char **argv) {
                 counts.gadgets_skipped_host_feature, counts.jit,
                 counts.jit_skipped_host_feature, counts.jit_unavailable,
                 counts.failures, completed ? "" : " (stopped at the failure limit)", elapsed);
+    if (options->run_jit_v2)
+      std::printf("jit-v2 lane: cases-run=%zu first-word-lowered=%zu "
+                  "first-word-handed-to-legacy=%zu program-words-lowered=%zu "
+                  "program-words-handed-to-legacy=%zu "
+                  "cases-without-a-lowered-word=%zu lane-comparisons=%zu "
+                  "mismatches=%zu\n",
+                  counts.jit_v2, counts.v2_entry_lowered,
+                  counts.v2_entry_handed, counts.v2_words_lowered,
+                  counts.v2_words_handed,
+                  counts.v2_cases_without_lowered_words,
+                  counts.v2_lane_comparisons, counts.v2_mismatches);
     if (!counts.gadgets_missing_features.empty()) {
       std::printf("gadgets host-feature skips:");
       for (const auto &[feature, count] : counts.gadgets_missing_features)

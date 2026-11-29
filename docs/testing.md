@@ -1528,6 +1528,9 @@ blocker in every one of them.
   (`vmmap`, macOS) and was not with the component off. Reading the text
   raises residency too, so that proves the framework was touched and not that
   rewritten instructions ran. Speed is printed, not judged.
+- `arm64-instruction-corpus-jit-v2` runs the cases whose programs hold a word
+  the JIT's second A64 backend lowers on that backend, the gadget engine and
+  the legacy backend, and requires equal outcomes.
 - `arm64-instruction-corpus` runs the generated A64 corpus through both
   engines; the special records (native SME, absent features, the SM = 0 family,
   top-byte ignore, indirect-branch targets, mid-block ordered accesses,

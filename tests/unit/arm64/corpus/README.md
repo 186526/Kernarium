@@ -26,6 +26,9 @@ ctest --test-dir .build/presets/macos-unit -R '^arm64-instruction-corpus$' \
 
 `uml_arm64_instruction_corpus_tests PACK` takes record, case, engine and
 feature filters (it prints its options when started without arguments).
+`--engine jit-v2` runs the cases whose programs hold a word the JIT's second
+A64 backend lowers on that backend, the gadget engine and the legacy backend,
+and fails a case whose outcomes differ.
 [`docs/testing.md`](../../../../docs/testing.md#cpu-instruction-tests) lists
 the CTests that gate the special records below.
 
