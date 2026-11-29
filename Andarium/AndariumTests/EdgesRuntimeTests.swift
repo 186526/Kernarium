@@ -1258,6 +1258,162 @@ struct EdgesRuntimeTests {
         runtime.end()
     }
 
+    // MARK: A shape held while nothing runs
+
+    /// Lets the settle end, as often as it waits again after a change that came inside it.
+    private func endSettle(_ timers: Timers, until condition: @MainActor () -> Bool) async -> Bool {
+        await until {
+            timers.end()
+            return condition()
+        }
+    }
+
+    /// An answer that an overtaking trigger left held leaves a shape and nothing in flight. The scene then needs a
+    /// bigger shape and again the one held: Android may have lost it meanwhile (an outside loss is no event of the
+    /// host's), so the area is not raised again by what was held before. The settle states the shape and raises it.
+    @Test func aShapeLeftHeldByAnOvertakenAnswerIsForgottenWhenTheSceneNeedsMoreAndNotRaisedAgainByTheUndo() async throws {
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 34))
+        let (runtime, timers) = runtimeWithHeldSettle(for: model, guest: guest)
+        var handed: [EdgesPayload?] = []
+        runtime.heldChanged = { handed.append($0) }
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let big = try #require(model.edgesNeed).payload
+        // The strip gets shorter: a smaller shape, which the bigger one covers, waits for its settle. A return
+        // states it, and a second one overtakes that exchange, whose answer comes while the scene settles.
+        model.screen = island(strip: 24)
+        let small = try #require(model.edgesNeed).payload
+        #expect(small != big && model.edgesLink.covered(small))
+        #expect(await until { timers.pending.count == 1 })
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        runtime.foreground()
+        #expect(model.edgesLink.again)
+        gate.open()
+        #expect(await until { guest.answered == 2 && model.edgesLink.sending == nil })
+        #expect(model.edgesLink.held == small && model.edgesLink.outcome == .told && guest.requests.count == 2)
+        #expect(model.guestAreaKind == .whole)
+        // The strip grows back, and gets shorter again inside the settle.
+        model.screen = island(strip: 34)
+        #expect(await until({ model.edgesLink.held == nil }, for: .seconds(2)), "what is held does not cover the bigger shape")
+        #expect(model.guestAreaKind == .bottom)
+        #expect(handed.count == 3 && handed[2] == nil, "an in-place restart is told nothing meanwhile: \(handed)")
+        model.screen = island(strip: 24)
+        #expect(model.guestAreaKind == .bottom, "not raised by what was held before the bigger shape")
+        #expect(model.edgesLink.held == nil)
+        // The settle states the shape, and the area rises on its answer.
+        #expect(await endSettle(timers) { guest.requests.count == 3 })
+        await settled(model, guest)
+        #expect(guest.requests[2].payload == small)
+        #expect(model.edgesLink.held == small && model.guestAreaKind == .whole)
+        #expect(handed.count == 4 && handed[3] == small, "told again once the answer holds it: \(handed)")
+        runtime.end()
+    }
+
+    /// The scene needs a shape the one held does not cover for a moment and then the shape that was held, with
+    /// nothing in flight and nothing lost: the shape is stated again when the settle ends, though the link was last
+    /// told that very shape.
+    @Test func aShapeForgottenForASceneThatPassedIsStatedAgainWhenTheSceneSettlesBackOnIt() async throws {
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 24))
+        let (runtime, timers) = runtimeWithHeldSettle(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let small = try #require(model.edgesNeed).payload
+        model.screen = island(strip: 34)
+        #expect(await until({ model.edgesLink.held == nil }, for: .seconds(2)))
+        #expect(model.guestAreaKind == .bottom)
+        model.screen = island(strip: 24)
+        #expect(model.guestAreaKind == .bottom && guest.requests.count == 1, "nothing is sent before the settle ends")
+        #expect(await endSettle(timers) { guest.requests.count == 2 }, "the shape is stated again, not taken for told")
+        await settled(model, guest)
+        #expect(guest.requests[1].payload == small)
+        #expect(model.edgesLink.held == small && model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
+    /// A smaller shape that what is held covers, and readings of the same display that disagree, keep what is held and
+    /// the whole screen: the scene needs nothing more, and the last settled need stands for the display while it settles.
+    @Test func aSmallerShapeAndAnUnsettledReadingOfTheSameDisplayKeepWhatIsHeldAndTheWholeScreen() async throws {
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 34))
+        let (runtime, timers) = runtimeWithHeldSettle(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let big = try #require(model.edgesNeed).payload
+        model.screen = island(strip: 24)
+        #expect(await until { timers.pending.count == 1 })
+        model.screen = unsettledIsland(strip: 24)
+        #expect(model.edgesNeed == nil && model.needForArea?.payload == big)
+        await settled(model, guest)
+        #expect(model.edgesLink.held == big && model.guestAreaKind == .whole && guest.requests.count == 1)
+        runtime.end()
+        timers.end()
+    }
+
+    /// A change and its undo in one turn: the look at the undo finds the change in the model, as it does for an exchange
+    /// in flight, and the settle states the shape again, which raises the area on its answer.
+    @Test func aChangeAndItsUndoInOneTurnAreSeenAtTheUndoAndTheShapeIsStatedAgain() async throws {
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 24))
+        let (runtime, timers) = runtimeWithHeldSettle(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let small = try #require(model.edgesNeed).payload
+        model.screen = island(strip: 34)
+        model.screen = island(strip: 24)
+        #expect(await until({ model.edgesLink.held == nil }, for: .seconds(2)))
+        #expect(model.guestAreaKind == .bottom && guest.requests.count == 1)
+        #expect(await endSettle(timers) { guest.requests.count == 2 })
+        await settled(model, guest)
+        #expect(guest.requests[1].payload == small)
+        #expect(model.edgesLink.held == small && model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
+    /// The phone opens to an inner display whose readings have not settled while a return rechecks the cover's shape,
+    /// and closes again inside the settle: the cover's shape was held across a display it said nothing of.
+    @Test func aShapeHeldAcrossAnUnsettledOtherDisplayIsNotRaisedAgainByTheRefold() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.cover(), area: .whole)
+        let (runtime, timers) = runtimeWithHeldSettle(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let cover = try #require(model.edgesNeed).payload
+        #expect(model.guestAreaKind == .whole)
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        runtime.foreground()
+        #expect(await until { guest.requests.count == 2 })
+        // The inner display, its readings not yet agreeing: no shape is needed, and none is known for it.
+        var unsettled = ScreenFixtures.inner()
+        unsettled.cornersWindow = nil
+        model.fold = unsettled.fold
+        model.screen = unsettled
+        #expect(model.edgesNeed == nil && model.needForArea == nil)
+        #expect(await until { model.edgesLink.again && timers.pending.count == 1 }, "overtaken while the settle waits")
+        #expect(await until({ model.edgesLink.held == nil }, for: .seconds(2)), "the cover's shape says nothing of it")
+        gate.open()
+        #expect(await until { guest.answered == 2 && model.edgesLink.sending == nil })
+        #expect(model.edgesLink.held == nil && guest.requests.count == 2)
+        // The phone closes inside the settle.
+        fold(model, open: false)
+        #expect(model.guestAreaKind != .whole, "not raised over a shape that may have been lost")
+        #expect(await endSettle(timers) { guest.requests.count == 3 })
+        await settled(model, guest)
+        #expect(guest.requests[2].payload == cover)
+        #expect(model.edgesLink.held == cover && model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
     /// The notice of a boot that failed was dismissed, and Android restarted in place: the first exchange of the
     /// new boot is refused for the cover as the phone opens. The refusal is no failure of the inner display, so
     /// no notice follows, which the dismissal of the boot before would not have hidden.
