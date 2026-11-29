@@ -106,6 +106,7 @@ struct BluetoothAvailabilityTests {
         model.bluetoothLE = .on
         #expect(model.feedbackInformation().lines.contains { $0 == "Bluetooth: on, iOS access allowed" })
     }
+    #endif
 
     #if ANDARIUM_BLUETOOTH
     private func run(availability: BluetoothLEAvailability?) -> BluetoothRun {
@@ -146,7 +147,7 @@ struct BluetoothAvailabilityTests {
         let text = String(decoding: off.reportEntry(switchOn: true, releaseOffers: true).data, as: UTF8.self)
         #expect(text == """
             bluetooth switch: off
-            iOS bluetooth access: allowed
+            iOS bluetooth access: not read in this launch
             Android release offers bluetooth: yes
             this run asked for bluetooth: no
             bluetooth LE in this launch: not available
@@ -192,6 +193,7 @@ struct BluetoothAvailabilityTests {
         let text = try #require(runtime.bluetoothReportEntry()).data
         let report = String(decoding: text, as: UTF8.self)
         #expect(report.hasPrefix("bluetooth switch: off\n"))
+        #expect(report.contains("iOS bluetooth access: not read in this launch\n"))
         #expect(report.contains("Android release offers bluetooth: yes\n"))
         #expect(report.contains("this run asked for bluetooth: no\n"))
         #expect(report.contains("bluetooth LE in this launch: not available\n"))

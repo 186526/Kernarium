@@ -155,12 +155,16 @@ struct BluetoothReportTests {
     }
 
     private func input(session: BluetoothSessionSnapshot? = nil) -> BluetoothReport.Input {
-        .init(switchOn: true, authorization: .allowedAlways, releaseOffers: true, requested: true, session: session)
+        .init(
+            switchOn: true, authorization: .allowedAlways, releaseOffers: true, requested: true, session: session,
+            availability: .on)
     }
 
     @Test func aRunWithoutASessionSaysTheFourFactsAndNothingMore() {
         let text = BluetoothReport.text(
-            .init(switchOn: false, authorization: .notDetermined, releaseOffers: true, requested: false, session: nil))
+            .init(
+                switchOn: false, authorization: .notDetermined, releaseOffers: true, requested: false, session: nil,
+                availability: .on))
         #expect(text == """
             bluetooth switch: off
             iOS bluetooth access: not asked
@@ -193,7 +197,7 @@ struct BluetoothReportTests {
         let text = BluetoothReport.text(
             .init(
                 switchOn: true, authorization: .allowedAlways, releaseOffers: true, requested: true, session: nil,
-                unconfirmedStarts: 1))
+                unconfirmedStarts: 1, availability: .on))
         #expect(text == """
             bluetooth switch: on
             iOS bluetooth access: allowed
@@ -207,15 +211,25 @@ struct BluetoothReportTests {
     }
 
     /// A launch that does not offer Bluetooth LE says so, once, and no other launch's report gains a line. The switch
-    /// is as the run read it (off, whatever the guest stored) and the run asked for nothing.
+    /// is as the run read it (off, whatever the guest stored), the run asked for nothing, and the line about iOS's
+    /// access does not give an answer that nothing read.
     @Test func aLaunchWithoutBluetoothLESaysSoAndOtherReportsKeepTheirText() {
+        // Whatever authorization the caller holds, an answer nothing read is not printed.
+        for authorization in [BluetoothAuthorization.notDetermined, .restricted, .denied, .allowedAlways] {
+            let text = BluetoothReport.text(
+                .init(
+                    switchOn: false, authorization: authorization, releaseOffers: true, requested: false, session: nil,
+                    availability: .off))
+            #expect(text.contains("iOS bluetooth access: not read in this launch\n"), "\(authorization)")
+            #expect(!text.contains("not asked") && !text.contains("allowed") && !text.contains("not allowed"))
+        }
         let text = BluetoothReport.text(
             .init(
                 switchOn: false, authorization: .notDetermined, releaseOffers: true, requested: false, session: nil,
                 availability: .off))
         #expect(text == """
             bluetooth switch: off
-            iOS bluetooth access: not asked
+            iOS bluetooth access: not read in this launch
             Android release offers bluetooth: yes
             this run asked for bluetooth: no
             bluetooth LE in this launch: not available
@@ -229,8 +243,11 @@ struct BluetoothReportTests {
     @Test func everyAccessAndPowerHasItsOwnWords() {
         let accesses: [BluetoothAuthorization] = [.notDetermined, .restricted, .denied, .allowedAlways]
         let access = accesses.map {
-            BluetoothReport.text(.init(switchOn: true, authorization: $0, releaseOffers: true, requested: true, session: nil))
-                .split(separator: "\n")[1]
+            BluetoothReport.text(
+                .init(
+                    switchOn: true, authorization: $0, releaseOffers: true, requested: true, session: nil,
+                    availability: .on)
+            ).split(separator: "\n")[1]
         }
         #expect(Set(access).count == accesses.count)
         let powers: [RadioPower] = [.unknown, .on, .off, .unauthorized, .unsupported]
