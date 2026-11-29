@@ -197,6 +197,8 @@ struct Sim {
         if logEffects { effectLog += effects }
         absorb(effects, before: before, input: input, askableBefore: askableBefore, spacePausedBefore: spacePausedBefore)
         if case .guestDidEnd = input, world.boost { fail("I17: a raise outlived the guest") }
+        // The page cache is trimmed only while the sound is not lifted.
+        if world.trim, !world.throttle { fail("I18: the cache is trimmed while the sound is lifted") }
         return effects
     }
 
@@ -274,8 +276,9 @@ struct Sim {
             case .setBoost(let value):
                 if world.boost == value { fail("redundant setBoost(\(value))") }
                 // The raise is the lift of a guest that runs unseen under its
-                // measures: never of a throttled guest, never without them.
-                if value, world.throttle || !world.trim { fail("I17: a raise of a throttled guest or one with no measures") }
+                // measures: never of a throttled guest, whose page cache is
+                // trimmed.
+                if value, world.throttle || world.trim { fail("I17: a raise of a throttled or trimmed guest") }
                 world.boost = value
             case .setMicClosed(let value):
                 if world.micClosed == value, !isRestartReapply(input) { fail("redundant setMicClosed(\(value))") }

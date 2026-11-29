@@ -810,11 +810,11 @@ address space holds, so this is a fallback.
   except in the media mode (`BackgroundMode.media`) and in Picture in Picture
   (below): while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
-  keeps running with its screen off (the power key, the GPU held, the page
-  cache trimmed, and the vCPUs at the system's background priority while no
-  sound reaches the output: the sound path has about 20 ms of slack; while it
-  does, the vCPUs run at the user-initiated quality of service, which is the
-  lift of the throttle and ends with it), its
+  keeps running with its screen off (the power key, the GPU held, and, while no
+  sound reaches the output, the page cache trimmed and the vCPUs at the system's
+  background priority: the sound path has about 20 ms of slack; while it does,
+  the vCPUs run at the user-initiated quality of service and the cache is not
+  trimmed, both of which end with the lift of the throttle), its
   storage is
   written back every minute and at a memory warning, and iOS shows the Now
   Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
@@ -880,9 +880,9 @@ channel reads at most once
   the edge and waits 3 s for iOS to show a floating window of Android's display
   (`GuestPictureInPicture`, in `GuestHost`; its playback session does not mix
   with other audio, so Now Playing works); once it shows, iOS keeps the GPU and
-  the process, the guest runs with its page cache trimmed and Android's
-  screen on, at background priority while it plays nothing and at full speed
-  while sound reaches the output. The priority follows the output's sound
+  the process, the guest runs with Android's screen on, at background priority
+  and with its page cache trimmed while it plays nothing and at full speed while
+  sound reaches the output. The priority follows the output's sound
   window (a stream that runs, or stopped less than 3 s ago, and is not
   digitally silent): it lifts when sound starts and returns 3 s after it
   stops, so a gap between two tracks changes nothing. A release of a

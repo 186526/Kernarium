@@ -150,6 +150,9 @@ public final class PauseController {
     /// exactly while a guest that runs unseen is not throttled, which is the
     /// lift for its sound.
     public var isBoosted: Bool { machine.boosted }
+    /// Whether the guest's page cache is trimmed: exactly while a guest that
+    /// runs unseen is throttled, so never while its sound is lifted.
+    public var isTrimmed: Bool { machine.trimmed }
     /// Runs on the main actor after an input changed what the host knows of
     /// the media or the phase, once its effects were carried out: whoever
     /// shows the media (the Now Playing card) takes the new state from here.
