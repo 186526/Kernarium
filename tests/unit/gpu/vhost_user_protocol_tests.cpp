@@ -1914,6 +1914,55 @@ void aDeviceIsToldOfEachClosingOnlyWhenItAsks()
     }
 }
 
+/* A front end that publishes one chain in every available entry of a ring,
+ * ring after ring while the gate is held, gets no more requests parked than
+ * the ring has descriptors: the ninth offer of an eight-entry ring stays in the
+ * ring, with the rest, and nothing is copied for it. At the release every
+ * entry gets exactly one completion.
+ * Mutant: the server parks a request whatever the ring's parked count. */
+void aRingParksNoMoreThanItsSize()
+{
+    auto device = std::make_unique<OrderedRequestDevice>(true, false);
+    auto* recorder = device.get();
+    device->answerWhileHeld(0, true);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    SplitRing ring;
+    constexpr std::size_t requestOffset = 0x300;
+    constexpr std::size_t responseOffset = 0x400;
+    ring.writeDescriptors(requestChain(requestOffset, 1, responseOffset, 1, 0));
+    ring.memory()[requestOffset] = 7;
+    const std::array<std::uint16_t, 8> heads {};
+    ring.writeHeads(heads);
+    require(gate->hold(std::chrono::milliseconds {100}));
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, ring.descriptor());
+        const auto channels = startQueue(socket, ring);
+        ring.setAvailableIndex(8);
+        writeKick(channels.kick);
+        awaitCondition([&] { return recorder->blockedAheadSeen().size() == 8; });
+        /* The same chain once more in every entry of the ring. */
+        ring.setAvailableIndex(16);
+        writeKick(channels.kick);
+        awaitCondition([&] { return recorder->blockedAheadSeen().size() == 9; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {200});
+        require(recorder->blockedAheadSeen().size() == 9,
+                "the ring parked more requests than it has descriptors");
+        require(ring.usedIndex() == 0 && recorder->calls().empty());
+
+        gate->release();
+        awaitCondition([&] { return ring.usedIndex() == 16; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {200});
+        require(ring.usedIndex() == 16 && recorder->calls().size() == 16,
+                "a request was answered twice or not at all");
+        for (std::size_t entry = 0; entry < 8; ++entry)
+            require(ring.usedElement(entry).id == 0 && ring.usedElement(entry).length == 1);
+    });
+}
+
 /* The guest's suspend disables its rings. A request held meanwhile is not
  * answered empty by a pass over the disabled ring, and enabling the ring
  * again does not run it while the gate is closed: it runs, in order, when the
@@ -3163,6 +3212,7 @@ void runVhostUserProtocolTests()
     aRestartedRingHasNoParkedListBehindIt();
     aGateWakesTheServerAtAClosingOnlyWhenAsked();
     aDeviceIsToldOfEachClosingOnlyWhenItAsks();
+    aRingParksNoMoreThanItsSize();
     answeredKickRunsAfterItsReply();
     unansweredKickWaitsForTheQueue();
     kickWithoutAcknowledgementRunsTheQueue();

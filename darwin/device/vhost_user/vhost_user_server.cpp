@@ -68,12 +68,16 @@ std::atomic<int> testingWaitIntervalMilliseconds {0};
     return enabled;
 }
 
-/* The most bytes of requests a held gate keeps out of its rings for a device
- * that parks them. The rings bound their number (each parked request is a
- * chain of one ring's, which the guest cannot reuse until it is answered); this
- * bounds what they carry. A request that would pass it stays in its ring, with
- * the ones behind it, as it does for a device that does not park. */
+/* What a held gate keeps out of its rings for a device that parks requests is
+ * bounded twice. A ring parks no more requests than it has descriptors (a
+ * driver that follows the protocol cannot have more in flight, and one that
+ * republishes a chain gets no more than that held for it), and the host memory
+ * the parked requests keep is counted in bytes: each one's request, the
+ * descriptor segments of its chain and a fixed cost for its entries. A request
+ * that would pass either stays in its ring, with the ones behind it, as it does
+ * for a device that does not park. */
 constexpr std::size_t maximumParkedRequestBytes = std::size_t {4} << 20U;
+constexpr std::size_t parkedEntryCost = 512;
 
 /* The clock the polls of a backend wait are timed by. It measures one poll at a
  * time and is never compared with an earlier reading, so it needs no property
@@ -625,6 +629,7 @@ void VhostUserServer::resetDeviceState() noexcept
     parked_.clear();
     parkedBytes_ = 0;
     parkedBlocking_ = 0;
+    parkedCounts_ = {};
     heldCompletions_.clear();
     changeDeferredOwed(0);
 }
@@ -1913,7 +1918,10 @@ bool VhostUserServer::holdsWork() const noexcept
 void VhostUserServer::forgetParkedFront() noexcept
 {
     const auto& front = parked_.front();
-    parkedBytes_ -= front.request.size();
+    parkedBytes_ -= front.cost;
+    if (front.queueIndex < parkedCounts_.size() &&
+        parkedCounts_[front.queueIndex] != 0)
+        --parkedCounts_[front.queueIndex];
     if (front.blocksLater)
         --parkedBlocking_;
     parked_.pop_front();
@@ -1978,6 +1986,7 @@ void VhostUserServer::discardParked()
     std::deque<ParkedRequest> remaining;
     std::size_t remainingBytes = 0;
     std::size_t remainingBlocking = 0;
+    std::array<std::size_t, protocol::vhostVringIndexMask + 1U> remainingCounts {};
     for (auto& parked : parked_) {
         const auto found = pendingRequests_.find(parked.requestId);
         if (found == pendingRequests_.end())
@@ -1987,7 +1996,8 @@ void VhostUserServer::discardParked()
             /* A ring the guest disabled is one it no longer waits on, and its
              * requests are left alone, as those still in the ring are: the
              * request is completed if the ring is enabled again. */
-            remainingBytes += parked.request.size();
+            remainingBytes += parked.cost;
+            ++remainingCounts[queueIndex];
             if (parked.blocksLater)
                 ++remainingBlocking;
             remaining.push_back(std::move(parked));
@@ -2003,6 +2013,7 @@ void VhostUserServer::discardParked()
     parked_ = std::move(remaining);
     parkedBytes_ = remainingBytes;
     parkedBlocking_ = remainingBlocking;
+    parkedCounts_ = remainingCounts;
     for (std::uint32_t index = 0; index < queues_.size(); ++index) {
         if (completedQueues[index])
             notifyQueue(index);
@@ -2170,7 +2181,10 @@ void VhostUserServer::processQueue(std::uint32_t index)
                 heldWorkPossible = true;
                 continue;
             }
-            if (parks && parkedBytes_ + request.size() <= maximumParkedRequestBytes) {
+            const auto cost = request.size() +
+                segments.size() * sizeof(DescriptorSegment) + parkedEntryCost;
+            if (parks && parkedCounts_[index] < queue.size &&
+                parkedBytes_ + cost <= maximumParkedRequestBytes) {
                 /* Its chain is pending, as a deferred request's is: the ring
                  * state messages that refuse to change under such a request
                  * refuse under this one. */
@@ -2193,7 +2207,8 @@ void VhostUserServer::processQueue(std::uint32_t index)
                         text = request.empty() ? "buffer" : "request";
                     parkedLog.push_back(std::move(text));
                 }
-                parkedBytes_ += request.size();
+                parkedBytes_ += cost;
+                ++parkedCounts_[index];
                 if (answer.blocksLater)
                     ++parkedBlocking_;
                 parked_.push_back(ParkedRequest {
@@ -2202,6 +2217,7 @@ void VhostUserServer::processQueue(std::uint32_t index)
                     .request = std::move(request),
                     .keptBefore = device_->heldWorkAdded(),
                     .blocksLater = answer.blocksLater,
+                    .cost = cost,
                 });
                 ++queue.lastAvailable;
                 heldWorkPossible = true;

@@ -20,8 +20,9 @@ a client's PIPE_RESOURCE_CREATE with the host-memory blob that names it, and
 a transfer to the host of a resource that has its backing (the bytes it reads
 are copied when it arrives, to the spool's 4 MiB, and it runs on the copy),
 with a fence answered when the command is kept and not run. What needs the
-host's GPU or its data waits, parked by the server in the order it came (at most
-4 MiB of requests, and no more than the rings hold): transfers from the host
+host's GPU or its data waits, parked by the server in the order it came (no
+more than a ring's size from each ring, and at most 4 MiB counting each
+request, its chain and a fixed cost): transfers from the host
 and any that would pass the spool, the commands that return host data, resource
 mapping, the scanout, every Venus command, anything that reads or writes the
 guest's pages when it runs (a buffer the renderer keeps in them: its creation,

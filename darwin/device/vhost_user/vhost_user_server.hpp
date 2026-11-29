@@ -145,6 +145,9 @@ private:
         std::uint64_t keptBefore {};
         /* The device said the requests that must not overtake it wait for it. */
         bool blocksLater {};
+        /* What it counts against the parked bytes: its request, the chain
+         * it keeps and a fixed cost for its entries. */
+        std::size_t cost {};
     };
 
     void resetConnection() noexcept;
@@ -315,6 +318,8 @@ private:
     std::uint64_t holdsNoticed_ {};
     std::size_t parkedBytes_ {};
     std::size_t parkedBlocking_ {};
+    /* The requests parked from each ring, which its size bounds. */
+    std::array<std::size_t, protocol::vhostVringIndexMask + 1U> parkedCounts_ {};
     /* How many requests the device deferred and has not completed: the ones
      * of `pendingRequests_` that the device still owes an answer. The request
      * gate is told each time it changes (`setOwed`). */
