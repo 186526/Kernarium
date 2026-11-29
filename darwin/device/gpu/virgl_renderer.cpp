@@ -99,6 +99,9 @@ FreedMemoryWatch guestFrees;
 // from any thread must not meet a renderer that is going.
 std::mutex deviceMemoryReadMutex;
 bool deviceMemoryReadable;
+/* The gate of the guest's requests is closed (setBackgroundHeld); guarded
+ * by deviceMemoryReadMutex. */
+bool deviceMemoryBackgroundHeld;
 
 #if !UML_GPU_SOFTWARE_RENDERER
 std::uint64_t deviceMemoryPoolUsage(void* data) noexcept
@@ -534,10 +537,16 @@ std::optional<VirglRenderer::DeviceMemory> VirglRenderer::deviceMemory() noexcep
     };
 }
 
+void VirglRenderer::setBackgroundHeld(bool held) noexcept
+{
+    std::lock_guard lock(deviceMemoryReadMutex);
+    deviceMemoryBackgroundHeld = held;
+}
+
 std::uint64_t VirglRenderer::reclaimCachedMemory() noexcept
 {
     std::lock_guard lock(deviceMemoryReadMutex);
-    if (!deviceMemoryReadable || !deviceMemoryPool)
+    if (!deviceMemoryReadable || !deviceMemoryPool || deviceMemoryBackgroundHeld)
         return 0;
     return deviceMemoryPool->reclaim();
 }

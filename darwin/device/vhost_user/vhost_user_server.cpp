@@ -2599,8 +2599,17 @@ void VhostUserServer::serveConnection(
                     .revents = 0,
                 };
             }
+            /* A closed gate holds the device's own work as it holds the
+             * guest's requests: its timers (the idle trim, the memory report,
+             * the poll of the host's fences) and its completions touch the
+             * host's GPU, which the application may not use meanwhile. The
+             * event source stays readable and is taken up after the release.
+             * A discarding gate lets it run: the guest is ending. */
             descriptors[deviceEventIndex] = {
-                .fd = device_->eventDescriptor(),
+                .fd = requestGate_ &&
+                        requestGate_->state() == RequestGate::State::held
+                    ? -1
+                    : device_->eventDescriptor(),
                 .events = POLLIN,
                 .revents = 0,
             };
@@ -2654,11 +2663,31 @@ void VhostUserServer::serveConnection(
             if ((deviceEvents & POLLNVAL) != 0)
                 throw std::runtime_error("invalid virtio device event descriptor");
             if (deviceEvents != 0) {
-                device_->drainEventSource();
-                signalPendingConfigChange();
-                drainQueueCompletions();
-                for (std::uint32_t index = 0; index < queues_.size(); ++index)
-                    processQueue(index);
+                /* The device's work is a call like a request's: it runs
+                 * inside the gate's entry, and a gate that closed since the
+                 * poll leaves it for the release. */
+                RequestGate::Entry eventEntry;
+                bool mayRun = true;
+                if (requestGate_) {
+                    switch (requestGate_->state()) {
+                    case RequestGate::State::open:
+                        eventEntry = requestGate_->enter();
+                        mayRun = static_cast<bool>(eventEntry);
+                        break;
+                    case RequestGate::State::held:
+                        mayRun = false;
+                        break;
+                    case RequestGate::State::discarding:
+                        break;
+                    }
+                }
+                if (mayRun) {
+                    device_->drainEventSource();
+                    signalPendingConfigChange();
+                    drainQueueCompletions();
+                    for (std::uint32_t index = 0; index < queues_.size(); ++index)
+                        processQueue(index);
+                }
             }
             const auto gateEvents = descriptors[gateWakeIndex].revents;
             if ((gateEvents & POLLNVAL) != 0)

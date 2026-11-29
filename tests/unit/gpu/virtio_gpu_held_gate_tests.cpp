@@ -30,6 +30,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -140,7 +141,16 @@ struct Held {
     std::size_t answered() const { return guest.controlUsed(); }
 };
 
-void withClosedGate(const std::function<void(Held&)>& body)
+/* A connection whose guest created a context while the gate was open. `body`
+ * closes the gate when it wants it closed. */
+struct OpenGate {
+    FenceHoldingRenderer& renderer;
+    GpuGuest& guest;
+    RequestGate& gate;
+    int socket;
+};
+
+void withOpenGate(const std::function<void(OpenGate&)>& body)
 {
     FenceHoldingRenderer renderer;
     auto server = makeGpuVhostUserServerOnDependencies(
@@ -153,12 +163,20 @@ void withClosedGate(const std::function<void(Held&)>& body)
         guest.kickControl();
         awaitCondition([&] { return guest.controlUsed() == 1; });
         require(guest.responseType(create) == GpuResponse::okNoData);
-        require(gate->hold(std::chrono::milliseconds {500}), "the gate did not close");
-        guest.takeCalls();
-        Held held {renderer, guest, *gate, socket, 0};
-        body(held);
+        OpenGate open {renderer, guest, *gate, socket};
+        body(open);
         /* The test ends with the gate open, so that the server stops. */
         gate->release();
+    });
+}
+
+void withClosedGate(const std::function<void(Held&)>& body)
+{
+    withOpenGate([&](OpenGate& open) {
+        require(open.gate.hold(std::chrono::milliseconds {500}), "the gate did not close");
+        open.guest.takeCalls();
+        Held held {open.renderer, open.guest, open.gate, open.socket, 0};
+        body(held);
     });
 }
 
@@ -311,6 +329,53 @@ void parkedCommandsRunInTheOrderTheyWereSent()
     });
 }
 
+/* The device's own work is held with the guest's requests: the trim of idle
+ * contexts, which flushes the host's GL, does not run while the gate is
+ * closed, and runs once it opens.
+ * Mutant: the server polls the device's event source while the gate is held. */
+void theIdleTrimWaitsForTheGate()
+{
+    withOpenGate([](OpenGate& open) {
+        open.renderer.setIdleTrimDelay(std::chrono::milliseconds {300});
+        /* The timer is armed by the next command's answer. */
+        const auto unref = open.guest.post(resourceUnref(9));
+        open.guest.kickControl();
+        awaitCondition([&] { return open.guest.controlUsed() == 2; });
+        require(open.gate.hold(std::chrono::milliseconds {500}));
+        const auto calls = open.renderer.rendererCalls();
+        std::this_thread::sleep_for(std::chrono::milliseconds {1200});
+        require(open.renderer.idleTrims() == 0 && open.renderer.rendererCalls() == calls,
+                "the idle trim ran while the gate was closed");
+        (void)unref;
+        open.gate.release();
+        awaitCondition([&] { return open.renderer.idleTrims() >= 1; });
+    });
+}
+
+/* The poll of the host's fences is the same: a command the host still runs
+ * when the gate closes is not polled for its fence until the gate opens, and
+ * then it is answered.
+ * Mutant: as above. */
+void theFencePollWaitsForTheGate()
+{
+    withOpenGate([](OpenGate& open) {
+        const auto draw = open.guest.post(fencedDraw(contextId, fenceId));
+        open.guest.kickControl();
+        awaitCondition([&] { return open.renderer.submissions() == 1; });
+        settle(open.socket);
+        require(open.gate.hold(std::chrono::milliseconds {500}));
+        open.guest.takeCalls();
+        const auto calls = open.renderer.rendererCalls();
+        open.renderer.retireFences();
+        std::this_thread::sleep_for(std::chrono::milliseconds {800});
+        require(open.guest.controlUsed() == 1 && open.renderer.rendererCalls() == calls,
+                "the fence was polled while the gate was closed");
+        open.gate.release();
+        awaitCondition([&] { return open.guest.controlUsed() == 2; });
+        require(open.guest.responseTo(draw).fenceId == fenceId);
+    });
+}
+
 /* What the debug log says when the gate opens: the queued commands, in the
  * order they will run, with the fence flag and the first word of a
  * submission, and runs of the same described once. */
@@ -387,6 +452,8 @@ int main(int argc, char** argv)
         {"parks-draw", parksADrawWhileHeld},
         {"parks-resource-creation", parksAResourceCreationWhileHeld},
         {"parked-order", parkedCommandsRunInTheOrderTheyWereSent},
+        {"idle-trim-waits", theIdleTrimWaitsForTheGate},
+        {"fence-poll-waits", theFencePollWaitsForTheGate},
         {"debug-log", theDebugLogNamesTheHeldCommands},
     };
     try {

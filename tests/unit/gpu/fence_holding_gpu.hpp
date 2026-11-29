@@ -154,6 +154,25 @@ public:
         busyHook_ = std::move(hook);
     }
 
+    /* Every call the device made that reaches the host's GPU or renderer:
+     * the creations, submissions, transfers, polls, trims and releases, and
+     * the capability sets; not the display's size or its drawing. */
+    [[nodiscard]] unsigned rendererCalls() const
+    {
+        return calls_.load(std::memory_order_acquire);
+    }
+    /* How many times the device trimmed its idle contexts. */
+    [[nodiscard]] unsigned idleTrims() const
+    {
+        return trims_.load(std::memory_order_acquire);
+    }
+    /* The idle trim becomes due this long after the last command; none by
+     * default. */
+    void setIdleTrimDelay(std::chrono::microseconds delay)
+    {
+        idleTrimDelayMicroseconds_.store(delay.count(), std::memory_order_release);
+    }
+
     [[nodiscard]] unsigned contextsDestroyed() const
     {
         return destroyed_.load(std::memory_order_acquire);
@@ -196,6 +215,7 @@ public:
     }
     [[nodiscard]] VirglRenderer::Capset capset(std::uint32_t) const override
     {
+        touch();
         return {.maximumVersion = 1U, .data = {0, 0, 0, 0}};
     }
     [[nodiscard]] int createContext(
@@ -203,14 +223,17 @@ public:
         std::uint32_t,
         std::string_view) noexcept override
     {
+        touch();
         return 0;
     }
     void destroyContext(std::uint32_t) noexcept override
     {
+        touch();
         destroyed_.fetch_add(1, std::memory_order_acq_rel);
     }
     [[nodiscard]] int submit(std::uint32_t, std::span<const std::uint8_t>) noexcept override
     {
+        touch();
         {
             const std::lock_guard lock {logMutex_};
             submitTimes_.push_back(Clock::now());
@@ -227,25 +250,30 @@ public:
     }
     [[nodiscard]] int createResource3d(const VirglRenderer::Resource3d&) noexcept override
     {
+        touch();
         return EINVAL;
     }
     [[nodiscard]] int createResourceBlob(const VirglRenderer::ResourceBlob&) noexcept override
     {
+        touch();
         return EINVAL;
     }
     [[nodiscard]] int exportResourceBlob(std::uint32_t, std::uint32_t&, int&) noexcept override
     {
+        touch();
         return EINVAL;
     }
     [[nodiscard]] int resourceMapInfo(std::uint32_t, std::uint32_t&) noexcept override
     {
+        touch();
         return EINVAL;
     }
     [[nodiscard]] int mapResource(std::uint32_t, void*&, std::uint64_t&) noexcept override
     {
+        touch();
         return EINVAL;
     }
-    void unmapResource(std::uint32_t) noexcept override {}
+    void unmapResource(std::uint32_t) noexcept override { touch(); }
     [[nodiscard]] int createBlobScanout(
         std::uint32_t,
         std::uint32_t,
@@ -255,9 +283,10 @@ public:
         std::uint32_t,
         void*&) noexcept override
     {
+        touch();
         return EINVAL;
     }
-    void releaseBlobScanout(void*) noexcept override {}
+    void releaseBlobScanout(void*) noexcept override { touch(); }
     [[nodiscard]] int transferResource(
         bool,
         std::uint32_t,
@@ -268,6 +297,7 @@ public:
         const VirglRenderer::Box&,
         std::uint64_t) noexcept override
     {
+        touch();
         return EINVAL;
     }
     [[nodiscard]] int readResourceRectangle(
@@ -278,15 +308,18 @@ public:
         std::uint32_t,
         std::uint32_t) override
     {
+        touch();
         return EINVAL;
     }
     [[nodiscard]] int resourceMetalTexture(
         std::uint32_t, VirglRenderer::NativeTexture&) noexcept override
     {
+        touch();
         return EINVAL;
     }
     [[nodiscard]] PresentOutcome presentMetal(const MetalScanout&) noexcept override
     {
+        touch();
         return PresentOutcome::unsupported;
     }
     [[nodiscard]] bool needsFullCpuFallback() const noexcept override { return false; }
@@ -297,11 +330,13 @@ public:
         std::uint64_t,
         const std::atomic_bool*) noexcept override
     {
+        touch();
         return 0;
     }
     [[nodiscard]] int createContextFence(
         std::uint32_t, std::uint32_t, std::uint64_t) noexcept override
     {
+        touch();
         const std::lock_guard lock {logMutex_};
         lastFenceCreated_ = Clock::now();
         ++fencesCreated_;
@@ -309,21 +344,32 @@ public:
     }
     [[nodiscard]] int pollContextFences(std::uint32_t contextId) noexcept override
     {
+        touch();
         const std::lock_guard lock {logMutex_};
         polls_.push_back({contextId, Clock::now(), arms_.size()});
         return 0;
     }
-    [[nodiscard]] int pollRenderer() noexcept override { return 0; }
-    [[nodiscard]] bool hasPendingWork() noexcept override { return false; }
+    [[nodiscard]] int pollRenderer() noexcept override {
+        touch(); return 0; }
+    [[nodiscard]] bool hasPendingWork() noexcept override {
+        touch(); return false; }
     [[nodiscard]] std::optional<std::chrono::steady_clock::duration>
         nextIdleTrimDelay() const noexcept override
     {
-        return std::nullopt;
+        const auto delay = idleTrimDelayMicroseconds_.load(std::memory_order_acquire);
+        if (delay < 0)
+            return std::nullopt;
+        return std::chrono::microseconds {delay};
     }
-    void trimIdleContexts() noexcept override {}
+    void trimIdleContexts() noexcept override
+    {
+        touch();
+        trims_.fetch_add(1, std::memory_order_acq_rel);
+    }
     [[nodiscard]] int contextFenceStatus(
         std::uint32_t contextId, std::uint32_t, std::uint64_t) noexcept override
     {
+        touch();
         std::function<void(std::uint32_t, unsigned)> hook;
         unsigned reads = 0;
         {
@@ -344,22 +390,26 @@ public:
             hook(contextId, reads);
         return EBUSY;
     }
-    void unrefResource(std::uint32_t) noexcept override {}
+    void unrefResource(std::uint32_t) noexcept override { touch(); }
     [[nodiscard]] int attachBacking(std::uint32_t, std::span<iovec>) noexcept override
     {
+        touch();
         return EINVAL;
     }
-    void detachBacking(std::uint32_t) noexcept override {}
+    void detachBacking(std::uint32_t) noexcept override { touch(); }
     [[nodiscard]] int attachResource(std::uint32_t, std::uint32_t) noexcept override
     {
+        touch();
         return EINVAL;
     }
     [[nodiscard]] int detachResource(std::uint32_t, std::uint32_t) noexcept override
     {
+        touch();
         return EINVAL;
     }
     void resetFenceState() noexcept override
     {
+        touch();
         fenceResets_.fetch_add(1, std::memory_order_acq_rel);
     }
     void fenceTimerArmed(std::intptr_t microseconds) noexcept override
@@ -377,6 +427,11 @@ public:
     }
 
 private:
+    void touch() const noexcept { calls_.fetch_add(1, std::memory_order_acq_rel); }
+
+    mutable std::atomic_uint calls_ {};
+    std::atomic_uint trims_ {};
+    std::atomic<std::int64_t> idleTrimDelayMicroseconds_ {-1};
     std::atomic_bool retired_ {};
     std::atomic_uint destroyed_ {};
     std::atomic_uint fenceResets_ {};

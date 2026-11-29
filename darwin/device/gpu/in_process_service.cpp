@@ -82,6 +82,7 @@ public:
     bool holdRequests(std::chrono::milliseconds budget) noexcept
     {
         const bool quiet = requestGate_->hold(budget);
+        VirglRenderer::setBackgroundHeld(true);
         /* A hold placed after the guest said it is ending finds a guest that
          * can no longer stop for want of its GPU: it discards as well. Either
          * this sees the guest's end, or the guest's end sees this hold. */
@@ -96,6 +97,7 @@ public:
         std::chrono::milliseconds drain) noexcept
     {
         const auto result = requestGate_->holdWhenQuiet(quiet, deadline, drain);
+        VirglRenderer::setBackgroundHeld(true);
         /* As for holdRequests(): a hold that lands after the guest said it
          * is ending discards too. */
         if (guestEnded_.load())
@@ -105,6 +107,7 @@ public:
 
     void releaseRequests() noexcept
     {
+        VirglRenderer::setBackgroundHeld(false);
         requestGate_->release();
     }
 
@@ -242,6 +245,8 @@ public:
             if (service_)
                 service_->stop();
         }
+        /* The next service starts with its gate open. */
+        VirglRenderer::setBackgroundHeld(false);
         /* The display goes with the service; the last reference to it is the
          * connection's, which has just ended. */
         std::shared_ptr<Display> display;

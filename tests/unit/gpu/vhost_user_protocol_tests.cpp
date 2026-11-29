@@ -1473,22 +1473,29 @@ void heldRequestsSurviveADisabledRing(bool deviceKeepsRequests)
         writeKick(channels.kick);
         require(nothingRuns(requests, *recorder, channels.call.readEnd.get()));
 
-        const auto passOverTheRings = [&] {
+        /* A kick takes the server over the rings. The device's event source
+         * is the gate's too, so an event the device raises is not taken up
+         * until the gate opens. The server has handled the kick once the
+         * message sent after it is answered. */
+        const auto passOverTheRings = [&](const protocol::VringState& state) {
             const auto before = recorder->drained();
             recorder->raise();
-            awaitCondition([&] { return recorder->drained() != before; });
-            require(recorder->drained() == before + 1U);
+            writeKick(channels.kick);
+            sendRequestAndReadAcknowledgement(
+                socket, protocol::VhostRequest::setVringEnable, bytesOf(state));
+            require(recorder->drained() == before,
+                    "the device's event source ran while the gate was held");
         };
         const protocol::VringState disabled {.index = 0, .value = 0};
         sendRequestAndReadAcknowledgement(
             socket, protocol::VhostRequest::setVringEnable, bytesOf(disabled));
-        passOverTheRings();
+        passOverTheRings(disabled);
         require(nothingRuns(requests, *recorder, channels.call.readEnd.get()));
 
         const protocol::VringState enabled {.index = 0, .value = 1};
         sendRequestAndReadAcknowledgement(
             socket, protocol::VhostRequest::setVringEnable, bytesOf(enabled));
-        passOverTheRings();
+        passOverTheRings(enabled);
         require(nothingRuns(requests, *recorder, channels.call.readEnd.get()));
 
         gate->release();
