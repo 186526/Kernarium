@@ -770,6 +770,17 @@ constexpr std::uint32_t msr_fpsr_x26 = 0xd51b'443aU;
 	return 0x0123'4567'89ab'cdefULL * (index + 1U) + index;
 }
 
+/* Runs the unit and returns to the caller with the callee-saved low halves of
+ * v8-v15 as the caller had them: a unit that seeds the vector registers
+ * overwrites them, and the compiler saves what an asm statement clobbers. */
+[[gnu::noinline]] Outcome run_keeping_d8_to_d15(Fixture &fixture,
+						const void *code, CpuState &cpu)
+{
+	const auto outcome = fixture.run(code, cpu);
+	asm volatile("" ::: "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15");
+	return outcome;
+}
+
 /* The refill may use every caller-saved register, every vector register and
  * the flags and the FP environment, and the unit goes on with its own. */
 void the_bridge_keeps_what_the_refill_may_not_change()
@@ -777,7 +788,7 @@ void the_bridge_keeps_what_the_refill_may_not_change()
 	for (const bool host_pair : {false, true}) {
 		Fixture fixture;
 		alignas(4096) static std::array<std::uint64_t, 512> host_page{};
-		alignas(16) static std::array<std::uint64_t, 66> dump{};
+		alignas(16) static std::array<std::uint64_t, 68> dump{};
 		host_page = {};
 		host_page[1] = 0x0f0f'1e1e'2d2d'3c3cULL;
 		refill_host_page = reinterpret_cast<std::uintptr_t>(host_page.data());
@@ -800,6 +811,10 @@ void the_bridge_keeps_what_the_refill_may_not_change()
 		lower_access(unit, 0xf940'0020U, 1);
 		for (unsigned pair = 0; pair < 16; ++pair)
 			unit.emit(stp_q(2 * pair, 2 * pair + 1, 2, 32 * pair));
+		/* x16 and x17 as the refill left them to the unit, before the
+		 * reads of the FP environment reuse them. */
+		unit.emit(0xf900'0000U | (66U << 10U) | (2U << 5U) | 16U);
+		unit.emit(0xf900'0000U | (67U << 10U) | (2U << 5U) | 17U);
 		unit.emit(mrs_fpcr(16));
 		unit.emit(mrs_fpsr(17));
 		unit.emit(0xf900'0000U | (64U << 10U) | (2U << 5U) | 16U);
@@ -821,8 +836,14 @@ void the_bridge_keeps_what_the_refill_may_not_change()
 		cpu.gadget_host_fpsr = 0x0000'0010U;
 		std::uint64_t saved_fpcr = 0;
 		asm volatile("mrs %0, fpcr" : "=r"(saved_fpcr));
-		const auto outcome = fixture.run(code, cpu);
+		constexpr std::uint64_t d8_sentinel = 0x5eed'0008'5eed'0008ULL;
+		asm volatile("fmov d8, %0" ::"r"(d8_sentinel) : "v8");
+		const auto outcome = run_keeping_d8_to_d15(fixture, code, cpu);
+		std::uint64_t d8_after = 0;
+		asm volatile("fmov %0, d8" : "=r"(d8_after));
 		asm volatile("msr fpcr, %0" ::"r"(saved_fpcr));
+		/* The unit wrote v8 with the guest's pattern; the caller's is back. */
+		require(d8_after == d8_sentinel);
 		require(outcome.event == Event::continued);
 		/* Both instructions retired, the access through the refill. */
 		require(outcome.retired == 2);
@@ -833,6 +854,9 @@ void the_bridge_keeps_what_the_refill_may_not_change()
 		for (unsigned index = 3; index < 16; ++index)
 			require(cpu.registers[index] == before.registers[index]);
 		require(cpu.registers[17] == guest_fpsr);
+		/* The refill clobbered x16 and x17: the unit has its own back. */
+		require(dump[66] == before.registers[16]);
+		require(dump[67] == before.registers[17]);
 		require(cpu.registers[30] == before.registers[30]);
 		require(cpu.nzcv == before.nzcv);
 		for (unsigned index = 0; index < 32; ++index)
