@@ -15,8 +15,10 @@ nonisolated final class ConsoleSink: @unchecked Sendable {
 
     /// `report` gets the milestones a chunk completes, whether Android
     /// reported `sys.boot_completed` in it and whether the recovery image
-    /// started in it; `goingDown` hears that Android began to power off or
-    /// restart in it.
+    /// started in it; `goingDown` hears that init accepted a power-off or a
+    /// restart in it. A chunk that has both reports what came before the
+    /// record, then the record, then what came after it, so that the events
+    /// reach the runtime in the order of the lines whatever the chunking.
     init(
         report: @escaping @Sendable ([BootMilestone], Bool, Bool) -> Void,
         goingDown: @escaping @Sendable () -> Void = {}
@@ -32,16 +34,26 @@ nonisolated final class ConsoleSink: @unchecked Sendable {
     }
 
     func feed(_ data: Data) {
-        let (found, completed, recovery, down) = lock.withLock { () -> ([BootMilestone], Bool, Bool, Bool) in
-            let before = (scanner.bootCompletedCount, scanner.recoveryStartedCount, scanner.shutdownStartedCount)
-            let found = scanner.feed(data)
-            return (
-                found, scanner.bootCompletedCount > before.0, scanner.recoveryStartedCount > before.1,
-                scanner.shutdownStartedCount > before.2
-            )
+        let reports = lock.withLock { scanner.reports(feeding: data) }
+        var milestones: [BootMilestone] = []
+        var completed = false
+        var recovery = false
+        func flush() {
+            if !milestones.isEmpty || completed || recovery { report(milestones, completed, recovery) }
+            milestones = []
+            completed = false
+            recovery = false
         }
-        if !found.isEmpty || completed || recovery { report(found, completed, recovery) }
-        if down { goingDown() }
+        for line in reports {
+            if let milestone = line.milestone { milestones.append(milestone) }
+            completed = completed || line.bootCompleted
+            recovery = recovery || line.recoveryStarted
+            if line.shutdownStarted {
+                flush()
+                goingDown()
+            }
+        }
+        flush()
     }
 }
 
@@ -68,7 +80,8 @@ final class LiveRuntime: RuntimeDriver {
     /// clean end records. Recovery never does.
     var reachedBootCompleted = false
     /// Android began to power off or restart in the boot under way (`androidGoingDown`): what is asked of its adb
-    /// meanwhile fails for that alone, so nothing more is, until the next boot completes.
+    /// meanwhile fails for that alone, so nothing more is, until the guest restarts or Android completes its boot
+    /// again.
     private(set) var androidIsGoingDown = false
     let pause: PauseController
     /// The effects of the pause, on the one serial queue of the runtime calls
@@ -1330,10 +1343,10 @@ final class LiveRuntime: RuntimeDriver {
             })
     }
 
-    /// Android began to power off or restart (`ConsoleScanner.shutdownStartedCount`): its adb goes first, so what runs
-    /// into its end is no failure of the run's own. The screen's shape is asked no more (`EdgesRuntime`) and the
-    /// display's rotation, which asks the same shell, is not set or reported on (`rotation`). The restart that follows,
-    /// or the run's end, begins anew.
+    /// init accepted a request to power off or restart (`ConsoleScanner.shutdownStartedCount`): its adb goes first, so
+    /// what runs into its end is no failure of the run's own. The screen's shape is asked no more (`EdgesRuntime`) and
+    /// the display's rotation, which asks the same shell, is not set or reported on (`rotation`). The restart that
+    /// follows, the run's end, or Android completing its boot again begins anew.
     func androidGoingDown() {
         guard runActive, !androidIsGoingDown else { return }
         androidIsGoingDown = true
