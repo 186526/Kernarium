@@ -96,12 +96,16 @@ struct GenerationState final {
 	 * it wanted missing or moved simply retires everything, which is the
 	 * answer it would have had without a history at all. The stamp holds the
 	 * sequence of a sealed record, 0 before the first one, or
-	 * code_change_claimed while a writer holds the record.
+	 * code_change_claimed while a writer holds the record. The fields are
+	 * relaxed atomics because a reader copies them while the next lap's writer
+	 * may store them; the stamp read after the copy is what accepts or
+	 * rejects it, and the atomics are what make the rejected copy no data
+	 * race.
 	 */
 	struct CodeChangeRecord final {
 		std::atomic_uint64_t sequence{};
-		std::uint64_t address{};
-		std::uint64_t length{};
+		std::atomic_uint64_t address{};
+		std::atomic_uint64_t length{};
 	};
 	using CodeChangeRing = std::array<CodeChangeRecord, 1024>;
 	CodeChangeRing code_history{};
@@ -117,6 +121,13 @@ struct GenerationState final {
 using CodeChangeRange = darwin_uml_static_code_change;
 
 using CodeChangeRing = GenerationState::CodeChangeRing;
+
+/* The record is three words, lock-free, as it was when the fields were plain. */
+static_assert(sizeof(GenerationState::CodeChangeRecord) ==
+	3 * sizeof(std::uint64_t) &&
+	alignof(GenerationState::CodeChangeRecord) == alignof(std::uint64_t) &&
+	std::atomic_uint64_t::is_always_lock_free,
+	"the code change record keeps its size and layout");
 
 [[nodiscard]] inline GenerationState::CodeChangeRecord &code_change_record(
 	CodeChangeRing &ring, std::uint64_t sequence) noexcept
@@ -180,8 +191,8 @@ inline void fill_code_change(CodeChangeRing &ring, std::uint64_t sequence,
 	const CodeChangeRange &range) noexcept
 {
 	auto &record = code_change_record(ring, sequence);
-	record.address = range.address;
-	record.length = range.length;
+	record.address.store(range.address, std::memory_order_relaxed);
+	record.length.store(range.length, std::memory_order_relaxed);
 }
 
 inline void seal_code_change(
@@ -255,7 +266,9 @@ inline void publish_untracked_code_changes(
 		auto &record = code_change_record(ring, wanted);
 		if (record.sequence.load(std::memory_order_acquire) != wanted)
 			return -1;
-		const CodeChangeRange range{record.address, record.length};
+		const CodeChangeRange range{
+			record.address.load(std::memory_order_relaxed),
+			record.length.load(std::memory_order_relaxed)};
 		std::atomic_thread_fence(std::memory_order_acquire);
 		if (record.sequence.load(std::memory_order_relaxed) != wanted)
 			return -1;

@@ -19,6 +19,7 @@
 #include "domain_registry_testing.hpp"
 #include "require.hpp"
 #include "scratch_backing.hpp"
+#include "wait_until.hpp"
 
 #include <array>
 #include <atomic>
@@ -31,6 +32,7 @@
 #include <memory>
 #include <span>
 #include <sys/mman.h>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -1106,7 +1108,8 @@ public:
 	{
 		const auto &held = uml::memory::code_change_record(
 			*ring_, sequence);
-		return {held.address, held.length};
+		return {held.address.load(std::memory_order_relaxed),
+			held.length.load(std::memory_order_relaxed)};
 	}
 
 	[[nodiscard]] std::uint64_t current() const
@@ -1298,6 +1301,95 @@ void test_a_batch_wider_than_the_ring_keeps_its_last_lap()
 	ring.require_every_reader();
 }
 
+/* The pair the publisher of `sequence` seals. It names its sequence, so a copy
+ * that mixes two records, or takes another sequence's, names no sequence. */
+constexpr uml::memory::CodeChangeRange sealed_by(std::uint64_t sequence)
+{
+	return {0x4000'0000'0000ULL + sequence * 0x1000, sequence * 3 + 1};
+}
+
+/* Two publishers and one reader lap the ring, as vCPUs and an engine do. A
+ * reader copies a record's fields while the writer of the next lap stores
+ * them, and what it accepts is a pair a writer sealed for that very sequence
+ * (the stamp read after the copy rejects every other copy). The fields are
+ * atomics, so the rejected copy is no data race either: a sanitizer sees the
+ * overlap, which this row is run under (the tsan label). Its length is fixed
+ * counts of publications and reads, and it waits for nothing but the start. */
+void test_publishers_and_a_reader_lapping_the_ring_accept_only_sealed_pairs()
+{
+	constexpr std::uint64_t per_publisher = 20000;
+	constexpr std::uint64_t reads_at_least = 64;
+	std::atomic_uint64_t changes{1};
+	auto ring = std::make_unique<uml::memory::CodeChangeRing>();
+	std::atomic_bool go{};
+	std::atomic_int finished{};
+	std::atomic_uint64_t wrong{};
+
+	const auto started = [&] { return go.load(std::memory_order_acquire); };
+	const auto bound = std::chrono::seconds{10};
+	const auto publisher = [&] {
+		require(uml::testing::waitUntil(started, bound,
+			std::chrono::steady_clock::duration::zero()),
+			"the publishers were never started");
+		for (std::uint64_t index = 0; index < per_publisher; ++index) {
+			const auto sequence =
+				uml::memory::reserve_code_changes(changes, 1);
+			(void)uml::memory::publish_reserved_code_change(
+				*ring, sequence, sealed_by(sequence));
+		}
+		finished.fetch_add(1, std::memory_order_release);
+	};
+	std::thread first{publisher}, second{publisher};
+	std::thread reader{[&] {
+		require(uml::testing::waitUntil(started, bound,
+			std::chrono::steady_clock::duration::zero()),
+			"the reader was never started");
+		std::vector<uml::memory::CodeChangeRange> told(2 * ring_length);
+		for (std::uint64_t round = 0;
+		     finished.load(std::memory_order_acquire) < 2 ||
+		     round < reads_at_least; ++round) {
+			/* Most of a lap behind: the oldest records are the ones the
+			 * next lap's publisher is about to take. Now and then a few
+			 * behind, the newest. */
+			const auto head = changes.load(std::memory_order_acquire);
+			const auto behind = round % 4 == 3 ? 1 + round % 7
+				: ring_length - 24 + round % 24;
+			const auto after = head > behind ? head - behind : 0;
+			std::uint64_t current = 0;
+			const auto count = uml::memory::code_changes_since(changes, *ring,
+				after, told.data(), told.size(), &current);
+			if (count < 0)
+				continue;
+			if (static_cast<std::uint64_t>(count) !=
+			    (current > after ? current - after : 0))
+				wrong.fetch_add(1, std::memory_order_relaxed);
+			for (int index = 0; index < count; ++index) {
+				const auto expected = sealed_by(after + 1 + index);
+				if (told[index].address != expected.address ||
+				    told[index].length != expected.length)
+					wrong.fetch_add(1, std::memory_order_relaxed);
+			}
+		}
+	}};
+	go.store(true, std::memory_order_release);
+	first.join();
+	second.join();
+	reader.join();
+	require(wrong.load() == 0,
+		"a reader accepted a pair no publisher sealed for its sequence");
+
+	/* The ring is quiet: the newest record is nobody's to lose, and is the
+	 * pair its publisher sealed. */
+	const auto now = changes.load();
+	require(now == 1 + 2 * per_publisher);
+	uml::memory::CodeChangeRange last[2]{};
+	std::uint64_t seen = 0;
+	require(uml::memory::code_changes_since(changes, *ring, now - 1, last, 2,
+		&seen) == 1 && seen == now);
+	require(last[0].address == sealed_by(now).address &&
+		last[0].length == sealed_by(now).length);
+}
+
 } // namespace
 
 int main()
@@ -1323,6 +1415,7 @@ int main()
 	test_a_publisher_that_holds_a_record_is_neither_overwritten_nor_waited_for();
 	test_publications_are_read_back_across_the_ring();
 	test_a_batch_wider_than_the_ring_keeps_its_last_lap();
+	test_publishers_and_a_reader_lapping_the_ring_accept_only_sealed_pairs();
 	/* Every generation of every row is gone: no record counts a mapping. */
 	require(uml::memory::testing::audit_executable_counts() == 0);
 	require(uml::memory::testing::count_anomalies() == 0);
