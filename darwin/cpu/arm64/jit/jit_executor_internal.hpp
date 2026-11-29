@@ -320,8 +320,9 @@ private:
    * `key`, or returns null when v2 has none (the PC's first word is not one
    * it lowers, or the unit cannot be placed) and the legacy backend compiles
    * it. run_v2_block runs the block: a dispatch enters at the unit, and the
-   * AOT step (`one_block`) past its charge. */
-  [[nodiscard]] CompiledBlock *compile_v2_block(
+   * AOT step (`one_block`) past its charge. compile_v2_block keeps its
+   * unit's few KiB out of the frame of the dispatch path. */
+  [[nodiscard, gnu::noinline]] CompiledBlock *compile_v2_block(
       unsigned long generation, std::uint64_t changes, std::uint64_t key,
       std::uint64_t pc, std::span<const std::uint32_t> fetched);
   [[nodiscard]] Event run_v2_block(CpuState &cpu, CompiledBlock &block,
