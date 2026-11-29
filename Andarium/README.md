@@ -1173,7 +1173,8 @@ channel reads at most once
   (`BluetoothLEAvailability`, below), the guest's Bluetooth switch is on, iOS
   allows Bluetooth, the Android release offers it
   (`ReleaseBootOptions.bluetooth`) and this is not the Simulator, which has no
-  radio and never makes a central manager (`BluetoothStart`). `BluetoothSession` is the run's one object: each boot
+  radio and never makes a central manager (`BluetoothStart`).
+  `BluetoothSession` is the run's one object: each boot
   gets its own radio, gate, bridge, controller and stream, and its counters
   and the run's totals are what the bug report says. The first round of
   attempts to open the guest's stream starts with the boot, tries every
@@ -1328,7 +1329,8 @@ channel reads at most once
   Bluetooth bit, the feedback has no line for it and a guest's stored switch is
   neither read into behaviour nor changed. With the setting, Bluetooth LE is a
   per-guest switch under Capabilities on Home, after Camera and before Haptics;
-  it is off for a new guest and for one stored before. Its tile shows the Bluetooth mark, a template image of the
+  it is off for a new guest and for one stored before. Its tile shows the
+  Bluetooth mark, a template image of the
   asset catalog (`BluetoothMark.imageset`, a stroke drawn from the mark's
   geometry: SF Symbols has no public glyph for it), where the other rows show
   symbols. The row exists only in a build that has Bluetooth
@@ -1348,7 +1350,8 @@ channel reads at most once
   manager) the row is off and disabled with a note and keeps the person's
   choice. The preview shows each state (`-screen home-bluetooth-on`, `-denied`,
   `-restricted`, `-unavailable`, `-alert`, `-restricted-alert` and
-  `-not-offered`, each with `-bluetoothLE on`). The information block of a feedback mail ends with a line
+  `-not-offered`, each with `-bluetoothLE on`). The information block of a
+  feedback mail ends with a line
   for it, in English.
 - **Root.** Root is a per-guest switch in a section of its own on Home, after
   Capabilities (`RootSection`; the guest's `RootState`, off for a new guest and
