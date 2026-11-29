@@ -172,14 +172,16 @@ public enum FoldPose: Equatable, Sendable {
 ///
 /// - Cover: the guest is today's phone, 382 points wide, the strip beside it
 ///   kept for the camera; under option 3, until Android has been told the
-///   camera, and the whole cover from then on. Beside the strip, the strip
-///   holds the side keys, always open in one column, and the statistics above
-///   them; notices hang from the safe area's top. Once the guest takes the
-///   camera's column too, nothing of Andarium's is in it: the keys are the
-///   closed ones, on the display's own edge below the camera's block, as on an
-///   iPhone (`keysFrame`), and the statistics and the notices hang from the
-///   safe area's top, or below the camera where the camera is over them
-///   (`HudPlacement`).
+///   camera, and the whole cover from then on. Under option 3 the keys are
+///   the closed ones, on the display's own edge below the camera's block, as
+///   on an iPhone (`keysFrame`), from the start of a run: the strip holds
+///   only their handle until the guest takes the camera's column too, and
+///   the statistics and the notices hang from the safe area's top, or below
+///   the camera where the camera is over them (`HudPlacement`). Under the
+///   other options, and after a failed exchange
+///   (`EdgesAreaRule.coverKeysOnTheEdge`), the strip holds the side keys,
+///   always open in one column, and the statistics above them; notices hang
+///   from the safe area's top.
 /// - Inner, upright, bent or flat: the guest is one display across both
 ///   halves, so the hinge never resizes Android. The keys stay on the edge of
 ///   the session's safe area, closed until tapped. Bent, the statistics and the
@@ -212,10 +214,11 @@ public struct SessionPlan: Equatable, Sendable {
     public var controls: CGRect
     /// The frame the side keys on an edge (`Keys.edge`) keep to: their edge is
     /// the frame's, and they travel along it. It is `controls` wherever the
-    /// guest does not take the camera's column. Once it does, it is as high as
-    /// the safe area and as wide as the display, so that the closed keys touch
-    /// the edge the display ends in and not the safe area's, which is inside
-    /// the guest.
+    /// guest does not take the camera's column and the keys are not on the
+    /// display's edge from the start (`keysOnTheDisplayEdge`). Once either
+    /// holds, it is as high as the safe area and as wide as the display, so
+    /// that the closed keys touch the edge the display ends in and not the
+    /// safe area's, which is inside the guest.
     public var keysFrame: CGRect
     /// How far below the top of `keysFrame` the keys keep: the camera's block
     /// at the top of the strip, which the keys on the display's edge would
@@ -251,9 +254,14 @@ public struct SessionPlan: Equatable, Sendable {
     /// (`Keys.edge`, in `keysFrame`), so that no always-open column sits over
     /// Android's content. Until then, under option 2 always, and on an image that does
     /// not tell Android anything, the column stays clear and holds the keys.
-    /// The inner display has no housing, so it never waits.
+    /// `keysOnTheDisplayEdge` (`EdgesAreaRule.coverKeysOnTheEdge`) puts the
+    /// cover's keys on the display's edge whatever the guest takes: from the
+    /// start of a run under Whole screen the strip holds only their handle,
+    /// until the guest takes it, and the column comes back only once an
+    /// exchange has failed. The inner display has no housing, so it never waits.
     public init?(
-        _ reading: FoldReading, area: ScreenArea = ScreenAreaPreference.defaultArea, housingCovered: Bool = false
+        _ reading: FoldReading, area: ScreenArea = ScreenAreaPreference.defaultArea, housingCovered: Bool = false,
+        keysOnTheDisplayEdge: Bool = false
     ) {
         let pose = reading.pose
         guard pose.folds else { return nil }
@@ -264,14 +272,16 @@ public struct SessionPlan: Equatable, Sendable {
             return nil
         case .cover:
             let takesColumn = area == .whole && housingCovered
+            let edgeKeys = takesColumn || keysOnTheDisplayEdge
             guest = takesColumn ? reading.window : whole
             controls = safe
             hud = takesColumn ? Self.coverHud(reading, safe: safe) : safe
             keys = .edge
-            (keysFrame, keysClearance) = takesColumn ? Self.displayEdges(reading, safe: safe) : (safe, 0)
-            // The column holds the keys only beside the guest: once the guest
-            // takes the column too, the keys are the closed ones of an edge.
-            if !takesColumn, let rail = Self.rail(reading, safe: safe) { keys = .rail(rail) }
+            (keysFrame, keysClearance) = edgeKeys ? Self.displayEdges(reading, safe: safe) : (safe, 0)
+            // The column holds the keys only where they are not the closed ones
+            // of an edge: beside the guest, until the guest takes the column too
+            // or the keys were on the edge from the start.
+            if !edgeKeys, let rail = Self.rail(reading, safe: safe) { keys = .rail(rail) }
         case .upright:
             guest = whole
             controls = safe

@@ -910,9 +910,11 @@ strip in Recovery and in a window, the guest kept and resized once where its
 shape changes and once when the choice changes during a run, Home's
 Resolution following the choice picked in its sheet, and the rotation
 rule, and the cover under Whole screen before and after Android has been told
-the camera (the keys' column, then the closed keys on the display's own edge,
-opened from it and moved along it, the edge the way back to VoiceOver names while
-they are closed and none while they are open, also after a fold that reverses),
+the camera and after a failed exchange (the closed keys on the display's own edge
+from the start, the same handle at the same place at the answer, opened from it
+and moved along it, the column only after a failure, the edge the way back to
+VoiceOver names while they are closed and none while they are open, also after
+a fold that reverses),
 and the statistics read through each change of form (the strip, the keys on an
 edge, the deck). `TheRealDisplay` reads the iPhone Duo Simulator's own display in the pose
 a harness put it in (`TEST_RUNNER_ANDARIUM_FOLD_POSE`; a harness outside the
@@ -972,8 +974,9 @@ disagree) are rows of their own; the full size is opt-in
 (`ANDARIUM_EDGES_SEARCH=full`, optimised:
 `swift test -c release -Xswiftc -enable-testing`); `FoldLayoutTests`
 the cover's guest once its camera is told and the form of its keys in each
-state of the choice (the column beside the guest, the closed keys once it takes
-the column), and the closed and the open keys' places against the display's
+state of the choice and of the boot's exchanges (the closed keys from the start
+under Whole screen, the column beside the guest after a failed exchange or under
+the other options), and the closed and the open keys' places against the display's
 edges, the camera and the rounded corners. `EdgesRuntimeTests` (hosted) run
 `EdgesRuntime` over a guest shell that answers as the helper does: the first
 exchange and what the layout does at each point (the statistics' place
