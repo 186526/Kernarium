@@ -876,6 +876,34 @@ if(TARGET uml_gpu_service)
         INCLUDES ${_uml_gpu_device_directory} ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY)
 
+    # What a closed request gate does to a guest's commands while the guest
+    # keeps running (Keep media playing): the commands that need no GPU are
+    # answered at once, the device's own timers wait, and the debug log names
+    # what waited.
+    uml_add_gpu_unit_test(gpu-device-held-gate
+        uml_gpu_device_held_gate_tests
+        virtio_gpu_held_gate_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES
+            ${_uml_gpu_device_directory}
+            ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY)
+
+    # What the device keeps while the gate is closed and runs when it opens:
+    # the commands it answers at once and the ones that wait, the spool's
+    # order, bounds and discard, and the view a later command is checked
+    # against.
+    uml_add_gpu_unit_test(gpu-device-held-spool
+        uml_gpu_device_held_spool_tests
+        virtio_gpu_held_spool_tests.cpp
+        LIBRARIES uml_gpu_server_device_test_variant
+        INCLUDES
+            ${_uml_gpu_device_directory}
+            ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${CMAKE_CURRENT_SOURCE_DIR}
+        UNIT_DIRECTORY)
+
     # When the device polls the fences it holds for a guest: the timer starts
     # once the fence is held, backs off while it stays busy, and a Virgl poll
     # serves every Virgl context.

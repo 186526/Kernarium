@@ -40,6 +40,32 @@ struct MediaBackgroundGuestTests {
         ProcessInfo.processInfo.environment["ANDARIUM_MEDIA_BRIDGE_TESTS"] == "1"
     }
 
+    /// The case of the held GPU (`aHeldGPUDoesNotStallAndroidsUIWhileMediaKeepsPlaying`)
+    /// has its own switch, since it stays a minute and a half in the
+    /// background; the opt-in above does not run it.
+    private static var gpuHoldEnabled: Bool {
+        ProcessInfo.processInfo.environment["ANDARIUM_GPU_HOLD_TESTS"] == "1"
+    }
+
+    /// The long stay of the same case (`aLongStayWithTheGPUHeldLeavesAndroidsUIAlone`)
+    /// has its own: it takes a quarter of an hour or more.
+    private static var longStayEnabled: Bool {
+        ProcessInfo.processInfo.environment["ANDARIUM_MEDIA_LONG_STAY"] == "1"
+    }
+
+    /// How long the long stay lasts, in seconds (900 to 1,200, 1,020 by
+    /// default).
+    private static var longStaySeconds: Int {
+        let seconds = ProcessInfo.processInfo.environment["ANDARIUM_MEDIA_LONG_STAY_SECONDS"].flatMap { Int($0) } ?? 1020
+        return min(max(seconds, 900), 1200)
+    }
+
+    /// How long the case of the held GPU stays away, in seconds (60 to 600).
+    private static var gpuHoldSeconds: Int {
+        let seconds = ProcessInfo.processInfo.environment["ANDARIUM_GPU_HOLD_SECONDS"].flatMap { Int($0) } ?? 75
+        return min(max(seconds, 60), 600)
+    }
+
     private static let player = "org.lineageos.twelve"
     private static let tone = "/sdcard/Music/probe-tone.wav"
 
@@ -190,6 +216,180 @@ struct MediaBackgroundGuestTests {
         }
     }
 
+    /// Media keeps playing behind the screen while the host holds the guest's
+    /// GPU, and Android's own UI processes do what they do with the screen
+    /// off: their memory is trimmed, which ends in a `glFinish` on their
+    /// render thread. That waits for the host's answer to a fence, which the
+    /// host gives while the GPU is held for what needs none of it. A render
+    /// thread of SystemUI or the launcher parked in the fence wait at the end
+    /// of the stay (read as `dumpsys gfxinfo` of the process timing out,
+    /// because the process's main thread asks its render thread and waits;
+    /// the shell cannot read a thread's kernel wait) fails the case, as do
+    /// the two processes replaced, a new crash or ANR record, and a return
+    /// that does not draw the screen that was in front.
+    ///
+    /// It needs `TEST_RUNNER_ANDARIUM_GPU_HOLD_TESTS=1` (not the other
+    /// opt-in), and `TEST_RUNNER_ANDARIUM_GPU_HOLD_SECONDS` (60 to 600, 75 by
+    /// default) is the length of the stay. A host that logs what its gate
+    /// held, as it arrived and as it opens, runs with
+    /// `TEST_RUNNER_UML_GPU_HELD_REQUEST_LOG=1`; the lines carry the time of
+    /// day, as this case's do. The host's own errors (`Virtio-GPU renderer
+    /// submit failed`, `Virtio-GPU held replay`) are in the run's log, which
+    /// the run reads for them.
+    @Test(.timeLimit(.minutes(30)))
+    func aHeldGPUDoesNotStallAndroidsUIWhileMediaKeepsPlaying() async throws {
+        guard Self.gpuHoldEnabled else { return }
+        try await heldGPUStay(seconds: Self.gpuHoldSeconds, retrigger: false)
+    }
+
+    /// The same, for a quarter of an hour or more, with the memory pressure
+    /// raised again at a third and two thirds of the stay (`am` refuses a trim
+    /// level that is not higher than the one set): Android's own garbage
+    /// collection and its minute ticks reach the render threads on their own
+    /// over such a stay, which a minute and a half skips, and the commands
+    /// the host keeps meanwhile stay within its bounds.
+    @Test(.timeLimit(.minutes(45)))
+    func aLongStayWithTheGPUHeldLeavesAndroidsUIAlone() async throws {
+        guard Self.longStayEnabled else { return }
+        try await heldGPUStay(seconds: Self.longStaySeconds, retrigger: true)
+    }
+
+    private func heldGPUStay(seconds stayLength: Int, retrigger: Bool) async throws {
+        var runtime: LiveRuntime?
+        var offered = false
+        defer { Self.restore(runtime, offered: offered) }
+        try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
+            offered = model.mediaPassthroughOffered
+            model.mediaPassthroughOffered = true
+            model.guest?.background = .media
+            runtime = try #require(model.driver as? LiveRuntime)
+            runtime?.makeMediaSource = { DumpMediaSource(shell: AdbGuestShell(operations: $0)) }
+        }) { model, operations in
+            let runtime = try #require(runtime)
+            let driver = try #require(model.driver)
+            try await Self.playTone(operations, lasting: max(600, stayLength + 300))
+            try await Self.requireSound(runtime)
+
+            // A screen the return must draw again: the player's, in front.
+            let screenBefore = try await Self.screen(operations)
+            Self.say("in front: \(screenBefore)")
+            try #require(screenBefore.component.contains(Self.player) && screenBefore.pngBytes > 4096,
+                         "the player is not drawn in front: \(screenBefore)")
+
+            // What the two processes and the crash records look like in front.
+            let identity = try await operations.shell("id; getprop ro.build.type; getprop ro.debuggable", limit: .seconds(30))
+            Self.say("shell is \(identity.text.replacingOccurrences(of: "\n", with: " | "))")
+            let before = try await Self.uiState(operations)
+            let answeringBefore = try await Self.renderThreadsAnswer(operations)
+            Self.say("in front: \(before); render threads answer: \(answeringBefore)")
+            try #require(before.pids.count == Self.uiPackages.count, "SystemUI and the launcher are not both running: \(before)")
+
+            let left = ContinuousClock.now
+            Self.leave()
+            try #require(
+                await Self.eventually(.seconds(60)) { runtime.pause.phase == .media },
+                "the guest was not kept: \(runtime.pause.phase) \(Self.soundState())")
+            let framesAtLeave = try await driver.readStatistics()?.presentedFrames ?? 0
+            Self.say("kept at +\(Self.seconds(since: left)) s, screen off, \(framesAtLeave) frames presented")
+            try await Task.sleep(for: .seconds(5))
+            Self.say("+\(Self.seconds(since: left)) s: \(try await Self.uiState(operations)); render threads answer: \(try await Self.renderThreadsAnswer(operations))")
+
+            // What Android does with the screen off and the UI hidden. Each
+            // trigger is looked at for a while; the first that parks a render
+            // thread is the one that counts, and the stay goes on regardless.
+            // (`am send-trim-memory` refuses a background level for these two
+            // processes, which Android counts as foreground, and takes a
+            // running one.)
+            var parkedBy: String?
+            let triggers: [(String, String)] = [
+                ("am send-trim-memory RUNNING_CRITICAL (SystemUI, launcher)",
+                 Self.uiPackages.map { "am send-trim-memory --user 0 \($0) RUNNING_CRITICAL 2>&1" }.joined(separator: "; ")),
+                ("am memory-factor set CRITICAL, then reset",
+                 "am memory-factor set CRITICAL 2>&1; sleep 4; am memory-factor reset 2>&1"),
+                ("am send-trim-memory RUNNING_LOW (SystemUI, launcher)",
+                 Self.uiPackages.map { "am send-trim-memory --user 0 \($0) RUNNING_LOW 2>&1" }.joined(separator: "; ")),
+            ]
+            for (name, command) in triggers where parkedBy == nil {
+                let fired = ContinuousClock.now
+                Self.say("trigger \"\(name)\" at +\(Self.seconds(since: left)) s")
+                let result = try await operations.shell(command, limit: .seconds(60))
+                Self.say("trigger \"\(name)\" done: rc \(String(describing: result.exitCode)) \(result.text.replacingOccurrences(of: "\n", with: " | "))")
+                let deadline = fired + .seconds(24)
+                while ContinuousClock.now < deadline, parkedBy == nil {
+                    try await Task.sleep(for: .seconds(2))
+                    let answering = try await Self.renderThreadsAnswer(operations)
+                    Self.say("+\(Self.seconds(since: fired)) s after the trigger: render threads answer: \(answering)")
+                    if answering.values.contains(false) { parkedBy = name }
+                }
+                if parkedBy == nil { Self.say("nothing parked within 24 s of \"\(name)\"") }
+            }
+
+            // The rest of the stay, looked at every ten seconds.
+            let stay = Duration.seconds(stayLength)
+            var retriggered = 0
+            var parkedDuring: [String] = []
+            while ContinuousClock.now - left < stay {
+                try await Task.sleep(for: .seconds(10))
+                Self.say("+\(Self.seconds(since: left)) s: \(try await Self.uiState(operations))")
+                // The long stay sends the trims again, and looks at the render
+                // threads once a minute: a thread that is parked for good is
+                // parked at two looks.
+                let elapsed = Self.seconds(since: left)
+                if retrigger, retriggered < 2, elapsed >= stayLength * (retriggered + 1) / 3 {
+                    retriggered += 1
+                    let result = try await operations.shell(triggers[1].1, limit: .seconds(60))
+                    Self.say("trigger again at +\(elapsed) s: rc \(String(describing: result.exitCode)) \(result.text.replacingOccurrences(of: "\n", with: " | "))")
+                }
+                if retrigger, elapsed % 60 < 10 {
+                    let answering = try await Self.renderThreadsAnswer(operations)
+                    Self.say("+\(Self.seconds(since: left)) s: render threads answer: \(answering)")
+                    if answering.values.contains(false) { parkedDuring.append("+\(elapsed) s \(answering)") }
+                }
+            }
+            #expect(parkedDuring.isEmpty, "a render thread did not answer during the stay: \(parkedDuring)")
+            // Parked at two looks, a few seconds apart: not a call that took a moment.
+            let atEnd = try await Self.renderThreadsAnswer(operations)
+            try await Task.sleep(for: .seconds(3))
+            let atEndLater = try await Self.renderThreadsAnswer(operations)
+            let stuck = atEnd.filter { !$0.value && atEndLater[$0.key] == false }.keys.sorted()
+            Self.say("end of the stay at +\(Self.seconds(since: left)) s: render threads answer \(atEnd), then \(atEndLater); parked at both: \(stuck); first parked by: \(parkedBy ?? "no trigger of the case")")
+            #expect(stuck.isEmpty, "render threads parked in the fence wait at the end of the stay (first parked by \(parkedBy ?? "no trigger of the case")): \(stuck)")
+
+            // The return: Android wakes, and draws.
+            Self.returnToForeground()
+            try #require(
+                await Self.eventually(.seconds(60)) { runtime.pause.phase == .foreground },
+                "no foreground: \(runtime.pause.phase)")
+            var frames = framesAtLeave
+            let deadline = ContinuousClock.now + .seconds(60)
+            while ContinuousClock.now < deadline {
+                frames = try await driver.readStatistics()?.presentedFrames ?? frames
+                if frames >= framesAtLeave + 10 { break }
+                try await Task.sleep(for: .seconds(2))
+            }
+            // The screen that was in front is drawn again, not a black or a stale one.
+            try await Task.sleep(for: .seconds(3))
+            let screenAfter = try await Self.screen(operations)
+            Self.say("after the return: \(screenAfter)")
+            #expect(screenAfter.component == screenBefore.component,
+                    "the screen in front after the return is not the one before: \(screenBefore) -> \(screenAfter)")
+            #expect(screenAfter.pngBytes > 4096 && screenAfter.pngBytes * 2 > screenBefore.pngBytes
+                        && screenAfter.pngBytes < screenBefore.pngBytes * 2,
+                    "the screen after the return does not look as the one before: \(screenBefore) -> \(screenAfter)")
+            let wake = try await operations.shell("dumpsys power | grep -E 'mWakefulness='", limit: .seconds(60))
+            Self.say("after the return: presented frames \(framesAtLeave) -> \(frames); \(wake.text.replacingOccurrences(of: "\n", with: " | "))")
+            #expect(frames >= framesAtLeave + 10, "the return to the front drew \(frames - framesAtLeave) frames in 60 s")
+
+            let after = try await Self.uiState(operations)
+            let answeringAfter = try await Self.renderThreadsAnswer(operations)
+            Self.say("after the return: \(after); render threads answer: \(answeringAfter)")
+            #expect(answeringAfter.values.allSatisfy { $0 }, "a render thread does not answer after the return: \(answeringAfter)")
+            #expect(after.pids == before.pids, "SystemUI or the launcher was replaced: \(before.pids) -> \(after.pids)")
+            #expect(after.crashRecords == before.crashRecords && after.crashEvents == before.crashEvents,
+                    "new crash or ANR records: \(before.crashRecords) / \(before.crashEvents) -> \(after.crashRecords) / \(after.crashEvents)")
+        }
+    }
+
     /// On an image that carries the media reader tool, with the application's
     /// own client (nothing is replaced): the host reads the session through
     /// the tool, which gives what `dumpsys` cannot (the duration, so the
@@ -271,24 +471,31 @@ struct MediaBackgroundGuestTests {
 
     private static let cleanup = "am force-stop \(player); rm -f \(tone)"
 
-    /// A WAV of a tone, ten minutes of it, written by the guest's own shell:
-    /// 8 kHz mono 16-bit samples whose pattern repeats every three, which is
-    /// a tone of 2.7 kHz (the pattern of the line `ab`).
-    private static let writeTone =
-        "mkdir -p /sdcard/Music; { printf 'RIFF\\044\\174\\222\\000WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000"
-        + "\\100\\037\\000\\000\\200\\076\\000\\000\\002\\000\\020\\000data\\000\\174\\222\\000'; "
-        + "yes ab | head -c 9600000; } > \(tone)"
+    /// A WAV of a tone, `seconds` of it (ten minutes by default), written by
+    /// the guest's own shell: 8 kHz mono 16-bit samples whose pattern repeats
+    /// every three, which is a tone of 2.7 kHz (the pattern of the line `ab`).
+    /// A stay that outlasts the tone ends the media session, and the guest
+    /// suspends, so a case lasts less than its tone.
+    private static func writeTone(seconds: Int = 600) -> String {
+        let dataBytes = seconds * 16_000
+        func octal(_ value: Int) -> String {
+            (0..<4).map { String(format: "\\%03o", (value >> (8 * $0)) & 0xff) }.joined()
+        }
+        return "mkdir -p /sdcard/Music; { printf 'RIFF\(octal(dataBytes + 36))WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000"
+            + "\\100\\037\\000\\000\\200\\076\\000\\000\\002\\000\\020\\000data\(octal(dataBytes))'; "
+            + "yes ab | head -c \(dataBytes); } > \(tone)"
+    }
 
     /// Writes the tone, has the music player index it and play it, and waits
     /// until Android's media service holds a playing session of the player.
     /// Opening the file from outside (a VIEW intent) plays it in the viewer
     /// with no media session; the session is the one the library's own
     /// "Play random songs" button makes, which the test presses.
-    private static func playTone(_ operations: AdbGuestOperations) async throws {
+    private static func playTone(_ operations: AdbGuestOperations, lasting seconds: Int = 600) async throws {
         var listing = ""
         for _ in 0..<3 where !listing.contains("probe-tone.wav") {
             let prepared = try await operations.shell(
-                "\(writeTone); ls -l \(tone); pm grant \(player) android.permission.READ_MEDIA_AUDIO; "
+                "\(writeTone(seconds: seconds)); ls -l \(tone); pm grant \(player) android.permission.READ_MEDIA_AUDIO; "
                     + "pm grant \(player) android.permission.POST_NOTIFICATIONS; "
                     + "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://\(tone) >/dev/null 2>&1; sleep 3",
                 limit: .seconds(120))
@@ -334,6 +541,138 @@ struct MediaBackgroundGuestTests {
         done
         rm -f /sdcard/ui.xml
         """#
+
+    // MARK: Android's UI processes
+
+    private static let uiPackages = ["com.android.systemui", "com.android.launcher3"]
+
+    private static func seconds(since start: ContinuousClock.Instant) -> Int {
+        Int((ContinuousClock.now - start).components.seconds)
+    }
+
+    /// A line of the case, with the time of day the host's own log lines carry.
+    private static func say(_ text: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        print("[\(formatter.string(from: Date()))] GPU_HOLD: \(text)")
+    }
+
+    private struct UIState: CustomStringConvertible {
+        var pids: [String: String]
+        /// The kernel's state of each render thread (S: asleep, which an idle
+        /// one and one that waits for the host both are; the shell cannot read
+        /// what a thread waits on).
+        var threads: [String]
+        /// The system's records of crashes and ANRs, and the event log's.
+        var crashRecords: Int
+        var crashEvents: Int
+        var description: String {
+            "pids \(pids.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }) "
+                + "render threads \(threads) crash records \(crashRecords) events \(crashEvents)"
+        }
+    }
+
+    /// The pids of SystemUI and the launcher, their render threads' kernel
+    /// state, and the counts of crash and ANR records in dropbox and in the
+    /// event log: the crashes and ANRs of any process, and the deaths of these
+    /// two (the trims end cached processes, which is no failure).
+    private static let uiStateCommand = #"""
+        for pkg in com.android.systemui com.android.launcher3; do
+          pids=$(pidof $pkg)
+          echo "PID $pkg $pids"
+          for p in $pids; do
+            for t in /proc/$p/task/*; do
+              c=$(cat $t/comm 2>/dev/null)
+              case "$c" in
+                RenderThread*) echo "RT $pkg $p ${t##*/} $(cut -d' ' -f3 $t/stat 2>/dev/null)";;
+              esac
+            done
+          done
+        done
+        echo "RECORDS $(dumpsys dropbox 2>/dev/null | grep -c -E '(system_app|data_app|system_server)_(crash|anr)|SYSTEM_(RESTART|TOMBSTONE)')"
+        echo "EVENTS $(logcat -b events -d 2>/dev/null | grep -c -E 'am_(anr|crash)|am_proc_died.*(com\.android\.systemui|com\.android\.launcher3)')"
+        """#
+
+    private static func uiState(_ operations: AdbGuestOperations) async throws -> UIState {
+        let result = try await operations.shell(uiStateCommand, limit: .seconds(60))
+        var state = UIState(pids: [:], threads: [], crashRecords: 0, crashEvents: 0)
+        for line in result.text.split(separator: "\n") {
+            let words = line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+            switch words.first {
+            case "PID" where words.count >= 3:
+                state.pids[words[1]] = words.dropFirst(2).joined(separator: ",")
+            case "RT" where words.count >= 5:
+                state.threads.append("\(words[1]) \(words[2])/\(words[3]) \(words[4])")
+            case "RECORDS" where words.count == 2:
+                state.crashRecords = Int(words[1]) ?? 0
+            case "EVENTS" where words.count == 2:
+                state.crashEvents = Int(words[1]) ?? 0
+            default:
+                break
+            }
+        }
+        return state
+    }
+
+    /// Whether each of the two processes' render threads answers. `dumpsys
+    /// gfxinfo` has the process's main thread ask its render thread for its
+    /// counters and wait; the system gives up on the process after five
+    /// seconds and says so. A render thread that waits for the host's fence
+    /// answers nothing, and an idle or busy one answers at once.
+    private static let renderThreadsCommand = #"""
+        for pkg in com.android.systemui com.android.launcher3; do
+          out=$(timeout 30 dumpsys gfxinfo $pkg 2>&1)
+          case "$out" in
+            *"Failure while dumping"*) echo "GFX $pkg stuck";;
+            *"Graphics info for pid"*) echo "GFX $pkg ok";;
+            *) echo "GFX $pkg other $(echo "$out" | head -c 100 | tr '\n' '_' | tr ' ' '_')";;
+          esac
+        done
+        """#
+
+    /// A package is true when its render thread answered, false when the
+    /// system gave up on it. A package that did not show a profile at all is
+    /// left out.
+    /// The window with focus and the size of a screenshot's PNG: a blank or
+    /// black screen compresses to a few kilobytes, a drawn one to many more.
+    private struct Screen: CustomStringConvertible {
+        var focus: String
+        var pngBytes: Int
+        /// The window in focus, without the number the window manager gave it.
+        var component: String {
+            guard let start = focus.range(of: " u0 "), let end = focus.lastIndex(of: "}"), start.upperBound <= end
+            else { return "" }
+            return String(focus[start.upperBound..<end])
+        }
+        var description: String { "focus \(focus), screenshot \(pngBytes) bytes" }
+    }
+
+    private static func screen(_ operations: AdbGuestOperations) async throws -> Screen {
+        let result = try await operations.shell(
+            "echo FOCUS $(dumpsys window | grep -m1 -E 'mCurrentFocus=' | tr -s ' '); echo PNG $(screencap -p | wc -c)",
+            limit: .seconds(60))
+        var screen = Screen(focus: "", pngBytes: 0)
+        for line in result.text.split(separator: "\n") {
+            if line.hasPrefix("FOCUS") { screen.focus = String(line.dropFirst(6)) }
+            if line.hasPrefix("PNG ") { screen.pngBytes = Int(line.dropFirst(4).trimmingCharacters(in: .whitespaces)) ?? 0 }
+        }
+        return screen
+    }
+
+    private static func renderThreadsAnswer(_ operations: AdbGuestOperations) async throws -> [String: Bool] {
+        let result = try await operations.shell(renderThreadsCommand, limit: .seconds(90))
+        var answers: [String: Bool] = [:]
+        for line in result.text.split(separator: "\n") {
+            let words = line.split(separator: " ").map(String.init)
+            guard words.count >= 3, words[0] == "GFX" else { continue }
+            switch words[2] {
+            case "ok": answers[words[1]] = true
+            case "stuck": answers[words[1]] = false
+            default: Self.say("gfxinfo of \(words[1]) says \(words.dropFirst(2).joined(separator: " "))")
+            }
+        }
+        return answers
+    }
 
     // MARK: Helpers
 

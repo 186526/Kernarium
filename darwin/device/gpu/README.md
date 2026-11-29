@@ -1,0 +1,32 @@
+# Virtio GPU device
+
+`VirtioGpuDevice` is the host end of the guest's Virtio-GPU device: the 2D
+path, the Virgl renderer and the Venus render server, behind the common
+vhost-user transport (`gpu_vhost_user_server.cpp`). [`docs/graphics.md`](../../../docs/graphics.md)
+owns the rendering path and its limits; this file owns what the device does
+for the request gate.
+
+## While the request gate is held
+
+The runtime closes the gate (`darwin/device/vhost_user/request_gate.hpp`) while
+a guest keeps running with its screen off, and iOS lets no GPU work run. While
+it is closed the device calls nothing of the renderer or the display. It
+answers at once what needs none of them: the display, EDID and memory queries,
+a capability set it has fetched, and a cursor command; and it answers as a
+success, keeps in order and runs when the gate opens, the Virgl submissions
+that only change state, create, draw or copy on the host, and the creation and
+destruction of Virgl contexts, resources, their backing and their attachment,
+with a fence answered when the command is kept and not run. What needs the
+host's GPU or its data stays in its ring with the requests behind it: transfers,
+the commands that return host data, resource mapping, the scanout, every Venus
+command, a fence owed to the guest, anything that reads or writes the guest's
+pages when it runs (a buffer the renderer keeps in them: its creation, backing
+and end, and an inline write), and a command that would pass the spool's 4 MiB
+or 2,048 entries. The device's own timers (the idle trim, the memory evaluation,
+the fence poll) wait for the gate too, also while it discards for a guest that
+is ending, which the device then answers without the renderer.
+
+## Build and test
+
+`gpu-device-held-gate` and `gpu-device-held-spool` (`ctest -R gpu-device-held`
+in the `macos-unit-gpu` tree) hold the contract above.

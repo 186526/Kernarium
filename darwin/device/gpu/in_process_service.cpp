@@ -79,9 +79,21 @@ public:
         service_ = makeService();
     }
 
+    /* A service that goes without stop() does not leave the process's
+     * background hold set for the next one. */
+    ~Implementation()
+    {
+        if (backgroundHeld_.exchange(false))
+            VirglRenderer::setBackgroundHeld(false);
+    }
+
+    Implementation(const Implementation&) = delete;
+    Implementation& operator=(const Implementation&) = delete;
+
     bool holdRequests(std::chrono::milliseconds budget) noexcept
     {
         const bool quiet = requestGate_->hold(budget);
+        setBackgroundHeld(true);
         /* A hold placed after the guest said it is ending finds a guest that
          * can no longer stop for want of its GPU: it discards as well. Either
          * this sees the guest's end, or the guest's end sees this hold. */
@@ -96,6 +108,7 @@ public:
         std::chrono::milliseconds drain) noexcept
     {
         const auto result = requestGate_->holdWhenQuiet(quiet, deadline, drain);
+        setBackgroundHeld(true);
         /* As for holdRequests(): a hold that lands after the guest said it
          * is ending discards too. */
         if (guestEnded_.load())
@@ -105,6 +118,7 @@ public:
 
     void releaseRequests() noexcept
     {
+        setBackgroundHeld(false);
         requestGate_->release();
     }
 
@@ -242,6 +256,8 @@ public:
             if (service_)
                 service_->stop();
         }
+        /* The next service starts with its gate open. */
+        setBackgroundHeld(false);
         /* The display goes with the service; the last reference to it is the
          * connection's, which has just ended. */
         std::shared_ptr<Display> display;
@@ -258,6 +274,12 @@ public:
     }
 
 private:
+    void setBackgroundHeld(bool held) noexcept
+    {
+        backgroundHeld_.store(held);
+        VirglRenderer::setBackgroundHeld(held);
+    }
+
     /* The guest said it is ending. Runs on the guest kernel's thread, which
      * the guest's shutdown depends on, so it only flags the end and turns a
      * closed gate to discarding. */
@@ -387,6 +409,8 @@ private:
         std::make_shared<RequestGate>()};
     /* Whether the connection's guest has said it is ending. */
     std::atomic_bool guestEnded_ {};
+    /* This service set the process's background hold (setBackgroundHeld). */
+    std::atomic_bool backgroundHeld_ {};
     /* After the gate and the flag it acts on. */
     uml::device::GuestEndRegistration guestEndRegistration_ {
         &Implementation::guestEnded, this};

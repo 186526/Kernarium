@@ -177,6 +177,11 @@ private:
     void configureKick(VhostUserMessage& message);
     void drainKick(std::uint32_t index);
     void processQueue(std::uint32_t index);
+    /* Runs what the device answered while the gate was held and has yet to do,
+     * one call in each entry of the gate; drops it when the gate discards.
+     * Returns whether none is left, which it is not when the gate closes
+     * again meanwhile. */
+    [[nodiscard]] bool runDeviceHeldWork();
     /* Runs queue `index` after its kick was answered, with the guest's kicks
      * suppressed meanwhile, until no buffer is waiting that the guest added
      * while kicks were off. */
@@ -185,6 +190,17 @@ private:
     /* How many buffers the guest has made available on queue `index` that the
      * server has not yet taken, or zero if the queue is not running. */
     [[nodiscard]] std::size_t waitingBuffers(std::uint32_t index);
+    /* The debug log of the requests a closed gate holds
+     * (`UML_GPU_HELD_REQUEST_LOG`): the device's description of the requests
+     * waiting on queue `index` from the `from`th on, in the order they run,
+     * as one line with runs of the same description counted. Reads the rings
+     * and takes no request. `logParkedRequests` says what arrived since it
+     * last did, as the gate holds it; `logWaitingRequests` says all that
+     * waits, as the gate opens. */
+    void logParkedRequests(std::uint32_t index);
+    void logWaitingRequests();
+    [[nodiscard]] std::string describeWaiting(
+        std::uint32_t index, std::size_t from, std::size_t& count);
     void dispatchSharedMemoryActions();
     void drainQueueCompletions();
     /* Whether a queue that is running is notified in-band, whose handshake
@@ -256,6 +272,8 @@ private:
     std::shared_ptr<RequestGate> requestGate_;
     std::vector<Mapping> mappings_;
     std::vector<Queue> queues_;
+    /* How many waiting requests of each queue the debug log has told of. */
+    std::vector<std::size_t> heldLogged_;
     std::unordered_map<std::uint64_t, PendingRequest> pendingRequests_;
     /* How many requests the device deferred and has not completed: the ones
      * of `pendingRequests_` that the device still owes an answer. The request
