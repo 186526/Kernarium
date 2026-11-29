@@ -95,6 +95,10 @@ struct AppEntry {
     /// absent, they are off, as in every shipped build, and the screens of the
     /// Background section are not drawn.
     var backgroundModes = BackgroundModeAvailability.off
+    /// Whether the run offers Bluetooth LE ("-bluetoothLE on"), as the
+    /// application's launch setting `ANDARIUM_BLUETOOTH_LE=on` does; absent, it
+    /// is not offered, as in every shipped build, and Home has no Bluetooth row.
+    var bluetoothLE = BluetoothLEAvailability.off
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -124,7 +128,8 @@ struct AppEntry {
             sideKeysIdleDelay: defaults.string(forKey: "sideKeysIdleDelay").flatMap { Int($0) },
             displayEdges: defaults.string(forKey: "displayEdges").flatMap { Int($0) },
             screenArea: defaults.string(forKey: "screenArea").flatMap(ScreenArea.init(rawValue:)),
-            backgroundModes: BackgroundModeAvailability(launchValue: defaults.string(forKey: "backgroundModes"))
+            backgroundModes: BackgroundModeAvailability(launchValue: defaults.string(forKey: "backgroundModes")),
+            bluetoothLE: BluetoothLEAvailability(launchValue: defaults.string(forKey: "bluetoothLE"))
         )
     }
 
@@ -275,7 +280,8 @@ struct AppEntry {
         model.cameraAccess = .notDetermined
         // The mock release names Bluetooth, which iOS has not been asked about, in a build that has it; a screen
         // states another access, or a release without it (`home-bluetooth-not-offered`).
-        model.bluetoothOffered = BluetoothFeature.offered(byRelease: screen != "home-bluetooth-not-offered")
+        model.bluetoothLE = bluetoothLE
+        model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: screen != "home-bluetooth-not-offered")
         model.bluetoothAccess = .notDetermined
         if voiceOver {
             model.voiceOverRunning = { true }

@@ -13,12 +13,6 @@
         }
       },
       {
-        "id": "bluetooth-le",
-        "title": "Bluetooth LE",
-        "text": "Android apps can now use Bluetooth LE devices that need no pairing while Andarium is on screen. Turn on Bluetooth LE under Capabilities on Home.",
-        "symbol": "dot.radiowaves.left.and.right"
-      },
-      {
         "id": "jit",
         "title": "JIT",
         "text": "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. Android also starts and opens apps much faster with JIT than before.",

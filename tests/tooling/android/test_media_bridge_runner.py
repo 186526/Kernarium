@@ -563,7 +563,9 @@ class StandIn:
 
 class Steps(unittest.TestCase):
     def setUp(self) -> None:
-        self.directory = pathlib.Path(tempfile.mkdtemp(prefix="uml-mediabridge-test-"))
+        scratch = tempfile.TemporaryDirectory(prefix="uml-mediabridge-test-")
+        self.addCleanup(scratch.cleanup)
+        self.directory = pathlib.Path(scratch.name)
         self.saved = {name: getattr(runner, name) for name in ("EXIT_SECONDS", "IDLE_SECONDS", "START_SECONDS",
                                                                "FRAME_SECONDS", "QUIET_SECONDS", "SETTLE_QUIET_SECONDS",
                                                                "RESULT_SECONDS", "EFFECT_SECONDS")}
