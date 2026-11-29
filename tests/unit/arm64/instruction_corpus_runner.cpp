@@ -4,11 +4,16 @@
  * and JIT engines in one process. tests/unit/arm64/corpus/README.md owns the
  * pack format and the named validator relations; tools/arm64-tests/
  * build-unit-corpus.py defines the state fields, option bits and fills.
+ *
+ * The jit-v2 lane exists only in the diagnostics build of this runner
+ * (UML_JIT_RUNTIME_DIAGNOSTICS): its v2 engine is an executor the lane owns
+ * and whose own counters prove that the backend ran what the lane claims.
  */
 #include "a64_register_operands.hpp"
 #include "architecture_difference.hpp"
 #include "arm64_exclusive_retry.hpp"
 #include "cpu/arm64/cpu_state.hpp"
+#include "cpu/arm64/detail/floating_exception.hpp"
 #include "cpu/arm64/detail/sme_decode.hpp"
 #include "cpu/arm64/engine_execution.hpp"
 #include "cpu/arm64/floating_controls.hpp"
@@ -16,6 +21,7 @@
 #include "cpu/arm64/gadgets/sme_support.hpp"
 #include "cpu/arm64/jit/jit_sme_support.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
+#include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/sme_profile.hpp"
@@ -28,6 +34,9 @@
 #include "uml_darwin_guest.h"
 #include "uml_darwin_static_mmu.h"
 #include "static_mmu_test_support.hpp"
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+#include "runtime_test_route.hpp"
+#endif
 
 #include <zlib.h>
 
@@ -1070,7 +1079,8 @@ private:
 /* Engines                                                                    */
 
 /* The production engines: the gadget engine, the JIT with its legacy
- * backend, and the JIT with the v2 backend (DARWIN_UML_A64_JIT_BACKEND). */
+ * backend, and (the diagnostics build only) the JIT with the v2 backend
+ * (DARWIN_UML_A64_JIT_BACKEND), as an executor of the lane's own. */
 enum class Lane : std::uint8_t { gadgets, jit, jit_v2 };
 
 [[nodiscard]] std::string_view lane_name(Lane lane) noexcept {
@@ -1102,6 +1112,61 @@ constexpr std::array<ArmFeature, 4> sme_features{
     ArmFeature::sme, ArmFeature::sme2, ArmFeature::sme_f64f64,
     ArmFeature::sme_i16i64};
 
+/* What the v2 lane's executor counted (its cache_validation_diagnostics),
+ * zero in a build without them. */
+struct V2Counts final {
+  /* Units compiled, their guest instructions and code words. */
+  std::uint64_t units_compiled{};
+  std::uint64_t guest_instructions{};
+  std::uint64_t words{};
+  /* Units entered, a cache hit included. */
+  std::uint64_t units_entered{};
+  /* The dispatches the executor handed to the legacy backend, by reason. */
+  std::uint64_t handed_zero_length{};
+  std::uint64_t handed_refused{};
+  std::uint64_t handed_sme{};
+  std::uint64_t handed_step{};
+  std::uint64_t handed_trap{};
+
+  /* Whether the handoffs these counts hold are the executor's design for a
+   * case entered in the state `entry`: an SME mode, or an enabled
+   * floating-point trap outside streaming mode (a single step is no state
+   * of a case). Anything else is v2 declining a word it should lower, and
+   * a handoff the entry state does not explain is not counted as design. */
+  [[nodiscard]] bool by_design(const arm64::CpuState &entry) const noexcept {
+    const bool sme = (entry.svcr & arm64::svcr_mask) != 0U;
+    const bool trap =
+        arm64::detail::enabled_exception_flags(entry.effective_fpcr()) != 0U &&
+        (entry.svcr & arm64::svcr_sm) == 0U;
+    return handed_zero_length == 0U && handed_refused == 0U &&
+           handed_step == 0U && handed_sme + handed_trap != 0U &&
+           (handed_sme == 0U || sme) && (handed_trap == 0U || trap);
+  }
+  [[nodiscard]] V2Counts since(const V2Counts &before) const noexcept {
+    return {units_compiled - before.units_compiled,
+            guest_instructions - before.guest_instructions,
+            words - before.words,
+            units_entered - before.units_entered,
+            handed_zero_length - before.handed_zero_length,
+            handed_refused - before.handed_refused,
+            handed_sme - before.handed_sme,
+            handed_step - before.handed_step,
+            handed_trap - before.handed_trap};
+  }
+  V2Counts &operator+=(const V2Counts &other) noexcept {
+    units_compiled += other.units_compiled;
+    guest_instructions += other.guest_instructions;
+    words += other.words;
+    units_entered += other.units_entered;
+    handed_zero_length += other.handed_zero_length;
+    handed_refused += other.handed_refused;
+    handed_sme += other.handed_sme;
+    handed_step += other.handed_step;
+    handed_trap += other.handed_trap;
+    return *this;
+  }
+};
+
 struct Outcome final {
   Event event{Event::fatal};
   arm64::CpuState cpu;
@@ -1113,10 +1178,13 @@ struct Outcome final {
 /* The production engines for one harness option set. */
 class Engines final {
 public:
-  /* `with_v2` makes the v2 backend's engine too, a second live executor. */
+  /* `with_v2` makes the v2 backend's executor too, a second live one (the
+   * diagnostics build only); `force_legacy` makes it with the legacy backend
+   * instead, the control that the lane must fail. */
   Engines(std::uint16_t options, ::uml::platform::HostCapabilities host,
-          bool with_v2 = false)
+          bool with_v2 = false, bool force_legacy = false)
       : host_{std::move(host)}, with_v2_{with_v2} {
+    (void)force_legacy;
     if ((options & without_afp_option) != 0U)
       host_.supported.reset(static_cast<std::size_t>(ArmFeature::afp));
     if ((options & without_sme_option) != 0U) {
@@ -1133,17 +1201,52 @@ public:
                                .host_capabilities = host_,
                                .jit_backend = ::uml::cpu::JitBackend::legacy,
                            });
-      if (with_v2)
-        jit_v2_ = ::uml::cpu::make_cpu_engine(
-            EngineKind::jit, ::uml::cpu::EngineConfiguration{
-                                 .host_capabilities = host_,
-                                 .jit_backend = ::uml::cpu::JitBackend::v2,
-                             });
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      if (with_v2) {
+        jit_v2_ = std::make_unique<arm64::JitExecutor>(
+            ::uml::cpu::EngineConfiguration{
+                .host_capabilities = host_,
+                .jit_backend = force_legacy ? ::uml::cpu::JitBackend::legacy
+                                            : ::uml::cpu::JitBackend::v2,
+            },
+            arm64::JitExecutorDiagnosticsOptions{});
+        /* The lane runs the plain block loop: the AOT step has its own rows
+         * (arm64_jit_v2_executor_tests.cpp, arm64_jit_v2_runtime_tests.cpp). */
+        if (jit_v2_->aot_selected())
+          throw std::runtime_error{
+              "the jit-v2 lane runs without the ahead-of-time step"};
+      }
+#endif
     }
   }
 
   [[nodiscard]] bool jit_available() const noexcept {
-    return jit_ != nullptr && (jit_v2_ != nullptr || !with_v2_);
+    if (jit_ == nullptr)
+      return false;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    if (with_v2_)
+      return jit_v2_ != nullptr && arm64::native_jit_available();
+#endif
+    return true;
+  }
+
+  /* The v2 executor's own counts so far. */
+  [[nodiscard]] V2Counts v2_counts() const noexcept {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    if (jit_v2_ != nullptr) {
+      const auto seen = jit_v2_->cache_validation_diagnostics();
+      return {seen.v2_units,
+              seen.v2_guest_instructions,
+              seen.v2_words,
+              seen.v2_dispatches,
+              seen.v2_handoffs_zero_length,
+              seen.v2_handoffs_refused,
+              seen.v2_handoffs_sme,
+              seen.v2_handoffs_step,
+              seen.v2_handoffs_trap};
+    }
+#endif
+    return {};
   }
 
   /* The host the engines translate for. */
@@ -1206,8 +1309,16 @@ private:
     };
     if (lane == Lane::jit)
       return jit_->run(request);
-    if (lane == Lane::jit_v2)
-      return jit_v2_->run(request);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    if (lane == Lane::jit_v2) {
+      /* As the engine's own run(): the executor of the lane's own. */
+      try {
+        return arm64::detail::run_translated(*jit_v2_, request);
+      } catch (...) {
+        return {.reason = ::uml::cpu::ExitReason::fatal};
+      }
+    }
+#endif
     return gadgets_->run(request);
   }
 
@@ -1254,8 +1365,10 @@ private:
   ::uml::platform::HostCapabilities host_;
   std::optional<Gadgets> gadgets_;
   std::unique_ptr<::uml::cpu::CpuEngine> jit_;
-  std::unique_ptr<::uml::cpu::CpuEngine> jit_v2_;
-  bool with_v2_{};
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  std::unique_ptr<arm64::JitExecutor> jit_v2_;
+#endif
+  [[maybe_unused]] bool with_v2_{};
 };
 
 /* ------------------------------------------------------------------------ */
@@ -1535,6 +1648,10 @@ struct Options final {
    * legacy lanes it is compared with, the cases whose programs hold a word
    * v2 lowers. */
   bool run_jit_v2{};
+  /* The control (--force-legacy-v2): the lane's executor is made with the
+   * legacy backend, and the run passes only if the lane then fails for the
+   * reason it must, that no unit was entered where the entry word lowers. */
+  bool force_legacy_v2{};
   std::size_t max_failures{25};
   bool list{};
   bool emitted_registers{};
@@ -1553,21 +1670,26 @@ struct Counts final {
   std::size_t cases{};
   std::size_t gadgets{};
   std::size_t jit{};
-  /* The v2 lane: cases it ran; of them, those whose first word v2 lowers
-   * (a unit runs it) and those whose first word the legacy backend runs
-   * (the unit starts later, if any); the program words it lowers and does
-   * not; the cases left out for holding no word v2 lowers; and the outcomes
-   * compared with the other lanes'. */
+  /* The v2 lane. By the lowering predicate over the pack's words (v2::lowers,
+   * not observed): the cases it ran; of them, those whose first word v2
+   * lowers and those whose first word the legacy backend runs; the program
+   * words it lowers and does not; and the cases left out for holding no word
+   * v2 lowers. */
   std::size_t jit_v2{};
   std::size_t v2_entry_lowered{};
   std::size_t v2_entry_handed{};
   std::size_t v2_words_lowered{};
   std::size_t v2_words_handed{};
   std::size_t v2_cases_without_lowered_words{};
-  /* The unit v2 compiles at each program's entry: its guest instructions and
-   * the words it takes, charge and exits included. */
-  std::size_t v2_unit_instructions{};
-  std::size_t v2_unit_words{};
+  /* As the executor counted it, over the cases it ran. Of the cases whose
+   * first word v2 lowers: those where it entered a unit, those where it
+   * handed the entry to the legacy backend by design (an SME mode, a single
+   * step, a floating-point trap), and those where it entered none and gave
+   * no such reason, which fail the lane. */
+  V2Counts v2_observed;
+  std::size_t v2_entry_entered{};
+  std::size_t v2_entry_by_design{};
+  std::size_t v2_not_run{};
   std::size_t v2_lane_comparisons{};
   std::size_t v2_mismatches{};
   std::size_t jit_skipped_host_feature{};
@@ -1673,7 +1795,8 @@ public:
       if (!engine_options.has_value() || *engine_options != record->options) {
         engines.reset();
         engines = std::make_unique<Engines>(record->options, host_,
-                                            options_.run_jit_v2);
+                                            options_.run_jit_v2,
+                                            options_.force_legacy_v2);
         engine_options = record->options;
       }
       if (!run_record(*record, *engines))
@@ -1856,7 +1979,6 @@ private:
                : counts_.v2_entry_handed);
         counts_.v2_words_lowered += lowered_words;
         counts_.v2_words_handed += program.words.size() - lowered_words;
-        count_entry_unit(program);
       } else {
         ++(lane == Lane::gadgets ? counts_.gadgets : counts_.jit);
       }
@@ -1864,6 +1986,7 @@ private:
       std::optional<Outcome> last;
       bool lost_attempt = false;
       unsigned attempts = 0;
+      const auto v2_before = engines.v2_counts();
       do {
         ++attempts;
         for (const auto &region : regions)
@@ -1917,6 +2040,33 @@ private:
         if (!failure.has_value())
           produced[static_cast<std::size_t>(lane)] = std::move(last);
       }
+      /* The lane proves that v2 ran what it claims: the executor's own
+       * counts over the case's runs. A case whose entry word v2 lowers must
+       * have entered a unit, or been handed off for the state it entered
+       * with; otherwise the lane's outcome came from the legacy backend. */
+      bool v2_not_run = false;
+      if (lane == Lane::jit_v2) {
+        const auto seen = engines.v2_counts().since(v2_before);
+        counts_.v2_observed += seen;
+        if (::uml::cpu::arm64::jit::v2::lowers(program.entry_word)) {
+          if (seen.units_entered != 0U) {
+            ++counts_.v2_entry_entered;
+          } else if (seen.by_design(*initial)) {
+            ++counts_.v2_entry_by_design;
+          } else if (!failure.has_value()) {
+            v2_not_run = true;
+            failure = "v2 did not run: the entry word lowers, but the "
+                      "executor entered no unit (compiled " +
+                      std::to_string(seen.units_compiled) +
+                      ", handed off: zero-length " +
+                      std::to_string(seen.handed_zero_length) +
+                      ", refused " + std::to_string(seen.handed_refused) +
+                      ", sme " + std::to_string(seen.handed_sme) +
+                      ", step " + std::to_string(seen.handed_step) +
+                      ", trap " + std::to_string(seen.handed_trap) + ")";
+          }
+        }
+      }
       if (attempts > 1U) {
         ++counts_.exclusive_retried;
         if (!failure.has_value())
@@ -1929,7 +2079,8 @@ private:
                             "each of " + std::to_string(attempts) + " attempts)"
                           : " (attempt " + std::to_string(attempts) + ")";
         report(record, index, lane, *failure);
-        counts_.v2_mismatches += lane == Lane::jit_v2;
+        if (lane == Lane::jit_v2)
+          ++(v2_not_run ? counts_.v2_not_run : counts_.v2_mismatches);
         if (++counts_.failures == options_.max_failures)
           return false;
       }
@@ -2032,32 +2183,6 @@ private:
       if (auto failure = region->check(unwritten))
         return failure;
     return std::nullopt;
-  }
-
-  /* The unit the v2 backend compiles at a program's entry, from the words
-   * that follow it in a row. */
-  void count_entry_unit(const Program &program) {
-    std::vector<std::uint32_t> words;
-    for (std::uint32_t offset = program.entry;; offset += 4U) {
-      const auto found = std::ranges::find(
-          program.words, offset, &ProgramWord::offset);
-      if (found == program.words.end() ||
-          words.size() == ::uml::cpu::arm64::jit::v2::maximum_unit_instructions)
-        break;
-      words.push_back(found->word);
-    }
-    const auto length = ::uml::cpu::arm64::jit::v2::unit_length(words);
-    if (length == 0U)
-      return;
-    const auto unit =
-        std::make_unique<::uml::cpu::arm64::jit::v2::UnitBuilder>(
-            0x4f00'0000U + program.entry, length);
-    ::uml::cpu::arm64::jit::v2::lower_unit(
-        *unit, std::span{words}.first(length));
-    if (!unit->ok())
-      return;
-    counts_.v2_unit_instructions += length;
-    counts_.v2_unit_words += unit->words().size();
   }
 
   /* How the v2 lane's outcome differs from a reference lane's, which both
@@ -2371,9 +2496,14 @@ void usage() {
       "  --case TEXT        run cases whose name contains TEXT (repeatable)\n"
       "  --ordinal N        run the case exported by producer check N\n"
       "                     (repeatable, with --producer)\n"
-      "  --engine NAME      run only the gadgets or jit lane; jit-v2 runs the\n"
-      "                     v2 backend's lane against both, on the cases\n"
-      "                     whose programs hold a word v2 lowers\n"
+      "  --engine NAME      run only the gadgets or jit lane; jit-v2 (the\n"
+      "                     diagnostics build) runs the v2 backend's lane\n"
+      "                     against both, on the cases whose programs hold a\n"
+      "                     word v2 lowers, and fails a case whose entry word\n"
+      "                     it lowers where the executor entered no unit\n"
+      "  --force-legacy-v2  with jit-v2: make the lane's executor with the\n"
+      "                     legacy backend; passes only if the lane then fails\n"
+      "                     with nothing but that failure (the control)\n"
       "  --assume-host-feature TOKEN\n"
       "                     translate as if the host had feature TOKEN\n"
       "                     (repeatable); cases needing it natively still\n"
@@ -2428,6 +2558,11 @@ void usage() {
         if (*text != "gadgets" && *text != "jit" && *text != "jit-v2")
           return std::nullopt;
         options.run_jit_v2 = *text == "jit-v2";
+#if !UML_JIT_RUNTIME_DIAGNOSTICS
+        /* Its executor's counts are what the lane stands on. */
+        if (options.run_jit_v2)
+          return std::nullopt;
+#endif
         options.run_gadgets = *text == "gadgets" || options.run_jit_v2;
         options.run_jit = *text == "jit" || options.run_jit_v2;
       } else {
@@ -2455,6 +2590,8 @@ void usage() {
       }
     } else if (argument == "--fail-fast") {
       options.max_failures = 1;
+    } else if (argument == "--force-legacy-v2") {
+      options.force_legacy_v2 = true;
     } else if (argument == "--emitted-registers") {
       options.emitted_registers = true;
     } else if (argument == "--interrupt") {
@@ -2470,6 +2607,8 @@ void usage() {
     }
   }
   if (options.pack == nullptr)
+    return std::nullopt;
+  if (options.force_legacy_v2 && !options.run_jit_v2)
     return std::nullopt;
   return options;
 }
@@ -2660,6 +2799,11 @@ int main(int argc, char **argv) {
     return 2;
   }
   try {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    /* The diagnostics build composes the runtime's objects directly, not the
+     * emulator: its callbacks answer through a route of the test's own. */
+    const ::uml::testing::RuntimeTestRoute runtime_route;
+#endif
     const auto started = std::chrono::steady_clock::now();
     const auto corpus = load_corpus(options->pack);
     std::vector<const Record *> records;
@@ -2725,19 +2869,36 @@ int main(int argc, char **argv) {
                 counts.gadgets_skipped_host_feature, counts.jit,
                 counts.jit_skipped_host_feature, counts.jit_unavailable,
                 counts.failures, completed ? "" : " (stopped at the failure limit)", elapsed);
-    if (options->run_jit_v2)
-      std::printf("jit-v2 lane: cases-run=%zu first-word-lowered=%zu "
+    if (options->run_jit_v2) {
+      /* The first line is the lowering predicate over the pack's words, a
+       * static count; the second is what the lane's executor counted. */
+      std::printf("jit-v2 lane, by the lowering predicate over the pack's "
+                  "words (not observed): cases-run=%zu first-word-lowered=%zu "
                   "first-word-handed-to-legacy=%zu program-words-lowered=%zu "
                   "program-words-handed-to-legacy=%zu "
-                  "cases-without-a-lowered-word=%zu lane-comparisons=%zu "
-                  "mismatches=%zu entry-unit-instructions=%zu "
-                  "entry-unit-words=%zu\n",
+                  "cases-without-a-lowered-word=%zu\n",
                   counts.jit_v2, counts.v2_entry_lowered,
                   counts.v2_entry_handed, counts.v2_words_lowered,
                   counts.v2_words_handed,
-                  counts.v2_cases_without_lowered_words,
-                  counts.v2_lane_comparisons, counts.v2_mismatches,
-                  counts.v2_unit_instructions, counts.v2_unit_words);
+                  counts.v2_cases_without_lowered_words);
+      const auto &seen = counts.v2_observed;
+      std::printf("jit-v2 lane, counted by its executor: "
+                  "entry-lowered-and-a-unit-entered=%zu "
+                  "entry-lowered-handed-off-by-design=%zu "
+                  "entry-lowered-and-no-unit-entered=%zu "
+                  "units-entered=%" PRIu64 " units-compiled=%" PRIu64
+                  " guest-instructions-compiled=%" PRIu64
+                  " words-compiled=%" PRIu64
+                  " handoffs(zero-length=%" PRIu64 " refused-install=%" PRIu64
+                  " sme-mode=%" PRIu64 " step=%" PRIu64 " trap=%" PRIu64
+                  ") lane-comparisons=%zu mismatches=%zu\n",
+                  counts.v2_entry_entered, counts.v2_entry_by_design,
+                  counts.v2_not_run, seen.units_entered, seen.units_compiled,
+                  seen.guest_instructions, seen.words, seen.handed_zero_length,
+                  seen.handed_refused, seen.handed_sme, seen.handed_step,
+                  seen.handed_trap, counts.v2_lane_comparisons,
+                  counts.v2_mismatches);
+    }
     if (!counts.gadgets_missing_features.empty()) {
       std::printf("gadgets host-feature skips:");
       for (const auto &[feature, count] : counts.gadgets_missing_features)
@@ -2762,6 +2923,34 @@ int main(int argc, char **argv) {
       std::fprintf(stderr, "--interrupt: no store-exclusive lost its "
                            "reservation, so none was interrupted\n");
       return 1;
+    }
+    if (options->run_jit_v2) {
+      /* A lane that was skipped or that entered no unit proved nothing. */
+      if (!options->force_legacy_v2 &&
+          (counts.jit_unavailable != 0U || counts.jit_v2 == 0U ||
+           counts.v2_observed.units_entered == 0U)) {
+        std::fprintf(stderr, "jit-v2 lane: the executor entered no unit "
+                             "(JIT unavailable %zu, cases run %zu, units "
+                             "entered %" PRIu64 "), so nothing was proved\n",
+                     counts.jit_unavailable, counts.jit_v2,
+                     counts.v2_observed.units_entered);
+        return 1;
+      }
+      /* The control: every failure must be the lane's own proof failing. */
+      if (options->force_legacy_v2) {
+        const bool failed_as_required =
+            counts.v2_not_run != 0U && counts.v2_mismatches == 0U &&
+            counts.failures == counts.v2_not_run &&
+            counts.v2_observed.units_entered == 0U;
+        std::printf("jit-v2 forced-legacy control: %s (%zu cases entered no "
+                    "unit, %zu other failures, %" PRIu64
+                    " units entered)\n",
+                    failed_as_required ? "the lane failed as required"
+                                       : "THE LANE DID NOT FAIL AS REQUIRED",
+                    counts.v2_not_run, counts.failures - counts.v2_not_run,
+                    counts.v2_observed.units_entered);
+        return failed_as_required ? 0 : 1;
+      }
     }
     return counts.failures == 0U ? 0 : 1;
   } catch (const std::exception &error) {

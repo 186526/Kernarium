@@ -143,9 +143,35 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     # The JIT's v2 backend runs the cases whose programs hold a word it lowers
     # (the integer data-processing forms, ADR, ADRP and the branches) beside
     # the gadget and legacy JIT lanes, and its outcomes must equal theirs.
+    # The lane's v2 engine is an executor of the runner's own, from the
+    # diagnostics objects, and the lane fails a case whose entry word v2
+    # lowers where that executor entered no unit: the same source, built with
+    # the diagnostics executor, as the focused diagnostic tests are.
+    add_executable(uml_arm64_instruction_corpus_jit_v2_tests
+        ${PROJECT_SOURCE_DIR}/tests/unit/arm64/instruction_corpus_runner.cpp
+        ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
+    target_link_libraries(uml_arm64_instruction_corpus_jit_v2_tests PRIVATE
+        UML::BridgeAbi
+        UML::GadgetRegionLayout
+        ${_uml_arm64_corpus_zlib})
+    target_include_directories(uml_arm64_instruction_corpus_jit_v2_tests
+        PRIVATE ${PROJECT_SOURCE_DIR}/darwin
+                ${PROJECT_SOURCE_DIR}/tests/unit/arm64
+                ${PROJECT_SOURCE_DIR}/tests/unit/runtime)
+    target_compile_definitions(uml_arm64_instruction_corpus_jit_v2_tests
+        PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)
+    add_dependencies(uml_arm64_instruction_corpus_jit_v2_tests
+        uml_arm64_instruction_corpus)
     uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2
-        COMMAND uml_arm64_instruction_corpus_tests
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
             ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2)
+    # The control: with the lane's executor made with the legacy backend the
+    # lane must fail, and fail only for entering no unit where the entry word
+    # lowers; the runner passes only then.
+    uml_add_unit_test(NAME arm64-instruction-corpus-jit-v2-forced-legacy
+        COMMAND uml_arm64_instruction_corpus_jit_v2_tests
+            ${UML_ARM64_INSTRUCTION_CORPUS} --engine jit-v2
+            --force-legacy-v2 --max-failures 3)
 
     # A store-exclusive may fail without cause (a host interrupt ends the
     # monitor the engines use), and a corpus case that discards the status

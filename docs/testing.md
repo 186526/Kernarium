@@ -1533,7 +1533,11 @@ blocker in every one of them.
   rewritten instructions ran. Speed is printed, not judged.
 - `arm64-instruction-corpus-jit-v2` runs the cases whose programs hold a word
   the JIT's second A64 backend lowers on that backend, the gadget engine and
-  the legacy backend, and requires equal outcomes.
+  the legacy backend, and requires equal outcomes. The lane's v2 engine is an
+  executor with diagnostics, whose own counts must show a unit entered where
+  the entry word lowers, so a lane that ran the legacy backend fails;
+  `arm64-instruction-corpus-jit-v2-forced-legacy` makes it so and passes only
+  when the lane fails for that reason.
 - `arm64-instruction-corpus` runs the generated A64 corpus through both
   engines; the special records (native SME, absent features, the SM = 0 family,
   top-byte ignore, indirect-branch targets, mid-block ordered accesses,
