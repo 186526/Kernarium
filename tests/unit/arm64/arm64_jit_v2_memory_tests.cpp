@@ -400,7 +400,12 @@ void a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired()
 {
 	for (const bool crossing : {false, true}) {
 		for (const bool load : {false, true}) {
+			/* The last mapped page is cached for reads and writes by the
+			 * unit's first two words, so that a crossing access meets an
+			 * entry for the page it starts in. */
 			const std::vector<std::uint32_t> words{
+				0xf90000c3,  // str x3, [x6]
+				0xf94000c5,  // ldr x5, [x6]
 				add_x0_one,
 				load ? 0xf9400044U /* ldr x4, [x2] */
 				     : 0xf9000043U /* str x3, [x2] */,
@@ -408,22 +413,28 @@ void a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired()
 			};
 			auto cpu = initial_state();
 			cpu.registers[0] = 5;
+			cpu.registers[6] = unmapped - 0x100;
 			cpu.registers[2] = crossing ? unmapped - 4 : unmapped + 16;
 			const auto result = both(words, cpu);
 			require(result.v2.event == Event::memory_fault);
-			/* The add retired, the access did not. */
-			require(result.v2.executed == 1);
-			require(result.v2.cpu.pc == code_base + 4);
+			/* The three words before it retired, the access did not. */
+			require(result.v2.executed == 3);
+			require(result.v2.cpu.pc == code_base + 12);
 			require(result.v2.cpu.registers[0] == 6);
 			require(result.v2.fault_access ==
 				(load ? Access::read : Access::write));
 			require(!result.v2.fault_alignment);
-			if (!crossing)
-				require(result.v2.fault_address == unmapped + 16);
+			require(result.v2.fault_address ==
+				(crossing ? unmapped : unmapped + 16));
 			/* A fault does not run the instruction after it. */
-			require(result.v2.v2_counts.guest_instructions == 2);
+			require(result.v2.v2_counts.guest_instructions == 4);
 			require(load ? result.v2.cpu.registers[4] == cpu.registers[4]
 				     : result.v2.data == result.legacy.data);
+			/* The last four bytes of the last page are the pattern's. */
+			Machine fresh{next_generation++, words};
+			require(std::memcmp(result.v2.data.data() + data_pages * page - 4,
+					    fresh.data().data() + data_pages * page - 4,
+					    4) == 0);
 		}
 	}
 }
@@ -505,21 +516,26 @@ void a_load_into_its_own_base_keeps_the_loaded_value()
 void a_cross_page_stp_that_faults_writes_neither_page()
 {
 	const std::vector<std::uint32_t> words{
+		0xf90000c3,  // str x3, [x6]
+		0xf94000c5,  // ldr x5, [x6]
 		add_x0_one,
 		0xa9001043,  // stp x3, x4, [x2]
 		svc,
 	};
 	auto cpu = initial_state();
 	cpu.registers[0] = 9;
+	/* The page the pair starts in is cached by the unit's first words. */
+	cpu.registers[6] = unmapped - 0x100;
 	/* The first register fits the last mapped page, the second does not. */
 	cpu.registers[2] = unmapped - 8;
 	const auto result = both(words, cpu);
 	require(result.v2.event == Event::memory_fault);
-	require(result.v2.executed == 1 && result.v2.cpu.pc == code_base + 4);
+	require(result.v2.executed == 3 && result.v2.cpu.pc == code_base + 12);
 	require(result.v2.fault_access == Access::write);
 	require(result.v2.fault_address == unmapped);
 	Machine fresh{next_generation++, words};
-	require(result.v2.data == fresh.data());
+	require(std::memcmp(result.v2.data.data() + data_pages * page - 8,
+			    fresh.data().data() + data_pages * page - 8, 8) == 0);
 	require(result.v2.cpu.registers[0] == 10);
 	/* A pair that fits one page and one that crosses mapped pages store
 	 * every byte. */
@@ -527,7 +543,6 @@ void a_cross_page_stp_that_faults_writes_neither_page()
 		cpu.registers[2] = address;
 		const auto stored = both(words, cpu);
 		require(stored.v2.event == Event::system_call);
-		require(stored.v2.data != fresh.data());
 		std::uint64_t first = 0;
 		std::uint64_t second = 0;
 		std::memcpy(&first, stored.v2.data.data() + (address - data_base), 8);
@@ -778,8 +793,13 @@ void report_row(int)
 	std::raise(SIGABRT);
 }
 
+/* The one row to run (a substring of its name), when the test is given one. */
+const char *only_row = nullptr;
+
 void row(const char *name, void (*body)())
 {
+	if (only_row != nullptr && std::strstr(name, only_row) == nullptr)
+		return;
 	current_row = name;
 	body();
 }
@@ -788,8 +808,10 @@ void row(const char *name, void (*body)())
 
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+	if (argc > 1)
+		only_row = argv[1];
 	const uml::testing::RuntimeTestRoute runtime_route;
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
