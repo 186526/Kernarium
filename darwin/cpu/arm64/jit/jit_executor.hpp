@@ -76,10 +76,14 @@ struct JitCacheValidationDiagnostics final {
 	/* The v2 backend (JitBackend::v2): units compiled, the guest
 	 * instructions and the code words they hold, and the units entered (a
 	 * cache hit enters one too). What goes to the legacy backend instead is
-	 * counted by reason: a missed PC whose first word v2 does not lower
-	 * (zero length), a unit that was refused or could not be placed, a miss
-	 * under an SME mode, and the dispatches that a single step or an enabled
-	 * floating-point trap takes before any lookup. */
+	 * counted by reason, one count for each dispatch it takes, in the order
+	 * the dispatch tests them: a guest in an SME mode (every dispatch, a
+	 * cached legacy block included), a single step or an enabled
+	 * floating-point trap (every dispatch; neither looks the PC up), a miss
+	 * whose first word v2 does not lower (zero length) and a miss whose unit
+	 * was refused or could not be placed (each counted at the miss that
+	 * leaves a legacy block in the cache), and a hit on that legacy block
+	 * (cached; the block does not say which of the two made it). */
 	std::uint64_t v2_units{};
 	std::uint64_t v2_guest_instructions{};
 	std::uint64_t v2_words{};
@@ -89,6 +93,7 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_handoffs_sme{};
 	std::uint64_t v2_handoffs_step{};
 	std::uint64_t v2_handoffs_trap{};
+	std::uint64_t v2_handoffs_cached{};
 };
 
 struct JitIndirectLinkDiagnostics final {

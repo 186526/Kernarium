@@ -1127,19 +1127,24 @@ struct V2Counts final {
   std::uint64_t handed_sme{};
   std::uint64_t handed_step{};
   std::uint64_t handed_trap{};
+  /* A hit on a legacy translation that an earlier handoff left cached. */
+  std::uint64_t handed_cached{};
 
   /* Whether the handoffs these counts hold are the executor's design for a
-   * case entered in the state `entry`: an SME mode, or an enabled
+   * case entered in the state `entry`: an SME mode, which the executor
+   * counts on every dispatch, a cached one too, or an enabled
    * floating-point trap outside streaming mode (a single step is no state
-   * of a case). Anything else is v2 declining a word it should lower, and
-   * a handoff the entry state does not explain is not counted as design. */
+   * of a case). Anything else, a zero-length or refused unit and a hit on
+   * the legacy translation that left behind, is v2 declining a word it
+   * should lower; a handoff the entry state does not explain is not design. */
   [[nodiscard]] bool by_design(const arm64::CpuState &entry) const noexcept {
     const bool sme = (entry.svcr & arm64::svcr_mask) != 0U;
     const bool trap =
         arm64::detail::enabled_exception_flags(entry.effective_fpcr()) != 0U &&
         (entry.svcr & arm64::svcr_sm) == 0U;
     return handed_zero_length == 0U && handed_refused == 0U &&
-           handed_step == 0U && handed_sme + handed_trap != 0U &&
+           handed_step == 0U && handed_cached == 0U &&
+           handed_sme + handed_trap != 0U &&
            (handed_sme == 0U || sme) && (handed_trap == 0U || trap);
   }
   [[nodiscard]] V2Counts since(const V2Counts &before) const noexcept {
@@ -1151,7 +1156,8 @@ struct V2Counts final {
             handed_refused - before.handed_refused,
             handed_sme - before.handed_sme,
             handed_step - before.handed_step,
-            handed_trap - before.handed_trap};
+            handed_trap - before.handed_trap,
+            handed_cached - before.handed_cached};
   }
   V2Counts &operator+=(const V2Counts &other) noexcept {
     units_compiled += other.units_compiled;
@@ -1163,6 +1169,7 @@ struct V2Counts final {
     handed_sme += other.handed_sme;
     handed_step += other.handed_step;
     handed_trap += other.handed_trap;
+    handed_cached += other.handed_cached;
     return *this;
   }
 };
@@ -1243,7 +1250,8 @@ public:
               seen.v2_handoffs_refused,
               seen.v2_handoffs_sme,
               seen.v2_handoffs_step,
-              seen.v2_handoffs_trap};
+              seen.v2_handoffs_trap,
+              seen.v2_handoffs_cached};
     }
 #endif
     return {};
@@ -2063,7 +2071,9 @@ private:
                       ", refused " + std::to_string(seen.handed_refused) +
                       ", sme " + std::to_string(seen.handed_sme) +
                       ", step " + std::to_string(seen.handed_step) +
-                      ", trap " + std::to_string(seen.handed_trap) + ")";
+                      ", trap " + std::to_string(seen.handed_trap) +
+                      ", cached legacy " +
+                      std::to_string(seen.handed_cached) + ")";
           }
         }
       }
@@ -2891,12 +2901,14 @@ int main(int argc, char **argv) {
                   " words-compiled=%" PRIu64
                   " handoffs(zero-length=%" PRIu64 " refused-install=%" PRIu64
                   " sme-mode=%" PRIu64 " step=%" PRIu64 " trap=%" PRIu64
+                  " cached-legacy=%" PRIu64
                   ") lane-comparisons=%zu mismatches=%zu\n",
                   counts.v2_entry_entered, counts.v2_entry_by_design,
                   counts.v2_not_run, seen.units_entered, seen.units_compiled,
                   seen.guest_instructions, seen.words, seen.handed_zero_length,
                   seen.handed_refused, seen.handed_sme, seen.handed_step,
-                  seen.handed_trap, counts.v2_lane_comparisons,
+                  seen.handed_trap, seen.handed_cached,
+                  counts.v2_lane_comparisons,
                   counts.v2_mismatches);
     }
     if (!counts.gadgets_missing_features.empty()) {

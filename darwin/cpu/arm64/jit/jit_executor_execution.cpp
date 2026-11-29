@@ -109,6 +109,12 @@ template <bool Aot>
     if ((cpu.pc & (alignof(std::uint32_t) - 1U)) != 0U)
       return Event::pc_alignment;
     cpu.access_sme_state();
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    /* A v2 executor hands every dispatch in an SME mode to the legacy
+     * backend, a cached translation of it included. */
+    if (v2_)
+      ++cache_validation_diagnostics_.v2_handoffs_sme;
+#endif
     /* XNU resets FPSR on every kernel entry while a thread is in streaming
      * mode, so SM=1 code keeps the guest's FPCR and FPSR in CpuState and
      * never runs with the native environment active. */
@@ -136,7 +142,7 @@ template <bool Aot>
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     indirect_link_diagnostics_.unsafe_target_refusals +=
         pending_source.has_value();
-    if (v2_)
+    if (v2_ && guest_sme_mode(cpu) == 0U)
       ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step
                       : cache_validation_diagnostics_.v2_handoffs_trap);
 #endif
@@ -187,6 +193,11 @@ template <bool V2>
   if constexpr (V2) {
     if (block != nullptr && block->v2)
       return run_v2_block(cpu, *block, one_block, executed);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    /* A legacy block that an earlier handoff left in the cache. */
+    if (block != nullptr && guest_sme_mode(cpu) == 0U)
+      ++cache_validation_diagnostics_.v2_handoffs_cached;
+#endif
   }
   if (block == nullptr) {
     const auto mode = guest_translation_mode(cpu);
@@ -216,11 +227,6 @@ template <bool V2>
                                           cpu.pc, fetched))
           return run_v2_block(cpu, *unit, one_block, executed);
       }
-#if UML_JIT_RUNTIME_DIAGNOSTICS
-      else {
-        ++cache_validation_diagnostics_.v2_handoffs_sme;
-      }
-#endif
     }
     compile_arena_.reset();
     JitCompiler compiler{

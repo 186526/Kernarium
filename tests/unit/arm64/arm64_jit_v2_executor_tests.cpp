@@ -125,7 +125,10 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 	require(diagnostics.translations == 2 && diagnostics.v2_units == 1);
 	/* The v2 unit entered again from the cache: a dispatch, no unit. */
 	require(diagnostics.v2_dispatches == 2);
-	require(diagnostics.v2_handoffs_zero_length == 1);
+	/* The SVC's legacy block hit from the cache: counted again, as cached;
+	 * the zero-length count is the miss that made the block. */
+	require(diagnostics.v2_handoffs_zero_length == 1 &&
+		diagnostics.v2_handoffs_cached == 1);
 	require(diagnostics.dispatches == 4);
 }
 
@@ -378,6 +381,71 @@ void a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes()
 	require(diagnostics.validation_mismatches == 1);
 }
 
+/* Every dispatch a v2 executor hands to the legacy backend is counted, a
+ * warm one too: a PC whose first dispatch was a counted handoff is counted
+ * again when its legacy block is hit from the cache. Which reason this row
+ * stands for: a first word v2 does not lower (zero length) is the one
+ * produced here, and a unit that is refused or not placed leaves the same
+ * kind of legacy block, counted the same way (the miss under its own reason,
+ * each hit as cached, as the block does not record which made it). A single
+ * step and an enabled floating-point trap never look the PC up, so each
+ * dispatch counts under its own reason, which is checked twice below. A
+ * guest in an SME mode is counted before the lookup too, so a cached
+ * translation of it counts as a miss does; that needs SME hardware, and the
+ * corpus lane runs it on a host that has it. */
+void a_warm_legacy_hit_is_counted_again()
+{
+	Program program{7112, 0xab'0000, {add_x0_one, svc}};
+	auto executor = make_executor(JitBackend::v2);
+	StaticGuestMemory memory;
+	const auto at_svc = [&] {
+		arm64::CpuState cpu{};
+		cpu.pc = program.base() + 4;
+		const auto run =
+			run_once(executor, memory, program.generation(), cpu);
+		require(run.event == Event::system_call && run.executed == 1);
+		return executor.cache_validation_diagnostics();
+	};
+	/* The first dispatch at the SVC is a miss: zero length, once. */
+	auto diagnostics = at_svc();
+	require(diagnostics.v2_handoffs_zero_length == 1 &&
+		diagnostics.v2_handoffs_cached == 0);
+	require(diagnostics.translations == 1);
+	/* The next two hit the legacy block, which is no new translation. */
+	diagnostics = at_svc();
+	require(diagnostics.v2_handoffs_zero_length == 1 &&
+		diagnostics.v2_handoffs_cached == 1);
+	diagnostics = at_svc();
+	require(diagnostics.v2_handoffs_zero_length == 1 &&
+		diagnostics.v2_handoffs_cached == 2);
+	require(diagnostics.translations == 1 && diagnostics.v2_dispatches == 0);
+
+	/* A single step and an enabled trap count at each dispatch. */
+	const auto alone = [&](bool step) {
+		arm64::CpuState cpu{};
+		cpu.pc = program.base();
+		if (!step) {
+			cpu.fp_loaded = true;
+			cpu.fpcr = 0x100U;
+		}
+		executor.set_single_step(step);
+		const auto run =
+			run_once(executor, memory, program.generation(), cpu);
+		executor.set_single_step(false);
+		require(run.event == Event::continued && run.executed == 1);
+	};
+	alone(true);
+	alone(true);
+	alone(false);
+	alone(false);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.v2_handoffs_step == 2 &&
+		diagnostics.v2_handoffs_trap == 2);
+	require(diagnostics.v2_handoffs_zero_length == 1 &&
+		diagnostics.v2_handoffs_cached == 2);
+	require(diagnostics.v2_dispatches == 0 && diagnostics.v2_units == 0);
+}
+
 /* A full arena is recycled for a v2 unit as for a legacy block, and the units
  * after the reset leave through the thunk copy that the reset wrote again. */
 void a_full_arena_resets_and_the_next_units_run()
@@ -429,6 +497,7 @@ int main()
 	a_changed_word_compiles_the_unit_again();
 	a_warm_unit_is_not_entered_under_a_step_or_a_trap();
 	a_unit_across_two_pages_is_compiled_again_when_its_second_page_changes();
+	a_warm_legacy_hit_is_counted_again();
 	a_full_arena_resets_and_the_next_units_run();
 	return 0;
 }
