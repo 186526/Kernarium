@@ -122,6 +122,9 @@ struct V2Counts final {
 	std::uint64_t tracked_single{};
 	std::uint64_t mismatches{};
 	std::uint64_t arena_resets{};
+	/* The accesses that left through the terminal exit to the legacy
+	 * helper. */
+	std::uint64_t terminals{};
 };
 
 [[nodiscard]] V2Counts counts_of(const JitExecutor &executor)
@@ -135,7 +138,8 @@ struct V2Counts final {
 		diagnostics.v2_handoffs_tracked,
 		diagnostics.v2_handoffs_tracked_single,
 		diagnostics.validation_mismatches,
-		diagnostics.arena_resets};
+		diagnostics.arena_resets,
+		diagnostics.v2_terminals};
 }
 
 [[nodiscard]] V2Counts operator-(const V2Counts &after, const V2Counts &before)
@@ -148,7 +152,8 @@ struct V2Counts final {
 		after.tracked - before.tracked,
 		after.tracked_single - before.tracked_single,
 		after.mismatches - before.mismatches,
-		after.arena_resets - before.arena_resets};
+		after.arena_resets - before.arena_resets,
+		after.terminals - before.terminals};
 }
 
 struct Result final {
@@ -549,7 +554,9 @@ void a_load_into_its_own_base_keeps_the_loaded_value()
 		const auto alone = both({overlap.word, svc}, initial_state());
 		require(alone.v2.event == Event::system_call);
 		require(alone.v2.executed == 2);
-		require(alone.v2.v2_counts.refused == 0);
+		/* The access alone was compiled, and none left for the helper. */
+		require_v2_ran(alone.v2, 1);
+		require(alone.v2.v2_counts.terminals == 0);
 		std::uint64_t expected = overlap.writeback;
 		if (overlap.value_at != 0)
 			std::memcpy(&expected,
@@ -627,7 +634,10 @@ void an_sp_access_that_leaves_its_block_at_a_page_end_faults()
 		require(result.v2.executed == 2);
 		require(result.v2.fault_address == unmapped);
 		require(result.v2.fault_access == row.access);
-		require(result.v2.v2_counts.refused == 0);
+		/* The three words were compiled, and the access that leaves its
+		 * page is the one that went to the helper. */
+		require_v2_ran(result.v2, 3);
+		require(result.v2.v2_counts.terminals == 1);
 	}
 }
 
@@ -648,12 +658,16 @@ void a_store_to_a_page_cached_for_reads_only_faults()
 	require(read_only.v2.executed == 1 && read_only.v2.cpu.pc == code_base + 4);
 	require(read_only.v2.fault_access == Access::write);
 	require(read_only.v2.fault_address == cpu.registers[1]);
-	require(read_only.v2.v2_counts.refused == 0);
+	/* The load and the store were compiled; the store went to the helper. */
+	require_v2_ran(read_only.v2, 2);
+	require(read_only.v2.v2_counts.terminals == 1);
 	Machine fresh{next_generation++, words};
 	require(read_only.v2.data == fresh.data());
 	const auto writable = both(words, cpu);
 	require(writable.v2.event == Event::system_call);
 	require(writable.v2.executed == words.size());
+	require_v2_ran(writable.v2, 2);
+	require(writable.v2.v2_counts.terminals == 0);
 	std::uint64_t stored = 0;
 	std::memcpy(&stored, writable.v2.data.data() + 0x100, sizeof(stored));
 	require(stored == cpu.registers[3]);
