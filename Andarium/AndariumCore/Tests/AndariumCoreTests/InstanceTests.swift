@@ -231,12 +231,16 @@ struct DecisionVectorTests {
 struct InstanceFileTests {
     private func started() throws -> (InstanceFiles, URL, ReleaseIdentity) {
         let root = try temporaryDirectory()
+        // The caller removes the directory once it has it.
+        var handedOver = false
+        defer { if !handedOver { try? FileManager.default.removeItem(at: root) } }
         let files = InstanceFiles(directory: root.appendingPathComponent("Guest"))
         let first = release("rel-a", build: 100, sha: String(repeating: "a", count: 64))
         let decision = try files.decide(for: first)
         #expect(decision.action == .create)
         try files.apply(decision, release: first)
         try Data("android data".utf8).write(to: files.data)
+        handedOver = true
         return (files, root, first)
     }
 
