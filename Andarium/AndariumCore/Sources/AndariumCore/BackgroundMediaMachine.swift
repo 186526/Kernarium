@@ -87,7 +87,9 @@ struct BackgroundMediaMachine {
     /// has not started: the guest's ring is half empty at the first start, and
     /// a vCPU at background priority is too slow to fill it. The reader tells
     /// before the guest's stream opens; a session that plays no sound by then
-    /// is throttled as any silent window is.
+    /// is throttled as any silent window is. The bound is all the lift a
+    /// window has until an output has started: a session that flaps between
+    /// waiting and playing is not lifted again.
     static let soundExpectedBound = 2.0
     /// How old the end of an interruption may be when its Play goes out: a
     /// recovery that waited longer than this for a timer, a resume or an
@@ -514,10 +516,15 @@ struct BackgroundMediaMachine {
     /// the runtime was last told. A guest that runs unseen is throttled only
     /// while no sound reaches the output (`syncThrottle`).
     private(set) var throttled = false
-    /// Until when a window's vCPUs are held at full speed for a sound that the
-    /// media reader has announced and the output has not started: nil when
-    /// none is expected (`soundExpectedBound`).
-    private var soundExpectedUntil: Double?
+    /// Until when a window's vCPUs may be held at full speed for a sound that
+    /// the media reader announced and the output has not started: set at the
+    /// first announcement and kept until an output has started, whether the
+    /// lift ended or not, so that no second lift is given
+    /// (`soundExpectedBound`).
+    private var soundLiftEnd: Double?
+    /// The reader's last word is that a sound is due, and the output has not
+    /// started it.
+    private var soundAnnounced = false
 
     private var env = Environment()
     private var now = 0.0
@@ -812,7 +819,14 @@ struct BackgroundMediaMachine {
 
     /// Whether a sound that the media reader announced is still awaited at the
     /// output.
-    private var soundExpected: Bool { soundExpectedUntil.map { now <= $0 } ?? false }
+    private var soundExpected: Bool {
+        soundAnnounced && (soundLiftEnd.map { now <= $0 } ?? false)
+    }
+
+    private mutating func forgetSoundExpected() {
+        soundAnnounced = false
+        soundLiftEnd = nil
+    }
 
     private mutating func setThrottle(_ on: Bool) {
         guard throttled != on else { return }
@@ -842,15 +856,21 @@ struct BackgroundMediaMachine {
     /// The media reader told the host's session. A window's vCPUs run at full
     /// speed from the reading that says media began to play (it comes before
     /// the guest's stream opens) until the output starts or
-    /// `soundExpectedBound` has passed; a reading that says it plays no more
-    /// ends the wait. Only a change counts: a session that plays on, silent or
-    /// not, is read again every few seconds and holds nothing.
+    /// `soundExpectedBound` has passed since the first such reading; a reading
+    /// that says it plays no more ends the wait. Only a change counts, and only
+    /// where no stream runs (the stop window of the one before does not count
+    /// as one): a session that plays on, silent or not, is read again every few
+    /// seconds and holds nothing, and a stream that runs is the output's own.
     private mutating func expectSound(from session: MediaSession?, wasDue: Bool) {
         guard case .backgroundKept(.window, _) = run else { return }
-        if !Self.soundIsDue(of: session) {
-            soundExpectedUntil = nil
-        } else if !wasDue, !soundPlays {
-            soundExpectedUntil = now + Self.soundExpectedBound
+        guard Self.soundIsDue(of: session) else {
+            soundAnnounced = false
+            return
+        }
+        guard !wasDue, media.output.stream != .running else { return }
+        soundAnnounced = true
+        if soundLiftEnd == nil {
+            soundLiftEnd = now + Self.soundExpectedBound
         }
     }
 
@@ -900,7 +920,7 @@ struct BackgroundMediaMachine {
 
     private mutating func removeMeasures() {
         cancelTimer(.outputRecheck)
-        soundExpectedUntil = nil
+        forgetSoundExpected()
         setThrottle(false)
         out.append(.setTrim(false))
     }
@@ -1059,7 +1079,7 @@ struct BackgroundMediaMachine {
         ledger.discharge()
         // The new kernel's vCPUs have no policy, whatever the old one's had.
         throttled = false
-        soundExpectedUntil = nil
+        forgetSoundExpected()
         switch run {
         case .foreground(.resuming, .none):
             resumeFloor = resumeGeneration
@@ -1683,7 +1703,7 @@ struct BackgroundMediaMachine {
         case .outputStarted:
             // The sound a window waited for has started: its window is the
             // output's own from here.
-            soundExpectedUntil = nil
+            forgetSoundExpected()
             if before != .running, !media.output.silent, case .interrupted = interruption { interruption = .none }
             switch run {
             case .backgroundWaking(.resuming(_, let queue, let autoPlay, let cancelled), let origin, let wake, let resuming):
@@ -2452,7 +2472,7 @@ struct BackgroundMediaMachine {
             // The throttle of a guest kept for its window waits on the sound
             // window, and on a sound that the reader announced and the output
             // has not started.
-            let expected = soundExpectedUntil.flatMap { $0 >= now ? $0 : nil }
+            let expected = soundAnnounced ? soundLiftEnd.flatMap { $0 >= now ? $0 : nil } : nil
             next = [media.output.soundWindowExpiresAt(at: now), expected].compactMap({ $0 }).min()
         default:
             next = nil

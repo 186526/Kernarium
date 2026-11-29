@@ -875,8 +875,9 @@ address space holds, so this is a fallback.
   keeps the stop's time), so the guest's recovery from an underrun (stop,
   release, prepare, start within milliseconds) flips nothing, and a standby
   returns the priority 3 s after its stop. A window also lifts it when the media
-  reader reports a session that began to play, before the guest's stream opens,
-  and keeps it lifted until the output starts or 2 s pass. Closing the window, a window that does not show, a call, a route
+  reader reports a session that began to play while no stream runs, before the
+  guest's stream opens, and keeps it lifted until the output starts or 2 s pass:
+  the 2 s are all the lift it has until an output has started. Closing the window, a window that does not show, a call, a route
   lost that nothing could end, a pause for space and the return end it. In
   both running modes the microphone stays closed in the
   background, a call pauses the guest, and the Now Playing passthrough stays;
