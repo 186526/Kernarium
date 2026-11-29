@@ -33,6 +33,18 @@ uml_add_unit_test(NAME kernarium-key-wake
     COMMAND uml_kernarium_key_wake_tests
     LABELS kernarium)
 
+# The raise of the vCPU carriers' quality of service while a sound plays behind
+# the screen: which threads it takes, that the system reads it back, and that
+# nothing is left held by an end, a restart or a destroyed raise.
+add_executable(uml_kernarium_vcpu_qos_tests vcpu_qos_tests.cpp)
+target_include_directories(uml_kernarium_vcpu_qos_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+    ${PROJECT_SOURCE_DIR}/darwin)
+target_link_libraries(uml_kernarium_vcpu_qos_tests PRIVATE UML::DeviceGuestEnd)
+uml_add_unit_test(NAME kernarium-vcpu-qos
+    COMMAND uml_kernarium_vcpu_qos_tests
+    LABELS kernarium)
+
 # Which engine a boot request starts from: an application that states its
 # engine owns the choice, and the environment's selection is the fallback of a
 # request that states none.

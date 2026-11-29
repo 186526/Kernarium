@@ -146,6 +146,10 @@ public final class PauseController {
     /// guest that runs unseen is throttled only while no sound reaches the
     /// output.
     public var isThrottled: Bool { machine.throttled }
+    /// Whether the guest's vCPUs run at the user-initiated quality of service:
+    /// exactly while a guest that runs unseen is not throttled, which is the
+    /// lift for its sound.
+    public var isBoosted: Bool { machine.boosted }
     /// Runs on the main actor after an input changed what the host knows of
     /// the media or the phase, once its effects were carried out: whoever
     /// shows the media (the Now Playing card) takes the new state from here.
@@ -516,6 +520,8 @@ public final class PauseController {
             media?.effects.setPageCacheTrimming(enabled)
         case .setThrottle(let enabled):
             media?.effects.setBackgroundThrottle(enabled)
+        case .setBoost(let raised):
+            media?.effects.setBackgroundBoost(raised)
         case .setMicClosed(let closed):
             media?.effects.setMicrophoneClosed(closed)
         case .setAudio(let mode):

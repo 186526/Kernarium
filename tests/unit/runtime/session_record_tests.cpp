@@ -1381,9 +1381,9 @@ std::vector<std::vector<std::string>> history_rows(const std::string &slot)
 
 /* A row's figures from the span on: span frames gap thermal pressure
  * compressed internal reliefs shed renewals largest cpu vcpu perf mhz
- * energy underruns. */
+ * energy underruns throttle/raise. */
 constexpr std::size_t span_word = 11;
-constexpr std::size_t row_words = span_word + 17;
+constexpr std::size_t row_words = span_word + 18;
 
 std::vector<std::string> run_words(const std::vector<std::string> &row)
 {
@@ -1413,7 +1413,7 @@ void test_memory_terms()
 		has(first, "\nhistory seconds footprint available guest gpu "
 			"graphics cache heaps malloc other span frames gap thermal "
 			"pressure compressed internal reliefs shed renewals largest "
-			"cpu vcpu perf mhz energy underruns\n") &&
+			"cpu vcpu perf mhz energy underruns throttle/raise\n") &&
 		count_of(first, "\nh ") == 1,
 		"the first checkpoint has no terms: " + first);
 	/* Enough checkpoints to fill both histories, which then stay at their
@@ -1537,8 +1537,11 @@ uml::runtime::RunFigures stepped_figures(bool) noexcept
 		uml::runtime::RunFigures::host | uml::runtime::RunFigures::cache |
 		uml::runtime::RunFigures::largest | uml::runtime::RunFigures::cpu |
 		uml::runtime::RunFigures::carriers | uml::runtime::RunFigures::usage |
-		uml::runtime::RunFigures::cycle_count | uml::runtime::RunFigures::audio;
+		uml::runtime::RunFigures::cycle_count | uml::runtime::RunFigures::audio |
+		uml::runtime::RunFigures::background;
 	figures.audio_underruns = 3 * step;
+	figures.throttle_ns = 40'000'000ULL * step;
+	figures.raise_ns = 25'000'000ULL * step;
 	figures.flushes = 1000 + 10 * step;
 	figures.longest_gap_ns = (step == spike_step ? 900 : 20) * 1'000'000ULL;
 	figures.thermal = static_cast<std::uint8_t>(step % 4);
@@ -1581,8 +1584,10 @@ void test_run_figures_in_a_row()
 	uml::runtime::set_run_figures_reader(&scripted_figures);
 	F first;
 	first.sources = F::frames | F::host | F::cache | F::largest | F::cpu |
-		F::carriers | F::usage | F::cycle_count | F::audio;
+		F::carriers | F::usage | F::cycle_count | F::audio | F::background;
 	first.audio_underruns = 5;
+	first.throttle_ns = 1'000'000'000ULL;
+	first.raise_ns = 700'000'000ULL;
 	first.flushes = 1000;
 	first.thermal = 1;
 	first.pressure = 0;
@@ -1614,7 +1619,7 @@ void test_run_figures_in_a_row()
 	require(rows.size() == 1, "the begin wrote no row");
 	require((run_words(rows[0]) == std::vector<std::string>{"-", "-", "1",
 			"0", "12", "5000", "-", "-", "-", "150", "-", "-", "-", "-",
-			"-", "-"}),
+			"-", "-", "-"}),
 		"the first row of a session has no interval to speak of");
 
 	/* The next checkpoint: 120 more frames, the longest gap 45 ms, a state a
@@ -1634,6 +1639,9 @@ void test_run_figures_in_a_row()
 	second.cycles = 47'700'000'000ULL;
 	second.energy_nj = 31'800'000'000ULL;
 	second.audio_underruns = 12;
+	/* 3.5 s of throttle and 2.4 s of raise in the interval. */
+	second.throttle_ns = first.throttle_ns + 3'500'000'000ULL;
+	second.raise_ns = first.raise_ns + 2'400'000'000ULL;
 	script_set(second);
 	std::this_thread::sleep_for(std::chrono::milliseconds{20});
 	uml::runtime::checkpoint_session_memory();
@@ -1648,7 +1656,7 @@ void test_run_figures_in_a_row()
 	 * CPU time is 3000 MHz, and 11.8 J. */
 	require((run_words(row) == std::vector<std::string>{"120", "45", "2",
 			"1", "12", "5000", "1", "2", "3", "158", "5900", "5000", "74",
-			"3000", "11800", "7"}),
+			"3000", "11800", "7", "3500/2400"}),
 		"a row did not say what the run did in its interval");
 
 	/* A source that has nothing to say is "-": here the host's state, the
@@ -1665,7 +1673,7 @@ void test_run_figures_in_a_row()
 	require(rows.size() == 3 &&
 		(run_words(rows[2]) == std::vector<std::string>{"60", "16", "-",
 			"-", "12", "5000", "-", "-", "-", "-", "2000", "1000", "-",
-			"-", "-", "-"}),
+			"-", "-", "-", "-"}),
 		"absent sources were not left out of a row");
 
 	/* A counter that fell, as the carriers' time does when one ends, counts
@@ -1737,7 +1745,7 @@ void test_older_rows_sum_their_window()
 		const auto run = run_words(rows[n]);
 		require(run[0] == "10" && run[1] == "20" && run[10] == "100" &&
 			run[11] == "80" && run[12] == "60" && run[13] == "3000" &&
-			run[14] == "200" && run[15] == "3",
+			run[14] == "200" && run[15] == "3" && run[16] == "40/25",
 			"a recent row is not one interval");
 	}
 	/* The older rows are the checkpoints at multiples of the stride that
@@ -1769,7 +1777,9 @@ void test_older_rows_sum_their_window()
 			run[11] == std::to_string(80 * memory_history_older_stride) &&
 			run[12] == "60" && run[13] == "3000" &&
 			run[14] == std::to_string(200 * memory_history_older_stride) &&
-			run[15] == std::to_string(3 * memory_history_older_stride),
+			run[15] == std::to_string(3 * memory_history_older_stride) &&
+			run[16] == std::to_string(40 * memory_history_older_stride) +
+				"/" + std::to_string(25 * memory_history_older_stride),
 			"an older row did not sum its window: " + std::to_string(n) +
 			" " + slot);
 	}

@@ -110,6 +110,7 @@ struct RunFigures final {
 	static constexpr std::uint32_t usage = 1U << 6;
 	static constexpr std::uint32_t cycle_count = 1U << 7;
 	static constexpr std::uint32_t audio = 1U << 8;
+	static constexpr std::uint32_t background = 1U << 9;
 	std::uint32_t sources{};
 
 	/* Scanout flushes since the process began (platform/frame_figures.hpp),
@@ -142,6 +143,11 @@ struct RunFigures final {
 	/* The host output's underruns since the process began
 	 * (platform/audio_figures.hpp). */
 	std::uint64_t audio_underruns{};
+	/* How long the application has held the guest's vCPUs down (the background
+	 * throttle) and raised them (the sound's quality of service), the stretch in
+	 * progress counted, in nanoseconds (platform/background_figures.hpp). */
+	std::uint64_t throttle_ns{};
+	std::uint64_t raise_ns{};
 };
 
 /* The figures now; any thread, and it never waits on the guest. `session_begins`

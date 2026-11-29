@@ -78,7 +78,9 @@ namespace uml::runtime {
  * the vCPU carriers, and from the task's power information the share of that
  * time on performance cores and the energy, on macOS the cycles per CPU
  * second ("-" on iOS, which has no published source for them), and the
- * underruns of the host's sound output (platform/audio_figures.hpp). A row
+ * underruns of the host's sound output (platform/audio_figures.hpp) and how
+ * long the application held the vCPUs down and raised them, as "throttle/raise"
+ * in milliseconds (platform/background_figures.hpp). A row
  * of the recent history covers the time since the checkpoint before it; a row
  * of the older history covers the memory_history_older_stride checkpoints it
  * stands for, so that nothing between two older rows goes unseen. A figure

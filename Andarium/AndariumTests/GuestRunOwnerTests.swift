@@ -41,6 +41,29 @@ struct GuestRunOwnerTests {
         #expect(calls.values == ["sync"])
     }
 
+    @Test func theRaiseOfTheVcpusReachesTheRuntimeUnlessTheLaunchStatesDefault() throws {
+        let calls = Recorder()
+        let queue = DispatchQueue(label: "test.guest-sync")
+        let raising: @Sendable (Bool) -> Int32 = { raised in
+            calls.add("raise(\(raised))")
+            return 6
+        }
+        let shipped = LiveMediaEffects(
+            queue: queue, bound: GuestGPUHoldBound(), raising: raising, raisesQoS: true, microphone: { _ in })
+        shipped.setBackgroundBoost(true)
+        shipped.setBackgroundBoost(false)
+        #expect(calls.values == ["raise(true)", "raise(false)"])
+        let asOnMain = LiveMediaEffects(
+            queue: queue, bound: GuestGPUHoldBound(), raising: raising, raisesQoS: false, microphone: { _ in })
+        asOnMain.setBackgroundBoost(true)
+        asOnMain.setBackgroundBoost(false)
+        #expect(calls.values == ["raise(true)", "raise(false)"], "a launch that states default asks the runtime for nothing")
+        #expect(BackgroundQoSLaunch.raises(in: [:]))
+        #expect(BackgroundQoSLaunch.raises(in: ["ANDARIUM_BACKGROUND_QOS": "user-initiated"]))
+        #expect(BackgroundQoSLaunch.raises(in: ["ANDARIUM_BACKGROUND_QOS": "bogus"]))
+        #expect(!BackgroundQoSLaunch.raises(in: ["ANDARIUM_BACKGROUND_QOS": "default"]))
+    }
+
     @Test func aTrimQueuedForARunThatEndedIsNotMadeOnTheNextGuest() throws {
         let calls = Recorder()
         let owner = GuestRunOwner()

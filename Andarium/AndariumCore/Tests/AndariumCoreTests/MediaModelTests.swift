@@ -69,6 +69,8 @@ struct World {
     var gpuHeld = false
     var trim = false
     var throttle = false
+    /// The vCPUs run at the user-initiated quality of service.
+    var boost = false
     var micClosed = false
     var audio = AudioBackground.front
     var display = true
@@ -194,6 +196,10 @@ struct Sim {
         }
         if logEffects { effectLog += effects }
         absorb(effects, before: before, input: input, askableBefore: askableBefore, spacePausedBefore: spacePausedBefore)
+        if case .guestDidEnd = input, world.boost { fail("I17: a raise outlived the guest") }
+        // The page cache is trimmed with the measures, as before the raise: a
+        // throttled or raised guest is trimmed, whatever the sound does.
+        if world.throttle || world.boost, !world.trim { fail("I18: a throttled or raised guest is not trimmed") }
         return effects
     }
 
@@ -249,7 +255,9 @@ struct Sim {
                 if !world.gpuHeld { fail("I1: releaseGPU while not held") }
                 world.gpuHeld = false
             case .quiesce, .beginSpacePauser:
-                if world.trim || world.throttle { fail("I2: \(effect) while the guest is throttled or trimmed") }
+                if world.trim || world.throttle || world.boost {
+                    fail("I2: \(effect) while the guest is throttled, raised or trimmed")
+                }
                 world.guestSuspended = true
                 if case .beginSpacePauser = effect { world.spacePauser = true }
                 for kind in [M.AssertionKind.mediaGrace, .mediaRemote, .mediaQuiesce] where world.assertions.contains(kind) {
@@ -263,7 +271,15 @@ struct Sim {
             case .setTrim(let value): world.trim = value
             case .setThrottle(let value):
                 if world.throttle == value { fail("redundant setThrottle(\(value))") }
+                // The raise ends before the throttle holds the threads down.
+                if value, world.boost { fail("I17: the throttle began while the vCPUs were raised") }
                 world.throttle = value
+            case .setBoost(let value):
+                if world.boost == value { fail("redundant setBoost(\(value))") }
+                // The raise is the lift of a guest that runs unseen under its
+                // measures: never of a throttled guest, never without them.
+                if value, world.throttle || !world.trim { fail("I17: a raise of a throttled guest or one with no measures") }
+                world.boost = value
             case .setMicClosed(let value):
                 if world.micClosed == value, !isRestartReapply(input) { fail("redundant setMicClosed(\(value))") }
                 world.micClosed = value
@@ -620,7 +636,7 @@ enum Explorer {
             if let armed = sim.world.timers[kind] { parts.append("t\(kind)\(remaining(armed.due, sim.now))") }
         }
         parts.append("w\(sim.world.display)\(sim.world.spacePauser)\(sim.outstanding.count)\(min(sim.orphans.count, 2))\(sim.staleRun >= 0)\(sim.world.guestSuspended)\(sim.front)")
-        parts.append("th\(sim.world.throttle)")
+        parts.append("th\(sim.world.throttle)\(sim.world.boost)")
         parts.append("lf\(sim.observed.liftUntil.map { sim.now <= $0 ? exact($0 - sim.now, cap: 2.1) : -3 } ?? -2)")
         parts.append("m\(sim.env.mode)")
         let g = sim.ghost
