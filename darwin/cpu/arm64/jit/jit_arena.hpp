@@ -40,6 +40,31 @@ public:
 	ExecutableArena &operator=(const ExecutableArena &) = delete;
 
 	[[nodiscard]] bool valid() const noexcept;
+	/* Cuts the arena into slabs of `slab_bytes`, each beginning with a copy
+	 * of `thunk` (position-independent code that the blocks of its slab
+	 * branch to), so that a branch reaches the thunks from anywhere in its
+	 * slab, whatever the distance between the arena and the image. A slab's
+	 * copy is written, in the window that stores the first block placed in
+	 * the slab, after every reset(); a block lies wholly in one slab, after
+	 * its copy. `thunk` must stay valid for the arena's life. Called before
+	 * the first store; an arena that never calls it keeps one run of blocks
+	 * and writes no copy. */
+	void enable_slabs(std::span<const std::uint32_t> thunk,
+		std::size_t slab_bytes) noexcept;
+	/* Where the next block of `bytes` is stored, and the start of its slab's
+	 * thunk copy (null without slabs): what store() will do, without doing
+	 * it, so that a block can be given its branch displacements first. Null
+	 * `code` when it does not fit. */
+	struct Placement final {
+		std::byte *code{};
+		const std::byte *thunk{};
+
+		[[nodiscard]] explicit operator bool() const noexcept
+		{
+			return code != nullptr;
+		}
+	};
+	[[nodiscard]] Placement placement(std::size_t bytes) const noexcept;
 	[[nodiscard]] void *store(
 		std::span<const std::uint32_t> words) noexcept;
 	/* Stores an ordinary cached translation whose translation_key() is
@@ -81,6 +106,25 @@ private:
 	 * jit_memory::retire_written_pages: the writable mapping holds no entry for
 	 * them. Never above the last whole page below used_. */
 	std::size_t retired_{};
+	/* The slabs (enable_slabs): zero without them. */
+	std::span<const std::uint32_t> thunk_{};
+	std::size_t slab_bytes_{};
+	/* The slabs, counted from the first, whose thunk copy has been written
+	 * since the last reset. */
+	std::size_t slabs_written_{};
+
+	/* The offset the next block of `bytes` takes: the next 16-byte boundary,
+	 * moved past a slab's thunk copy and into the next slab when it would
+	 * not fit. An offset beyond the arena when nothing fits. */
+	[[nodiscard]] std::size_t place(std::size_t bytes) const noexcept;
+	/* Writes the thunk copy of the slab that holds `offset` when it has none
+	 * yet, in the caller's write window, and returns its offset and bytes
+	 * for the instruction-cache invalidation after the window. */
+	struct ThunkWrite final {
+		std::size_t offset{};
+		std::size_t bytes{};
+	};
+	[[nodiscard]] ThunkWrite write_thunk(std::size_t offset) noexcept;
 
 	/* Retires the whole pages the arena has finished with, once a chunk of
 	 * them has gathered. The arena is the only writer of its pages, and the
