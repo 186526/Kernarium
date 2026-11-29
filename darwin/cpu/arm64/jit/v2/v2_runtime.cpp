@@ -80,15 +80,26 @@ std::uint32_t thunk_memory_slow_offset() noexcept
 bool SiteTable::reserve_more(std::size_t count) noexcept
 {
 	const auto needed = sites_.size() + count;
+	if (needed > capacity_)
+		return false;
 	if (needed <= sites_.capacity())
 		return true;
 	try {
-		/* Geometric, so that a stream of units takes few allocations. */
-		sites_.reserve(std::max(needed, 2 * sites_.capacity()));
+		/* Geometric, so that a stream of units takes few allocations, and
+		 * never beyond the capacity. */
+		sites_.reserve(std::min(capacity_,
+					std::max(needed, 2 * sites_.capacity())));
 	} catch (const std::bad_alloc &) {
 		return false;
 	}
 	return true;
+}
+
+void SiteTable::clear() noexcept
+{
+	sites_.clear();
+	if (sites_.capacity() > capacity_)
+		std::vector<MemSite>{}.swap(sites_);
 }
 
 void SiteTable::add(const MemSite &site) noexcept
@@ -161,7 +172,10 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 
 } // namespace
 
-RuntimeContext::RuntimeContext() noexcept : entries{&refill, &terminal} {}
+RuntimeContext::RuntimeContext(std::size_t site_capacity) noexcept
+	: entries{&refill, &terminal}, sites{site_capacity}
+{
+}
 
 Installed install(jit::detail::ExecutableArena &arena,
 		  std::span<std::uint32_t> words,

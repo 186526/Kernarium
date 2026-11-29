@@ -40,6 +40,8 @@ public:
 	ExecutableArena &operator=(const ExecutableArena &) = delete;
 
 	[[nodiscard]] bool valid() const noexcept;
+	/* The bytes the arena holds. */
+	[[nodiscard]] std::size_t size() const noexcept { return size_; }
 	/* Cuts the arena into slabs of `slab_bytes`, each beginning with a copy
 	 * of `thunk` (position-independent code that the blocks of its slab
 	 * branch to), so that a branch reaches the thunks from anywhere in its

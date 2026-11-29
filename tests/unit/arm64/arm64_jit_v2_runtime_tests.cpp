@@ -871,6 +871,32 @@ void the_bridge_keeps_what_the_refill_may_not_change()
 	}
 }
 
+/* A site table holds at most its capacity: what would take it beyond is
+ * refused with nothing added, and clearing it makes the room again. */
+void a_site_table_refuses_what_would_pass_its_capacity()
+{
+	v2::SiteTable table{4};
+	require(table.capacity() == 4);
+	require(table.reserve_more(3));
+	for (std::uint64_t index = 0; index < 3; ++index) {
+		v2::MemSite site;
+		site.stub = 0x1000 + 16 * index;
+		table.add(site);
+	}
+	require(table.size() == 3);
+	require(!table.reserve_more(2));
+	require(table.size() == 3);
+	require(table.reserve_more(1));
+	table.clear();
+	require(table.size() == 0);
+	require(table.reserve_more(4));
+	require(!table.reserve_more(5));
+	/* An arena's capacity is one record to 48 bytes, and a unit's worth at
+	 * the least. */
+	require(v2::site_capacity(16 * 1024) == 341);
+	require(v2::site_capacity(1024) == v2::maximum_unit_instructions);
+}
+
 /* A hit never calls the refill; a miss calls it once and the unit goes on at
  * its label with the host's address. */
 void a_hit_skips_the_refill_and_a_miss_calls_it_once()
@@ -1227,6 +1253,7 @@ int main(int argc, char **argv)
 	ROW(a_unit_in_a_later_slab_exits_through_its_own_thunk);
 	ROW(a_unit_that_does_not_reach_is_refused_and_stores_nothing);
 	ROW(the_bridge_keeps_what_the_refill_may_not_change);
+	ROW(a_site_table_refuses_what_would_pass_its_capacity);
 	ROW(a_hit_skips_the_refill_and_a_miss_calls_it_once);
 	ROW(the_terminal_exit_reports_the_instruction_and_its_count);
 	ROW(top_byte_ignore_probes_the_untagged_address);

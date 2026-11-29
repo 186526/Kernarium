@@ -469,6 +469,35 @@ void a_full_arena_drops_its_stubs_and_the_next_units_refill()
 	require(result.v2.v2_counts.arena_resets >= 1);
 }
 
+/* The records of a unit's stubs are bounded by the arena's size: units dense
+ * in accesses (24 loads each here, an arena of 16 KiB) fill the table, and
+ * the next unit is refused and compiled by the legacy backend. */
+void a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it()
+{
+	constexpr std::size_t units = 15;
+	constexpr std::size_t loads = 24;
+	std::vector<std::uint32_t> words;
+	for (std::size_t unit = 0; unit < units; ++unit) {
+		for (std::size_t load = 0; load < loads; ++load)
+			words.push_back(0xf9400022);  // ldr x2, [x1]
+		words.push_back(0x14000001);          // b .+4
+	}
+	words.push_back(svc);
+	const auto cpu = initial_state();
+	const auto result = both(words, cpu, [](Machine &) {}, data_pages,
+				 16 * 1024, 4 * units);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == words.size());
+	/* The first units were v2's; the one that would take the table past its
+	 * capacity was refused, which a full arena is not (it is reset and the
+	 * unit placed), and ran as a legacy block. */
+	require(result.v2.v2_counts.units >= 10);
+	require(result.v2.v2_counts.refused >= 1);
+	std::uint64_t first = 0;
+	std::memcpy(&first, result.v2.data.data() + 0x100, sizeof(first));
+	require(result.v2.cpu.registers[2] == first);
+}
+
 /* A load into its own base keeps the loaded value and moves nothing; a store
  * of its base writes the old value and moves it (the legacy decoder's rule
  * for these encodings, which the architecture leaves unpredictable). */
@@ -933,6 +962,7 @@ int main(int argc, char **argv)
 	ROW(a_unit_with_stores_is_tracked_while_a_reservation_is_held);
 	ROW(an_sp_access_that_leaves_its_block_at_a_page_end_faults);
 	ROW(a_store_to_a_page_cached_for_reads_only_faults);
+	ROW(a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

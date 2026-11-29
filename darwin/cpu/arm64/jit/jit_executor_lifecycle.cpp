@@ -75,7 +75,8 @@ JitExecutor::Implementation::Implementation(
   /* The arena's slabs each begin with the thunks v2's units exit through. */
   if (v2_) {
     ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
-    v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>();
+    v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
+        ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size()));
   }
 #if UML_AOT
   aot_selected_ = ::uml::cpu::arm64::aot::enabled();

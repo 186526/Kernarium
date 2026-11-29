@@ -53,22 +53,46 @@ struct MemSite final {
 static_assert(offsetof(MemSite, pc) == UML_V2_SITE_PC);
 static_assert(offsetof(MemSite, refund) == UML_V2_SITE_REFUND);
 
+/* The sites an arena of `arena_bytes` may have records for: one for each 48
+ * bytes (an access takes at least 36: its probe, the access and its stub),
+ * and the sites of one unit at the least. A table at its capacity refuses the
+ * next unit, which the legacy backend then compiles, so that the records stay
+ * within about the arena's size in memory. */
+inline constexpr std::size_t site_bytes_per_record = 48;
+
+[[nodiscard]] constexpr std::size_t site_capacity(
+	std::size_t arena_bytes) noexcept
+{
+	const auto capacity = arena_bytes / site_bytes_per_record;
+	return capacity < maximum_unit_instructions ? maximum_unit_instructions
+						    : capacity;
+}
+
 /* The sites of one executor's arena, in the order of their stubs' addresses:
  * units are placed at increasing addresses between two resets of the arena,
  * so a site that does not follow the last one means the arena was reset, and
  * the records of the earlier placement go. */
 class SiteTable final {
 public:
-	/* Makes room for `count` more sites. False when there is none, and no
+	/* A table of at most `capacity` sites. */
+	explicit SiteTable(std::size_t capacity) noexcept : capacity_{capacity}
+	{
+	}
+	/* Makes room for `count` more sites. False when there is none (the table
+	 * would hold more than its capacity, or the memory is not there), and no
 	 * site may be added then. */
 	[[nodiscard]] bool reserve_more(std::size_t count) noexcept;
 	/* Adds a site; the room was reserved. */
 	void add(const MemSite &site) noexcept;
 	[[nodiscard]] const MemSite *find(std::uint64_t stub) const noexcept;
-	void clear() noexcept { sites_.clear(); }
+	/* Drops every site, and the memory the table holds beyond its
+	 * capacity. */
+	void clear() noexcept;
 	[[nodiscard]] std::size_t size() const noexcept { return sites_.size(); }
+	[[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
 
 private:
+	std::size_t capacity_;
 	std::vector<MemSite> sites_;
 };
 
@@ -106,10 +130,14 @@ struct ContextEntries final {
 static_assert(offsetof(ContextEntries, refill) == UML_V2_CTX_REFILL);
 static_assert(offsetof(ContextEntries, terminal) == UML_V2_CTX_TERMINAL);
 
+/* The capacity of the site table of a context made with no other. */
+inline constexpr std::size_t default_site_capacity = std::size_t{1} << 16;
+
 /* An executor's state that its units reach through the frame: the entries
  * the thunk calls, and the sites of the arena's stubs. */
 struct RuntimeContext final {
-	RuntimeContext() noexcept;
+	explicit RuntimeContext(
+		std::size_t site_capacity = default_site_capacity) noexcept;
 
 	ContextEntries entries;
 	SiteTable sites;
