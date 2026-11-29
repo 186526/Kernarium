@@ -281,9 +281,23 @@ final class AppModel {
     var foldPose: FoldPose { fold?.pose ?? .plain }
     /// The session's layout on a folding display; nil elsewhere. The guest takes the
     /// area the rule gives it (`guestAreaKind`), and the cover's guest takes its
-    /// camera's column only under the whole screen (`EdgesAreaRule`).
+    /// camera's column only under the whole screen (`EdgesAreaRule`). The cover's keys
+    /// are the closed ones of its edge from the start of a run under the whole screen,
+    /// and its column only once an exchange has failed (`coverKeysOnTheEdge`).
     var sessionPlan: SessionPlan? {
-        fold.flatMap { SessionPlan($0, area: planArea, housingCovered: guestAreaKind == .whole) }
+        fold.flatMap {
+            SessionPlan(
+                $0, area: planArea, housingCovered: guestAreaKind == .whole, keysOnTheDisplayEdge: coverKeysOnTheEdge)
+        }
+    }
+
+    /// Whether the cover's keys are on the display's edge whatever the guest takes
+    /// (`EdgesAreaRule.coverKeysOnTheEdge`): where the session defers the bottom edge,
+    /// as the whole screen needs.
+    private var coverKeysOnTheEdge: Bool {
+        sessionDefersBottomEdge
+            && EdgesAreaRule.coverKeysOnTheEdge(
+                option: areaInForce, helper: displayEdges >= 1, outcome: edgesLink.outcome)
     }
 
     /// The option the folding display's guest takes now, where the session defers
@@ -416,7 +430,7 @@ final class AppModel {
     /// The need the area and the notice go by: what the scene needs now, or while
     /// the readings disagree what it needed at the last settle, if that was for the
     /// same kind of display; none otherwise.
-    private var needForArea: EdgesNeed? {
+    var needForArea: EdgesNeed? {
         if let need = areaNeed { return need }
         guard let last = lastSettledNeed, let screen,
               last.displayClass == screen.edgesClass(bottomDeferred: sessionDefersBottomEdge, area: areaInForce)

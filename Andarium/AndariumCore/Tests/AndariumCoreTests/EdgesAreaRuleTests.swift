@@ -16,6 +16,19 @@ struct EdgesAreaRuleTests {
         EdgesAreaRule.area(option: option, helper: helper, bottomIsSafe: bottomIsSafe, outcome: outcome, covered: covered)
     }
 
+    // MARK: The cover's keys
+
+    @Test func theCoversKeysAreOnTheEdgeFromTheStartUnderWholeScreenUntilAnExchangeFails() {
+        for outcome in Self.outcomes {
+            #expect(
+                EdgesAreaRule.coverKeysOnTheEdge(option: .whole, helper: true, outcome: outcome) == (outcome != .failed),
+                "\(outcome)")
+            for (option, helper) in [(ScreenArea.safeArea, true), (.bottom, true), (.whole, false), (.bottom, false)] {
+                #expect(!EdgesAreaRule.coverKeysOnTheEdge(option: option, helper: helper, outcome: outcome), "\(option) \(helper) \(outcome)")
+            }
+        }
+    }
+
     // MARK: The area
 
     @Test func safeAreaIsTheSafeAreaWhateverHappens() {

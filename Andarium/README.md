@@ -112,11 +112,13 @@ fold is placed around the hinge (`FoldPose.spreads`): flat, upright or turned,
 every screen is laid out as on an iPad of the same size and shape.
 
 - **Cover.** The guest is an iPhone's width beside the strip the camera keeps,
-  which holds the side keys as an always-open column and the statistics. Where
-  the guest takes the camera's column too (Whole screen, once Android has been
-  told the camera) the keys are the closed, expanding keys of an iPhone on the
-  display's own edge below the camera, and the statistics and notices hang from
-  the safe area's top: no column sits over Android's content.
+  which holds the side keys as an always-open column and the statistics. Under
+  Whole screen the keys are the closed, expanding keys of an iPhone on the
+  display's own edge below the camera from the start of a run, with the strip
+  holding only their handle until the guest takes the camera's column too (once
+  Android has been told the camera), and the statistics and notices hang from
+  the safe area's top: no column sits over Android's content. The column
+  returns only once an exchange with Android has failed, until one is answered.
 - **Inner display, upright.** The guest is one display across both halves, so
   moving the hinge never resizes Android, and the side keys stay on its edge.
   Bent, the statistics and notices hang from the trailing half and Andarium's
@@ -141,10 +143,11 @@ every screen is laid out as on an iPad of the same size and shape.
   in the safe area (`SessionPlan.controls`), and the statistics and the notices
   hang from its top, below the housing under Whole screen
   ([below](#the-screen-area)).
-  The cover's column is beside the guest, in the strip, and gives way to the
-  closed keys whenever the guest takes the strip (Android's answer, a fall
-  back, a change of the area, a fold); the session keeps whether the keys are
-  open through the change.
+  The cover's column is beside the guest, in the strip, under Safe area and
+  Extend to bottom, and under Whole screen only after a failed exchange; the
+  keys are the closed ones through a boot, a fold, Android's answer and a fall
+  back, and the session keeps whether they are open through every change of
+  form.
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
@@ -260,7 +263,9 @@ reads and runs them:
   for. The scene is read again once it has stopped changing for 300 ms, and
   while its readings disagree nothing is needed. What Android holds is what its
   last answer confirmed; a failure, a need that neither it nor the exchange in
-  flight covers, and a start forget it, so that Whole screen, once dropped, is
+  flight covers (at the trigger, and once Android is up at the scene's change
+  itself, for another display too, whether or not an exchange runs), and a
+  start forget it, so that Whole screen, once dropped, is
   not raised again before an answer to a check sent after the trigger. An
   answer that a later trigger overtook moves it to the shape confirmed while
   something is held, so that a grant the new shape still covers stands. A
@@ -816,7 +821,10 @@ address space holds, so this is a fallback.
   another session or run became current while it waited; a card that waits to be
   taken away or replaced keeps the run it was shown for. The guest pauses once the
   media has ended, or once the guest has not told its session for 40 s (a read
-  that stalls, fails or cannot be read renews nothing). A Pause the host asked
+  that stalls, fails or cannot be read renews nothing). The person's Play from
+  iOS that reaches a guest in that grace runs its vCPUs at full speed until the
+  output starts or 2 s pass and restarts the grace once, so that a throttled
+  guest has time to start its sound. A Pause the host asked
   for (a route lost, a call) is held to a deadline of its own: a guest whose
   session still plays 8 s after it, or at the next edge, is paused whether or
   not Android obeyed and whatever the stream did meanwhile; a call over a
@@ -875,7 +883,14 @@ channel reads at most once
   while sound reaches the output. The priority follows the output's sound
   window (a stream that runs, or stopped less than 3 s ago, and is not
   digitally silent): it lifts when sound starts and returns 3 s after it
-  stops, so a gap between two tracks changes nothing. Closing the window, a window that does not show, a call, a route
+  stops, so a gap between two tracks changes nothing. A release of a
+  stream that ran counts as a stop at that moment (one of a stream that stopped
+  keeps the stop's time), so the guest's recovery from an underrun (stop,
+  release, prepare, start within milliseconds) flips nothing, and a standby
+  returns the priority 3 s after its stop. A window also lifts it when the media
+  reader reports a session that began to play while no stream runs, before the
+  guest's stream opens, and keeps it lifted until the output starts or 2 s pass:
+  the 2 s are all the lift it has until an output has started. Closing the window, a window that does not show, a call, a route
   lost that nothing could end, a pause for space and the return end it. In
   both running modes the microphone stays closed in the
   background, a call pauses the guest, and the Now Playing passthrough stays;

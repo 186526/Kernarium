@@ -54,6 +54,20 @@ public enum EdgesAreaRule {
         }
     }
 
+    /// Whether the folding cover's side keys are the closed ones of the display's own edge (`SessionPlan`): under
+    /// Whole screen with the helper, from the first frame of a run and through every exchange, until one of this
+    /// boot fails. The keys' form then does not change at a boot, a fold or an answer, and the strip beside the guest
+    /// holds only their handle until the guest takes the strip. A failed exchange (a refusal, an answer that does not
+    /// match, no answer within the limit) gives the keys back their column beside the guest, which an answered
+    /// exchange takes away again. Under any other option, and without the helper, the form is the one `area` has.
+    /// - Parameters:
+    ///   - option: the option in force.
+    ///   - helper: the release carries the helper.
+    ///   - outcome: what the boot's exchanges have come to.
+    public static func coverKeysOnTheEdge(option: ScreenArea, helper: Bool, outcome: EdgesLink.Outcome) -> Bool {
+        helper && option == .whole && outcome != .failed
+    }
+
     /// The notice the session shows: Android was not told what the guest takes, in the words of the option in
     /// force. Never under the safe area, without the helper, after an answer, or once it was dismissed; under
     /// Extend to bottom only where the area reaches below the safe area (`area`).

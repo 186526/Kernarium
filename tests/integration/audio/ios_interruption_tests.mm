@@ -28,6 +28,7 @@
 #include "playback_output_recovery.hpp"
 #include "playback_sink.hpp"
 #include "protocol.hpp"
+#include "release_deferral.hpp"
 #include "virtio_sound_device.hpp"
 
 #import <AVFAudio/AVFAudio.h>
@@ -733,6 +734,26 @@ public:
         service();
         // A release hands every queued period back unplayed.
         collect(true);
+    }
+
+    // What the guest does after a stop and a release to recover from an
+    // underrun: prepare and start the stream as it stands, with no new
+    // parameters.
+    [[nodiscard]] bool recover()
+    {
+        if (!sink_.prepare())
+            return false;
+        fill();
+        return sink_.start();
+    }
+
+    // The release has waited for the start that did not follow: the engine's
+    // pause and the session's return are made (ReleaseDeferral).
+    void settleRelease()
+    {
+        idle(std::chrono::duration_cast<std::chrono::milliseconds>(
+                 uml::audio::ReleaseDeferral::bound) +
+            200ms);
     }
 
     // What the device does when the guest's virtio device is reset, as when
@@ -2138,8 +2159,10 @@ void theMediaModeKeepsTheSessionAcrossAStreamRelease()
     check(seen.playing(), "the stream plays in front", seen.text());
     auto gone = deactivations.load();
     stream.close();
+    stream.settleRelease();
     check(deactivations.load() > gone,
-        "in front, releasing the stream gives the audio session back");
+        "in front, releasing the stream gives the audio session back once no "
+        "start follows");
 
     gone = deactivations.load();
     auto taken = activations.load();
@@ -2158,6 +2181,7 @@ void theMediaModeKeepsTheSessionAcrossAStreamRelease()
         "a stream that starts in the media mode reuses the claim it holds",
         std::to_string(activations.load() - taken) + " activations");
     stream.close();
+    stream.settleRelease();
     check(deactivations.load() == gone,
         "in the media mode, releasing the stream keeps the audio session");
     check(stream.open(), "the guest's next stream opens after the gap");
@@ -2167,6 +2191,7 @@ void theMediaModeKeepsTheSessionAcrossAStreamRelease()
         "and asks the system for nothing again",
         std::to_string(activations.load() - taken) + " activations");
     stream.close();
+    stream.settleRelease();
     check(deactivations.load() == gone,
         "the session is kept across the second release too");
 
@@ -2215,6 +2240,74 @@ void theMediaModeKeepsTheSessionAcrossAStreamRelease()
     stream.idle(200ms);
     check(deactivations.load() > gone,
         "leaving the media mode with no stream gives the session back");
+}
+
+/* A guest that recovers from an underrun stops, releases, prepares and starts
+ * its stream again at once, and finds the engine running and the session as it
+ * left them: nothing is asked of the system. A release that no start follows
+ * gives the session back after the bound. The return from the media mode with
+ * a release waiting keeps the session for the start that follows. */
+void aReleaseThatAStartFollowsKeepsTheEngineAndTheSession()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    const auto background = std::make_shared<AudioBackground>();
+    Stream stream(background);
+    check(stream.open(), "the stream opens in front");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "the stream plays in front", seen.text());
+    auto taken = activations.load();
+    auto gone = deactivations.load();
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        stream.close();
+        stream.idle(20ms);
+        check(stream.recover(), "the guest starts its stream again");
+        seen = stream.window(200ms, 600ms);
+        check(seen.playing(), "and it plays", seen.text());
+    }
+    check(activations.load() == taken && deactivations.load() == gone,
+        "a restart inside the bound asked the session for nothing",
+        std::to_string(activations.load() - taken) + " activations, " +
+            std::to_string(deactivations.load() - gone) + " deactivations");
+
+    // A release that nothing follows ends the stream after the bound.
+    stream.close();
+    stream.idle(100ms);
+    check(deactivations.load() == gone,
+        "the session is not given back at the release");
+    stream.settleRelease();
+    check(deactivations.load() == gone + 1,
+        "and goes back once, after the bound",
+        std::to_string(deactivations.load() - gone) + " deactivations");
+
+    // The media mode gives way to the front mode with a release waiting (the
+    // return from Picture in Picture): the claim stays for the start.
+    background->setMode(BackgroundMode::media);
+    stream.idle(200ms);
+    check(stream.open(), "the stream opens in the media mode");
+    seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "and plays", seen.text());
+    taken = activations.load();
+    gone = deactivations.load();
+    const auto under = deactivationsUnderIO.load();
+    stream.close();
+    background->setMode(BackgroundMode::front);
+    stream.idle(100ms);
+    check(deactivations.load() == gone,
+        "the return to the front mode did not give the session back with the "
+        "release waiting",
+        std::to_string(deactivations.load() - gone) + " deactivations");
+    check(stream.recover(), "the guest starts its stream again in front");
+    seen = stream.window(200ms, 600ms);
+    check(seen.playing() && activations.load() == taken &&
+            deactivations.load() == gone,
+        "and it plays on the session it left", seen.text());
+    stream.close();
+    stream.settleRelease();
+    check(deactivations.load() == gone + 1 &&
+            deactivationsUnderIO.load() == under,
+        "the end gives it back once, with the engine paused first",
+        std::to_string(deactivations.load() - gone) + " deactivations");
 }
 
 /* A paused output plays nothing and holds no session, and the device paces
@@ -2428,6 +2521,7 @@ void aModeChangeDuringASlowResumptionDoesNotStallTheClock()
     activationDelay = 0;
     const auto gone = deactivations.load();
     stream.close();
+    stream.settleRelease();
     check(deactivations.load() == gone,
         "the media mode that came during the activation was applied");
     background->setMode(BackgroundMode::front);
@@ -2472,6 +2566,7 @@ void aModeSetBeforeTheOutputExistsIsInForceFromItsFirstUse()
             std::to_string(activations.load() - taken) + " activations");
         const auto gone = deactivations.load();
         stream.close();
+        stream.settleRelease();
         check(deactivations.load() == gone,
             "and the release keeps it");
     }
@@ -2502,6 +2597,7 @@ void aMediaRequestAheadOfAResetClaimsNothingBehindIt()
     seen = stream.window(300ms, 600ms);
     const auto gone = deactivations.load();
     stream.close();
+    stream.settleRelease();
     check(seen.playing() && deactivations.load() == gone,
         "and the mode is the media mode: its release keeps the session",
         seen.text());
@@ -3437,6 +3533,7 @@ int main(int argc, char** argv)
         {"refusedActivationAtStartIsTriedAgain", refusedActivationAtStartIsTriedAgain},
         {"aSessionThatNeverActivatesIsReported", aSessionThatNeverActivatesIsReported},
         {"theMediaModeKeepsTheSessionAcrossAStreamRelease", theMediaModeKeepsTheSessionAcrossAStreamRelease},
+        {"aReleaseThatAStartFollowsKeepsTheEngineAndTheSession", aReleaseThatAStartFollowsKeepsTheEngineAndTheSession},
         {"thePausedModePlaysNothingAndHoldsNoSession", thePausedModePlaysNothingAndHoldsNoSession},
         {"aPauseThatEndsDuringAnInterruptionStaysMuted", aPauseThatEndsDuringAnInterruptionStaysMuted},
         {"enteringPausedStopsTheOutputBeforeTheSessionGoesBack", enteringPausedStopsTheOutputBeforeTheSessionGoesBack},

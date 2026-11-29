@@ -181,7 +181,8 @@ public enum AudioEvent: Equatable, Sendable {
     case outputStarted
     /// The stream stopped, and may start again.
     case outputStopped
-    /// The stream was released: Android's output went to standby.
+    /// The stream was released: Android's output went to standby, or the guest
+    /// recovers from an underrun and starts the stream again at once.
     case outputReleased
     /// A running stream has played 60 s of digital silence.
     case silence
@@ -215,7 +216,8 @@ public struct OutputState: Equatable, Sendable {
     public static let stopWindow = 3.0
 
     public enum Stream: Equatable, Sendable {
-        /// No stream: none started in this run, or the last was released.
+        /// No stream: none started in this run, or the last was released after
+        /// its sound window.
         case idle
         case running
         /// The stream stopped at this time, and may start again.
@@ -227,6 +229,24 @@ public struct OutputState: Equatable, Sendable {
     public internal(set) var silent = false
 
     public init() {}
+
+    /// The stream was released at `now`. A stream that was running stopped at
+    /// this moment, and one that stopped within `stopWindow` stopped when it
+    /// did: the guest's recovery from an underrun is a stop, a release, a
+    /// prepare and a start within milliseconds, and a start inside the window
+    /// finds the output as it was, while a standby's release leaves the window
+    /// to run out, and a release that comes late does not stretch it. A stream
+    /// that stopped earlier, or never ran, has no sound to hold.
+    mutating func release(at now: Double) {
+        switch stream {
+        case .running:
+            stream = .stopped(at: now)
+        case .stopped(let at) where max(now - at, 0) <= Self.stopWindow:
+            break
+        case .stopped, .idle:
+            stream = .idle
+        }
+    }
 
     /// Whether sound reaches the output at `now`: a stream running, or one
     /// that stopped within `stopWindow`, and the output not silent.
@@ -501,7 +521,7 @@ public struct MediaState: Equatable, Sendable {
             if evidence == .sounding { evidence = soundEnded(at: now) }
         case .outputReleased:
             let wasRunning = output.stream == .running
-            output.stream = .idle
+            output.release(at: now)
             if wasRunning, evidence == .sounding { evidence = soundEnded(at: now) }
         case .silence:
             // The output is silent as a level: it masks the evidence (see
