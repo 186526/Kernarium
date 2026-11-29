@@ -256,9 +256,11 @@ final class BackgroundSectionUITests: XCTestCase {
     @MainActor
     func testWithTheModesOffSettingsHasNoBackgroundSection() {
         let app = launch("settings-background-media", modes: false)
-        let above = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Accessibility")).firstMatch
-        XCTAssertTrue(above.waitForExistence(timeout: 20), "Settings did not open")
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 20), "Settings did not open")
         for _ in 0..<6 { app.swipeUp() }
+        // Settings has drawn to its end: Android's Accessibility, the last of the others, is there.
+        let above = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Accessibility")).firstMatch
+        XCTAssertTrue(above.waitForExistence(timeout: 10), "Settings did not scroll to its last section")
         XCTAssertFalse(settingsRow(app).exists, "the Background row is in Settings")
         XCTAssertFalse(text("When you leave", in: app).exists)
         XCTAssertFalse(text(Self.mediaNote, in: app).exists)
