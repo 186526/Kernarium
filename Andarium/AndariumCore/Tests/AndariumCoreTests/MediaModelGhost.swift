@@ -238,10 +238,11 @@ extension Sim {
                 if !ghost.silent { ghost.stoppedAt = now }
                 ghost.windowFrom = now
             } else if event == .released {
-                // A release inside the window of a stream that stopped is a
-                // stop at that moment: the guest's recovery from an underrun
-                // starts again inside it. Past the window there is none.
-                ghost.windowFrom = now - ghost.windowFrom <= Ghost.soundWindow ? now : -1e9
+                // A release inside the window of a stream that stopped keeps
+                // the stop's own time: the guest's recovery from an
+                // underrun starts again inside it, and a late release does
+                // not stretch it. Past the window there is none.
+                if now - ghost.windowFrom > Ghost.soundWindow { ghost.windowFrom = -1e9 }
             }
             ghost.outputRunning = false
         case .some(.silence): ghost.silent = true

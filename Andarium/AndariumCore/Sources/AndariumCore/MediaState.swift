@@ -230,18 +230,19 @@ public struct OutputState: Equatable, Sendable {
 
     public init() {}
 
-    /// The stream was released at `now`. A stream that was running, or that
-    /// stopped within `stopWindow`, stopped at this moment: the guest's
-    /// recovery from an underrun is a stop, a release, a prepare and a start
-    /// within milliseconds, and a start inside the window finds the output as
-    /// it was, while a standby's release leaves the window to run out. A stream
+    /// The stream was released at `now`. A stream that was running stopped at
+    /// this moment, and one that stopped within `stopWindow` stopped when it
+    /// did: the guest's recovery from an underrun is a stop, a release, a
+    /// prepare and a start within milliseconds, and a start inside the window
+    /// finds the output as it was, while a standby's release leaves the window
+    /// to run out, and a release that comes late does not stretch it. A stream
     /// that stopped earlier, or never ran, has no sound to hold.
     mutating func release(at now: Double) {
         switch stream {
         case .running:
             stream = .stopped(at: now)
         case .stopped(let at) where max(now - at, 0) <= Self.stopWindow:
-            stream = .stopped(at: now)
+            break
         case .stopped, .idle:
             stream = .idle
         }

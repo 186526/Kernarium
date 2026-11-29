@@ -100,13 +100,20 @@ struct MediaRuleTests {
         }
     }
 
-    @Test func aReleaseInsideTheWindowOfAStoppedStreamRestartsTheWindow() {
+    @Test func aReleaseInsideTheWindowOfAStoppedStreamKeepsTheStopsOwnTime() {
+        // A stop and a release that comes late do not stretch the window.
         var state = mediaState(musicSession(), at: 100)
         state.apply(.outputStopped, at: 110)
-        state.apply(.outputReleased, at: 112)
-        #expect(state.output.stream == .stopped(at: 112))
-        #expect(keeps(state, at: 115))
-        #expect(!keeps(state, at: 115.01))
+        state.apply(.outputReleased, at: 112.9)
+        #expect(state.output.stream == .stopped(at: 110))
+        #expect(keeps(state, at: 113))
+        #expect(!keeps(state, at: 113.01))
+        // Nor does a second release, inside the window of the first.
+        var released = mediaState(musicSession(), at: 100)
+        released.apply(.outputReleased, at: 110)
+        released.apply(.outputReleased, at: 112)
+        #expect(released.output.stream == .stopped(at: 110))
+        #expect(!keeps(released, at: 113.01))
     }
 
     @Test func aReleaseOutsideTheWindowOfAStoppedStreamLeavesNothing() {

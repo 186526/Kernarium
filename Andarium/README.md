@@ -870,10 +870,11 @@ address space holds, so this is a fallback.
   while sound reaches the output. The priority follows the output's sound
   window (a stream that runs, or stopped less than 3 s ago, and is not
   digitally silent): it lifts when sound starts and returns 3 s after it
-  stops, so a gap between two tracks changes nothing. A release counts as a
-  stop at that moment, so the guest's recovery from an underrun (stop, release,
-  prepare, start within milliseconds) flips nothing, and a standby's release
-  returns the priority 3 s after it. A window also lifts it when the media
+  stops, so a gap between two tracks changes nothing. A release of a
+  stream that ran counts as a stop at that moment (one of a stream that stopped
+  keeps the stop's time), so the guest's recovery from an underrun (stop,
+  release, prepare, start within milliseconds) flips nothing, and a standby
+  returns the priority 3 s after its stop. A window also lifts it when the media
   reader reports a session that began to play, before the guest's stream opens,
   and keeps it lifted until the output starts or 2 s pass. Closing the window, a window that does not show, a call, a route
   lost that nothing could end, a pause for space and the return end it. In

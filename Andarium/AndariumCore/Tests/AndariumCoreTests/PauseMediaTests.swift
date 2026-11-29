@@ -1349,14 +1349,16 @@ struct PauseMediaThrottleTests {
         #expect(rig.controller.phase == .media)
     }
 
-    @Test func aStandbyThrottlesOneSoundWindowAfterItsRelease() throws {
+    @Test func aStandbyThrottlesOneSoundWindowAfterTheStreamStopped() throws {
+        // The release comes half a second after the stop, and the window the
+        // stop left does not start again from it.
         let rig = try Rig()
         rig.leaveWhilePlaying()
         rig.clearCalls()
         rig.controller.audioEvent(.outputStopped)
         rig.timers.advance(by: 0.5)
         rig.controller.audioEvent(.outputReleased)
-        rig.timers.advance(by: OutputState.stopWindow - 0.1)
+        rig.timers.advance(by: OutputState.stopWindow - 0.5 - 0.1)
         #expect(!rig.controller.isThrottled)
         rig.timers.advance(by: 0.2)
         #expect(rig.controller.isThrottled)
