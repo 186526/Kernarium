@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import AndariumCore
+import Foundation
 import Testing
 
 @testable import Andarium
@@ -96,6 +97,50 @@ struct LaunchEnvironmentTests {
         let overrides = LaunchOverrides(environment: environment, processorCount: 4)
         #expect(overrides.isEmpty)
         #expect(AppEntry.isPersonsLaunch(overrides: overrides, environment: environment))
+    }
+
+    @Test func theBackgroundModesAreAvailableOnlyWhenTheLaunchSaysOn() {
+        #expect(BackgroundModesLaunch.environmentName == "ANDARIUM_BACKGROUND_MODES")
+        #expect(BackgroundModesLaunch.availability(in: [:]) == .off)
+        #expect(BackgroundModesLaunch.availability(in: ["ANDARIUM_BACKGROUND_MODES": "on"]) == .on)
+        for other in ["", "1", "true", "ON", "off", "0", "on "] {
+            #expect(BackgroundModesLaunch.availability(in: ["ANDARIUM_BACKGROUND_MODES": other]) == .off, "\(other)")
+        }
+    }
+
+    @Test func aLaunchThatOnlyStatesTheBackgroundModesIsStillThePersonsLaunch() {
+        let environment = ["ANDARIUM_BACKGROUND_MODES": "on"]
+        #expect(AppEntry.isPersonsLaunch(overrides: LaunchOverrides(), environment: environment))
+    }
+
+    /// The models are made over an isolated guest of their own, so that no row
+    /// opens the ordinary guest or consumes its pause marker; an isolated
+    /// launch puts the hub's cache beside that guest, which the rows that
+    /// replace the hub take turns over (`AndroidAppsHubLock`).
+    @MainActor
+    @Test func theModelOfALaunchOffersTheModesOnlyWhenTheLaunchStatesThem() async {
+        await AndroidAppsHubLock.shared.acquire()
+        let name = "launch-environment-modes"
+        defer {
+            try? FileManager.default.removeItem(at: AppEntry.guestDirectory(instance: name))
+            Task { await AndroidAppsHubLock.shared.release() }
+        }
+        var isolated = LaunchOverrides()
+        isolated.instance = name
+        let entry = AppEntry(overrides: isolated)
+        // The launch of a person, and of a harness that says nothing of them.
+        for environment in [[:], ["ANDARIUM_HAPTICS": "0"], ["ANDARIUM_BACKGROUND_MODES": "1"]] as [[String: String]] {
+            let model = entry.makeModel(environment: environment)
+            #expect(model.backgroundModes == .off, "\(environment)")
+            #expect(model.backgroundOffer.modes == [.pause], "\(environment)")
+        }
+        let stated = entry.makeModel(environment: ["ANDARIUM_BACKGROUND_MODES": "on"])
+        #expect(stated.backgroundModes == .on)
+        // The probe's model is made apart from the ordinary one's.
+        #expect(entry.makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1"]).backgroundModes == .off)
+        #expect(
+            entry.makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1", "ANDARIUM_BACKGROUND_MODES": "on"])
+                .backgroundModes == .on)
     }
 
     #if ANDARIUM_BLUETOOTH && DEBUG

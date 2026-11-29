@@ -59,18 +59,18 @@ struct BackgroundOfferTests {
     }
 
     @Test func pauseIsOfferedEverywhereAndMediaWhereItIsPassedThrough() {
-        #expect(BackgroundModeOffer(mediaPassthrough: false).modes == [.pause])
-        #expect(BackgroundModeOffer(mediaPassthrough: true).modes == [.pause, .media])
+        #expect(BackgroundModeOffer(mediaPassthrough: false, availability: .on).modes == [.pause])
+        #expect(BackgroundModeOffer(mediaPassthrough: true, availability: .on).modes == [.pause, .media])
     }
 
     @Test func theRowShowsOnlyWhereThereIsAChoice() {
-        #expect(!BackgroundModeOffer(mediaPassthrough: false).isChoice)
-        #expect(BackgroundModeOffer(mediaPassthrough: true).isChoice)
+        #expect(!BackgroundModeOffer(mediaPassthrough: false, availability: .on).isChoice)
+        #expect(BackgroundModeOffer(mediaPassthrough: true, availability: .on).isChoice)
     }
 
     @Test func aStoredChoiceThatDoesNotWorkIsPauseAndIsKept() {
-        let without = BackgroundModeOffer(mediaPassthrough: false)
-        let with = BackgroundModeOffer(mediaPassthrough: true)
+        let without = BackgroundModeOffer(mediaPassthrough: false, availability: .on)
+        let with = BackgroundModeOffer(mediaPassthrough: true, availability: .on)
         // The default choice of a guest, on an image that cannot keep media.
         #expect(Guest(cores: 2, memoryMiB: 1536, capacityGiB: 8).background == .media)
         for stored in BackgroundMode.allCases {
@@ -80,5 +80,62 @@ struct BackgroundOfferTests {
         #expect(with.effective(.pause) == .pause)
         // Not offered yet: in force as Pause until their step lands.
         #expect(with.effective(.pictureInPicture) == .pause)
+    }
+
+    // MARK: The modes are not available unless the launch says so
+
+    @Test func onlyTheLaunchValueOnMakesTheModesAvailable() {
+        #expect(!BackgroundModeAvailability.off.isOn)
+        #expect(BackgroundModeAvailability.on.isOn)
+        #expect(BackgroundModeAvailability(launchValue: "on") == .on)
+        for stated in [nil, "", "ON", "On", "1", "0", "true", "yes", "off", " on", "on ", "on\n"] as [String?] {
+            #expect(BackgroundModeAvailability(launchValue: stated) == .off, "\(String(describing: stated))")
+        }
+    }
+
+    @Test func anOfferThatIsNotToldTheModesAreAvailableOffersPauseAlone() {
+        #expect(BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true).modes == [.pause])
+        #expect(BackgroundModeOffer(mediaPassthrough: true).modes == [.pause])
+    }
+
+    @Test func withTheModesOffPauseIsTheOnlyChoiceWhateverTheImageAndTheDeviceSupport() {
+        for passthrough in [false, true] {
+            for pictureInPicture in [false, true] {
+                let offer = BackgroundModeOffer(
+                    mediaPassthrough: passthrough, pictureInPicture: pictureInPicture, availability: .off)
+                let comment = "passthrough \(passthrough), picture in picture \(pictureInPicture)"
+                #expect(offer.modes == [.pause], "\(comment)")
+                // Home has no row to draw and Settings none.
+                #expect(!offer.isChoice, "\(comment)")
+                // What a guest stores is not read into behaviour.
+                for stored in BackgroundMode.allCases {
+                    #expect(offer.effective(stored) == .pause, "\(comment), stored \(stored)")
+                }
+            }
+        }
+    }
+
+    @Test func withTheModesOnTheOfferIsWhatItWasBefore() throws {
+        let image = BackgroundModeOffer(system: try info(bridge: "1"), pictureInPicture: true, availability: .on)
+        #expect(image.modes == [.pause, .media, .pictureInPicture])
+        #expect(image.isChoice)
+        for stored in BackgroundMode.allCases {
+            #expect(image.effective(stored) == stored)
+        }
+        let without = BackgroundModeOffer(system: try info(bridge: nil), pictureInPicture: false, availability: .on)
+        #expect(without.modes == [.pause])
+        #expect(try BackgroundModeOffer(system: info(bridge: "1")).modes == [.pause])
+    }
+
+    @Test func aStoredChoiceIsNeverChangedByTheOffer() throws {
+        // The later version finds what the guest stored, whatever this one offered.
+        #expect(BackgroundMode.default == .media)
+        for stored in BackgroundMode.allCases {
+            var guest = Guest(cores: 2, memoryMiB: 1536, capacityGiB: 8)
+            guest.background = stored
+            _ = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .off).effective(stored)
+            let kept = try JSONDecoder().decode(Guest.self, from: JSONEncoder().encode(guest))
+            #expect(kept.background == stored)
+        }
     }
 }
