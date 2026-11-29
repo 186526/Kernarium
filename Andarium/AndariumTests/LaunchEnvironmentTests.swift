@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import AndariumCore
+import Foundation
 import Testing
 
 @testable import Andarium
@@ -112,8 +113,21 @@ struct LaunchEnvironmentTests {
         #expect(AppEntry.isPersonsLaunch(overrides: LaunchOverrides(), environment: environment))
     }
 
-    @Test func theModelOfALaunchOffersTheModesOnlyWhenTheLaunchStatesThem() {
-        let entry = AppEntry(overrides: LaunchOverrides())
+    /// The models are made over an isolated guest of their own, so that no row
+    /// opens the ordinary guest or consumes its pause marker; an isolated
+    /// launch puts the hub's cache beside that guest, which the rows that
+    /// replace the hub take turns over (`AndroidAppsHubLock`).
+    @MainActor
+    @Test func theModelOfALaunchOffersTheModesOnlyWhenTheLaunchStatesThem() async {
+        await AndroidAppsHubLock.shared.acquire()
+        let name = "launch-environment-modes"
+        defer {
+            try? FileManager.default.removeItem(at: AppEntry.guestDirectory(instance: name))
+            Task { await AndroidAppsHubLock.shared.release() }
+        }
+        var isolated = LaunchOverrides()
+        isolated.instance = name
+        let entry = AppEntry(overrides: isolated)
         // The launch of a person, and of a harness that says nothing of them.
         for environment in [[:], ["ANDARIUM_HAPTICS": "0"], ["ANDARIUM_BACKGROUND_MODES": "1"]] as [[String: String]] {
             let model = entry.makeModel(environment: environment)
