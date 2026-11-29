@@ -38,7 +38,8 @@ uml_add_unit_test(NAME kernarium-key-wake
 # nothing is left held by an end, a restart or a destroyed raise.
 add_executable(uml_kernarium_vcpu_qos_tests vcpu_qos_tests.cpp)
 target_include_directories(uml_kernarium_vcpu_qos_tests PRIVATE
-    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime)
+    ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
+    ${PROJECT_SOURCE_DIR}/darwin)
 uml_add_unit_test(NAME kernarium-vcpu-qos
     COMMAND uml_kernarium_vcpu_qos_tests
     LABELS kernarium)

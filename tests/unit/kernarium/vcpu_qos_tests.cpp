@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "KernariumVcpuQos.hpp"
+#include "platform/background_figures.hpp"
 #include "require.hpp"
 
 #include <mach/mach.h>
@@ -9,6 +10,7 @@
 #include <pthread/qos.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -225,6 +227,36 @@ void aGuestThatRestartedLeavesNothingHeld()
         require(worker->priority() == before, "a destroyed raise left a carrier raised");
 }
 
+/* The session record's count of the time the carriers were raised: a raise
+ * counts while it stands, an end stops it, and a raise of nothing counts
+ * nothing. */
+void theTimeOfTheRaiseIsCounted()
+{
+    namespace platform = uml::platform;
+    using namespace std::chrono_literals;
+    platform::forgetBackgroundFigures();
+    {
+        kernarium::vcpu::QosRaise none;
+        require(none.set(true) == 0, "a raise took a thread with no carrier's name");
+        std::this_thread::sleep_for(20ms);
+        require(platform::backgroundFigures().raise_ns == 0, "a raise of nothing was counted");
+    }
+    const BackgroundRole role;
+    auto workers = carriers(2);
+    kernarium::vcpu::QosRaise raise;
+    require(raise.set(true) == 2, "the raise did not take the two carriers");
+    std::this_thread::sleep_for(30ms);
+    const auto during = platform::backgroundFigures().raise_ns;
+    require(during >= 25'000'000ULL && during < 5'000'000'000ULL, "a raise in force was not counted");
+    require(raise.set(true) == 2, "the renewed raise did not take the two carriers");
+    require(raise.set(false) == 2, "the end did not end the two overrides");
+    const auto ended = platform::backgroundFigures().raise_ns;
+    require(ended >= during, "the count fell");
+    std::this_thread::sleep_for(20ms);
+    require(platform::backgroundFigures().raise_ns == ended, "an end went on counting");
+    platform::forgetBackgroundFigures();
+}
+
 /* No carrier, no raise: the call says zero and holds nothing. */
 void noCarriersNoRaise()
 {
@@ -270,6 +302,7 @@ int main()
     aRaiseStandingIsRenewedNotDoubled();
     aGuestThatRestartedLeavesNothingHeld();
     noCarriersNoRaise();
+    theTimeOfTheRaiseIsCounted();
     callsFromSeveralThreadsDoNotLeak();
     std::puts("PASS: the vCPU carriers' quality of service is raised and given back, and nothing is left held");
     return EXIT_SUCCESS;

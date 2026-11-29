@@ -37,6 +37,7 @@
 #include "audio/audio_background.hpp"
 #include "audio/in_process_service.hpp"
 #include "audio/microphone_switch.hpp"
+#include "platform/background_figures.hpp"
 #include "platform/host_environment.hpp"
 #include "platform/microphone_authorization.hpp"
 #include "video/in_process_service.hpp"
@@ -3368,18 +3369,22 @@ int runtimeReadGuestMemory(kernarium_runtime_guest_memory* memory)
 
 int runtimeSetBackgroundThrottle(int enabled)
 {
-    return kernarium::vcpu::forEachCarrier([enabled](thread_act_t thread) {
-        thread_background_policy_data_t policy {
-            .priority = enabled != 0 ?
-                THREAD_BACKGROUND_POLICY_DARWIN_BG :
-                0,
-        };
-        return thread_policy_set(
-                   thread,
-                   THREAD_BACKGROUND_POLICY,
-                   reinterpret_cast<thread_policy_t>(&policy),
-                   THREAD_BACKGROUND_POLICY_COUNT) == KERN_SUCCESS;
-    });
+    const int changed = kernarium::vcpu::forEachCarrier(
+        [enabled](thread_act_t thread) {
+            thread_background_policy_data_t policy {
+                .priority = enabled != 0 ?
+                    THREAD_BACKGROUND_POLICY_DARWIN_BG :
+                    0,
+            };
+            return thread_policy_set(
+                       thread,
+                       THREAD_BACKGROUND_POLICY,
+                       reinterpret_cast<thread_policy_t>(&policy),
+                       THREAD_BACKGROUND_POLICY_COUNT) == KERN_SUCCESS;
+        });
+    /* The session record counts the time some thread was held down. */
+    uml::platform::noteBackgroundThrottle(enabled != 0 && changed > 0);
+    return changed;
 }
 
 int runtimeSetBackgroundQos(int raised)

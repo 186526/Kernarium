@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "platform/background_figures.hpp"
+
 #include <mach/mach.h>
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -74,9 +76,11 @@ public:
     {
         std::lock_guard lock(mutex_);
         const int ended = endAll();
-        if (!raised)
+        if (!raised) {
+            ::uml::platform::noteBackgroundRaise(false);
             return ended;
-        return forEachCarrier([this](thread_act_t thread) {
+        }
+        const int started = forEachCarrier([this](thread_act_t thread) {
             const pthread_t carrier = pthread_from_mach_thread_np(thread);
             if (carrier == nullptr)
                 return false;
@@ -92,6 +96,9 @@ public:
             }
             return true;
         });
+        /* The session record counts the time some thread was raised. */
+        ::uml::platform::noteBackgroundRaise(!overrides_.empty());
+        return started;
     }
 
     /* How many overrides stand now. */

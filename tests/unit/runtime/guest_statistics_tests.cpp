@@ -8,6 +8,7 @@
 #include "named_spinner.hpp"
 #include "named_tests.hpp"
 #include "platform/audio_figures.hpp"
+#include "platform/background_figures.hpp"
 #include "platform/frame_figures.hpp"
 #include "platform/host_state_figures.hpp"
 #include "require.hpp"
@@ -351,6 +352,51 @@ void the_audio_underruns_are_the_output_s_own_count()
 		"a new session reset a total");
 }
 
+/* How long the application held the vCPUs down and raised them is its own
+ * count, read where it was noted: the stretch in progress counts, and a total
+ * does not fall. */
+void the_background_times_are_the_applications_own_count()
+{
+	using uml::runtime::RunFigures;
+	namespace platform = uml::platform;
+	platform::forgetBackgroundFigures();
+	/* On a clock the test moves. */
+	platform::noteBackgroundThrottle(true, 1'000);
+	platform::noteBackgroundRaise(true, 4'000);
+	auto figures = platform::backgroundFigures(6'000);
+	require(figures.throttle_ns == 5'000 && figures.raise_ns == 2'000,
+		"the stretches in progress were not counted");
+	platform::noteBackgroundRaise(false, 7'000);
+	platform::noteBackgroundThrottle(true, 7'500);
+	figures = platform::backgroundFigures(9'000);
+	require(figures.throttle_ns == 8'000 && figures.raise_ns == 3'000,
+		"an end or a repeated note changed what was counted");
+	platform::noteBackgroundThrottle(false, 9'500);
+	platform::noteBackgroundThrottle(false, 9'900);
+	platform::noteBackgroundRaise(true, 10'000);
+	platform::noteBackgroundRaise(false, 10'250);
+	figures = platform::backgroundFigures(20'000);
+	require(figures.throttle_ns == 8'500 && figures.raise_ns == 3'250,
+		"a stretch that ended kept counting, or a second one was lost");
+	/* The run figures read the same count, and a source that answers says so. */
+	platform::forgetBackgroundFigures();
+	platform::noteBackgroundThrottle(true);
+	const auto before = uml::runtime::run_figures(false);
+	std::this_thread::sleep_for(std::chrono::milliseconds{30});
+	const auto after = uml::runtime::run_figures(false);
+	require((after.sources & RunFigures::background) != 0,
+		"the background times were not read");
+	require(after.throttle_ns >= before.throttle_ns + 25'000'000ULL &&
+			after.raise_ns == 0,
+		"a throttle in force was not counted in the run figures");
+	platform::noteBackgroundThrottle(false);
+	const auto ended = uml::runtime::run_figures(false);
+	std::this_thread::sleep_for(std::chrono::milliseconds{10});
+	require(uml::runtime::run_figures(true).throttle_ns == ended.throttle_ns,
+		"a throttle that ended went on counting, or a new session reset a total");
+	platform::forgetBackgroundFigures();
+}
+
 /* The host's state is the stall watch's own observation, read where it was
  * published; nothing is known until it is. */
 void the_host_state_is_the_one_the_watch_published()
@@ -484,6 +530,8 @@ int main()
 			frames_and_the_longest_gap_across_a_checkpoint},
 		{"the-audio-underruns-are-the-output-s-own-count",
 			the_audio_underruns_are_the_output_s_own_count},
+		{"the-background-times-are-the-application-s-own-count",
+			the_background_times_are_the_applications_own_count},
 		{"the-host-state-is-the-one-the-watch-published",
 			the_host_state_is_the_one_the_watch_published},
 		{"the-cache-ledger-is-read-after-a-forced-relief",
