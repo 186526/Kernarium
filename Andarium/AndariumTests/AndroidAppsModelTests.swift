@@ -485,7 +485,7 @@ final class AndroidAppsModelTests {
         rig.stop()
     }
 
-    @Test func aRequestWhoseSituationChangedDuringTheWaitIsDroppedWithoutAStart() async throws {
+    @Test func aRequestWhoseSituationBecameAHoldDuringTheWaitWaitsAtHomeWithoutAStart() async throws {
         let rig = try rigBeforeTheSceneIsRead()
         rig.model.requestAndroidApp(comet.component)
         try await Task.sleep(for: .milliseconds(30))
@@ -493,7 +493,26 @@ final class AndroidAppsModelTests {
         sceneIsRead(rig.model)
         try await Task.sleep(for: .milliseconds(120))
         #expect(rig.driver.begun.isEmpty)
-        #expect(rig.state.open.pending == nil)
+        guard case .waiting(.snapshot, _)? = rig.state.open.pending?.stage else {
+            Issue.record("the request should wait for the restore, as one made during it does: \(String(describing: rig.state.open.pending))")
+            return
+        }
+        #expect(rig.state.open.pending?.request.component == comet.component)
+        // The restore ends: the request is decided again and starts Android.
+        rig.model.androidAppsRestoreFinished()
+        #expect(await eventually { rig.driver.begun.count == 1 })
+        rig.stop()
+    }
+
+    @Test func aRequestThatAnAlertCameUpOverDuringTheWaitStartsNothing() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        try await Task.sleep(for: .milliseconds(30))
+        rig.model.alert = AppAlert(title: "An alert", message: "Something needs the person.")
+        sceneIsRead(rig.model)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(rig.driver.begun.isEmpty, "the automated start does not start behind an alert, nor does a request")
+        #expect(rig.state.open.pending == nil && rig.state.bootStartedBy == nil)
         rig.stop()
     }
 

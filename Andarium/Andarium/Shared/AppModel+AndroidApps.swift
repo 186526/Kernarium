@@ -306,15 +306,23 @@ extension AppModel {
         androidApps.scheduleExpiry { }
     }
 
-    /// The start a request began, once the scene has been read or the wait for it is over. The situation is decided
-    /// again then, as it is before a launch: a request that ended or replaced meanwhile starts nothing, and one that
-    /// another start (the person's Start) took with it opens when Android is up. The guest's display is not mounted
-    /// before the start, so the wait is no part of the display's own wait for its first layout (`LiveRuntime.begin`).
+    /// The start a request began, once the scene has been read or the wait for it is over. What the launch checks
+    /// before an automated start is checked again (an alert that came up meanwhile is not started over), and the
+    /// request is decided again in the situation of that moment, as it is before a launch: a request that ended or was
+    /// replaced starts nothing, one that another start (the person's Start) took with it opens when Android is up, and
+    /// one the situation now holds or refuses goes where the planner puts it (waiting at Home, or its alert). The
+    /// guest's display is not mounted before the start, so the wait is no part of the display's own wait for its
+    /// first layout (`LiveRuntime.begin`).
     private func startAndroidAfterSceneReading() async {
         await awaitSceneReading(for: .normal)
         androidApps.sceneWait = nil
         guard let pending = androidApps.open.pending, pending.stage == .starting else {
             androidApps.bootStartedBy = nil
+            return
+        }
+        guard alert == nil else {
+            androidApps.bootStartedBy = nil
+            androidApps.open.drop()
             return
         }
         switch AppOpenPlanner.decide(androidAppOpenSituation) {
@@ -324,7 +332,9 @@ extension AppModel {
             break
         case .hold, .refuse:
             androidApps.bootStartedBy = nil
-            androidApps.open.drop()
+            let effect = androidApps.open.request(
+                pending.request.component, label: pending.request.label, in: androidAppOpenSituation, now: Date())
+            performAndroidAppEffect(effect)
         }
     }
 
