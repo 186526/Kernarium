@@ -1907,7 +1907,9 @@ void VhostUserServer::processQueue(std::uint32_t index)
          * ending, consumes them instead, from an enabled ring: the guest's
          * shutdown waits for the ring to drain, and a disabled ring is one it
          * no longer waits on. */
-        const auto gateState = requestGate_
+        const bool gated = requestGate_ &&
+            (requestSize != 0 || device_->gatesRequestsWithoutReadableBytes());
+        const auto gateState = gated
             ? requestGate_->state()
             : RequestGate::State::open;
         /* A gate that opened while this pass answered requests puts what the
@@ -1994,7 +1996,7 @@ void VhostUserServer::processQueue(std::uint32_t index)
         /* The device call and the shared-memory map or unmap it can raise are
          * the work a closed gate waits out. */
         RequestGate::Entry gateEntry;
-        if (requestGate_) {
+        if (gated) {
             gateEntry = requestGate_->enter();
             if (!gateEntry) {
                 /* The gate closed since it was read, which sent the first

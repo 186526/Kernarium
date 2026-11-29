@@ -298,6 +298,12 @@ public:
         return true;
     }
 
+    /* Neither queue holds a buffer the device only fills. */
+    [[nodiscard]] bool gatesRequestsWithoutReadableBytes() const noexcept override
+    {
+        return true;
+    }
+
     /* A fenced command can still be running on the host when the guest
      * suspends, and the guest's contexts and resources are alive across the
      * suspend: a ring disable must not reset the device under it. The

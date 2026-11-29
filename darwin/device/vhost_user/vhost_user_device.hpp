@@ -103,6 +103,14 @@ public:
         std::uint64_t requestId,
         std::span<const std::uint8_t> request,
         std::size_t responseCapacity) = 0;
+    /* Whether a buffer with no readable bytes is a request to the gate. A
+     * device whose queues hold buffers it only fills (events) leaves them out
+     * of it, as without a gate; one whose guest sends such a buffer only by
+     * mistake has it held, answered or discarded like any other request. */
+    [[nodiscard]] virtual bool gatesRequestsWithoutReadableBytes() const noexcept
+    {
+        return false;
+    }
     /* The answer to a request that is not run because the guest that sent
      * it is ending and its gate has been told to discard (request_gate.hpp).
      * The guest's own shutdown waits for these completions, so the answer is
