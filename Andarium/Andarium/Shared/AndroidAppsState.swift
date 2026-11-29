@@ -215,6 +215,8 @@ final class AndroidAppsState {
     @ObservationIgnored var firstNeedsList = false
     /// The request that began this boot (Start's own boot is no request's).
     @ObservationIgnored var bootStartedBy: AppOpenRequest?
+    /// The wait for the scene's first reading that a request's start is under (`AppModel.awaitSceneReading`).
+    @ObservationIgnored var sceneWait: Task<Void, Never>?
     /// Whose turn it is to ask the guest for a listing.
     @ObservationIgnored let listingLane = ListingLane()
     /// Android being made ready for the request, then the app being opened.

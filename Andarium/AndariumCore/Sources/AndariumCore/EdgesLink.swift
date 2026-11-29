@@ -11,7 +11,9 @@ import Foundation
 /// The host's state for telling Android the screen's edges, per guest boot.
 ///
 /// - **Strict boot.** The guest starts in the safe area. Nothing is sent before Android is up (`androidIsUp`), and
-///   the guest takes more than the safe area only on an answer to a request of this boot.
+///   the guest takes more than the safe area only on an answer to a request of this boot, or where the boot itself
+///   was told the shape (`startTold`): the guest then has the area from its first frame, and Android is taken to
+///   hold the shape until its first exchange ends.
 /// - **Triggers.** Android finishing its boot, a return to the foreground, and a settled change of the shape the
 ///   scene needs or of the window's size each state the whole desired shape: one apply with a fresh id.
 /// - **One exchange at a time.** A trigger during one asks for exactly one follow-up, which is sent when the
@@ -19,13 +21,18 @@ import Foundation
 /// - **An answer counts** only with the id of the request in flight in this boot (`finished(_:_:)`). A reply of
 ///   another boot, an earlier request or another id changes nothing.
 /// - **What Android holds** (`held`) is what its last answer confirmed, and is forgotten by a failure, by a
-///   trigger whose need it or the exchange in flight does not cover, and by a start. A success that a trigger
-///   overtook moves it to the shape confirmed while something is held, and never raises what the guest takes.
+///   trigger whose need it or the exchange in flight does not cover, and by a start, unless the start tells Android
+///   the shape at its boot (`startTold`), which holds it from then. A success that a trigger overtook moves it to
+///   the shape confirmed while something is held, and never raises what the guest takes.
 public struct EdgesLink: Equatable, Sendable {
     /// What the boot's exchanges have come to.
     public enum Outcome: Equatable, Sendable {
-        /// No exchange of this boot has ended.
+        /// No exchange of this boot has ended, and the boot was told nothing.
         case none
+        /// No exchange of this boot has ended, and the boot was told the shape (`startTold`): Android holds `held`
+        /// until an exchange says otherwise, and a scene that no longer needs it makes the link forget it even
+        /// before Android is up.
+        case boot
         /// The last exchange was answered: Android holds `held`.
         case told
         /// The last exchange failed, and the failure is announced.
@@ -120,6 +127,16 @@ public struct EdgesLink: Equatable, Sendable {
         again = false
     }
 
+    /// A guest starts, and the start tells Android `payload` at its boot (the kernel argument, `EdgesBootValue`): as
+    /// `guestStarted()`, and Android is taken to hold `payload` until an exchange of this boot ends. A payload that
+    /// tells nothing (`off`) is no start of this kind.
+    public mutating func startTold(_ payload: EdgesPayload) {
+        guestStarted()
+        guard payload.body != nil else { return }
+        outcome = .boot
+        held = payload
+    }
+
     /// Android has finished booting; `need` is what the scene needs told now.
     @discardableResult
     public mutating func androidIsUp(_ need: EdgesPayload?, makeID: () -> String = EdgesRequest.randomID) -> Ticket? {
@@ -136,21 +153,25 @@ public struct EdgesLink: Equatable, Sendable {
     }
 
     private mutating func request(_ need: EdgesPayload?, makeID: () -> String) -> Ticket? {
-        // 1. Nothing before Android is up.
+        // 1. The shape the boot was told is forgotten at once by a need it does not cover, before Android is up too:
+        // the guest then takes the area of a shape that is told but not covered, and the exchange after boot states
+        // the new need.
+        if outcome == .boot, let need, !covered(need) { held = nil }
+        // 2. Nothing before Android is up.
         guard up else { return nil }
-        // 2. A trigger for a need that what Android holds does not cover, or that the exchange in flight does not
+        // 3. A trigger for a need that what Android holds does not cover, or that the exchange in flight does not
         // cover (`covered`), forgets it: Android is about to be told another shape, and the old answer says nothing
         // of that one. So Whole screen, once dropped, is not raised again by coverage before an answer to a check
         // that came after the trigger: Android may have lost what was held, and the link can know no sooner.
         if let need, !covered(need) { held = nil }
-        // 3. One exchange at a time; a trigger during one asks for exactly one follow-up, even with no need yet.
+        // 4. One exchange at a time; a trigger during one asks for exactly one follow-up, even with no need yet.
         if sending != nil {
             again = true
             return nil
         }
-        // 4. With no need, the settle that follows is a trigger.
+        // 5. With no need, the settle that follows is a trigger.
         guard let need else { return nil }
-        // 5. State the whole desired shape.
+        // 6. State the whole desired shape.
         count += 1
         guard let request = EdgesRequest(id: makeID(), generation: (count - 1) % 99999 + 1, mode: .apply, payload: need)
         else { return nil }

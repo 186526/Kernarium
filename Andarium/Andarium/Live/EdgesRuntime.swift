@@ -15,7 +15,11 @@ import Observation
 /// - A change of the scene while an exchange is in flight overtakes it at once (the exchange was sent for the
 ///   scene as it was), and the settle that follows states the new shape.
 /// - A start (a launch, a restart in the process, the end of a run) cancels the exchange that runs; what it
-///   brings back later carries the old boot and is ignored.
+///   brings back later carries the old boot and is ignored. A start can tell Android the shape at its boot
+///   (`begin(told:)`): the link then holds it from the start, and the exchange after boot is the check and the
+///   repair as any other.
+/// - What Android is taken to hold is handed on whenever it changes (`heldChanged`), so that a restart in place
+///   begins with it told.
 /// - A release whose image carries no helper (`SystemInfo.displayEdges`) is asked nothing.
 @MainActor
 final class EdgesRuntime {
@@ -45,6 +49,15 @@ final class EdgesRuntime {
     var sleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The runtime's log line, without its prefix.
     var log: @MainActor (String) -> Void = { print("Andarium: \($0)") }
+    /// What Android is taken to hold changed (nil: unknown, forgotten or failed), for the guest's next boot in this
+    /// run to be told it (`LiveRuntime`). Not called for a boot's own start: what it was told is the launch's.
+    var heldChanged: @MainActor (EdgesPayload?) -> Void = { _ in }
+    /// The held shape `heldChanged` was last told of, or the boot's own.
+    private var announcedHeld: EdgesPayload?
+    /// Runs a look at an exchange in flight in a turn of its own; a test holds it, to put an answer before it.
+    var scheduleLook: @MainActor (@escaping @MainActor () -> Void) -> Void = { look in
+        Task { @MainActor in look() }
+    }
 
     init(model: AppModel, makeID: @escaping () -> String = EdgesRequest.randomID, shell: @escaping Shell) {
         self.model = model
@@ -55,10 +68,18 @@ final class EdgesRuntime {
     // MARK: Events
 
     /// A guest starts, or restarts inside the process: nothing of an earlier boot stands, and the scene is
-    /// read at once. The person's dismissal of the notice was for the boot that ended.
-    func begin() {
+    /// read at once. The person's dismissal of the notice was for the boot that ended. `told` is the shape the
+    /// start tells Android at its boot (`EdgesBootValue`), which the link then holds: the guest has its area from the
+    /// first frame, and the first exchange after boot is its check.
+    func begin(told: EdgesPayload? = nil) {
         exchange?.cancel()
-        link.guestStarted()
+        if let told {
+            link.startTold(told)
+            if link.outcome == .boot { log("Android is told the screen's shape at boot (\(told.digest))") }
+        } else {
+            link.guestStarted()
+        }
+        announcedHeld = link.held
         lastTold = nil
         running = true
         model?.lastSettledNeed = nil
@@ -131,7 +152,7 @@ final class EdgesRuntime {
         // answer can resume before it, so the answer is looked at too, just before it is judged (`run`).
         if link.sending != nil {
             overtakeExchange()
-            Task { @MainActor [weak self] in self?.overtakeExchange() }
+            scheduleLook { [weak self] in self?.overtakeExchange() }
         }
         guard settling == nil else { return }
         settling = Task { @MainActor [weak self] in
@@ -214,5 +235,9 @@ final class EdgesRuntime {
     /// Hands what the link stands for to the model.
     private func publish() {
         if let model, model.edgesLink != link { model.edgesLink = link }
+        if link.held != announcedHeld {
+            announcedHeld = link.held
+            heldChanged(link.held)
+        }
     }
 }

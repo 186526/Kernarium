@@ -1262,6 +1262,17 @@ void testDisplayEdgesArgument(const fs::path &directory)
 			(void)android::readKernelCommandLine(path, launcherPrefixes);
 		});
 	}
+	/* A NUL ends a word for the kernel and for what reads it afterwards, so a
+	 * release's file carries none: the bare key would pass as a longer word. */
+	for (const std::string_view bad :
+	     {std::string_view{"androidboot.kernarium.edges\0x", 29},
+	      std::string_view{"androidboot.kernarium.edges\0=1", 30},
+	      std::string_view{"\0androidboot.kernarium.adb_auth", 31}}) {
+		writeText(path, std::string{"quiet "} + std::string{bad} + devices);
+		requireThrows([&] {
+			(void)android::readKernelCommandLine(path, launcherPrefixes);
+		});
+	}
 	writeText(path, "quiet androidboot.hardware=kernarium" + devices);
 	require(android::readKernelCommandLine(path, launcherPrefixes) ==
 		std::vector<std::string>{"quiet", "androidboot.hardware=kernarium",
