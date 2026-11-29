@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -327,6 +328,83 @@ public:
     {
         return gpu_.discardedResponse(
             request, index == protocol::gpuCursorQueue);
+    }
+
+    /* The command, its context and fence, and for a submission its size and
+     * first command word, which is a Virgl command's header: the command in
+     * its low byte, its length in words above bit 16. */
+    [[nodiscard]] std::string describeRequest(
+        std::uint32_t index,
+        std::span<const std::uint8_t> request) const override
+    {
+        if (request.size() < sizeof(protocol::GpuControlHeader))
+            return "short";
+        const auto header =
+            loadUnaligned<protocol::GpuControlHeader>(request.data());
+        const char* name = nullptr;
+        switch (static_cast<protocol::GpuCommand>(header.type)) {
+        case protocol::GpuCommand::getDisplayInfo: name = "GET_DISPLAY_INFO"; break;
+        case protocol::GpuCommand::resourceCreate2d: name = "RESOURCE_CREATE_2D"; break;
+        case protocol::GpuCommand::resourceUnref: name = "RESOURCE_UNREF"; break;
+        case protocol::GpuCommand::setScanout: name = "SET_SCANOUT"; break;
+        case protocol::GpuCommand::resourceFlush: name = "RESOURCE_FLUSH"; break;
+        case protocol::GpuCommand::transferToHost2d: name = "TRANSFER_TO_HOST_2D"; break;
+        case protocol::GpuCommand::resourceAttachBacking: name = "RESOURCE_ATTACH_BACKING"; break;
+        case protocol::GpuCommand::resourceDetachBacking: name = "RESOURCE_DETACH_BACKING"; break;
+        case protocol::GpuCommand::getCapsetInfo: name = "GET_CAPSET_INFO"; break;
+        case protocol::GpuCommand::getCapset: name = "GET_CAPSET"; break;
+        case protocol::GpuCommand::getEdid: name = "GET_EDID"; break;
+        case protocol::GpuCommand::resourceCreateBlob: name = "RESOURCE_CREATE_BLOB"; break;
+        case protocol::GpuCommand::setScanoutBlob: name = "SET_SCANOUT_BLOB"; break;
+        case protocol::GpuCommand::contextCreate: name = "CTX_CREATE"; break;
+        case protocol::GpuCommand::contextDestroy: name = "CTX_DESTROY"; break;
+        case protocol::GpuCommand::contextAttachResource: name = "CTX_ATTACH_RESOURCE"; break;
+        case protocol::GpuCommand::contextDetachResource: name = "CTX_DETACH_RESOURCE"; break;
+        case protocol::GpuCommand::resourceCreate3d: name = "RESOURCE_CREATE_3D"; break;
+        case protocol::GpuCommand::transferToHost3d: name = "TRANSFER_TO_HOST_3D"; break;
+        case protocol::GpuCommand::transferFromHost3d: name = "TRANSFER_FROM_HOST_3D"; break;
+        case protocol::GpuCommand::submit3d: name = "SUBMIT_3D"; break;
+        case protocol::GpuCommand::resourceMapBlob: name = "RESOURCE_MAP_BLOB"; break;
+        case protocol::GpuCommand::resourceUnmapBlob: name = "RESOURCE_UNMAP_BLOB"; break;
+        case protocol::GpuCommand::updateCursor: name = "UPDATE_CURSOR"; break;
+        case protocol::GpuCommand::moveCursor: name = "MOVE_CURSOR"; break;
+        case protocol::GpuCommand::umlGetMemory: name = "UML_GET_MEMORY"; break;
+        }
+        char text[160];
+        int length = name != nullptr
+            ? std::snprintf(text, sizeof(text), "%s", name)
+            : std::snprintf(text, sizeof(text), "0x%04x", header.type);
+        length += std::snprintf(
+            text + length,
+            sizeof(text) - static_cast<std::size_t>(length),
+            "%s ctx=%u%s",
+            index == protocol::gpuCursorQueue ? " cursorq" : "",
+            header.contextId,
+            (header.flags & protocol::gpuFlagFence) != 0 ? " fence" : "");
+        if (header.type ==
+                static_cast<std::uint32_t>(protocol::GpuCommand::submit3d) &&
+            request.size() >= sizeof(protocol::GpuSubmit3d)) {
+            const auto submit =
+                loadUnaligned<protocol::GpuSubmit3d>(request.data());
+            length += std::snprintf(
+                text + length,
+                sizeof(text) - static_cast<std::size_t>(length),
+                " size=%u",
+                submit.size);
+            if (submit.size >= sizeof(std::uint32_t) &&
+                request.size() >=
+                    sizeof(protocol::GpuSubmit3d) + sizeof(std::uint32_t)) {
+                const auto word = loadUnaligned<std::uint32_t>(
+                    request.data() + sizeof(protocol::GpuSubmit3d));
+                (void)std::snprintf(
+                    text + length,
+                    sizeof(text) - static_cast<std::size_t>(length),
+                    " first=cmd%u/len%u",
+                    word & 0xffU,
+                    word >> 16U);
+            }
+        }
+        return text;
     }
 
     void reset() noexcept override

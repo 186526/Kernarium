@@ -117,6 +117,16 @@ public:
     {
         return {};
     }
+    /* A short description of a request for the debug log of the requests a
+     * closed gate held back (`UML_GPU_HELD_REQUEST_LOG`, vhost_user_server.cpp):
+     * its kind and what tells it from another of that kind. Reads the request
+     * and changes nothing; empty when the device has nothing to say. */
+    [[nodiscard]] virtual std::string describeRequest(
+        std::uint32_t /* queueIndex */,
+        std::span<const std::uint8_t> /* request */) const
+    {
+        return {};
+    }
     virtual void reset() noexcept = 0;
     virtual void prepareReset() noexcept {}
     /* Whether a request buffer on a disabled ring stays there until the ring

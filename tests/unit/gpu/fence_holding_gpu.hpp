@@ -434,20 +434,24 @@ public:
     /* Queues a control command and returns its number: its head in the
      * descriptor table is twice that. The device reads `request` and writes
      * a header-sized response. */
-    std::size_t post(std::span<const std::uint8_t> request)
+    std::size_t post(
+        std::span<const std::uint8_t> request,
+        std::size_t responseLength = sizeof(protocol::GpuControlHeader))
     {
         const auto number = posted_++;
         require(number < queueDepth / 2U);
+        require(responseLength >= sizeof(protocol::GpuControlHeader) &&
+                responseLength <= bufferStride / 2U);
         const auto requestOffset = buffersOffset + number * bufferStride;
         const auto responseOffset = requestOffset + bufferStride / 2U;
         std::memcpy(ring_.memory().data() + requestOffset, request.data(), request.size());
-        std::memset(ring_.memory().data() + responseOffset, 0xa5, sizeof(protocol::GpuControlHeader));
+        std::memset(ring_.memory().data() + responseOffset, 0xa5, responseLength);
         const auto head = static_cast<std::uint16_t>(2U * number);
         const auto chain = requestChain(
             requestOffset,
             static_cast<std::uint32_t>(request.size()),
             responseOffset,
-            sizeof(protocol::GpuControlHeader),
+            static_cast<std::uint32_t>(responseLength),
             head);
         auto* memory = ring_.memory().data();
         std::memcpy(

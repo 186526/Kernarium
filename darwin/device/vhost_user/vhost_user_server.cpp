@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <limits>
@@ -55,6 +56,16 @@ std::atomic<WaitClock::time_point (*)() noexcept> testingWaitClock {nullptr};
 std::atomic<std::int64_t> testingWaitBoundMilliseconds {0};
 std::atomic<int> testingWaitIntervalMilliseconds {0};
 #endif
+
+/* Whether the server says, when a closed gate opens, what its requests were
+ * (`logWaitingRequests`). A debug aid for the study of what a held guest
+ * queued: off unless the variable is set. */
+[[nodiscard]] bool heldRequestLogEnabled() noexcept
+{
+    static const bool enabled =
+        std::getenv("UML_GPU_HELD_REQUEST_LOG") != nullptr;
+    return enabled;
+}
 
 /* The clock the polls of a backend wait are timed by. It measures one poll at a
  * time and is never compared with an earlier reading, so it needs no property
@@ -1650,6 +1661,72 @@ std::size_t VhostUserServer::waitingBuffers(std::uint32_t index)
     return waiting > queue.size ? 0U : waiting;
 }
 
+void VhostUserServer::logWaitingRequests()
+{
+    for (std::uint32_t index = 0; index < queues_.size(); ++index) {
+        const auto waiting = waitingBuffers(index);
+        if (waiting == 0)
+            continue;
+        const auto& queue = queues_[index];
+        const auto* available = translate(
+            queue.availableAddress,
+            protocol::splitRingHeaderSize +
+                static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
+            true);
+        if (available == nullptr)
+            continue;
+        std::string line;
+        std::string run;
+        std::size_t runLength = 0;
+        const auto endRun = [&] {
+            if (runLength == 0)
+                return;
+            if (!line.empty())
+                line += "; ";
+            line += run;
+            if (runLength > 1)
+                line += " x" + std::to_string(runLength);
+            runLength = 0;
+        };
+        try {
+            for (std::size_t position = 0; position < waiting; ++position) {
+                const auto slot = static_cast<std::uint16_t>(
+                    (queue.lastAvailable + position) % queue.size);
+                const auto head = loadUnaligned<std::uint16_t>(
+                    available + protocol::splitRingHeaderSize +
+                    static_cast<std::size_t>(slot) * sizeof(std::uint16_t));
+                const auto segments = descriptorChain(queue, head);
+                std::size_t requestSize = 0;
+                for (const auto& segment : segments) {
+                    if (!segment.writable)
+                        requestSize += segment.length;
+                }
+                if (requestSize > maximumVhostUserMessagePayload)
+                    break;
+                auto text = device_->describeRequest(
+                    index, readRequest(segments, requestSize));
+                if (text.empty())
+                    text = requestSize == 0 ? "buffer" : "request";
+                if (runLength != 0 && text != run)
+                    endRun();
+                run = std::move(text);
+                ++runLength;
+            }
+        } catch (const std::exception&) {
+            /* A debug log gives up on a chain it cannot read. */
+        }
+        endRun();
+        std::fprintf(
+            stdout,
+            "%s request gate held, queue %u, %zu waiting, in order: %s\n",
+            device_->name(),
+            index,
+            waiting,
+            line.c_str());
+    }
+    (void)std::fflush(stdout);
+}
+
 std::vector<std::uint8_t> VhostUserServer::readRequest(
     std::span<const DescriptorSegment> segments,
     std::size_t requestSize)
@@ -2541,6 +2618,8 @@ void VhostUserServer::serveConnection(
                             : "opened",
                         waiting);
                     (void)std::fflush(stdout);
+                    if (waiting != 0 && heldRequestLogEnabled())
+                        logWaitingRequests();
                 }
                 for (std::uint32_t index = 0; index < queues_.size(); ++index)
                     processQueue(index);
