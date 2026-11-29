@@ -71,6 +71,7 @@ add_library(KernariumRuntime SHARED
     KernariumKeyWake.hpp
     KernariumMemoryPressure.hpp
     KernariumRestartLoop.hpp
+    KernariumVcpuQos.hpp
     KernariumRuntime.h
     KernariumRuntime.mm)
 uml_declare_architecture_target(KernariumRuntime app)
@@ -126,6 +127,7 @@ target_link_libraries(KernariumRuntime PRIVATE
     UML::VideoDevice
     UML::BatteryDevice
     UML::GpuDevice
+    UML::DeviceGuestEnd
     UML::ConsoleDevice
     UML::VsockDevice
     UML::GnssDevice
