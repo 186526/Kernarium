@@ -18,23 +18,32 @@ namespace uml::audio {
  * that the system sees the output stop (a paused session has a Now Playing
  * card that says so). Only the engine rests, never the audio session. The
  * guest's periods keep completing on the rest clock at the rate the output
- * would have kept, the guest's clock runs on, and the output restarts inline,
- * on the device's thread, at the first period that is not silent or when the
- * application says the session is no longer paused.
+ * would have kept, on the schedule the output itself was keeping when the rest
+ * began, and the guest's clock runs on. The rest ends at the first period that
+ * is not silent or when the application says the session is no longer paused:
+ * the clock then passes to the sink, which starts the output again off the
+ * device's thread (a start takes as long as the guest's whole buffer, and
+ * more) while the clock goes on completing periods, and hands the periods it
+ * still holds to the player when the output runs.
  *
  * The rest is for the media mode and that signal alone (`armed`): a window's
  * silence in the media mode without the signal, a playing session's silent
  * passage, the front mode and the paused mode never rest, and for them the
  * sink does what it did before. The silence is counted from when the rest is
  * armed, for at least `silenceBound` and the whole buffer the guest has
- * queued, so that a rest never cuts a period that is audible. Device thread
- * only. */
+ * queued, and for the output's own latency besides, so that a rest never cuts
+ * a period that is audible; after a rest that ended it is `silenceAfterRestart`,
+ * so that a session that clicks while paused does not wake the output again at
+ * every click. Device thread only. */
 class OutputRest final {
 public:
     using Clock = MuteClock::Clock;
 
     // How long the guest must write only digital silence, at the least.
     static constexpr std::chrono::milliseconds silenceBound {150};
+    // How long it must write only digital silence to rest again after a rest
+    // ended.
+    static constexpr std::chrono::milliseconds silenceAfterRestart {1000};
 
     /* What the sink does for the rest. */
     class Effects {
@@ -43,14 +52,18 @@ public:
          * periods the player holds standing down: the periods the sink holds
          * are the rest clock's from here. */
         virtual void pause() = 0;
-        /* Hands the periods the sink holds to the player, oldest first, and
-         * starts the engine and the player again, as the guest's own start
-         * would. */
-        virtual void resume() = 0;
+        /* The rest ends: the sink starts the output again without waiting for
+         * it, and the periods it holds stay its own, completed on `clock`
+         * (the rest clock, carried on) until the output runs, when they go to
+         * the player, oldest first. */
+        virtual void resume(const MuteClock& clock) = 0;
         /* How many periods the sink holds. */
         [[nodiscard]] virtual std::size_t held() const = 0;
         /* Completes the oldest period the sink holds as played. */
         virtual void complete() = 0;
+        /* When the output last consumed a period: what the player held when
+         * the rest began is consumed on from there. */
+        [[nodiscard]] virtual Clock::time_point lastConsumed() const = 0;
 
     protected:
         ~Effects() = default;
@@ -62,8 +75,8 @@ public:
         play,
         // The sink holds it: the rest clock completes it.
         held,
-        // The rest ended with it and the output has restarted: the sink has
-        // handed it to the player with the periods it held.
+        // The rest ended with it: the sink holds it with the others and the
+        // output is starting again.
         resumed,
     };
 
@@ -82,13 +95,28 @@ public:
     {
         clock_ = MuteClock(sampleRate, periodFrames);
         periodFrames_ = periodFrames;
-        const std::uint64_t byTime = static_cast<std::uint64_t>(sampleRate) *
-            static_cast<std::uint64_t>(silenceBound.count()) / 1000U;
-        boundFrames_ = std::max<std::uint64_t>(byTime,
+        const auto frames = [sampleRate](std::chrono::milliseconds time) {
+            return static_cast<std::uint64_t>(sampleRate) *
+                static_cast<std::uint64_t>(time.count()) / 1000U;
+        };
+        boundFrames_ = std::max<std::uint64_t>(frames(silenceBound),
             static_cast<std::uint64_t>(periodFrames) * periodCount);
+        restartFrames_ = frames(silenceAfterRestart);
+        period_ = sampleRate == 0
+            ? Clock::duration::zero()
+            : std::chrono::duration_cast<Clock::duration>(
+                  std::chrono::nanoseconds(
+                      static_cast<std::int64_t>(periodFrames) * 1'000'000'000 /
+                      sampleRate));
+        latencyFrames_ = 0;
         silentFrames_ = 0;
         resting_ = false;
+        restarted_ = false;
     }
+
+    /* The output's own latency in frames, as the sink last measured it: the
+     * last audible period is heard that long after the player consumes it. */
+    void latency(std::uint32_t frames) noexcept { latencyFrames_ = frames; }
 
     [[nodiscard]] bool resting() const noexcept { return resting_; }
 
@@ -104,13 +132,13 @@ public:
         bool idle, Clock::time_point now, Effects& effects)
     {
         if (resting_) {
-            if (armed && digitalSilence(pcm)) {
-                if (idle)
-                    clock_.restart(now);
+            // An idle sink builds up no credit: the period is due one period
+            // duration from now, whether it is silent or ends the rest.
+            if (idle)
+                clock_.restart(now);
+            if (armed && digitalSilence(pcm))
                 return Verdict::held;
-            }
-            // The period that ends the rest is not one the clock completes.
-            end(now, effects, 1);
+            end(now, effects);
             return Verdict::resumed;
         }
         if (!armed || !digitalSilence(pcm)) {
@@ -118,10 +146,15 @@ public:
             return Verdict::play;
         }
         silentFrames_ += periodFrames_;
-        if (silentFrames_ < boundFrames_)
+        const auto bound = std::max(boundFrames_ + latencyFrames_,
+            restarted_ ? restartFrames_ : 0U);
+        if (silentFrames_ < bound)
             return Verdict::play;
         resting_ = true;
-        clock_.restart(now);
+        restarted_ = false;
+        // The player consumes the periods it holds on from where it was: the
+        // clock keeps its schedule, not the one of this arrival.
+        clock_.restart(idle ? now : consumedFrom(effects.lastConsumed(), now));
         effects.pause();
         return Verdict::held;
     }
@@ -137,14 +170,14 @@ public:
             return;
         silentFrames_ = 0;
         if (resting_)
-            end(now, effects, 0);
+            end(now, effects);
     }
 
     // Completes the periods that are due on the rest clock, oldest first.
     void service(Clock::time_point now, Effects& effects)
     {
         if (resting_)
-            drain(now, effects, 0);
+            drain(now, effects);
     }
 
     /* The stream ends, restarts by itself, or the guest is gone: no rest, and
@@ -156,28 +189,44 @@ public:
     }
 
 private:
-    // Completes the periods that are due, and leaves `keep` of the newest.
-    void drain(Clock::time_point now, Effects& effects, std::size_t keep)
+    // Completes the periods that are due, oldest first.
+    void drain(Clock::time_point now, Effects& effects)
     {
-        while (effects.held() > keep && clock_.take(now))
+        while (effects.held() > 0 && clock_.take(now))
             effects.complete();
     }
 
     // The periods that fell due before the restart complete on time, not
     // after it.
-    void end(Clock::time_point now, Effects& effects, std::size_t keep)
+    void end(Clock::time_point now, Effects& effects)
     {
-        drain(now, effects, keep);
+        drain(now, effects);
         resting_ = false;
         silentFrames_ = 0;
-        effects.resume();
+        restarted_ = true;
+        effects.resume(clock_);
+    }
+
+    // The time the output consumed the period it consumed last, as far as a
+    // period duration back: a player that holds periods completes the next
+    // one a period duration after the last, so an older time is no schedule.
+    [[nodiscard]] Clock::time_point consumedFrom(
+        Clock::time_point last, Clock::time_point now) const noexcept
+    {
+        return std::clamp(last, now - period_, now);
     }
 
     MuteClock clock_;
     std::uint32_t periodFrames_ {};
+    Clock::duration period_ {};
     std::uint64_t boundFrames_ {};
+    std::uint64_t restartFrames_ {};
+    std::uint64_t latencyFrames_ {};
     std::uint64_t silentFrames_ {};
     bool resting_ {};
+    // A rest ended since the last one began (or since the stream's
+    // parameters): the next waits for `silenceAfterRestart`.
+    bool restarted_ {};
 };
 
 } // namespace uml::audio

@@ -1363,14 +1363,15 @@ typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
  * (nonzero), or plays or is gone (zero), and returns 0 (runtime API 54). It is
  * a level like the mode, which applies on the sound thread, which it wakes; the
  * process starts with it off. While the mode is media and the level is on, an
- * output that has been given digital silence for 150 ms (and for as long as the
- * stream's whole buffer) pauses its engine, so that the system sees the output
- * stop, and keeps the audio session. The guest's periods keep completing at
- * the rate the output would have kept, and the engine starts again, on the
- * sound thread, at the first period that is not silent and when the level goes
- * off, the mode leaves media, or the host holds the guest. Nothing else the
- * output does depends on it. The application clears it when the media session
- * plays, ends or is gone, and when the guest is quiesced. */
+ * output on iOS that has been given digital silence for 150 ms (and for as long
+ * as the stream's whole buffer and the output's latency) pauses its engine, so
+ * that the system sees the output stop, and keeps the audio session. The
+ * guest's periods keep completing at the rate the output would have kept, and
+ * the engine starts again, off the sound thread, at the first period that is
+ * not silent and when the level goes off, the mode leaves media, or the host
+ * holds the guest. Nothing else the output does depends on it, and the output
+ * on macOS never rests. The application clears it when the media session plays,
+ * ends or is gone, and when the guest is quiesced. */
 typedef int (*kernarium_runtime_set_audio_media_paused_function)(int paused);
 
 /* The value (runtime API 53) that every restart of the run carries as

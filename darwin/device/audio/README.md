@@ -141,13 +141,16 @@ The mode is applied on the device thread, and setting it wakes that thread.
   longer holds, which is how the application prepares the output for a remote
   command before it wakes the guest. While another app holds the session (an
   interruption) nothing is claimed; the stream's start takes it back once that
-  app lets go. While the application says the kept media session is paused
-  (`set_audio_media_paused`) and the guest has written only digital silence
-  for 150 ms and its whole buffer, the engine rests (`playback_rest.hpp`): it
-  pauses with the session kept, the periods keep completing on a clock at the
-  rate the output would have, and the engine starts again on the device thread
-  at the first period that is not silent or when the word, the mode or the
-  hold ends it; no other silence rests.
+  app lets go. On iOS, while the application says the guest's media session is
+  paused (`set_audio_media_paused`) and the guest has written only digital
+  silence for 150 ms, its whole buffer and the output's latency (for a second
+  once a rest has ended), the engine rests (`playback_rest.hpp`): it pauses
+  with the session kept, and the periods keep completing on a clock that
+  carries on the output's own schedule. At the first period that is not silent,
+  or when the word, the mode or the hold ends it, the clock passes to the mute
+  and the output starts again on the thread that takes the session back, as
+  after an interruption, so the guest's ring never waits for the start; no
+  other silence rests, and macOS never does.
 
 The hub keeps levels, not a history: the mode with the number of times the
 application set it, whether the kept media session is paused, and the host's hold (the generation of the latest hold and
@@ -344,7 +347,8 @@ release that waits for a start, over a fake session), `audio-mute-clock`, `audio
 `audio-service-thread` (the worker's quality of service),
 `audio-session-category` (the session's category and options),
 `audio-output-rest` (when the engine rests and restarts for a paused media
-session, with a restart that blocks the device thread),
+session, with the guest's ring and a start that takes as long as the device
+measured),
 `guest-virtio-sound-suspend` (a guest suspended under a playing and a paused
 stream, see [`../../../kernel/common/README.md`](../../../kernel/common/README.md))
 and `guest-virtio-sound-delay` (a guest's `snd_pcm_delay()` against when its

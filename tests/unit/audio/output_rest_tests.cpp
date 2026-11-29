@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -51,8 +52,11 @@ struct Sink final : OutputRest::Effects {
     std::vector<int> completed;
     int paused {};
     int resumed {};
-    // How long the engine's start blocks the device thread.
+    // How long the engine's start blocks the device thread (nothing since the
+    // start is made off it: the rows that mean it say so).
     nanoseconds startBlock {};
+    // The clock the rest handed over when it ended.
+    uml::audio::MuteClock handed;
     // The periods the engine held when the rest began, and the time it was
     // started again, for what a row asks.
     std::size_t heldAtResume {};
@@ -62,18 +66,25 @@ struct Sink final : OutputRest::Effects {
     Sink() { rest.configure(sampleRate, periodFrames, slots); }
 
     void pause() override { ++paused; }
-    void resume() override
+    void resume(const uml::audio::MuteClock& clock) override
     {
         ++resumed;
         heldAtResume = queue.size();
         now += startBlock;
         resumedAt = now;
+        handed = clock;
     }
     [[nodiscard]] std::size_t held() const override { return queue.size(); }
     void complete() override
     {
         completed.push_back(queue.front());
         queue.pop_front();
+    }
+    // When the output last consumed a period: just now, unless a row says.
+    std::optional<Clock::time_point> consumed;
+    [[nodiscard]] Clock::time_point lastConsumed() const override
+    {
+        return consumed.value_or(now);
     }
 
     /* The guest gives a period; the sink holds it first, as it does. */
@@ -281,47 +292,71 @@ void forgetEndsTheRestWithoutTheEngine()
         require(sink.give(true, silence) == Verdict::play, "counting again");
 }
 
-/* The guest's side of a restart that blocks the engine for a while. The guest
- * keeps its buffer full: it gives a period whenever one has completed. The
- * player completes a period one period duration after the one before; the
- * rest clock completes at the same rate; the guest pauses its media (silence),
- * and plays again `soundAfter` periods later. The restart takes `block`.
- * Returns when each period completed. */
+/* The guest's side of a restart. The geometry is Andarium's Android: 48 kHz,
+ * 256-frame periods (5.3 ms) and a ring of four, 21.3 ms in all; Linux fails a
+ * write that waits for a free period longer than 100 ms. The guest keeps its
+ * ring full: it gives a period whenever one has completed. The player
+ * completes a period one period duration after the one before; the rest clock
+ * completes at the same rate; the guest pauses its media (silence), and plays
+ * again later. The output starts again off the device thread, as the sink does
+ * it: the periods the sink holds complete on the clock the rest handed over
+ * for `startTime` and the hardware's `firstCycle`, and go to the player when
+ * the thread reports. Returns when each period completed. */
 struct Guest final : OutputRest::Effects {
+    static constexpr std::uint32_t frames = 256;
+    static constexpr std::size_t ring = 4;
+    static constexpr auto writeTimeout = milliseconds(100);
+
     OutputRest rest;
     Clock::time_point now = origin;
-    bool engineRunning = true;
-    nanoseconds block {};
+    nanoseconds startTime {};
+    nanoseconds firstCycle {};
+    // The control: the start blocks the device thread, as the first version
+    // of the restart did, and nothing completes meanwhile.
+    bool inlineStart {};
     struct Held {
         int id {};
         Clock::time_point due {}; // the player's completion time
     };
     std::deque<Held> queue;
     Clock::time_point playerClear = origin;
+    Clock::time_point lastPlayed = origin;
+    uml::audio::MuteClock muteClock;
+    bool muted {};
+    Clock::time_point readyAt {};
     std::vector<std::pair<int, Clock::time_point>> done;
+    std::vector<std::uint8_t> silentPcm = std::vector<std::uint8_t>(frames * 4, 0);
+    std::vector<std::uint8_t> soundPcm = std::vector<std::uint8_t>(frames * 4, 0);
     int next {};
     int restarted {};
+    int handedBack {};
     nanoseconds duration() const
     {
-        return nanoseconds(static_cast<std::int64_t>(periodFrames) *
-            1'000'000'000 / sampleRate);
+        return nanoseconds(static_cast<std::int64_t>(frames) * 1'000'000'000 /
+            sampleRate);
     }
 
-    Guest() { rest.configure(sampleRate, periodFrames, slots); }
+    Guest()
+    {
+        soundPcm[17] = 1;
+        rest.configure(sampleRate, frames, ring);
+    }
 
-    void pause() override { engineRunning = false; }
-    void resume() override
+    void pause() override {}
+    void resume(const uml::audio::MuteClock& clock) override
     {
         ++restarted;
-        // The engine's start blocks this thread; the periods go to the player
-        // in order, and it plays them from the moment it runs.
-        now += block;
-        engineRunning = true;
-        playerClear = now;
-        for (auto& period : queue) {
-            playerClear += duration();
-            period.due = playerClear;
+        if (inlineStart) {
+            now += startTime + firstCycle;
+            handBack();
+            muted = false;
+            return;
         }
+        // The thread that starts the engine reports after the engine's start
+        // and the first cycle; the periods are the mute clock's until then.
+        muted = true;
+        muteClock = clock;
+        readyAt = now + startTime + firstCycle;
     }
     [[nodiscard]] std::size_t held() const override { return queue.size(); }
     void complete() override
@@ -329,13 +364,37 @@ struct Guest final : OutputRest::Effects {
         done.emplace_back(queue.front().id, now);
         queue.pop_front();
     }
+    [[nodiscard]] Clock::time_point lastConsumed() const override
+    {
+        return lastPlayed;
+    }
+
+    // The thread reported: the periods go to the player, which runs.
+    void handBack()
+    {
+        muted = false;
+        ++handedBack;
+        playerClear = now;
+        for (auto& period : queue) {
+            playerClear += duration();
+            period.due = playerClear;
+        }
+    }
 
     void give(bool armed, bool silent)
     {
         queue.push_back({next, now});
         const int id = next++;
+        if (muted) {
+            // The sink is muted: the clock completes it, and the rest sees
+            // no period.
+            rest.disarmed();
+            if (queue.size() == 1)
+                muteClock.restart(now);
+            return;
+        }
         const auto verdict = rest.arrived(
-            armed, silent ? silence : sound, queue.size() == 1, now, *this);
+            armed, silent ? silentPcm : soundPcm, queue.size() == 1, now, *this);
         if (verdict == Verdict::play) {
             playerClear = std::max(playerClear, now) + duration();
             for (auto& period : queue) {
@@ -353,72 +412,258 @@ struct Guest final : OutputRest::Effects {
         const auto silentAt = [&](int index) {
             return index >= lead && index < lead + silentPeriods;
         };
-        for (int index = 0; index < static_cast<int>(slots); ++index)
+        for (int index = 0; index < static_cast<int>(ring); ++index)
             give(true, silentAt(index));
-        while (next < total) {
-            // The next completion: the player's, or the rest clock's.
+        while (next < total && !queue.empty()) {
+            // The next event: a completion, or the thread's report.
             Clock::time_point at;
             if (rest.resting()) {
                 at = rest.deadline();
+            } else if (muted) {
+                at = std::min(muteClock.deadline(), readyAt);
             } else {
                 at = queue.front().due;
             }
             now = std::max(now, at);
             if (rest.resting()) {
                 rest.service(now, *this);
+            } else if (muted) {
+                while (!queue.empty() && muteClock.take(now))
+                    complete();
+                if (now >= readyAt)
+                    handBack();
             } else {
                 done.emplace_back(queue.front().id, queue.front().due);
+                lastPlayed = queue.front().due;
                 queue.pop_front();
             }
-            while (queue.size() < slots && next < total)
+            while (queue.size() < ring && next < total)
                 give(true, silentAt(next));
         }
     }
+
+    [[nodiscard]] nanoseconds longestGap() const
+    {
+        nanoseconds longest {};
+        for (std::size_t index = 1; index < done.size(); ++index)
+            longest = std::max(longest, done[index].second - done[index - 1].second);
+        return longest;
+    }
 };
 
-/* The restart takes `block`: the periods the guest gave still complete in
- * order, and none completes more than the block and one period late, however
- * long the guest goes on. */
-void aBlockedRestartCompletesTheGuestsPeriodsInOrderAndNoLaterThanTheBlock()
+/* The restart takes the engine's start and the hardware's first cycle (about
+ * 75 and 210 ms on an iPad mini 6) and the guest's ring is 21.3 ms: the guest's
+ * periods still complete in order, one by one on the schedule the rest
+ * kept, and no wait for a period reaches the 100 ms after which Linux fails
+ * the write. */
+void aRestartThatTakesLongNeverStarvesTheGuest()
 {
     constexpr int lead = 10;
-    constexpr int silent = 30;
-    constexpr int total = 80;
+    constexpr int silent = 400; // about 2 s of silence
+    constexpr int total = 1200;
     Guest reference;
     reference.run(lead, silent, total);
-    require(reference.restarted == 1 && reference.done.size() >= 70,
+    require(reference.restarted == 1 && reference.done.size() >= 1000,
         "the reference run rests once and restarts");
-    for (const auto block : {milliseconds(0), milliseconds(30),
-             milliseconds(75), milliseconds(210)}) {
-        Guest guest;
-        guest.block = block;
-        guest.run(lead, silent, total);
-        require(guest.restarted == 1, "one restart");
-        require(guest.done.size() == reference.done.size(),
-            "the same periods completed");
-        for (std::size_t index = 1; index < guest.done.size(); ++index) {
-            require(guest.done[index].first > guest.done[index - 1].first,
-                "periods complete in the order the guest gave them");
-            require(guest.done[index].second >= guest.done[index - 1].second,
-                "and their times do not go back");
+    for (const auto start : {milliseconds(0), milliseconds(20), milliseconds(40),
+             milliseconds(75)}) {
+        for (const auto cycle : {milliseconds(0), milliseconds(20),
+                 milliseconds(60), milliseconds(210)}) {
+            Guest guest;
+            guest.startTime = start;
+            guest.firstCycle = cycle;
+            guest.run(lead, silent, total);
+            require(guest.restarted == 1 && guest.handedBack == 1,
+                "one restart and one hand-back");
+            require(guest.done.size() == reference.done.size(),
+                "the same periods completed");
+            for (std::size_t index = 1; index < guest.done.size(); ++index) {
+                require(guest.done[index].first > guest.done[index - 1].first,
+                    "periods complete in the order the guest gave them");
+                require(guest.done[index].second >= guest.done[index - 1].second,
+                    "and their times do not go back");
+            }
+            const auto gap = guest.longestGap();
+            std::printf("restart %lld + %lld ms: longest wait for a period "
+                        "%.1f ms\n",
+                static_cast<long long>(start.count()),
+                static_cast<long long>(cycle.count()),
+                duration<double, std::milli>(gap).count());
+            require(gap < Guest::writeTimeout,
+                "no period waits as long as the guest's write timeout");
+            require(gap <= 2 * guest.duration() + milliseconds(1),
+                "nor more than the hand-back's own step");
+            nanoseconds worst {};
+            for (std::size_t index = 0; index < guest.done.size(); ++index) {
+                worst = std::max(worst,
+                    guest.done[index].second - reference.done[index].second);
+            }
+            require(worst <= 2 * guest.duration() + milliseconds(1),
+                "no period is later than the reference by more than the step");
         }
-        nanoseconds worst {};
-        for (std::size_t index = 0; index < guest.done.size(); ++index) {
-            worst = std::max(worst,
-                guest.done[index].second - reference.done[index].second);
-        }
-        std::printf("restart blocked %lld ms: latest period %.1f ms late\n",
-            static_cast<long long>(block.count()),
-            duration<double, std::milli>(worst).count());
-        require(worst <= block + guest.duration(),
-            "no period is later than the block and one period");
-        require(worst >= block - guest.duration(),
-            "and the block is felt");
-        const auto last = guest.done.size() - 1;
-        require(guest.done[last].second - reference.done[last].second <=
-                block + guest.duration(),
-            "the lateness does not build up");
     }
+}
+
+/* The control for the row above: the same restart that blocks the device
+ * thread for the start and the first cycle starves a guest whose ring is 21.3
+ * ms, as the first version of the restart did. */
+void aRestartThatBlocksTheDeviceThreadStarvesTheGuest()
+{
+    Guest guest;
+    guest.inlineStart = true;
+    guest.startTime = milliseconds(75);
+    guest.firstCycle = milliseconds(210);
+    guest.run(10, 400, 1200);
+    require(guest.restarted == 1, "one restart");
+    std::printf("blocked restart 75 + 210 ms: longest wait for a period %.1f ms\n",
+        duration<double, std::milli>(guest.longestGap()).count());
+    require(guest.longestGap() >= Guest::writeTimeout,
+        "an inline start is longer than the guest's write timeout");
+}
+
+/* The rest clock starts from the output's own deadline: four 20 ms periods,
+ * the output consumes one every 20 ms and the guest refills 19 ms after each
+ * consumption. At 179 ms the rest begins with three periods still held, and
+ * the next completion stays due at 180 ms, not 199. */
+void theRestClockKeepsTheOutputsSchedule()
+{
+    Sink sink;
+    sink.rest.configure(sampleRate, 960, 4);
+    const auto base = std::vector<std::uint8_t>(960 * 4, 0);
+    const Clock::time_point start {seconds(2000)};
+    for (int index = 0; index < 4; ++index)
+        sink.queue.push_back(sink.next++);
+    for (int index = 1; index <= 8; ++index) {
+        sink.queue.pop_front();
+        sink.consumed = start + index * milliseconds(20);
+        sink.now = start + index * milliseconds(20) + milliseconds(19);
+        sink.queue.push_back(sink.next++);
+        require(sink.rest.arrived(
+                    true, base, sink.queue.size() == 1, sink.now, sink) ==
+                (index < 8 ? Verdict::play : Verdict::held),
+            "the eighth silent period begins the rest");
+    }
+    require(sink.rest.resting() && sink.queue.size() == 4, "at rest, four held");
+    require(sink.rest.deadline() == start + milliseconds(180),
+        "the next completion is due when the output would have consumed it");
+    sink.rest.service(start + milliseconds(179), sink);
+    require(sink.completed.empty(), "none a hair early");
+    sink.rest.service(start + milliseconds(181), sink);
+    require(sink.completed.size() == 1, "one at 180 ms");
+    sink.rest.service(start + milliseconds(201), sink);
+    require(sink.completed.size() == 2, "and one at 200 ms");
+}
+
+/* A period that begins the rest at an idle sink, or after the output stalled,
+ * is due one period duration from now, as the mute clock's is: no credit. */
+void anIdleOrStalledSinkBuildsNoCredit()
+{
+    Sink sink;
+    for (int index = 0; index < 7; ++index)
+        (void)sink.give(true, silence);
+    sink.queue.clear();
+    sink.now += seconds(1);
+    require(sink.give(true, silence) == Verdict::held, "the rest begins");
+    require(sink.rest.deadline() == sink.now + nanoseconds(21'333'333),
+        "an idle sink's period is due a period duration from now");
+    // The output's last consumption was long ago: the schedule is not older
+    // than one period.
+    Sink stalled;
+    for (int index = 0; index < 7; ++index)
+        (void)stalled.give(true, silence);
+    stalled.consumed = origin - seconds(30);
+    stalled.now += seconds(1);
+    require(stalled.give(true, silence) == Verdict::held, "the rest begins");
+    require(stalled.rest.deadline() == stalled.now,
+        "a stale consumption is no schedule: the oldest is due now");
+}
+
+/* The clock the rest hands to the sink is the rest's own, taken periods and
+ * all, and a period that ends the rest at an idle sink is due a period from
+ * its arrival like any other. */
+void theClockPassesToTheSinkWhereItStands()
+{
+    Sink sink;
+    for (int index = 0; index < 8; ++index)
+        (void)sink.give(true, silence);
+    sink.now += milliseconds(50);
+    const auto deadlineBefore = sink.rest.deadline();
+    sink.rest.look(false, sink.now, sink);
+    require(sink.resumed == 1, "the rest ended");
+    // Two periods fell due and completed (at 21.3 and 42.7 ms): the next is
+    // the third.
+    require(sink.completed.size() == 2, "two completed");
+    require(sink.handed.deadline() > deadlineBefore &&
+            sink.handed.deadline() == origin + nanoseconds(3 * 21'333'333 + 1),
+        "the sink's clock is the rest's, on its schedule");
+    // At an idle sink the period that ends the rest starts a stretch of its own.
+    Sink idle;
+    for (int index = 0; index < 8; ++index)
+        (void)idle.give(true, silence);
+    idle.queue.clear();
+    idle.now += seconds(2);
+    require(idle.give(true, sound) == Verdict::resumed, "a sound ends it");
+    require(idle.handed.deadline() == idle.now + nanoseconds(21'333'333),
+        "due a period duration after it arrived, not at once");
+    require(idle.completed.empty() && idle.queue.size() == 1,
+        "and held, not completed");
+}
+
+/* A paused session that clicks every 200 ms rests once, not at every click:
+ * after a rest ended the silence counts for a second. */
+void aClickEveryTwoHundredMillisecondsRestsOnce()
+{
+    Guest guest;
+    const auto periodsPerClick = 38; // 202.7 ms
+    int pauses = 0;
+    // Count rests by the verdicts: the first silent period held after a play.
+    bool resting = false;
+    for (int index = 0; index < 10 * 188; ++index) {
+        const bool click = index % periodsPerClick == 0 && index > 0;
+        const auto verdict = guest.rest.arrived(true,
+            click ? guest.soundPcm : guest.silentPcm, true, guest.now, guest);
+        if (verdict == Verdict::held && !resting)
+            ++pauses;
+        resting = guest.rest.resting();
+        guest.now += guest.duration();
+        guest.queue.clear();
+        if (verdict == Verdict::resumed)
+            resting = false;
+    }
+    std::printf("a click every 200 ms for 10 s: %d rests\n", pauses);
+    require(pauses == 1, "one rest, and no more for the clicks");
+    // A second of silence rests again: 188 periods of 256 frames reach
+    // 48000 frames, 187 do not.
+    Guest quiet;
+    quiet.rest.configure(sampleRate, Guest::frames, Guest::ring);
+    for (int index = 0; index < 40; ++index)
+        (void)quiet.rest.arrived(true, quiet.silentPcm, true, quiet.now, quiet);
+    require(quiet.rest.resting(), "the first rest comes after the bound");
+    (void)quiet.rest.arrived(true, quiet.soundPcm, true, quiet.now, quiet);
+    require(!quiet.rest.resting(), "a sound ends it");
+    for (int index = 0; index < 187; ++index)
+        require(quiet.rest.arrived(true, quiet.silentPcm, true, quiet.now,
+                    quiet) == Verdict::play,
+            "a second of silence is not over yet");
+    require(quiet.rest.arrived(true, quiet.silentPcm, true, quiet.now, quiet) ==
+            Verdict::held,
+        "a second of silence rests again");
+}
+
+/* The output's own latency is waited for besides the bound: a wireless route
+ * plays the last audible period that long after the player consumed it. */
+void theOutputsLatencyIsAddedToTheBound()
+{
+    Guest guest;
+    guest.rest.latency(4800); // 100 ms
+    // 7200 + 4800 frames: 46.9 periods of 256.
+    for (int index = 0; index < 46; ++index)
+        require(guest.rest.arrived(true, guest.silentPcm, true, guest.now,
+                    guest) == Verdict::play,
+            "the bound and the latency are not over yet");
+    require(guest.rest.arrived(true, guest.silentPcm, true, guest.now, guest) ==
+            Verdict::held,
+        "the 47th period begins the rest");
 }
 
 } // namespace
@@ -436,6 +681,12 @@ int main()
     aLookEndsTheRestWhenTheSignalGoes();
     theRestClockCompletesOnTheSchedule();
     forgetEndsTheRestWithoutTheEngine();
-    aBlockedRestartCompletesTheGuestsPeriodsInOrderAndNoLaterThanTheBlock();
+    aRestartThatTakesLongNeverStarvesTheGuest();
+    aRestartThatBlocksTheDeviceThreadStarvesTheGuest();
+    theRestClockKeepsTheOutputsSchedule();
+    anIdleOrStalledSinkBuildsNoCredit();
+    theClockPassesToTheSinkWhereItStands();
+    aClickEveryTwoHundredMillisecondsRestsOnce();
+    theOutputsLatencyIsAddedToTheBound();
     return 0;
 }
