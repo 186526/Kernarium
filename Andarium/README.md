@@ -242,13 +242,13 @@ reads and runs them:
   the boot and the id of the exchange in flight, and is read as bytes: one ASCII
   line and its line ending. A start (a launch, a restart in the process, the
   end of a run) cancels the exchange that runs, and what it brings back is
-  ignored. Once init's record of accepting a power-off or restart (`Clear
-  action queue and start shutdown trigger`, a whole console line) appears,
-  nothing more is sent in that boot, a reply to the exchange in
-  flight changes nothing, what the boot came to and what Android holds stand,
-  and the display's rotation is not set either; a request init refuses is no
-  such record. A boot that Android completes again after it starts clean, as a
-  new boot does. A start of a release that names
+  ignored. Once init's record of accepting a power-off or restart (`Clear action
+  queue and start shutdown trigger`, a whole console line) appears, nothing more
+  is sent in that boot, a reply to the exchange in flight changes nothing, what
+  the boot came to and what Android holds stand, and the display's rotation is
+  not set either; a request init refuses is no such record. A boot that Android
+  completes again after it starts clean, as a new boot does. A start of a
+  release that names
   `edges` among its boot options tells Android the shape at its boot
   (`androidboot.kernarium.edges=`,
   `EdgesBootValue`, for the guest display's own size): the link then holds the
