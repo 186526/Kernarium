@@ -263,6 +263,8 @@ below apply to each of them.
     repository: wrappers, leases and scratch directories.
 - Never link a coding session. A `Claude-Session:` trailer never enters a
   commit message or a patch, and `scripts/patch_series.py` drops it on export.
+- A coding assistant's `Co-Authored-By:` trailer with the vendor's no-reply
+  address is allowed in a commit message.
 - Never record benchmark result links or result IDs. Record the scores and
   the run's conditions instead.
 - For third-party software the repository does not distribute, such as
