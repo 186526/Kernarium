@@ -145,6 +145,22 @@ private:
   [[nodiscard]] Event run_floating_exception_mode(
       CpuState &cpu, StaticGuestMemory &memory, std::size_t &executed);
   void select_cpu(CpuState &cpu) noexcept;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  /* Whether any vCPU holds a reservation as a dispatch is ready to run, kept
+   * for count_dispatch: the entry that makes a dispatch ready (a block found
+   * or made, a single instruction about to be translated) samples it, and
+   * the call that runs translated code charges it, so that a dispatch counts
+   * once whichever path it takes, and one that falls back from a block to a
+   * single instruction samples again. */
+  void sample_dispatch() noexcept {
+    dispatch_reserved_ =
+        active_jit_reservations.load(std::memory_order_relaxed) != 0U;
+  }
+  void count_dispatch() noexcept {
+    ++cache_validation_diagnostics_.dispatches;
+    cache_validation_diagnostics_.reserved_dispatches += dispatch_reserved_;
+  }
+#endif
   void release_current_reservation() noexcept;
   /* Called at every dispatch end, with the guest instructions the dispatch
    * retired: registers or ends the vCPU's software reservation, and clears
@@ -435,6 +451,7 @@ private:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   JitCacheValidationDiagnostics cache_validation_diagnostics_{};
   JitIndirectLinkDiagnostics indirect_link_diagnostics_{};
+  bool dispatch_reserved_{};
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};

@@ -2331,6 +2331,10 @@ guest's reading of the interrupted record, and the clip's audio not to run on
 past its video by more than a second. Whether the guest stopped its streams
 inside the wait's bound is told, not required. The runner keeps the guest's log
 of each trial in `--output-dir`.
+`kernarium-vcpu-qos` (unit) runs the raise of the vCPU carriers' quality of service
+(`KernariumVcpuQos.hpp`) over stand-in threads named as the carriers are: the
+system's priority query reads the raise for the carriers and no other thread, and
+nothing stays held after an end, a restart or a destroyed raise.
 `kernarium-gpu-hold` (unit) runs the runtime's hold of the guest's GPU requests
 (`KernariumGpuHold.hpp`) over the real request gate, camera control and run loop,
 with clocks that start at the edge: the camera's wait within what a deadline

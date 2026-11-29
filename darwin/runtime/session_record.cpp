@@ -161,6 +161,8 @@ struct Interval final {
 	std::uint64_t cycles{};
 	std::uint64_t energy_nj{};
 	std::uint64_t underruns{};
+	std::uint64_t throttle_ns{};
+	std::uint64_t raise_ns{};
 };
 
 /* One checkpoint's figures in MiB, as the history keeps them. */
@@ -270,12 +272,15 @@ Text &figure(Text &text, bool known, std::uint64_t value) noexcept
 constexpr std::uint64_t nanoseconds_per_millisecond = 1'000'000;
 
 /* "h SECONDS ... OTHER SPAN FRAMES GAP THERMAL PRESSURE COMPRESSED INTERNAL
- * RELIEFS SHED RENEWALS LARGEST CPU VCPU PERF MHZ ENERGY UNDERRUNS": the
+ * RELIEFS SHED RENEWALS LARGEST CPU VCPU PERF MHZ ENERGY UNDERRUNS
+ * THROTTLE/RAISE": the
  * figures in MiB, milliseconds and counts; the CPU times in milliseconds; PERF
  * the percent of the CPU time spent on performance cores; MHZ the cycles per
  * CPU second; ENERGY in millijoules; UNDERRUNS the host output's underruns
- * (platform/audio_figures.hpp). The row of the older history sums its
- * window. */
+ * (platform/audio_figures.hpp); THROTTLE/RAISE the milliseconds in the row's
+ * time that the application held the vCPUs down and that it raised them
+ * (platform/background_figures.hpp), as one word. The row of the older history
+ * sums its window. */
 Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 {
 	text.text("h ").number(entry.seconds)
@@ -318,6 +323,17 @@ Text &history_line(Text &text, const HistoryEntry &entry, bool older) noexcept
 		std::max<std::uint64_t>(run.cpu_ns, 1));
 	figure(text, has(RunFigures::usage), run.energy_nj / 1'000'000);
 	figure(text, has(RunFigures::audio), run.underruns);
+	if (has(RunFigures::background)) {
+		constexpr std::uint64_t most = 999999;
+		text.text(" ")
+			.number(static_cast<std::int64_t>(std::min(
+				run.throttle_ns / nanoseconds_per_millisecond, most)))
+			.text("/")
+			.number(static_cast<std::int64_t>(std::min(
+				run.raise_ns / nanoseconds_per_millisecond, most)));
+	} else {
+		text.text(" -");
+	}
 	return text.text("\n");
 }
 
@@ -440,6 +456,11 @@ Interval interval_between(const RunFigures &now, const RunFigures &before,
 		interval.underruns =
 			delta(now.audio_underruns, before.audio_underruns);
 	}
+	if (both(RunFigures::background)) {
+		interval.known |= RunFigures::background;
+		interval.throttle_ns = delta(now.throttle_ns, before.throttle_ns);
+		interval.raise_ns = delta(now.raise_ns, before.raise_ns);
+	}
 	return interval;
 }
 
@@ -461,6 +482,8 @@ void add(Interval &total, const Interval &part) noexcept
 	total.cycles += part.cycles;
 	total.energy_nj += part.energy_nj;
 	total.underruns += part.underruns;
+	total.throttle_ns += part.throttle_ns;
+	total.raise_ns += part.raise_ns;
 }
 
 /* A row of the history and which kind it is. */
@@ -621,7 +644,7 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 		text.text("history seconds footprint available guest gpu graphics "
 			"cache heaps malloc other span frames gap thermal pressure "
 			"compressed internal reliefs shed renewals largest cpu vcpu "
-			"perf mhz energy underruns\n");
+			"perf mhz energy underruns throttle/raise\n");
 		Row rows[history_rows];
 		const std::size_t count = collect_rows(rows);
 		for (std::size_t n = first_row_that_fits(rows, count,
