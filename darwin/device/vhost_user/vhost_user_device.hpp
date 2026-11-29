@@ -117,6 +117,24 @@ public:
     {
         return {};
     }
+    /* What a device does with a request while the gate is held
+     * (request_gate.hpp), when it can answer without the host's GPU: the
+     * request is `answered`, and the response is what it completes with (empty
+     * for a request that has none), or it stays where it is, in the ring, until
+     * the gate opens. Called on the server's thread for a request on an enabled
+     * queue, in the order the guest sent them, and never for one behind a
+     * request that stayed: a device's answers keep the guest's order. */
+    struct HeldAnswer final {
+        bool answered {};
+        std::vector<std::uint8_t> response;
+    };
+    [[nodiscard]] virtual HeldAnswer answerWhileHeld(
+        std::uint32_t /* queueIndex */,
+        std::span<const std::uint8_t> /* request */,
+        std::size_t /* responseCapacity */)
+    {
+        return {};
+    }
     /* A short description of a request for the debug log of the requests a
      * closed gate held back (`UML_GPU_HELD_REQUEST_LOG`, vhost_user_server.cpp):
      * its kind and what tells it from another of that kind. Reads the request

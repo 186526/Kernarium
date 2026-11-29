@@ -1881,6 +1881,25 @@ void VhostUserServer::processQueue(std::uint32_t index)
         const auto gateState = requestSize != 0 && requestGate_
             ? requestGate_->state()
             : RequestGate::State::open;
+        if (gateState == RequestGate::State::held && queue.enabled) {
+            /* A device may answer what needs no GPU while the gate is held;
+             * what it does not stays, and so do the requests behind it. */
+            const auto request = readRequest(segments, requestSize);
+            auto answer = device_->answerWhileHeld(index, request, responseCapacity);
+            if (answer.answered && answer.response.size() <= responseCapacity) {
+                const PendingRequest answered {
+                    .requestId = 0,
+                    .queueIndex = index,
+                    .head = head,
+                    .responseCapacity = responseCapacity,
+                    .segments = std::move(segments),
+                };
+                completeRequest(answered, answer.response);
+                ++queue.lastAvailable;
+                completed = true;
+                continue;
+            }
+        }
         if (gateState == RequestGate::State::held ||
             (gateState == RequestGate::State::discarding && !queue.enabled)) {
             if (gateState == RequestGate::State::held && heldRequestLogEnabled())

@@ -925,6 +925,7 @@ void VirtioGpuDevice::reset() noexcept
     /* No wake may reach the transport once the guest is gone, and the
      * ledger's clear below is no change anyone is told of. */
     UML_GPU_LEDGER.setObserver({});
+    capsetCache_.clear();
     memoryPressure_.unsubscribe();
     UML_GPU_DISPLAY.setGuestReclaims(false);
     memoryGeneration_ = 0;
@@ -1129,7 +1130,13 @@ std::variant<VirglRenderer::Capset, protocol::GpuResponse>
 VirtioGpuDevice::rendererCapset(std::uint32_t capsetId) const
 {
     try {
-        return UML_GPU_RENDERER.capset(capsetId);
+        if (const auto cached = capsetCache_.find(capsetId);
+            cached != capsetCache_.end()) {
+            return cached->second;
+        }
+        auto fetched = UML_GPU_RENDERER.capset(capsetId);
+        capsetCache_.insert_or_assign(capsetId, fetched);
+        return fetched;
     } catch (const std::bad_alloc&) {
         return protocol::GpuResponse::errorOutOfMemory;
     } catch (const std::exception&) {
@@ -1286,6 +1293,86 @@ bool VirtioGpuDevice::canProcessWhileFencesPending(
     default:
         return false;
     }
+}
+
+bool VirtioGpuDevice::capsetReadyWithoutRenderer(
+    std::span<const std::uint8_t> request,
+    const protocol::GpuControlHeader& header) const
+{
+    std::optional<std::uint32_t> capsetId;
+    if (header.type ==
+        static_cast<std::uint32_t>(protocol::GpuCommand::getCapsetInfo)) {
+        const auto* query = readStructure<protocol::GpuGetCapsetInfo>(request);
+        if (query == nullptr)
+            return true;
+        if (query->capsetIndex == protocol::virglCapsetIndex)
+            capsetId = protocol::virglCapsetId;
+        else if (query->capsetIndex == protocol::virgl2CapsetIndex)
+            capsetId = protocol::virgl2CapsetId;
+        else if (UML_GPU_VENUS_OFFERED &&
+                 query->capsetIndex == protocol::venusCapsetIndex)
+            capsetId = protocol::venusCapsetId;
+    } else {
+        const auto* query = readStructure<protocol::GpuGetCapset>(request);
+        if (query == nullptr)
+            return true;
+        if (query->capsetId == protocol::virglCapsetId ||
+            query->capsetId == protocol::virgl2CapsetId ||
+            (UML_GPU_VENUS_OFFERED &&
+             query->capsetId == protocol::venusCapsetId)) {
+            capsetId = query->capsetId;
+        }
+    }
+    /* A set the device does not offer is refused without asking the renderer. */
+    return !capsetId || capsetCache_.contains(*capsetId);
+}
+
+VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
+    std::span<const std::uint8_t> request,
+    bool cursorQueue,
+    bool fencesOwed,
+    std::size_t responseCapacity)
+{
+    /* The device has no cursor plane: its commands are consumed. */
+    if (cursorQueue)
+        return {.answered = true};
+    /* The caller's own refusals, which it makes before it runs a request. */
+    if (responseCapacity < sizeof(protocol::GpuControlHeader))
+        return {.answered = true};
+    const auto* headerPointer = readStructure<protocol::GpuControlHeader>(request);
+    if (headerPointer == nullptr) {
+        return {
+            .answered = true,
+            .response = response(
+                protocol::GpuControlHeader {},
+                protocol::GpuResponse::errorInvalidParameter),
+        };
+    }
+    const protocol::GpuControlHeader header = *headerPointer;
+    const bool fenced = (header.flags & protocol::gpuFlagFence) != 0;
+
+    switch (static_cast<protocol::GpuCommand>(header.type)) {
+    case protocol::GpuCommand::getCapsetInfo:
+    case protocol::GpuCommand::getCapset:
+        if (!capsetReadyWithoutRenderer(request, header))
+            return {};
+        [[fallthrough]];
+    case protocol::GpuCommand::getDisplayInfo:
+    case protocol::GpuCommand::getEdid:
+    case protocol::GpuCommand::umlGetMemory: {
+        /* An answer that carries a fence retires it, so it waits for the
+         * fences owed before it, as every fence does. */
+        if (fenced && fencesOwed)
+            return {};
+        auto result = processWithDeferredFence(
+            request, false, 0, responseCapacity);
+        return {.answered = true, .response = std::move(result.response)};
+    }
+    default:
+        break;
+    }
+
+    return {};
 }
 
 int VirtioGpuDevice::pollContextFences(

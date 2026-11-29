@@ -330,6 +330,23 @@ public:
             request, index == protocol::gpuCursorQueue);
     }
 
+    [[nodiscard]] HeldAnswer answerWhileHeld(
+        std::uint32_t index,
+        std::span<const std::uint8_t> request,
+        std::size_t responseCapacity) override
+    {
+        const bool cursorQueue = index == protocol::gpuCursorQueue;
+        auto answer = gpu_.processHeld(
+            request, cursorQueue, !fences_.empty(), responseCapacity);
+        if (!answer.answered)
+            return {};
+        /* The evaluation of the memory report is a timer that waits in the
+         * event source, which a held gate does not read. */
+        if (isMemoryQuery(cursorQueue, request))
+            armMemoryDeadline();
+        return {.answered = true, .response = std::move(answer.response)};
+    }
+
     /* The command, its context and fence, and for a submission its size and
      * first command word, which is a Virgl command's header: the command in
      * its low byte, its length in words above bit 16. */

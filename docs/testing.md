@@ -198,7 +198,9 @@ polls the fences it holds; `gpu-device-held-gate` which of the device's commands
 wait while the request gate is closed (the rows marked DEFECT pin the ones that
 need no GPU and wait all the same, the rows marked PARKS the draws and resource
 creations that must keep waiting) and the log of what waited
-(`UML_GPU_HELD_REQUEST_LOG`). A driver path that only a
+(`UML_GPU_HELD_REQUEST_LOG`); `gpu-device-held-spool` the queries the device
+answers from its own figures while the gate is closed, with nothing asked of
+the renderer. A driver path that only a
 misbehaving device reaches, such as a device that was reset during a suspend
 (`guest-video-camera-reset`) or is late to stop a stream
 (`guest-video-camera-slow-clear`, `guest-video-camera-slow-stop`), is reached by

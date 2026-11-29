@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -141,6 +142,21 @@ public:
     [[nodiscard]] std::vector<std::uint8_t> discardedResponse(
         std::span<const std::uint8_t> request,
         bool cursorQueue) const;
+    /* The request's answer while the request gate is held (request_gate.hpp),
+     * when the guest can be given it without the host's GPU, or none, which
+     * leaves the request in its ring for the gate's opening. Nothing here
+     * reaches the renderer or the display: the display and EDID queries, the
+     * memory report, a capability set already fetched by an open gate, and a
+     * cursor command, which the device only consumes. */
+    struct HeldAnswer {
+        bool answered {};
+        std::vector<std::uint8_t> response;
+    };
+    [[nodiscard]] HeldAnswer processHeld(
+        std::span<const std::uint8_t> request,
+        bool cursorQueue,
+        bool fencesOwed,
+        std::size_t responseCapacity);
     [[nodiscard]] int pollContextFences(
         std::uint32_t contextId) noexcept;
     [[nodiscard]] int pollRenderer() noexcept;
@@ -248,6 +264,9 @@ private:
         std::uint64_t fenceCookie,
         std::optional<DeferredFence>* deferredFence,
         std::optional<std::uint32_t>* destroyedContextId);
+    [[nodiscard]] bool capsetReadyWithoutRenderer(
+        std::span<const std::uint8_t> request,
+        const protocol::GpuControlHeader& header) const;
     /* Whether a 2D, Virgl or blob resource already holds the ID. */
     [[nodiscard]] bool resourceIdInUse(std::uint32_t id) const noexcept
     {
@@ -287,6 +306,9 @@ private:
 #if !UML_GPU_DEVICE_TESTING
     VirglRenderer renderer_;
 #endif
+    /* The capability sets the renderer gave, kept for the connection: a held
+     * gate answers a query for one from here and leaves the others waiting. */
+    mutable std::unordered_map<std::uint32_t, VirglRenderer::Capset> capsetCache_;
     std::unordered_map<std::uint32_t, Resource> resources_;
     std::unordered_map<std::uint32_t, VirglResource> virglResources_;
     std::unordered_map<std::uint32_t, BlobResource> blobResources_;
