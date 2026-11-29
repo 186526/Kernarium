@@ -449,6 +449,7 @@ struct MediaBackgroundGuestTests {
         try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
             offered = model.mediaPassthroughOffered
             model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
             runtime?.makeMediaSource = { DumpMediaSource(shell: AdbGuestShell(operations: $0)) }
