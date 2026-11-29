@@ -430,7 +430,7 @@ final class AppModel {
     /// The need the area and the notice go by: what the scene needs now, or while
     /// the readings disagree what it needed at the last settle, if that was for the
     /// same kind of display; none otherwise.
-    private var needForArea: EdgesNeed? {
+    var needForArea: EdgesNeed? {
         if let need = areaNeed { return need }
         guard let last = lastSettledNeed, let screen,
               last.displayClass == screen.edgesClass(bottomDeferred: sessionDefersBottomEdge, area: areaInForce)

@@ -21,8 +21,9 @@ import Foundation
 /// - **An answer counts** only with the id of the request in flight in this boot (`finished(_:_:)`). A reply of
 ///   another boot, an earlier request or another id changes nothing.
 /// - **What Android holds** (`held`) is what its last answer confirmed, and is forgotten by a failure, by a
-///   trigger whose need it or the exchange in flight does not cover, and by a start, unless the start tells Android
-///   the shape at its boot (`startTold`), which holds it from then. A success that a trigger overtook moves it to
+///   trigger whose need it or the exchange in flight does not cover, by a change of the scene that it does not cover
+///   (`sceneNeeds`, once Android is up), and by a start, unless the start tells Android the shape at its boot
+///   (`startTold`), which holds it from then. A success that a trigger overtook moves it to
 ///   the shape confirmed while something is held, and never raises what the guest takes.
 public struct EdgesLink: Equatable, Sendable {
     /// What the boot's exchanges have come to.
@@ -150,6 +151,23 @@ public struct EdgesLink: Equatable, Sendable {
     @discardableResult
     public mutating func trigger(_ need: EdgesPayload?, makeID: () -> String = EdgesRequest.randomID) -> Ticket? {
         request(need, makeID: makeID)
+    }
+
+    /// The scene changed, and `need` is what it needs for the area (`EdgesRuntime`): the shape it needs now, or while the
+    /// readings disagree the one it needed at the last settle for the same display, nil for another display. Where what
+    /// Android is taken to hold does not cover it, the held shape is forgotten, and the answer says whether it was. A
+    /// trigger does the same at the settle, a moment after the change, for the need it states; this is for the change
+    /// itself, with nothing in flight too, and for a display the settle has not stated yet. Android may have lost what
+    /// it held, which the host cannot see, so a scene that needed more for a moment, or another display, must not leave
+    /// the area to rise again over it before an exchange has checked.
+    ///
+    /// Only once Android is up: before that nothing has been asked of it, and a boot that was told its shape forgets it
+    /// at the trigger that states a need it does not cover (`request`).
+    @discardableResult
+    public mutating func sceneNeeds(_ need: EdgesPayload?) -> Bool {
+        guard up, held != nil, !covered(need) else { return false }
+        held = nil
+        return true
     }
 
     private mutating func request(_ need: EdgesPayload?, makeID: () -> String) -> Ticket? {

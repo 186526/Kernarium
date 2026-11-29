@@ -263,7 +263,9 @@ reads and runs them:
   for. The scene is read again once it has stopped changing for 300 ms, and
   while its readings disagree nothing is needed. What Android holds is what its
   last answer confirmed; a failure, a need that neither it nor the exchange in
-  flight covers, and a start forget it, so that Whole screen, once dropped, is
+  flight covers (at the trigger, and once Android is up at the scene's change
+  itself, for another display too, whether or not an exchange runs), and a
+  start forget it, so that Whole screen, once dropped, is
   not raised again before an answer to a check sent after the trigger. An
   answer that a later trigger overtook moves it to the shape confirmed while
   something is held, so that a grant the new shape still covers stands. A
