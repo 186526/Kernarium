@@ -192,7 +192,7 @@ template <bool V2>
   auto *block = find(generation, code_changes, block_key, memory);
   if constexpr (V2) {
     if (block != nullptr && block->v2)
-      return run_v2_block(cpu, *block, one_block, executed);
+      return run_v2_block(cpu, memory, cells, *block, one_block, executed);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     /* A legacy block that an earlier handoff left in the cache. */
     if (block != nullptr && guest_sme_mode(cpu) == 0U)
@@ -225,7 +225,8 @@ template <bool V2>
       if (guest_sme_mode(cpu) == 0U) {
         if (auto *unit = compile_v2_block(generation, code_changes, key,
                                           cpu.pc, fetched))
-          return run_v2_block(cpu, *unit, one_block, executed);
+          return run_v2_block(cpu, memory, cells, *unit, one_block,
+                              executed);
       }
     }
     compile_arena_.reset();

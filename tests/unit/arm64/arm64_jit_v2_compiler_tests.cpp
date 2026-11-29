@@ -88,6 +88,24 @@ void these_words_are_lowered()
 		Word{0xd61f'0000U, "br x0"},
 		Word{0xd63f'0000U, "blr x0"},
 		Word{0xd65f'03c0U, "ret"},
+		/* Integer loads and stores, in every addressing mode. */
+		Word{0xf940'0000U, "ldr x0, [x0]"},
+		Word{0xf900'0000U, "str x0, [x0]"},
+		Word{0xf900'07e0U, "str x0, [sp, #8]"},
+		Word{0xa9c1'07e0U, "ldp x0, x1, [sp, #16]!"},
+		Word{0xb863'7841U, "ldr w1, [x2, x3, lsl #2]"},
+		Word{0xb880'4420U, "ldrsw x0, [x1], #4"},
+		Word{0x5800'0040U, "ldr x0, .+8"},
+		Word{0xb85f'd020U, "ldur w0, [x1, #-3]"},
+		Word{0xf840'0820U, "ldtr x0, [x1]"},
+		Word{0xa9bf'7bfdU, "stp x29, x30, [sp, #-16]!"},
+		Word{0x6940'0440U, "ldpsw x0, x1, [x2]"},
+		Word{0xa840'0440U, "ldnp x0, x1, [x2]"},
+		Word{0x3862'4820U, "ldrb w0, [x1, w2, uxtw]"},
+		Word{0x7822'f820U, "strh w0, [x1, x2, sxtx #1]"},
+		Word{0x3980'0020U, "ldrsb x0, [x1]"},
+		Word{0x79c0'0420U, "ldrsh w0, [x1, #2]"},
+		Word{0xf862'd820U, "ldr x0, [x1, w2, sxtw #3]"},
 	};
 	for (const auto &word : words) {
 		if (!v2::lowers(word.word))
@@ -104,9 +122,22 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xd420'0000U, "brk #0"},
 		Word{0xd503'201fU, "nop"},
 		Word{0xd503'3fdfU, "isb"},
-		Word{0xf940'0000U, "ldr x0, [x0]"},
-		Word{0xf900'0000U, "str x0, [x0]"},
 		Word{0xc85f'7c00U, "ldxr x0, [x0]"},
+		Word{0xc8df'fc00U, "ldar x0, [x0]"},
+		Word{0xf820'0041U, "ldadd x0, x1, [x2]"},
+		Word{0xf980'0000U, "prfm pldl1keep, [x0]"},
+		Word{0x3dc0'0000U, "ldr q0, [x0]"},
+		Word{0x6d40'0400U, "ldp d0, d1, [x0]"},
+		Word{0x4c40'7000U, "ld1 {v0.16b}, [x0]"},
+		/* Reserved and unpredictable load/store encodings. */
+		Word{0xa940'0020U, "ldp x0, x0, [x1]"},
+		Word{0xe940'0000U, "ldp with opc 3"},
+		Word{0x6900'0000U, "stpsw"},
+		Word{0x6900'0420U, "stpsw x0, x1, [x1]"},
+		Word{0xf862'0820U, "ldr x0, [x1, x2, uxtb]"},
+		Word{0xf862'6c20U, "ldraa x0, [x1, #0]!"},
+		Word{0xf9c0'0000U, "load/store size 3, opc 3"},
+		Word{0xb9c0'0000U, "load/store size 2, opc 3"},
 		Word{0x1e60'2800U, "fadd d0, d0, d0"},
 		Word{0x4e20'8400U, "add v0.16b, v0.16b, v0.16b"},
 		Word{0xd53b'4200U, "mrs x0, nzcv"},
@@ -153,7 +184,8 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 {
 	constexpr std::uint32_t add = 0x9100'0400U;
 	constexpr std::uint32_t svc = 0xd400'0001U;
-	constexpr std::uint32_t load = 0xf940'0000U;
+	/* LDAR: ordered, so the legacy backend's. */
+	constexpr std::uint32_t load = 0xc8df'fc00U;
 	constexpr std::uint32_t branch = 0x1400'0004U;
 	const auto length = [](std::initializer_list<std::uint32_t> list) {
 		const std::vector<std::uint32_t> words{list};
@@ -202,13 +234,14 @@ public:
 		require(installed.status == v2::InstallStatus::installed);
 		const auto result = uml_arm64_jit_v2_enter(
 			&cpu, tlb.get(), installed.code, v2::dispatch_budget,
-			v2::dispatch_budget);
+			v2::dispatch_budget, &context);
 		const auto [event, retired] = arm64::unpack_jit_result(result);
 		return {event, retired};
 	}
 
 	ExecutableArena arena;
 	std::unique_ptr<uml::memory::Tlb> tlb;
+	v2::RuntimeContext context;
 };
 
 [[nodiscard]] CpuState state()

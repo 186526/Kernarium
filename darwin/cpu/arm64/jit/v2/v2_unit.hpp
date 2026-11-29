@@ -52,6 +52,80 @@ namespace encode {
 	return 0xf900'03e0U | ((offset / 8U) << 10U) | rt;
 }
 
+/* UBFX x[rd], x[rn], #lsb, #width. */
+[[nodiscard]] constexpr std::uint32_t ubfx(unsigned rd, unsigned rn,
+					   unsigned lsb, unsigned width) noexcept
+{
+	return 0xd340'0000U | (lsb << 16U) | ((lsb + width - 1U) << 10U) |
+	       (rn << 5U) | rd;
+}
+
+/* x[rd] = x[rn] + (x[rm] << shift). */
+[[nodiscard]] constexpr std::uint32_t add_shifted(unsigned rd, unsigned rn,
+						  unsigned rm,
+						  unsigned shift) noexcept
+{
+	return 0x8b00'0000U | (rm << 16U) | (shift << 10U) | (rn << 5U) | rd;
+}
+
+/* x[rd] = x[rn] + extend(x[rm]) << amount: option 2 UXTW, 3 UXTX (LSL), 6
+ * SXTW, 7 SXTX; rn and rd are not SP. */
+[[nodiscard]] constexpr std::uint32_t add_extended(unsigned rd, unsigned rn,
+						   unsigned rm, unsigned option,
+						   unsigned amount) noexcept
+{
+	return 0x8b20'0000U | (rm << 16U) | (option << 13U) | (amount << 10U) |
+	       (rn << 5U) | rd;
+}
+
+/* x[rd] = x[rn] ^ (x[rm] >> shift). */
+[[nodiscard]] constexpr std::uint32_t eor_shifted_right(
+	unsigned rd, unsigned rn, unsigned rm, unsigned shift) noexcept
+{
+	return 0xca40'0000U | (rm << 16U) | (shift << 10U) | (rn << 5U) | rd;
+}
+
+/* x[rd] = x[rn] & 15. */
+[[nodiscard]] constexpr std::uint32_t and_low_nibble(unsigned rd,
+						     unsigned rn) noexcept
+{
+	return 0x9240'0c00U | (rn << 5U) | rd;
+}
+
+/* LDP x[rt], x[rt2], [x[rn], #offset], offset a multiple of 8 (-512..504). */
+[[nodiscard]] constexpr std::uint32_t load_pair(unsigned rt, unsigned rt2,
+						unsigned rn,
+						int offset) noexcept
+{
+	return 0xa940'0000U | ((static_cast<std::uint32_t>(offset / 8) & 0x7fU) << 15U) |
+	       (rt2 << 10U) | (rn << 5U) | rt;
+}
+
+/* CBNZ x[rt] with the displacement left to a fixup. */
+[[nodiscard]] constexpr std::uint32_t compare_nonzero(unsigned rt) noexcept
+{
+	return 0xb500'0000U | rt;
+}
+
+/* ADR x[rd], . (its own address). */
+[[nodiscard]] constexpr std::uint32_t address_of_self(unsigned rd) noexcept
+{
+	return 0x1000'0000U | rd;
+}
+
+/* x[rd] = x[rn] -/+ (imm12 << 12). */
+[[nodiscard]] constexpr std::uint32_t sub_immediate_shifted(
+	unsigned rd, unsigned rn, unsigned imm12) noexcept
+{
+	return 0xd140'0000U | (imm12 << 10U) | (rn << 5U) | rd;
+}
+
+[[nodiscard]] constexpr std::uint32_t add_immediate_shifted(
+	unsigned rd, unsigned rn, unsigned imm12) noexcept
+{
+	return 0x9140'0000U | (imm12 << 10U) | (rn << 5U) | rd;
+}
+
 /* x[rd] = x[rm], and x[rd] = xzr when rm is 31. */
 [[nodiscard]] constexpr std::uint32_t move_x(unsigned rd,
 					     unsigned rm) noexcept
@@ -70,6 +144,23 @@ inline constexpr std::uint32_t branch = 0x1400'0000U;
 
 } // namespace encode
 
+/* A memory access's cold stub, as the unit records it: what a MemSite
+ * (v2_runtime.hpp) is made of once the unit has its place. */
+struct SiteRecord final {
+	/* The index of the stub's first word, and of the label the unit goes on
+	 * at after a refill. */
+	std::uint16_t stub_word{};
+	std::uint16_t resume_word{};
+	std::uint32_t instruction{};
+	std::uint8_t index{};
+	Helper helper{Helper::memory};
+	bool write{};
+	bool sp_base{};
+	std::uint8_t span{};
+};
+
+inline constexpr std::uint16_t no_word = 0xffff;
+
 /*
  * A unit under construction: the words of one translation of up to 64 guest
  * instructions and the fixups of its branches, with the shapes every unit
@@ -82,10 +173,16 @@ inline constexpr std::uint32_t branch = 0x1400'0000U;
  */
 class UnitBuilder final {
 public:
-	static constexpr std::size_t capacity_words = 512;
+	/* The words of a unit: a guest instruction takes at most 21 of them (a
+	 * pair through SP with a virtual register: the SP check, the address,
+	 * the probe, the two loads, the access, the writeback and the stub),
+	 * and the charge and exits take the few more. */
+	static constexpr std::size_t capacity_words = 2048;
 
-	/* A unit of `length` instructions, 1 to 64, at guest `pc`. */
-	UnitBuilder(std::uint64_t pc, std::size_t length) noexcept;
+	/* A unit of `length` instructions, 1 to 64, at guest `pc`, for guest
+	 * data addresses that ignore their top byte or not (`tbi`). */
+	UnitBuilder(std::uint64_t pc, std::size_t length,
+		    bool tbi = false) noexcept;
 
 	/* False once a lowering overflowed the words or the fixups: the unit is
 	 * then not to be installed. */
@@ -94,6 +191,23 @@ public:
 	void fail() noexcept { failed_ = true; }
 	[[nodiscard]] std::uint64_t pc() const noexcept { return pc_; }
 	[[nodiscard]] std::size_t length() const noexcept { return length_; }
+	[[nodiscard]] bool tbi() const noexcept { return tbi_; }
+	/* The next word's index: what a label bound here names. */
+	[[nodiscard]] std::size_t here() const noexcept { return count_; }
+	/* The instructions of the unit that store to memory, bit by index. */
+	[[nodiscard]] std::uint64_t store_mask() const noexcept
+	{
+		return store_mask_;
+	}
+	void note_store(std::uint32_t index) noexcept
+	{
+		store_mask_ |= std::uint64_t{1} << index;
+	}
+	/* The cold stubs finish() emitted, in the order of their words. */
+	[[nodiscard]] std::span<const SiteRecord> sites() const noexcept
+	{
+		return {sites_.data(), site_count_};
+	}
 	[[nodiscard]] std::span<std::uint32_t> words() noexcept
 	{
 		return {words_.data(), count_};
@@ -120,17 +234,36 @@ public:
 		  std::uint64_t target = 0) noexcept;
 	void exit_register(ExitKind kind, std::uint32_t index) noexcept;
 
-	/* Ends the unit with the budget exit its charge leaves for. */
+	/* Records the cold stub of a memory access: the conditional branches at
+	 * words `first` and `second` (`second` is no_word for one) both leave
+	 * for it. finish() emits the stub and aims the branches at it. */
+	void add_site(std::uint16_t first, std::uint16_t second,
+		      const SiteRecord &site) noexcept;
+
+	/* Ends the unit with the budget exit its charge leaves for, and the
+	 * cold stubs. */
 	void finish() noexcept;
 
 private:
 	void branch_to_exit(ExitKind kind, std::uint32_t index) noexcept;
 
+	struct PendingSite final {
+		std::uint16_t first{};
+		std::uint16_t second{};
+		SiteRecord site{};
+	};
+
 	std::array<std::uint32_t, capacity_words> words_{};
 	std::size_t count_{};
 	FixupTable fixups_;
+	std::array<PendingSite, maximum_unit_instructions> pending_{};
+	std::size_t pending_count_{};
+	std::array<SiteRecord, maximum_unit_instructions> sites_{};
+	std::size_t site_count_{};
 	std::uint64_t pc_{};
+	std::uint64_t store_mask_{};
 	std::size_t length_{};
+	bool tbi_{};
 	bool failed_{};
 };
 

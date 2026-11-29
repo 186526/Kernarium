@@ -2,6 +2,7 @@
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/arm64/jit/v2/v2_memory.hpp"
 
 #include <array>
 #include <optional>
@@ -35,11 +36,14 @@ enum class Kind : std::uint8_t {
 	test_branch,
 	branch_register,
 	branch_register_link,
+	memory,
 };
 
 struct Decoded final {
 	Kind kind;
 	Shape shape;
+	/* The access, for Kind::memory. */
+	MemoryForm memory{};
 };
 
 [[nodiscard]] constexpr bool wide(std::uint32_t word) noexcept
@@ -191,12 +195,16 @@ struct Decoded final {
 		return Decoded{Kind::branch_register, {.rn = z}};
 	if ((word & 0xffff'fc1fU) == 0xd63f'0000U)
 		return Decoded{Kind::branch_register_link, {.rn = z}};
+	/* Integer loads and stores. */
+	if (const auto form = decode_memory(word))
+		return Decoded{Kind::memory, {}, *form};
 	return std::nullopt;
 }
 
 [[nodiscard]] constexpr bool is_branch(Kind kind) noexcept
 {
-	return kind != Kind::data_processing && kind != Kind::pc_relative;
+	return kind != Kind::data_processing && kind != Kind::pc_relative &&
+	       kind != Kind::memory;
 }
 
 /* The guest registers that live in the frame (x18, x23-x29). */
@@ -393,6 +401,7 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	}
 	case Kind::data_processing:
 	case Kind::pc_relative:
+	case Kind::memory:
 		break;
 	}
 	unit.fail();
@@ -446,6 +455,9 @@ void lower_unit(UnitBuilder &unit,
 		case Kind::pc_relative:
 			lower_pc_relative(unit, words[index],
 					  unit.pc() + 4U * std::uint64_t{index});
+			break;
+		case Kind::memory:
+			lower_memory(unit, words[index], decoded->memory, index);
 			break;
 		default:
 			lower_branch(unit, words[index], *decoded, index);

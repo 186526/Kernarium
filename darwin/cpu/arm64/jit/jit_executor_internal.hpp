@@ -37,6 +37,10 @@ namespace jit::a32 {
 struct Result;
 }
 
+namespace jit::v2 {
+struct RuntimeContext;
+}
+
 using ::uml::memory::Access;
 using ::uml::memory::StaticGuestMemory;
 using ::uml::memory::Tlb;
@@ -322,8 +326,19 @@ private:
   [[nodiscard, gnu::noinline]] CompiledBlock *compile_v2_block(
       unsigned long generation, std::uint64_t changes, std::uint64_t key,
       std::uint64_t pc, std::span<const std::uint32_t> fetched);
-  [[nodiscard]] Event run_v2_block(CpuState &cpu, CompiledBlock &block,
-                                   bool one_block, std::size_t &executed);
+  struct ThreadCells;
+  [[nodiscard]] Event run_v2_block(CpuState &cpu, StaticGuestMemory &memory,
+                                   const ThreadCells &cells,
+                                   CompiledBlock &block, bool one_block,
+                                   std::size_t &executed);
+  /* The two ways a v2 block runs: the unit itself, and the legacy backend's
+   * tracked variant of its words (run_v2_block publishes the block's stores
+   * as the legacy path does, and a reservation held by any vCPU tracks them). */
+  [[nodiscard]] Event enter_v2_unit(CpuState &cpu, CompiledBlock &block,
+                                    bool one_block, std::size_t &executed);
+  [[nodiscard]] Event enter_v2_tracked(CpuState &cpu, CompiledBlock &block,
+                                       JitFunction tracked,
+                                       std::size_t &executed);
 
   // The AArch32 entry (jit_executor_a32.cpp), which stores, installs and
   // publishes through the A64 functions above; a T32 block counts its saved
@@ -477,6 +492,10 @@ private:
   bool aot_selected_{};
   /* The options selected the second A64 backend (cpu/arm64/jit/v2). */
   bool v2_{};
+  /* What a v2 unit reaches through its frame: the entries of its memory slow
+   * path and the sites of its cold stubs; made with the executor when it is
+   * a v2 one. */
+  std::unique_ptr<jit::v2::RuntimeContext> v2_context_;
   CpuState *current_cpu_{};
   std::uint32_t floating_point_syndrome_{};
 #if UML_JIT_RUNTIME_DIAGNOSTICS

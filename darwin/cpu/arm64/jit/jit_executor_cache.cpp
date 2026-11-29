@@ -2,6 +2,8 @@
 
 #include "jit_executor_internal.hpp"
 
+#include "v2/v2_runtime.hpp"
+
 #include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/aarch32/guest_validation.hpp"
 
@@ -249,6 +251,9 @@ void JitExecutor::Implementation::clear_cache() noexcept {
                 JitIndirectTarget{});
   pending_indirect_ = {};
   tracked_store_arena_.reset();
+  /* The cold stubs of the cleared units go with them. */
+  if (v2_context_ != nullptr)
+    v2_context_->sites.clear();
   saved_words_used_ = 0;
   link_generation_ = 0;
   link_code_changes_ = 0;

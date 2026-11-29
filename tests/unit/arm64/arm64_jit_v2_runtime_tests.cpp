@@ -7,6 +7,7 @@
  */
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
+#include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
 
@@ -47,9 +48,10 @@ struct Outcome final {
 /* The one caller of the trampoline, with a name the unwinder checks. */
 extern "C" [[gnu::noinline]] std::uint64_t uml_v2_test_enter(
 	CpuState *cpu, uml::memory::Tlb *tlb, const void *entry,
-	std::int64_t budget, std::int64_t b0)
+	std::int64_t budget, std::int64_t b0, v2::RuntimeContext *context)
 {
-	const auto result = uml_arm64_jit_v2_enter(cpu, tlb, entry, budget, b0);
+	const auto result =
+		uml_arm64_jit_v2_enter(cpu, tlb, entry, budget, b0, context);
 	asm volatile("" ::: "memory");
 	return result;
 }
@@ -86,12 +88,13 @@ public:
 	[[nodiscard]] Outcome run(const void *code, CpuState &cpu,
 				  std::int64_t budget = v2::dispatch_budget)
 	{
-		return unpack(
-			uml_v2_test_enter(&cpu, tlb.get(), code, budget, budget));
+		return unpack(uml_v2_test_enter(&cpu, tlb.get(), code, budget,
+						budget, &context));
 	}
 
 	ExecutableArena arena;
 	std::unique_ptr<uml::memory::Tlb> tlb;
+	v2::RuntimeContext context;
 };
 
 [[nodiscard]] CpuState distinct_state()
@@ -342,7 +345,7 @@ void a_step_enters_past_the_charge_and_retires_its_instructions()
 		const auto *code = fixture.install(unit);
 		CpuState cpu{};
 		const auto outcome =
-			unpack(v2::enter(cpu, *fixture.tlb, code, length, true));
+			unpack(v2::enter(cpu, *fixture.tlb, fixture.context, code, length, true));
 		require(outcome.event == Event::continued);
 		require(outcome.retired == length);
 		require(cpu.registers[0] == (length == 1 ? 0U : length));
@@ -350,7 +353,7 @@ void a_step_enters_past_the_charge_and_retires_its_instructions()
 		/* The same unit entered as a dispatch retires the same. */
 		cpu = {};
 		const auto dispatched =
-			unpack(v2::enter(cpu, *fixture.tlb, code, length, false));
+			unpack(v2::enter(cpu, *fixture.tlb, fixture.context, code, length, false));
 		require(dispatched.retired == length && cpu.pc == 0x4f30'0000);
 	}
 	/* A step runs a unit that a dispatch's small budget would refuse: the
@@ -364,7 +367,7 @@ void a_step_enters_past_the_charge_and_retires_its_instructions()
 	CpuState cpu{};
 	require(fixture.run(code, cpu, 2).retired == 0);
 	cpu = {};
-	require(unpack(v2::enter(cpu, *fixture.tlb, code, 3, true)).retired == 3 &&
+	require(unpack(v2::enter(cpu, *fixture.tlb, fixture.context, code, 3, true)).retired == 3 &&
 		cpu.registers[0] == 3);
 	/* A step ending in a conditional exit counts the instructions it ran
 	 * and not the ones after the branch: add; cbz x0 is taken at index 1
@@ -375,7 +378,7 @@ void a_step_enters_past_the_charge_and_retires_its_instructions()
 	const auto *branched = fixture.install(branchy);
 	cpu = {};
 	const auto partial =
-		unpack(v2::enter(cpu, *fixture.tlb, branched, 5, true));
+		unpack(v2::enter(cpu, *fixture.tlb, fixture.context, branched, 5, true));
 	require(partial.retired == 2 && cpu.pc == 0x4f40'0000);
 }
 
@@ -592,6 +595,399 @@ void a_unit_that_does_not_reach_is_refused_and_stores_nothing()
 	require(refused.status == v2::InstallStatus::out_of_reach);
 }
 
+/* The memory slow path (v2_memory.cpp, v2_trampolines.S): the bridge a stub
+ * calls the refill through, and the terminal exit a refill that refuses leaves
+ * by. Units here are hand-built with the entries of the context replaced, so
+ * that what the bridge restores is the bridge's. */
+
+/* One site per access, recorded as the executor records it. */
+void record_sites(v2::RuntimeContext &context, const UnitBuilder &unit,
+		  const void *code)
+{
+	require(context.sites.reserve_more(unit.sites().size()));
+	const auto base = reinterpret_cast<std::uint64_t>(code);
+	for (const auto &record : unit.sites()) {
+		v2::MemSite site;
+		site.pc = unit.pc() + 4U * record.index;
+		site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
+		site.instruction = record.instruction;
+		site.stub = base + 4U * record.stub_word;
+		site.resume = base + 4U * record.resume_word;
+		site.helper = record.helper;
+		site.write = record.write;
+		site.span = record.span;
+		site.sp_base = record.sp_base;
+		context.sites.add(site);
+	}
+}
+
+/* Lowers the guest word `access` as instruction `index` of `unit`. */
+void lower_access(UnitBuilder &unit, std::uint32_t access, std::uint32_t index)
+{
+	const auto form = v2::decode_memory(access);
+	require(form.has_value());
+	v2::lower_memory(unit, access, *form, index);
+}
+
+struct RefillSeen final {
+	unsigned calls{};
+	std::uint64_t stub{};
+	std::uint64_t address{};
+	std::uint64_t guest_sp{};
+	std::uint64_t fpcr{};
+	std::uint64_t fpsr{};
+};
+
+RefillSeen refill_seen;
+/* The host page the stub's refill serves the guest page of its access with. */
+std::uintptr_t refill_host_page = 0;
+
+[[nodiscard]] v2::RefillResult serve(v2::RuntimeContext *context,
+				     std::uint64_t stub, std::uint64_t address,
+				     std::uint64_t guest_sp)
+{
+	++refill_seen.calls;
+	refill_seen.stub = stub;
+	refill_seen.address = address;
+	refill_seen.guest_sp = guest_sp;
+	asm volatile("mrs %0, fpcr" : "=r"(refill_seen.fpcr));
+	asm volatile("mrs %0, fpsr" : "=r"(refill_seen.fpsr));
+	const auto *site = context->sites.find(stub);
+	require(site != nullptr);
+	/* The host's address of the access, as a delta from the guest's. */
+	return {site->resume,
+		refill_host_page + (address & 0xfffU) - address};
+}
+
+/* A refill that leaves nothing of the caller's alone that the C++ ABI lets it
+ * take: the caller-saved registers, every vector register in full, the flags
+ * and the FP environment. */
+v2::RefillResult clobbering_refill(v2::RuntimeContext *context,
+				   uml::memory::Tlb *, std::uint64_t stub,
+				   std::uint64_t address,
+				   std::uint64_t guest_sp) noexcept
+{
+	const auto result = serve(context, stub, address, guest_sp);
+	asm volatile(
+		"movz x9, #0x0300, lsl #16\n"
+		"msr fpcr, x9\n"
+		"movz x9, #0x9f\n"
+		"movk x9, #0x8000, lsl #16\n"
+		"msr fpsr, x9\n"
+		"mov x9, #0\n"
+		"cmp x9, #1\n"
+		"movi v0.2d, #0xffffffffffffffff\n"
+		"movi v1.2d, #0xffffffffffffffff\n"
+		"movi v2.2d, #0xffffffffffffffff\n"
+		"movi v3.2d, #0xffffffffffffffff\n"
+		"movi v4.2d, #0xffffffffffffffff\n"
+		"movi v5.2d, #0xffffffffffffffff\n"
+		"movi v6.2d, #0xffffffffffffffff\n"
+		"movi v7.2d, #0xffffffffffffffff\n"
+		"movi v8.2d, #0xffffffffffffffff\n"
+		"movi v9.2d, #0xffffffffffffffff\n"
+		"movi v10.2d, #0xffffffffffffffff\n"
+		"movi v11.2d, #0xffffffffffffffff\n"
+		"movi v12.2d, #0xffffffffffffffff\n"
+		"movi v13.2d, #0xffffffffffffffff\n"
+		"movi v14.2d, #0xffffffffffffffff\n"
+		"movi v15.2d, #0xffffffffffffffff\n"
+		"movi v16.2d, #0xffffffffffffffff\n"
+		"movi v17.2d, #0xffffffffffffffff\n"
+		"movi v18.2d, #0xffffffffffffffff\n"
+		"movi v19.2d, #0xffffffffffffffff\n"
+		"movi v20.2d, #0xffffffffffffffff\n"
+		"movi v21.2d, #0xffffffffffffffff\n"
+		"movi v22.2d, #0xffffffffffffffff\n"
+		"movi v23.2d, #0xffffffffffffffff\n"
+		"movi v24.2d, #0xffffffffffffffff\n"
+		"movi v25.2d, #0xffffffffffffffff\n"
+		"movi v26.2d, #0xffffffffffffffff\n"
+		"movi v27.2d, #0xffffffffffffffff\n"
+		"movi v28.2d, #0xffffffffffffffff\n"
+		"movi v29.2d, #0xffffffffffffffff\n"
+		"movi v30.2d, #0xffffffffffffffff\n"
+		"movi v31.2d, #0xffffffffffffffff\n"
+		"movz x0, #0xd000\n"
+		"movz x1, #0xd001\n"
+		"movz x2, #0xd002\n"
+		"movz x3, #0xd003\n"
+		"movz x4, #0xd004\n"
+		"movz x5, #0xd005\n"
+		"movz x6, #0xd006\n"
+		"movz x7, #0xd007\n"
+		"movz x8, #0xd008\n"
+		"movz x9, #0xd009\n"
+		"movz x10, #0xd00a\n"
+		"movz x11, #0xd00b\n"
+		"movz x12, #0xd00c\n"
+		"movz x13, #0xd00d\n"
+		"movz x14, #0xd00e\n"
+		"movz x15, #0xd00f\n"
+		"movz x16, #0xd010\n"
+		"movz x17, #0xd011\n"
+		::: "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "cc", "memory");
+	return result;
+}
+
+v2::RefillResult plain_refill(v2::RuntimeContext *context,
+			      uml::memory::Tlb *, std::uint64_t stub,
+			      std::uint64_t address,
+			      std::uint64_t guest_sp) noexcept
+{
+	return serve(context, stub, address, guest_sp);
+}
+
+[[nodiscard]] constexpr std::uint32_t dup_2d(unsigned rd, unsigned rn)
+{
+	return 0x4e08'0c00U | (rn << 5U) | rd;
+}
+
+[[nodiscard]] constexpr std::uint32_t stp_q(unsigned rt, unsigned rt2,
+					    unsigned rn, unsigned offset)
+{
+	return 0xad00'0000U | (((offset / 16U) & 0x7fU) << 15U) | (rt2 << 10U) |
+	       (rn << 5U) | rt;
+}
+
+constexpr std::uint32_t msr_fpcr_x26 = 0xd51b'441aU;
+constexpr std::uint32_t msr_fpsr_x26 = 0xd51b'443aU;
+
+[[nodiscard]] constexpr std::uint32_t mrs_fpcr(unsigned rt)
+{
+	return 0xd53b'4400U | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t mrs_fpsr(unsigned rt)
+{
+	return 0xd53b'4420U | rt;
+}
+
+[[nodiscard]] std::uint64_t q_pattern(unsigned index)
+{
+	return 0x0123'4567'89ab'cdefULL * (index + 1U) + index;
+}
+
+/* The refill may use every caller-saved register, every vector register and
+ * the flags and the FP environment, and the unit goes on with its own. */
+void the_bridge_keeps_what_the_refill_may_not_change()
+{
+	for (const bool host_pair : {false, true}) {
+		Fixture fixture;
+		alignas(4096) static std::array<std::uint64_t, 512> host_page{};
+		alignas(16) static std::array<std::uint64_t, 66> dump{};
+		host_page = {};
+		host_page[1] = 0x0f0f'1e1e'2d2d'3c3cULL;
+		refill_host_page = reinterpret_cast<std::uintptr_t>(host_page.data());
+		refill_seen = {};
+		fixture.context.entries.refill = &clobbering_refill;
+
+		constexpr std::uint64_t guest_fpcr = 0x0100'0000U;
+		constexpr std::uint64_t guest_fpsr = 0x0000'0003U;
+		UnitBuilder unit{unit_pc, 2};
+		/* Instruction 0 sets the vector registers and the FP environment. */
+		for (unsigned index = 0; index < 32; ++index) {
+			unit.load_constant(v2::scratch0, q_pattern(index));
+			unit.emit(dup_2d(index, v2::scratch0));
+		}
+		unit.load_constant(v2::scratch0, guest_fpcr);
+		unit.emit(msr_fpcr_x26);
+		unit.load_constant(v2::scratch0, guest_fpsr);
+		unit.emit(msr_fpsr_x26);
+		/* Instruction 1: ldr x0, [x1], which misses. */
+		lower_access(unit, 0xf940'0020U, 1);
+		for (unsigned pair = 0; pair < 16; ++pair)
+			unit.emit(stp_q(2 * pair, 2 * pair + 1, 2, 32 * pair));
+		unit.emit(mrs_fpcr(16));
+		unit.emit(mrs_fpsr(17));
+		unit.emit(0xf900'0000U | (64U << 10U) | (2U << 5U) | 16U);
+		unit.emit(0xf900'0000U | (65U << 10U) | (2U << 5U) | 17U);
+		unit.exit(ExitKind::end, 1, unit_pc + 8);
+		const auto *code = fixture.install(unit);
+		record_sites(fixture.context, unit, code);
+
+		CpuState cpu = distinct_state();
+		cpu.registers[1] = 0x6000'0000'0000ULL + 8;
+		cpu.registers[2] = reinterpret_cast<std::uintptr_t>(dump.data());
+		cpu.nzcv = 0x6000'0000U;
+		cpu.sp = 0x7fff'0000'1230ULL;
+		const auto before = cpu;
+		/* The host pair the bridge installs when the guest's environment is
+		 * live in the host (CpuState::gadget_fp_active). */
+		cpu.gadget_fp_active = host_pair;
+		cpu.gadget_host_fpcr = 0x00c0'0000U;
+		cpu.gadget_host_fpsr = 0x0000'0010U;
+		std::uint64_t saved_fpcr = 0;
+		asm volatile("mrs %0, fpcr" : "=r"(saved_fpcr));
+		const auto outcome = fixture.run(code, cpu);
+		asm volatile("msr fpcr, %0" ::"r"(saved_fpcr));
+		require(outcome.event == Event::continued);
+		/* Both instructions retired, the access through the refill. */
+		require(outcome.retired == 2);
+		require(refill_seen.calls == 1);
+		require(refill_seen.address == before.registers[1]);
+		require(refill_seen.guest_sp == before.sp);
+		require(cpu.registers[0] == host_page[1]);
+		for (unsigned index = 3; index < 16; ++index)
+			require(cpu.registers[index] == before.registers[index]);
+		require(cpu.registers[17] == guest_fpsr);
+		require(cpu.registers[30] == before.registers[30]);
+		require(cpu.nzcv == before.nzcv);
+		for (unsigned index = 0; index < 32; ++index)
+			require(dump[2 * index] == q_pattern(index) &&
+				dump[2 * index + 1] == q_pattern(index));
+		/* The guest's own environment is what the unit sees after. */
+		require(dump[64] == guest_fpcr && dump[65] == guest_fpsr);
+		/* The refill saw the host pair when it was installed, and the
+		 * guest's own environment when it was not. */
+		require(refill_seen.fpcr == (host_pair ? 0x00c0'0000U : guest_fpcr));
+		require(refill_seen.fpsr == (host_pair ? 0x10U : guest_fpsr));
+	}
+}
+
+/* A hit never calls the refill; a miss calls it once and the unit goes on at
+ * its label with the host's address. */
+void a_hit_skips_the_refill_and_a_miss_calls_it_once()
+{
+	Fixture fixture;
+	alignas(4096) static std::array<std::uint64_t, 512> host_page{};
+	host_page = {};
+	host_page[3] = 0x1234'5678'9abc'def0ULL;
+	refill_host_page = reinterpret_cast<std::uintptr_t>(host_page.data());
+	refill_seen = {};
+	fixture.context.entries.refill = &plain_refill;
+	UnitBuilder unit{unit_pc, 3};
+	/* ldr x0, [x1, #24]; str x2, [x1, #32]; ldr x3, [x1, #24] */
+	lower_access(unit, 0xf940'0c20U, 0);
+	lower_access(unit, 0xf900'1022U, 1);
+	lower_access(unit, 0xf940'0c23U, 2);
+	unit.exit(ExitKind::end, 2, unit_pc + 12);
+	const auto *code = fixture.install(unit);
+	record_sites(fixture.context, unit, code);
+
+	constexpr std::uint64_t guest_page = 0x6000'0000'1000ULL;
+	CpuState cpu = distinct_state();
+	cpu.registers[1] = guest_page;
+	cpu.registers[2] = 0xfeed'f00dULL;
+	/* The first read misses (the TLB is empty), and the unit goes on. */
+	auto outcome = fixture.run(code, cpu);
+	require(outcome.event == Event::continued && outcome.retired == 3);
+	require(refill_seen.calls == 1 + 1 + 1);
+	/* Fill the entry the way a translation does, for reads and writes. */
+	auto &entry = fixture.tlb->entries[(guest_page >> 12) &
+					   (uml::memory::tlb_entry_count - 1)];
+	entry.read_page = guest_page >> 12;
+	entry.read_data_minus_address = refill_host_page - guest_page;
+	entry.write_page = guest_page >> 12;
+	entry.write_data_minus_address = refill_host_page - guest_page;
+	refill_seen = {};
+	cpu = distinct_state();
+	cpu.registers[1] = guest_page;
+	cpu.registers[2] = 0xfeed'f00dULL;
+	outcome = fixture.run(code, cpu);
+	require(outcome.event == Event::continued && outcome.retired == 3);
+	require(refill_seen.calls == 0);
+	require(cpu.registers[0] == host_page[3] && cpu.registers[3] == host_page[3]);
+	require(host_page[4] == 0xfeed'f00dULL);
+	/* An entry that keys another page is a miss. */
+	entry.read_page = (guest_page >> 12) + 1;
+	entry.write_page = (guest_page >> 12) + 1;
+	cpu = distinct_state();
+	cpu.registers[1] = guest_page;
+	outcome = fixture.run(code, cpu);
+	require(outcome.event == Event::continued && outcome.retired == 3);
+	require(refill_seen.calls == 3);
+}
+
+struct TerminalSeen final {
+	unsigned calls{};
+	std::uint64_t pc{};
+	std::uint32_t instruction{};
+	std::uint32_t refund{};
+	v2::Helper helper{};
+	bool write{};
+	std::uint8_t span{};
+	std::uint64_t sp{};
+};
+
+TerminalSeen terminal_seen;
+Event terminal_event = Event::memory_fault;
+std::size_t terminal_retired = 0;
+
+v2::RefillResult refusing_refill(v2::RuntimeContext *context,
+				 uml::memory::Tlb *, std::uint64_t stub,
+				 std::uint64_t, std::uint64_t) noexcept
+{
+	return {0, reinterpret_cast<std::uint64_t>(context->sites.find(stub))};
+}
+
+std::uint64_t recording_terminal(CpuState *cpu, uml::memory::Tlb *,
+				 const v2::MemSite *site) noexcept
+{
+	++terminal_seen.calls;
+	terminal_seen.pc = cpu->pc;
+	terminal_seen.instruction = site->instruction;
+	terminal_seen.refund = site->refund;
+	terminal_seen.helper = site->helper;
+	terminal_seen.write = site->write;
+	terminal_seen.span = site->span;
+	terminal_seen.sp = cpu->sp;
+	/* A helper that completed its instruction moves the PC on. */
+	if (terminal_event == Event::continued)
+		cpu->pc += 4;
+	return arm64::pack_jit_result(terminal_event, terminal_retired);
+}
+
+/* The terminal exit stores the state with the instruction's PC and runs the
+ * helper; the unit's instructions before it retired, the helper's own count
+ * is added, and nothing after it runs. */
+void the_terminal_exit_reports_the_instruction_and_its_count()
+{
+	struct Row final {
+		Event event;
+		std::size_t helper_retired;
+	};
+	for (const auto row :
+	     {Row{Event::memory_fault, 0}, Row{Event::continued, 1},
+	      Row{Event::system_call, 1}}) {
+		for (const std::uint32_t index : {0U, 2U, 4U}) {
+			Fixture fixture;
+			fixture.context.entries.refill = &refusing_refill;
+			fixture.context.entries.terminal = &recording_terminal;
+			terminal_seen = {};
+			terminal_event = row.event;
+			terminal_retired = row.helper_retired;
+			constexpr std::uint32_t length = 5;
+			UnitBuilder unit{unit_pc, length};
+			for (std::uint32_t before = 0; before < index; ++before)
+				unit.emit(add_x0_one);
+			/* stp x2, x3, [x1] */
+			lower_access(unit, 0xa900'0c22U, index);
+			for (std::uint32_t after = index + 1; after < length; ++after)
+				unit.emit(add_x0_one);
+			unit.exit(ExitKind::end, length - 1, unit_pc + 4U * length);
+			const auto *code = fixture.install(unit);
+			record_sites(fixture.context, unit, code);
+			CpuState cpu = distinct_state();
+			cpu.registers[0] = 0;
+			const auto outcome = fixture.run(code, cpu);
+			require(terminal_seen.calls == 1);
+			require(outcome.event == row.event);
+			require(outcome.retired == index + row.helper_retired);
+			require(terminal_seen.pc == unit_pc + 4U * index);
+			require(terminal_seen.instruction == 0xa900'0c22U);
+			require(terminal_seen.refund == length - index);
+			require(terminal_seen.helper == v2::Helper::pair);
+			require(terminal_seen.write && terminal_seen.span == 16);
+			require(terminal_seen.sp == cpu.sp);
+			/* The adds before the instruction ran, those after did not. */
+			require(cpu.registers[0] == index);
+			require(cpu.pc == unit_pc + 4U * index +
+						  (row.event == Event::continued ? 4U : 0U));
+		}
+	}
+}
+
 } // namespace
 
 int main()
@@ -608,5 +1004,8 @@ int main()
 	a_signal_inside_a_unit_sees_the_frame_record();
 	a_unit_in_a_later_slab_exits_through_its_own_thunk();
 	a_unit_that_does_not_reach_is_refused_and_stores_nothing();
+	the_bridge_keeps_what_the_refill_may_not_change();
+	a_hit_skips_the_refill_and_a_miss_calls_it_once();
+	the_terminal_exit_reports_the_instruction_and_its_count();
 	return 0;
 }

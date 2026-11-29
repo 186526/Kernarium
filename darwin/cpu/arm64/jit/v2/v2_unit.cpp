@@ -3,8 +3,9 @@
 
 namespace uml::cpu::arm64::jit::v2 {
 
-UnitBuilder::UnitBuilder(std::uint64_t pc, std::size_t length) noexcept
-	: pc_{pc}, length_{length}
+UnitBuilder::UnitBuilder(std::uint64_t pc, std::size_t length,
+			 bool tbi) noexcept
+	: pc_{pc}, length_{length}, tbi_{tbi}
 {
 	if (length == 0 || length > maximum_unit_instructions) {
 		failed_ = true;
@@ -108,6 +109,16 @@ void UnitBuilder::exit_register(ExitKind kind, std::uint32_t index) noexcept
 	branch_to_exit(kind, index);
 }
 
+void UnitBuilder::add_site(std::uint16_t first, std::uint16_t second,
+			   const SiteRecord &site) noexcept
+{
+	if (pending_count_ == pending_.size()) {
+		failed_ = true;
+		return;
+	}
+	pending_[pending_count_++] = {first, second, site};
+}
+
 void UnitBuilder::finish() noexcept
 {
 	if (failed_)
@@ -120,6 +131,26 @@ void UnitBuilder::finish() noexcept
 		return;
 	}
 	exit(ExitKind::budget, 0);
+	/* The cold stub of each memory access: it names itself in scratch2, so
+	 * that the thunk finds its record, and leaves for the thunk. */
+	for (std::size_t index = 0; index < pending_count_ && !failed_; ++index) {
+		auto site = pending_[index].site;
+		site.stub_word = static_cast<std::uint16_t>(count_);
+		for (const auto branch : {pending_[index].first,
+					  pending_[index].second}) {
+			if (branch == no_word)
+				continue;
+			bind_forward(branch);
+		}
+		emit(encode::address_of_self(scratch2));
+		const auto word = count_;
+		emit(encode::branch);
+		if (!fixups_.add({.word = static_cast<std::uint16_t>(word),
+				  .kind = FixupKind::branch26, .external = true,
+				  .target = thunk_memory_slow_offset()}))
+			failed_ = true;
+		sites_[site_count_++] = site;
+	}
 }
 
 } // namespace uml::cpu::arm64::jit::v2

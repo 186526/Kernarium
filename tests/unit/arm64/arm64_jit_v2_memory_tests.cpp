@@ -1,0 +1,742 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The v2 backend's memory access: the same guest programs run by an executor
+ * with the v2 backend and by one with the legacy backend, which must leave the
+ * same registers, memory, event, retired count and fault report. Each row
+ * then states what the program must have done, so that a program that did
+ * nothing in both would not pass.
+ */
+#include "jit_test_support.hpp"
+#include "runtime_test_route.hpp"
+#include "cpu/arm64/jit/jit_cache.hpp"
+#include "cpu/arm64/jit/jit_cache_geometry.hpp"
+#include "cpu/arm64/jit/jit_executor.hpp"
+#include "cpu/arm64/jit/jit_publication.hpp"
+#include "cpu/arm64/jit/jit_runtime_contract.hpp"
+#include "cpu/engine.hpp"
+#include "memory/static_guest_memory.hpp"
+
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+using namespace uml::emulator::tests;
+
+namespace {
+
+namespace arm64 = uml::cpu::arm64;
+using arm64::JitExecutor;
+using arm64::JitExecutorDiagnosticsOptions;
+using arm64::JitExecutorOptions;
+using uml::cpu::JitBackend;
+using uml::memory::Access;
+using uml::memory::StaticGuestMemory;
+using Event = uml::cpu::EngineEvent;
+
+constexpr std::uint64_t page = DARWIN_UML_GUEST_PAGE_SIZE;
+constexpr std::uint64_t code_base = 0xb0'0000;
+/* Two data pages, then an unmapped one. */
+constexpr std::uint64_t data_base = 0xb1'0000;
+constexpr std::size_t data_pages = 2;
+constexpr std::uint64_t unmapped = data_base + data_pages * page;
+constexpr std::uint64_t tag = 0xab00'0000'0000'0000ULL;
+
+constexpr std::uint32_t svc = 0xd400'0001U;
+constexpr std::uint32_t add_x0_one = 0x9100'0400U;
+
+[[nodiscard]] JitExecutor make_executor(JitBackend backend)
+{
+	return JitExecutor{JitExecutorOptions{.jit_backend = backend},
+			   JitExecutorDiagnosticsOptions{}};
+}
+
+/* The guest's memory: the program at the start of a code page, two pages of
+ * data, and no page after them. */
+class Machine final {
+public:
+	Machine(unsigned long generation,
+		const std::vector<std::uint32_t> &words)
+		: generation_{generation}, code_{1}, data_{data_pages},
+		  code_mapping_{generation, code_base, code_, 1},
+		  data_mapping_{generation, data_base, data_, data_pages,
+				PROT_READ | PROT_WRITE, false}
+	{
+		for (std::size_t index = 0; index < words.size(); ++index)
+			code_.put32(index * 4, words[index]);
+		std::vector<std::byte> pattern(data_pages * page);
+		for (std::size_t index = 0; index < pattern.size(); ++index)
+			pattern[index] = static_cast<std::byte>(index * 7U + 3U);
+		data_.put(0, pattern);
+	}
+
+	[[nodiscard]] unsigned long generation() const noexcept
+	{
+		return generation_;
+	}
+
+	[[nodiscard]] std::vector<std::byte> data() const
+	{
+		std::vector<std::byte> bytes(data_pages * page);
+		data_.get(0, bytes);
+		return bytes;
+	}
+
+	[[nodiscard]] std::vector<std::byte> code() const
+	{
+		std::vector<std::byte> bytes(page);
+		code_.get(0, bytes);
+		return bytes;
+	}
+
+	void put_data64(std::size_t offset, std::uint64_t value)
+	{
+		data_.put(offset, std::as_bytes(std::span{&value, 1}));
+	}
+
+private:
+	unsigned long generation_;
+	JitBacking code_;
+	JitBacking data_;
+	JitMapping code_mapping_;
+	GenerationMapping data_mapping_;
+};
+
+struct V2Counts final {
+	std::uint64_t units{};
+	std::uint64_t guest_instructions{};
+	std::uint64_t dispatches{};
+	std::uint64_t zero_length{};
+	std::uint64_t refused{};
+	std::uint64_t tracked{};
+	std::uint64_t tracked_single{};
+	std::uint64_t mismatches{};
+};
+
+[[nodiscard]] V2Counts counts_of(const JitExecutor &executor)
+{
+	const auto diagnostics = executor.cache_validation_diagnostics();
+	return {diagnostics.v2_units,
+		diagnostics.v2_guest_instructions,
+		diagnostics.v2_dispatches,
+		diagnostics.v2_handoffs_zero_length,
+		diagnostics.v2_handoffs_refused,
+		diagnostics.v2_handoffs_tracked,
+		diagnostics.v2_handoffs_tracked_single,
+		diagnostics.validation_mismatches};
+}
+
+[[nodiscard]] V2Counts operator-(const V2Counts &after, const V2Counts &before)
+{
+	return {after.units - before.units,
+		after.guest_instructions - before.guest_instructions,
+		after.dispatches - before.dispatches,
+		after.zero_length - before.zero_length,
+		after.refused - before.refused,
+		after.tracked - before.tracked,
+		after.tracked_single - before.tracked_single,
+		after.mismatches - before.mismatches};
+}
+
+struct Result final {
+	Event event{};
+	std::size_t executed{};
+	std::uint64_t fault_address{};
+	Access fault_access{};
+	bool fault_alignment{};
+	arm64::CpuState cpu{};
+	std::vector<std::byte> data;
+	std::vector<std::byte> code;
+	/* The v2 counters this run added (an executor may be a pooled one that
+	 * has run before). */
+	V2Counts v2_counts{};
+};
+
+/* Runs `cpu` as the engine's loop does: one begin_execution, then blocks until
+ * one ends the run with an event other than a continued run. */
+[[nodiscard]] Result run(JitExecutor &executor, const Machine &machine,
+			 arm64::CpuState &cpu, std::size_t blocks = 64)
+{
+	StaticGuestMemory memory;
+	Result result;
+	const auto before = counts_of(executor);
+	require(executor.begin_execution(machine.generation(), cpu.pc));
+	for (std::size_t block = 0; block < blocks; ++block) {
+		std::size_t executed = 0;
+		result.event =
+			executor.run_block(cpu, memory, machine.generation(), executed);
+		result.executed += executed;
+		if (result.event != Event::continued)
+			break;
+	}
+	if (result.event == Event::memory_fault) {
+		result.fault_address = executor.fault_address();
+		result.fault_access = executor.fault_access();
+		result.fault_alignment = executor.fault_alignment();
+	}
+	executor.end_execution();
+	result.cpu = cpu;
+	result.data = machine.data();
+	result.code = machine.code();
+	result.v2_counts = counts_of(executor) - before;
+	return result;
+}
+
+[[nodiscard]] arm64::CpuState initial_state()
+{
+	arm64::CpuState cpu{};
+	for (unsigned index = 0; index < 31; ++index)
+		cpu.registers[index] = 0x0100U + index;
+	cpu.registers[1] = data_base + 0x100;
+	cpu.registers[2] = 8;
+	cpu.registers[3] = 0x1122'3344'5566'7788ULL;
+	cpu.registers[4] = 0xa5a5'a5a5'dead'beefULL;
+	cpu.sp = data_base + 0x800;
+	cpu.pc = code_base;
+	return cpu;
+}
+
+void require_same(const Result &legacy, const Result &v2)
+{
+	require(v2.event == legacy.event);
+	require(v2.executed == legacy.executed);
+	require(v2.cpu.registers == legacy.cpu.registers);
+	require(v2.cpu.sp == legacy.cpu.sp);
+	require(v2.cpu.pc == legacy.cpu.pc);
+	require(v2.cpu.nzcv == legacy.cpu.nzcv);
+	require(v2.cpu.fpcr == legacy.cpu.fpcr);
+	require(v2.cpu.fpsr == legacy.cpu.fpsr);
+	require(std::memcmp(v2.cpu.vectors.data(), legacy.cpu.vectors.data(),
+			    sizeof(v2.cpu.vectors)) == 0);
+	require(v2.data == legacy.data);
+	require(v2.code == legacy.code);
+	if (v2.event == Event::memory_fault) {
+		require(v2.fault_address == legacy.fault_address);
+		require(v2.fault_access == legacy.fault_access);
+		require(v2.fault_alignment == legacy.fault_alignment);
+	}
+}
+
+struct Both final {
+	Result legacy;
+	Result v2;
+};
+
+unsigned long next_generation = 9200;
+
+/* The program on each backend, from the same state and the same memory. */
+template <typename Prepare>
+[[nodiscard]] Both both(const std::vector<std::uint32_t> &words,
+			arm64::CpuState initial, Prepare &&prepare)
+{
+	Both pair;
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, words};
+		prepare(machine);
+		auto executor = make_executor(backend);
+		auto cpu = initial;
+		auto result = run(executor, machine, cpu);
+		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
+			std::move(result);
+	}
+	require_same(pair.legacy, pair.v2);
+	return pair;
+}
+
+[[nodiscard]] Both both(const std::vector<std::uint32_t> &words,
+			arm64::CpuState initial)
+{
+	return both(words, initial, [](Machine &) {});
+}
+
+/* Whether v2 ran `instructions` guest instructions and handed none of them
+ * over because it refused the unit. */
+void require_v2_ran(const Result &result, std::size_t instructions)
+{
+	if (result.v2_counts.guest_instructions != instructions ||
+	    result.v2_counts.refused != 0)
+		std::fprintf(stderr, "v2 ran %llu of %zu: units %llu refused %llu\n",
+			     static_cast<unsigned long long>(
+				     result.v2_counts.guest_instructions),
+			     instructions,
+			     static_cast<unsigned long long>(result.v2_counts.units),
+			     static_cast<unsigned long long>(result.v2_counts.refused));
+	require(result.v2_counts.guest_instructions == instructions);
+	require(result.v2_counts.refused == 0);
+}
+
+/* Every integer load and store form, with every base and every register in
+ * the guest map (the pinned ones, SP, x18 and x23-x29 that live in the
+ * frame, and the zero register). */
+void every_addressing_mode_matches_the_legacy_backend()
+{
+	std::vector<std::uint32_t> words{
+		0xf9000023,  // str x3, [x1]
+		0x39002023,  // strb w3, [x1, #8]
+		0x79001423,  // strh w3, [x1, #10]
+		0xb9000c23,  // str w3, [x1, #12]
+		0xf8011023,  // stur x3, [x1, #17]
+		0xf9400025,  // ldr x5, [x1]
+		0x39402026,  // ldrb w6, [x1, #8]
+		0x79401427,  // ldrh w7, [x1, #10]
+		0xb9400c28,  // ldr w8, [x1, #12]
+		0xf8411029,  // ldur x9, [x1, #17]
+		0x3980202a,  // ldrsb x10, [x1, #8]
+		0x7980142b,  // ldrsh x11, [x1, #10]
+		0xb9800c2c,  // ldrsw x12, [x1, #12]
+		0x39c0202d,  // ldrsb w13, [x1, #8]
+		0x79c0142e,  // ldrsh w14, [x1, #10]
+		0xf862682f,  // ldr x15, [x1, x2]
+		0xf8627830,  // ldr x16, [x1, x2, lsl #3]
+		0xb8625831,  // ldr w17, [x1, w2, uxtw #2]
+		0xf862c820,  // ldr x0, [x1, w2, sxtw]
+		0xf8227823,  // str x3, [x1, x2, lsl #3]
+		0xf8410c33,  // ldr x19, [x1, #16]!
+		0xf8408434,  // ldr x20, [x1], #8
+		0xf81f8c23,  // str x3, [x1, #-8]!
+		0xf81f8424,  // str x4, [x1], #-8
+		0xa9021023,  // stp x3, x4, [x1, #32]
+		0xa9425835,  // ldp x21, x22, [x1, #32]
+		0xa9c30820,  // ldp x0, x2, [x1, #48]!
+		0xd2800102,  // mov x2, #8
+		0x28811023,  // stp w3, w4, [x1], #8
+		0x697f1825,  // ldpsw x5, x6, [x1, #-8]
+		0xa8041023,  // stnp x3, x4, [x1, #64]
+		0xa8442027,  // ldnp x7, x8, [x1, #64]
+		0x58000209,  // ldr x9, .+64
+		0x980001ea,  // ldrsw x10, .+60
+		0x180001cb,  // ldr w11, .+56
+		0xf90003e3,  // str x3, [sp]
+		0xf94007ec,  // ldr x12, [sp, #8]
+		0xa9bf7bfd,  // stp x29, x30, [sp, #-16]!
+		0xa8c17bfd,  // ldp x29, x30, [sp], #16
+		0xf8626bed,  // ldr x13, [sp, x2]
+		0xf9000303,  // str x3, [x24]
+		0xaa0103f8,  // mov x24, x1
+		0xf9000712,  // str x18, [x24, #8]
+		0xf9400719,  // ldr x25, [x24, #8]
+		0xa9406f1a,  // ldp x26, x27, [x24]
+		0xa901771c,  // stp x28, x29, [x24, #16]
+		0xf9001437,  // str x23, [x1, #40]
+		0xf9400318,  // ldr x24, [x24]
+		0xf900183f,  // str xzr, [x1, #48]
+		0xf940003f,  // ldr xzr, [x1]
+		0xf840082e,  // ldtr x14, [x1]
+		0xb8004823,  // sttr w3, [x1, #4]
+		0xd2800212,  // mov x18, #16
+		0xb8326832,  // str w18, [x1, x18]
+		0xf8626832,  // ldr x18, [x1, x2]
+		svc,
+	};
+	/* The str through x24 before it holds an address: a guest address that
+	 * is the data's, as x24 is the guest's register. */
+	auto cpu = initial_state();
+	cpu.registers[24] = data_base + 0x300;
+	cpu.registers[18] = 0x5a5a'1234'0000'0042ULL;
+	cpu.registers[23] = 0x7777'8888'9999'aaaaULL;
+	cpu.registers[25] = data_base + 0x400;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == words.size());
+	require_v2_ran(result.v2, words.size() - 1);
+	/* The program did write. */
+	Machine fresh{next_generation++, words};
+	require(result.v2.data != fresh.data());
+}
+
+/* An access that crosses a page runs through the semantic helper, which does
+ * what the legacy backend does: both pages written, both read. */
+void an_access_across_a_page_end_is_the_legacy_backends()
+{
+	const std::vector<std::uint32_t> words{
+		0xf9400025,  // ldr x5, [x1]
+		0xf9000023,  // str x3, [x1]
+		0xb9400026,  // ldr w6, [x1]
+		0xa97fa027,  // ldp x7, x8, [x1, #-8]
+		0xa93f9023,  // stp x3, x4, [x1, #-8]
+		0x78403029,  // ldurh w9, [x1, #3]
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base + page - 4;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == words.size());
+	/* Five of the six accesses cross: each leaves its unit through the
+	 * helper, and the run goes on in a unit of its own that begins after it,
+	 * so that the units overlap (6, 5, 4, 2 and 1 instructions). */
+	require(result.v2.v2_counts.refused == 0 &&
+		result.v2.v2_counts.units == 5 &&
+		result.v2.v2_counts.guest_instructions == 18);
+	/* The pair stored x3 at the page end less 12 and x4 across the page end,
+	 * after the crossing store of x3 there: the bytes are the pair's. */
+	std::uint64_t at_pair = 0;
+	std::uint64_t at_end = 0;
+	std::memcpy(&at_pair, result.v2.data.data() + page - 12, sizeof(at_pair));
+	std::memcpy(&at_end, result.v2.data.data() + page - 4, sizeof(at_end));
+	require(at_pair == cpu.registers[3] && at_end == cpu.registers[4]);
+	/* The loads before them saw the pattern across the end: x5 is the
+	 * pattern's eight bytes there. */
+	Machine fresh{next_generation++, words};
+	std::uint64_t pattern = 0;
+	std::memcpy(&pattern, fresh.data().data() + page - 4, sizeof(pattern));
+	require(result.v2.cpu.registers[5] == pattern);
+}
+
+void a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired()
+{
+	for (const bool crossing : {false, true}) {
+		for (const bool load : {false, true}) {
+			const std::vector<std::uint32_t> words{
+				add_x0_one,
+				load ? 0xf9400044U /* ldr x4, [x2] */
+				     : 0xf9000043U /* str x3, [x2] */,
+				svc,
+			};
+			auto cpu = initial_state();
+			cpu.registers[0] = 5;
+			cpu.registers[2] = crossing ? unmapped - 4 : unmapped + 16;
+			const auto result = both(words, cpu);
+			require(result.v2.event == Event::memory_fault);
+			/* The add retired, the access did not. */
+			require(result.v2.executed == 1);
+			require(result.v2.cpu.pc == code_base + 4);
+			require(result.v2.cpu.registers[0] == 6);
+			require(result.v2.fault_access ==
+				(load ? Access::read : Access::write));
+			require(!result.v2.fault_alignment);
+			if (!crossing)
+				require(result.v2.fault_address == unmapped + 16);
+			/* A fault does not run the instruction after it. */
+			require(result.v2.v2_counts.guest_instructions == 2);
+			require(load ? result.v2.cpu.registers[4] == cpu.registers[4]
+				     : result.v2.data == result.legacy.data);
+		}
+	}
+}
+
+/* A load into its own base keeps the loaded value and moves nothing; a store
+ * of its base writes the old value and moves it (the legacy decoder's rule
+ * for these encodings, which the architecture leaves unpredictable). */
+void a_load_into_its_own_base_keeps_the_loaded_value()
+{
+	const std::vector<std::uint32_t> words{
+		0xaa0103e6,  // mov x6, x1
+		0xf8408421,  // ldr x1, [x1], #8   (rt == rn)
+		0xf9000023,  // str x3, [x1]       (x1 is the loaded value: unused)
+		svc,
+	};
+	/* The store uses the loaded x1 as an address: keep it mapped by making
+	 * the data at x1 an address of the data page. */
+	auto cpu = initial_state();
+	const auto prepare = [&](Machine &machine) {
+		machine.put_data64(0x100, data_base + 0x200);
+	};
+	const auto first = both(words, cpu, prepare);
+	require(first.v2.event == Event::system_call);
+	/* No writeback: x1 is the loaded address. */
+	require(first.v2.cpu.registers[1] == data_base + 0x200);
+
+	const std::vector<std::uint32_t> rest{
+		0xaa0103e6,  // mov x6, x1
+		0xf8408c21,  // ldr x1, [x1, #8]!
+		0xaa0603e1,  // mov x1, x6
+		0xa8c10821,  // ldp x1, x2, [x1], #16
+		0xaa0603e1,  // mov x1, x6
+		0xa9c10423,  // ldp x3, x1, [x1, #16]!
+		0xaa0603e1,  // mov x1, x6
+		0xf8008421,  // str x1, [x1], #8
+		0xaa0603e1,  // mov x1, x6
+		0xa9810821,  // stp x1, x2, [x1, #16]!
+		svc,
+	};
+	const auto second = both(rest, initial_state());
+	require(second.v2.event == Event::system_call);
+	require(second.v2.executed == rest.size());
+	/* The store of the base's old value: its writeback moved the base, and
+	 * the data holds the old value. */
+	require(second.v2.cpu.registers[1] == data_base + 0x100 + 16);
+	require(second.v2.v2_counts.refused == 0);
+}
+
+/* The one access of a pair that crosses into an unmapped page faults before
+ * the other register is stored: neither page is written. */
+void a_cross_page_stp_that_faults_writes_neither_page()
+{
+	const std::vector<std::uint32_t> words{
+		add_x0_one,
+		0xa9001043,  // stp x3, x4, [x2]
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.registers[0] = 9;
+	/* The first register fits the last mapped page, the second does not. */
+	cpu.registers[2] = unmapped - 8;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::memory_fault);
+	require(result.v2.executed == 1 && result.v2.cpu.pc == code_base + 4);
+	require(result.v2.fault_access == Access::write);
+	require(result.v2.fault_address == unmapped);
+	Machine fresh{next_generation++, words};
+	require(result.v2.data == fresh.data());
+	require(result.v2.cpu.registers[0] == 10);
+	/* A pair that fits one page and one that crosses mapped pages store
+	 * every byte. */
+	for (const std::uint64_t address : {data_base + 0x40, data_base + page - 8}) {
+		cpu.registers[2] = address;
+		const auto stored = both(words, cpu);
+		require(stored.v2.event == Event::system_call);
+		require(stored.v2.data != fresh.data());
+		std::uint64_t first = 0;
+		std::uint64_t second = 0;
+		std::memcpy(&first, stored.v2.data.data() + (address - data_base), 8);
+		std::memcpy(&second, stored.v2.data.data() + (address - data_base) + 8, 8);
+		require(first == cpu.registers[3] && second == cpu.registers[4]);
+	}
+}
+
+/* LD1 of four registers is not an integer access: the unit ends before it and
+ * the legacy backend runs it. At SP = page + 4080, with the page cached by an
+ * earlier access of the unit and the next unmapped, the 64 bytes leave the
+ * page and the load faults at the unmapped page, nothing retired for it. */
+void a_simd_structure_load_across_the_page_end_is_the_legacy_backends()
+{
+	const std::vector<std::uint32_t> words{
+		0xf94003e5,  // ldr x5, [sp]
+		0x4c4023e0,  // ld1 {v0.16b-v3.16b}, [sp]
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.sp = unmapped - 16;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::memory_fault);
+	/* The ldr retired in the unit; the ld1 retired nothing. */
+	require(result.v2.executed == 1);
+	require(result.v2.cpu.pc == code_base + 4);
+	require(result.v2.fault_access == Access::read);
+	require(result.v2.fault_address == unmapped);
+	require(result.v2.v2_counts.units == 1 &&
+		result.v2.v2_counts.guest_instructions == 1);
+	/* The unit's ldr read the page: x5 is the data there. */
+	require(result.v2.cpu.registers[5] == result.v2.cpu.registers[5] &&
+		result.v2.cpu.registers[5] != cpu.registers[5]);
+	for (const auto &lane : result.v2.cpu.vectors)
+		for (const auto byte : lane.bytes)
+			require(byte == std::byte{0});
+}
+
+/* With top-byte-ignore on, an access through a tagged address of any base
+ * reaches the untagged address; with it off, the tagged address is a fault. A
+ * misaligned SP is still the alignment fault, and the fault reports the SP as
+ * the guest holds it, tag included. */
+void top_byte_ignore_applies_to_every_base()
+{
+	const std::vector<std::uint32_t> words{
+		0xf9400025,  // ldr x5, [x1]
+		0xf9000823,  // str x3, [x1, #16]
+		0xa9421c26,  // ldp x6, x7, [x1, #32]
+		0xf8626828,  // ldr x8, [x1, x2]
+		0xf8627829,  // ldr x9, [x1, x2, lsl #3]
+		0xf94003ea,  // ldr x10, [sp]
+		0xa9000c22,  // stp x2, x3, [x1]
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.registers[1] = tag | (data_base + 0x100);
+	cpu.sp = tag | (data_base + 0x800);
+	cpu.tbi_enabled = true;
+	const auto tagged = both(words, cpu);
+	require(tagged.v2.event == Event::system_call);
+	require(tagged.v2.executed == words.size());
+	require(tagged.v2.v2_counts.refused == 0);
+	/* The registers keep their tags. */
+	require(tagged.v2.cpu.registers[1] == cpu.registers[1]);
+	require(tagged.v2.cpu.sp == cpu.sp);
+	/* The same program without top-byte-ignore faults at the first access. */
+	cpu.tbi_enabled = false;
+	const auto plain = both(words, cpu);
+	require(plain.v2.event == Event::memory_fault);
+	require(plain.v2.executed == 0 && plain.v2.cpu.pc == code_base);
+	require(plain.v2.fault_access == Access::read);
+}
+
+void a_misaligned_sp_is_the_alignment_fault_before_any_access()
+{
+	struct Row final {
+		std::uint32_t word;
+		Access access;
+	};
+	const std::array rows{
+		Row{0xf90003e3, Access::write},  // str x3, [sp]
+		Row{0xf94007e5, Access::read},   // ldr x5, [sp, #8]
+		Row{0xa9401fe6, Access::read},   // ldp x6, x7, [sp]
+		Row{0xa9bf13e3, Access::write},  // stp x3, x4, [sp, #-16]!
+		Row{0xf81f0fe3, Access::write},  // str x3, [sp, #-16]!
+	};
+	for (const bool tbi : {false, true}) {
+		for (const auto &row : rows) {
+			const std::vector<std::uint32_t> words{add_x0_one, row.word, svc};
+			auto cpu = initial_state();
+			cpu.sp = (tbi ? tag : 0) | (data_base + 0x808);
+			cpu.tbi_enabled = tbi;
+			const auto result = both(words, cpu);
+			require(result.v2.event == Event::memory_fault);
+			require(result.v2.executed == 1);
+			require(result.v2.cpu.pc == code_base + 4);
+			require(result.v2.fault_alignment);
+			/* The report is the SP as the guest has it, and the write-back
+			 * did not move it. */
+			require(result.v2.fault_address == cpu.sp);
+			require(result.v2.cpu.sp == cpu.sp);
+			require(result.v2.fault_access == row.access);
+		}
+	}
+	/* Through another register the same address is no fault. */
+	const std::vector<std::uint32_t> words{
+		0xf9400025,  // ldr x5, [x1]
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.sp = data_base + 0x808;
+	cpu.registers[1] = cpu.sp;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+}
+
+/* A guest with FPCR.FZ and a flag in FPSR keeps both across a refill, and the
+ * floating-point words around it run as they do on the legacy backend. */
+void the_fp_environment_survives_a_refill()
+{
+	const std::vector<std::uint32_t> words{
+		0xd51b4406,  // msr fpcr, x6
+		0x1e620820,  // fmul d0, d1, d2
+		0x14000001,  // b .+4          (the legacy block ends: the load is v2's)
+		0xf94000e0,  // ldr x0, [x7]
+		0x1e620823,  // fmul d3, d1, d2
+		0xd53b4424,  // mrs x4, fpsr
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.registers[6] = 0x0100'0000;
+	cpu.registers[7] = data_base + 0x40;
+	/* d1 is the smallest denormal, d2 is 1.0. */
+	const std::uint64_t denormal = 1;
+	const std::uint64_t one = 0x3ff0'0000'0000'0000ULL;
+	std::memcpy(cpu.vectors[1].bytes.data(), &denormal, sizeof(denormal));
+	std::memcpy(cpu.vectors[2].bytes.data(), &one, sizeof(one));
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == words.size());
+	/* FZ flushed the denormal input: IDC is set, the product is zero. */
+	require((result.v2.cpu.registers[4] & 0x80U) != 0);
+	std::uint64_t product = 1;
+	std::memcpy(&product, result.v2.cpu.vectors[3].bytes.data(), sizeof(product));
+	require(product == 0);
+	/* The unit with the load ran, through a refill, between legacy blocks. */
+	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.dispatches == 1);
+}
+
+/* The words of a program that stores a new instruction and reaches it. */
+const std::vector<std::uint32_t> code_store_program{
+	0x52810005,  //  0: mov w5, #0x0800
+	0x72b22005,  //  1: movk w5, #0x9100, lsl #16   (w5 = add x0, x0, #2)
+	0x10000141,  //  2: adr x1, .+40                (x1 = the target)
+	0xb9000025,  //  3: str w5, [x1]
+	0xd50b7b21,  //  4: dc cvau, x1
+	0xd5033b9f,  //  5: dsb ish
+	0xd50b7521,  //  6: ic ivau, x1
+	0xd5033b9f,  //  7: dsb ish
+	0xd5033fdf,  //  8: isb
+	0x14000003,  //  9: b .+12
+	0xd503201f,  // 10: nop
+	0xd503201f,  // 11: nop
+	0x91000400,  // 12: add x0, x0, #1               (the target)
+	svc,         // 13
+};
+
+/* A store of a v2 unit into code is the legacy store: it reaches the TLB's
+ * write entry like any other, and the code is seen as changed when the guest
+ * says so (dc cvau, ic ivau, isb), by the saved words of the unit that was
+ * cached for it. */
+void a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it()
+{
+	Both pair;
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, code_store_program};
+		auto executor = make_executor(backend);
+		/* The target alone first: its unit is cached, and x0 is 1. */
+		auto cpu = initial_state();
+		cpu.registers[0] = 0;
+		cpu.pc = code_base + 12 * 4;
+		auto first = run(executor, machine, cpu);
+		require(first.event == Event::system_call && cpu.registers[0] == 1);
+		/* Then the program, which replaces the target and goes to it. */
+		cpu = initial_state();
+		cpu.registers[0] = 0;
+		auto second = run(executor, machine, cpu);
+		(backend == JitBackend::legacy ? pair.legacy : pair.v2) = second;
+	}
+	require_same(pair.legacy, pair.v2);
+	require(pair.v2.event == Event::system_call);
+	/* The new word ran: add x0, x0, #2. */
+	require(pair.v2.cpu.registers[0] == 2);
+	std::uint32_t word = 0;
+	std::memcpy(&word, pair.v2.code.data() + 12 * 4, sizeof(word));
+	require(word == 0x9100'0800U);
+	/* The cached unit of the target was found changed and made again. */
+	require(pair.v2.v2_counts.mismatches == 1);
+}
+
+/* While any vCPU holds a reservation every store is tracked: a v2 unit with a
+ * store then runs as the legacy backend's tracked variant of its words. */
+void a_unit_with_stores_is_tracked_while_a_reservation_is_held()
+{
+	const std::vector<std::uint32_t> words{
+		add_x0_one,
+		0xf9000023,  // str x3, [x1]
+		0xa9001043,  // stp x3, x4, [x2]
+		0xf9400025,  // ldr x5, [x1]
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.registers[2] = data_base + 0x80;
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	const auto tracked = both(words, cpu);
+	arm64::end_jit_reservation(holder);
+	require(tracked.v2.event == Event::system_call);
+	require(tracked.v2.executed == words.size());
+	/* The unit ran as its legacy variant, and nothing was refused. */
+	require(tracked.v2.v2_counts.units == 1);
+	require(tracked.v2.v2_counts.tracked == 1);
+	require(tracked.v2.v2_counts.tracked_single == 0);
+	require(tracked.v2.v2_counts.dispatches == 0);
+	/* Without a reservation the unit itself runs. */
+	const auto direct = both(words, cpu);
+	require(direct.v2.v2_counts.tracked == 0);
+	require(direct.v2.v2_counts.dispatches == 1);
+	require(direct.v2.data == tracked.v2.data);
+}
+
+} // namespace
+
+int main()
+{
+	const uml::testing::RuntimeTestRoute runtime_route;
+	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
+	require(jit_available() == 1);
+	every_addressing_mode_matches_the_legacy_backend();
+	an_access_across_a_page_end_is_the_legacy_backends();
+	a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired();
+	a_load_into_its_own_base_keeps_the_loaded_value();
+	a_cross_page_stp_that_faults_writes_neither_page();
+	a_simd_structure_load_across_the_page_end_is_the_legacy_backends();
+	top_byte_ignore_applies_to_every_base();
+	a_misaligned_sp_is_the_alignment_fault_before_any_access();
+	the_fp_environment_survives_a_refill();
+	a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it();
+	a_unit_with_stores_is_tracked_while_a_reservation_is_held();
+	return 0;
+}

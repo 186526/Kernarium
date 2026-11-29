@@ -83,7 +83,10 @@ struct JitCacheValidationDiagnostics final {
 	 * whose first word v2 does not lower (zero length) and a miss whose unit
 	 * was refused or could not be placed (each counted at the miss that
 	 * leaves a legacy block in the cache), and a hit on that legacy block
-	 * (cached; the block does not say which of the two made it). */
+	 * (cached; the block does not say which of the two made it). A unit
+	 * with stores that runs while a reservation is held goes as its
+	 * legacy tracked variant (tracked), or as the legacy backend's single
+	 * instruction when that variant cannot be had (tracked_single). */
 	std::uint64_t v2_units{};
 	std::uint64_t v2_guest_instructions{};
 	std::uint64_t v2_words{};
@@ -94,6 +97,8 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_handoffs_step{};
 	std::uint64_t v2_handoffs_trap{};
 	std::uint64_t v2_handoffs_cached{};
+	std::uint64_t v2_handoffs_tracked{};
+	std::uint64_t v2_handoffs_tracked_single{};
 };
 
 struct JitIndirectLinkDiagnostics final {
