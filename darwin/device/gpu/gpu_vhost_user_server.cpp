@@ -431,11 +431,13 @@ public:
      * the other threads are answered as the device answers any, by the order
      * the guest sent them, with no earlier fence left to retire behind.
      *
-     * The risk is one frame at the return: a fence answered here may still
-     * have its host work queued, which iOS may have dropped or which
-     * finishes after the guest has reused what it read, so the picture of the
-     * job in flight at the closing can be missing or torn once. Nothing
-     * else is lost: the host's GPU is idle again when the gate opens. */
+     * The risk is the job in flight at the closing, which is more than one
+     * frame: a fence answered here may still have its host work queued, so the
+     * guest may read or write mapped blob memory while that job runs (wrong
+     * readback or compute data for it), and a layer the job was to draw that
+     * iOS dropped stays missing until the guest draws it again. Host memory is
+     * safe: the commands that end what the job uses are kept and run after
+     * it, and the host's GPU is idle again when the gate opens. */
     void holdBegun() noexcept override
     {
         try {

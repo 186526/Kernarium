@@ -33,8 +33,10 @@ spool's 4 MiB or 2,048 entries. The requests
 behind a waiting one are answered all the same, and everything runs in the order
 it came when the gate opens, except that a request with a fence waits behind a
 waiting one that has one, because the guest retires its fences in order. A fence
-the guest is owed when the gate closes is answered then, without the renderer
-(at the risk of one frame at the return), so none is owed while it is closed.
+the guest is owed when the gate closes is answered then, without the renderer,
+so none is owed while it is closed; the job in flight may then give the guest
+wrong readback or compute data through mapped memory, or lose a cached layer
+that stays missing until it is redrawn, and host memory stays safe.
 A ring the front end stops while it is closed ends the chains it parked and
 nothing else, and the base the front end is given counts them as taken; the
 device is not reset, so nothing reaches the renderer.
