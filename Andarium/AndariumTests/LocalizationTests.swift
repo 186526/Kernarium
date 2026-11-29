@@ -168,9 +168,9 @@ struct LocalizationTests {
     /// `Localization/english-only.json` lists them as identical (the check of
     /// `scripts/localization.py` refuses any other that is).
     private static let notesEveryLanguageKeeps: Set<String> = ["AOT", "JIT", "120 Hz"]
-    /// The one that only Japanese writes as English does: the radio technology's
-    /// name, in Latin letters as iOS's Japanese interface has it.
-    private static let notesJapaneseKeeps: Set<String> = ["Bluetooth LE"]
+    /// The notes that only Japanese writes as English does: none in the notes
+    /// shipped now.
+    private static let notesJapaneseKeeps: Set<String> = []
 
     @Test(arguments: LocalizationTests.languages)
     func everyNoteOfTheReleasesIsTranslated(language: String) throws {
