@@ -24,6 +24,7 @@
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 #include "cpu/engine.hpp"
 #include "cpu/engine_factory.hpp"
@@ -1129,6 +1130,11 @@ struct V2Counts final {
   std::uint64_t handed_trap{};
   /* A hit on a legacy translation that an earlier handoff left cached. */
   std::uint64_t handed_cached{};
+  /* A unit with stores that ran as the legacy backend's tracked variant
+   * while a reservation was held, and the single instruction it fell back to
+   * when it could not be had. */
+  std::uint64_t handed_tracked{};
+  std::uint64_t handed_tracked_single{};
 
   /* Whether the handoffs these counts hold are the executor's design for a
    * case entered in the state `entry`: an SME mode, which the executor
@@ -1157,7 +1163,9 @@ struct V2Counts final {
             handed_sme - before.handed_sme,
             handed_step - before.handed_step,
             handed_trap - before.handed_trap,
-            handed_cached - before.handed_cached};
+            handed_cached - before.handed_cached,
+            handed_tracked - before.handed_tracked,
+            handed_tracked_single - before.handed_tracked_single};
   }
   V2Counts &operator+=(const V2Counts &other) noexcept {
     units_compiled += other.units_compiled;
@@ -1170,6 +1178,8 @@ struct V2Counts final {
     handed_step += other.handed_step;
     handed_trap += other.handed_trap;
     handed_cached += other.handed_cached;
+    handed_tracked += other.handed_tracked;
+    handed_tracked_single += other.handed_tracked_single;
     return *this;
   }
 };
@@ -1251,7 +1261,9 @@ public:
               seen.v2_handoffs_sme,
               seen.v2_handoffs_step,
               seen.v2_handoffs_trap,
-              seen.v2_handoffs_cached};
+              seen.v2_handoffs_cached,
+              seen.v2_handoffs_tracked,
+              seen.v2_handoffs_tracked_single};
     }
 #endif
     return {};
@@ -1673,6 +1685,33 @@ struct Options final {
   std::size_t passes{1};
 };
 
+/* Of the program words in the load/store class, by the v2 lowering
+ * predicate: the ones v2 lowers (by form) and the ones it does not (the
+ * SIMD&FP forms, ordered, exclusive and atomic forms, prefetches and
+ * structures). */
+struct V2MemoryWords final {
+  std::size_t lowered{};
+  std::size_t loads{};
+  std::size_t stores{};
+  std::size_t pairs{};
+  std::size_t literals{};
+  std::size_t register_offsets{};
+  std::size_t indexed{};
+  std::size_t handed{};
+
+  V2MemoryWords &operator+=(const V2MemoryWords &other) noexcept {
+    lowered += other.lowered;
+    loads += other.loads;
+    stores += other.stores;
+    pairs += other.pairs;
+    literals += other.literals;
+    register_offsets += other.register_offsets;
+    indexed += other.indexed;
+    handed += other.handed;
+    return *this;
+  }
+};
+
 struct Counts final {
   std::size_t records{};
   std::size_t cases{};
@@ -1688,6 +1727,7 @@ struct Counts final {
   std::size_t v2_entry_handed{};
   std::size_t v2_words_lowered{};
   std::size_t v2_words_handed{};
+  V2MemoryWords v2_memory;
   std::size_t v2_cases_without_lowered_words{};
   /* As the executor counted it, over the cases it ran. Of the cases whose
    * first word v2 lowers: those where it entered a unit, those where it
@@ -1895,8 +1935,28 @@ private:
      * its lane runs, with the lanes it is compared with, the cases whose
      * programs hold such a word, and counts the words by who runs them. */
     std::size_t lowered_words = 0;
-    for (const auto &word : program.words)
+    V2MemoryWords memory_words;
+    for (const auto &word : program.words) {
       lowered_words += ::uml::cpu::arm64::jit::v2::lowers(word.word);
+      /* The load/store class: op0 bits 28:25 are x1x0. */
+      if ((word.word & 0x0a00'0000U) != 0x0800'0000U)
+        continue;
+      using Mode = ::uml::cpu::arm64::jit::v2::MemoryForm::Mode;
+      const auto form = ::uml::cpu::arm64::jit::v2::decode_memory(word.word);
+      if (!form) {
+        ++memory_words.handed;
+        continue;
+      }
+      ++memory_words.lowered;
+      ++(form->load ? memory_words.loads
+                    : memory_words.stores);
+      memory_words.pairs += form->pair;
+      memory_words.literals += form->mode == Mode::literal;
+      memory_words.register_offsets +=
+          form->mode == Mode::register_offset;
+      memory_words.indexed += form->mode == Mode::pre_index ||
+                                        form->mode == Mode::post_index;
+    }
     if (options_.run_jit_v2 && lowered_words == 0U) {
       ++counts_.v2_cases_without_lowered_words;
       return true;
@@ -1987,6 +2047,7 @@ private:
                : counts_.v2_entry_handed);
         counts_.v2_words_lowered += lowered_words;
         counts_.v2_words_handed += program.words.size() - lowered_words;
+        counts_.v2_memory += memory_words;
       } else {
         ++(lane == Lane::gadgets ? counts_.gadgets : counts_.jit);
       }
@@ -2891,6 +2952,14 @@ int main(int argc, char **argv) {
                   counts.v2_entry_handed, counts.v2_words_lowered,
                   counts.v2_words_handed,
                   counts.v2_cases_without_lowered_words);
+      std::printf("jit-v2 lane, memory words by the lowering predicate "
+                  "(not observed): lowered=%zu (loads=%zu stores=%zu "
+                  "pairs=%zu literals=%zu register-offset=%zu "
+                  "pre-or-post-indexed=%zu) handed-to-legacy=%zu\n",
+                  counts.v2_memory.lowered, counts.v2_memory.loads,
+                  counts.v2_memory.stores, counts.v2_memory.pairs,
+                  counts.v2_memory.literals, counts.v2_memory.register_offsets,
+                  counts.v2_memory.indexed, counts.v2_memory.handed);
       const auto &seen = counts.v2_observed;
       std::printf("jit-v2 lane, counted by its executor: "
                   "entry-lowered-and-a-unit-entered=%zu "
@@ -2901,14 +2970,15 @@ int main(int argc, char **argv) {
                   " words-compiled=%" PRIu64
                   " handoffs(zero-length=%" PRIu64 " refused-install=%" PRIu64
                   " sme-mode=%" PRIu64 " step=%" PRIu64 " trap=%" PRIu64
-                  " cached-legacy=%" PRIu64
+                  " cached-legacy=%" PRIu64 " tracked=%" PRIu64
+                  " tracked-single=%" PRIu64
                   ") lane-comparisons=%zu mismatches=%zu\n",
                   counts.v2_entry_entered, counts.v2_entry_by_design,
                   counts.v2_not_run, seen.units_entered, seen.units_compiled,
                   seen.guest_instructions, seen.words, seen.handed_zero_length,
                   seen.handed_refused, seen.handed_sme, seen.handed_step,
-                  seen.handed_trap, seen.handed_cached,
-                  counts.v2_lane_comparisons,
+                  seen.handed_trap, seen.handed_cached, seen.handed_tracked,
+                  seen.handed_tracked_single, counts.v2_lane_comparisons,
                   counts.v2_mismatches);
     }
     if (!counts.gadgets_missing_features.empty()) {
