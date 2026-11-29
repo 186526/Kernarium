@@ -23,7 +23,7 @@ struct BackgroundSectionTests {
 
     private func model(
         mediaBridge: Int? = nil, offered: Bool? = nil, background: BackgroundMode = .default,
-        pictureInPicture: Bool = false
+        pictureInPicture: Bool = false, modes: BackgroundModeAvailability = .on
     ) -> (AppModel, StubDriver) {
         var host = host
         host.supportsPictureInPicture = pictureInPicture
@@ -38,6 +38,9 @@ struct BackgroundSectionTests {
         let driver = StubDriver(plan: .normal)
         model.driver = driver
         model.launchApplied = true
+        // The rows of the section run with the modes available, as a launch
+        // that states them has it; the rows of the modes off say so.
+        model.backgroundModes = modes
         if let offered { model.mediaPassthroughOffered = offered }
         return (model, driver)
     }
@@ -140,7 +143,7 @@ struct BackgroundSectionTests {
         model.setBackgroundMode(.pause)
         #expect(model.guest?.background == .pause)
         #expect(driver.savedGuest?.background == .pause)
-        #expect(BackgroundModeOffer(mediaPassthrough: true).effective(.pause) == .pause)
+        #expect(BackgroundModeOffer(mediaPassthrough: true, availability: .on).effective(.pause) == .pause)
     }
 
     @Test func theChoiceDoesNothingWithoutAGuestOrWhenItIsTheSame() {
@@ -196,5 +199,52 @@ struct BackgroundSectionTests {
         #expect(model.guest?.background == .pictureInPicture, "the choice is stored all the same")
         #expect(model.backgroundModeInForce == .pause)
         #expect(driver.backgroundModeChanges == 0)
+    }
+
+    // MARK: The modes are not available unless the launch says so
+
+    /// Every shipped build: Pause is the only mode, so Home has no Background
+    /// section, whatever the image passes through, the device supports and the
+    /// guest stored.
+    @Test func withTheModesOffHomeHasNoBackgroundSection() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        for stored in BackgroundMode.allCases {
+            let (model, _) = model(offered: true, background: stored, pictureInPicture: true, modes: .off)
+            #expect(model.backgroundOffer.modes == [.pause], "\(stored)")
+            #expect(!model.backgroundOffer.isChoice, "\(stored)")
+            let section = try await read(model, expecting: nil, in: lease)
+            #expect(!section.labels.contains("Background"), "\(stored): \(section.labels)")
+            #expect(!section.labels.contains("When you leave"), "\(stored): \(section.labels)")
+            for mode in BackgroundMode.allCases {
+                #expect(!section.labels.contains(BackgroundWords.note(mode)), "\(stored): \(section.labels)")
+            }
+        }
+    }
+
+    @Test func withTheModesOffNoStoredChoiceIsInForceOrChanged() {
+        for stored in BackgroundMode.allCases {
+            let (model, driver) = model(offered: true, background: stored, pictureInPicture: true, modes: .off)
+            model.phase = .running(.normal)
+            #expect(model.backgroundModeInForce == .pause, "\(stored)")
+            for mode in BackgroundMode.allCases {
+                model.setBackgroundMode(mode)
+            }
+            // What the guest stored stays as it is, on screen and on disk.
+            #expect(model.guest?.background == stored, "\(stored)")
+            #expect(driver.savedGuest == nil, "\(stored)")
+            #expect(driver.backgroundModeChanges == 0, "\(stored)")
+        }
+    }
+
+    @Test func withTheModesOnTheSectionAndTheModesAreAsTheyWere() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (model, _) = model(offered: true, pictureInPicture: true, modes: .on)
+        #expect(model.backgroundOffer.modes == [.pause, .media, .pictureInPicture])
+        #expect(model.backgroundModeInForce == .media)
+        let section = try await read(model, expecting: "When you leave", in: lease)
+        #expect(section.labels.contains("Background"), "\(section.labels)")
+        #expect(section.values["When you leave"] == "Keep media playing", "\(section.values)")
     }
 }
