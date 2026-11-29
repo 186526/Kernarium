@@ -1528,13 +1528,13 @@ struct PauseKeptWalkTests {
 
 struct BackgroundKeptOfferTests {
     @Test func theMenuListsTheModesTheDeviceSupportsInOrder() {
-        #expect(BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true).modes
+        #expect(BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .on).modes
             == [.pause, .media, .pictureInPicture])
-        #expect(BackgroundModeOffer(mediaPassthrough: false, pictureInPicture: true).modes
+        #expect(BackgroundModeOffer(mediaPassthrough: false, pictureInPicture: true, availability: .on).modes
             == [.pause, .pictureInPicture])
-        #expect(BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: false).modes == [.pause, .media])
-        #expect(BackgroundModeOffer(mediaPassthrough: true).modes == [.pause, .media])
-        #expect(BackgroundModeOffer(mediaPassthrough: false).modes == [.pause])
+        #expect(BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: false, availability: .on).modes == [.pause, .media])
+        #expect(BackgroundModeOffer(mediaPassthrough: true, availability: .on).modes == [.pause, .media])
+        #expect(BackgroundModeOffer(mediaPassthrough: false, availability: .on).modes == [.pause])
     }
 }
 

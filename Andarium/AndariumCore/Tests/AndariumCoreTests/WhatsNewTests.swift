@@ -443,6 +443,23 @@ struct WhatsNewCatalogTests {
         #expect(Set(named.compactMap(\.feature)) == Set(WhatsNewFeature.allCases))
     }
 
+    /// Build 19 (version 1.2) is shipped without the two background modes
+    /// (Keep media playing and Picture in Picture), so nothing in the notes
+    /// shipped through that build names them or what they do. A later build
+    /// that offers them says so in its own notes, which this row leaves alone.
+    @Test func versionOnePointTwoDoesNotNameTheBackgroundModes() throws {
+        let releases = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
+        let current = try #require(releases.first { $0.build == 19 })
+        #expect(current.version.hasPrefix("1.2"))
+        #expect(current.entries.map(\.id) == ["screen-area", "bluetooth-le", "jit", "send-feedback", "build-19-fixes"])
+        let shipped = releases.filter { $0.build <= 19 }
+        let words = shipped.flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
+        for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Control Center"] {
+            let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
+            #expect(!named, Comment(rawValue: word))
+        }
+    }
+
     @Test func anEmptyListIsNotes() throws {
         #expect(try decode("[]").isEmpty)
     }

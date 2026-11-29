@@ -806,8 +806,14 @@ out-of-memory status is not, and the failure screen names the
 memory and says to lower it; the settings offer only sizes the process's
 address space holds, so this is a fallback.
 
-- **Background.** A guest left behind the screen is paused (`PauseController`),
-  except in the media mode (`BackgroundMode.media`) and in Picture in Picture
+- **Background.** A guest left behind the screen is paused (`PauseController`).
+  The two modes that keep it running, Keep media playing and Picture in
+  Picture, exist behind the launch setting `ANDARIUM_BACKGROUND_MODES=on`
+  (`BackgroundModeAvailability`) for testing and are not offered: without it
+  the mode in force is Pause for every guest whatever it stores (the stored
+  choice is neither read nor changed), nothing on screen names the modes, and
+  Now Playing shows no card. With the setting, a guest is paused except in the
+  media mode (`BackgroundMode.media`) and in Picture in Picture
   (below): while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
   keeps running with its screen off (the power key, the GPU held, and, while no
@@ -1526,7 +1532,9 @@ channel reads at most once
   is stored as a scale and stays. Native's host allocations count against the
   same iOS process limit as guest RAM; neither the graphics-memory estimate
   nor the memory default counts the display's pixels.
-- **Background.** Home's Background section (`BackgroundSection`) has "When
+- **Background.** With the modes available (`ANDARIUM_BACKGROUND_MODES=on`;
+  otherwise Pause is the only mode and neither Home nor Settings has the
+  section), Home's Background section (`BackgroundSection`) has "When
   you leave", a menu of the modes that work on the image (`BackgroundModeOffer`:
   Pause Android; Keep media playing where the media passes through; Picture in
   Picture where the system supports it, `HostDevice.supportsPictureInPicture`),
@@ -2190,6 +2198,10 @@ otherwise decide. `ANDARIUM_SCREEN_AREA` (`safeArea`, `bottom` or `whole`), or
 `-screenArea` as the preview reads it, states Home's "Screen area" for the run;
 the stored choice stays, and a launch of any harness starts on the default and
 keeps nothing.
+`ANDARIUM_BACKGROUND_MODES=on` makes the two background modes available for the
+run (`BackgroundModeAvailability`, read once at the launch); any other value, and
+none, leaves Pause as the only mode. It states nothing else, so a launch that
+states only it is still the person's own, and the Preview takes `-backgroundModes on`.
 `ANDARIUM_BACKGROUND_QOS` (`user-initiated`, the default, or `default`) states
 whether the vCPUs run at the user-initiated quality of service while a sound is
 lifted behind the screen; `default` leaves them as the system has them.
