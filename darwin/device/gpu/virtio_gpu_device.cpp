@@ -71,14 +71,29 @@ namespace {
  * RESOURCE_INLINE_WRITE (9), which writes into the guest's pages when its
  * resource is a buffer made of them (guestPageBuffer), TRANSFER3D (43) and
  * COPY_TRANSFER3D (45), which read or write the guest's memory, SET_TWEAKS
- * (46), PIPE_RESOURCE_CREATE (48) and everything numbered above, which make
- * resources the device does not know of or reach hardware the host's renderer
- * owns. END_TRANSFERS (44) is a no-op, which Mesa pads the transfer part of
- * every submission with. */
+ * (46) and everything numbered above, which reach hardware the host's
+ * renderer owns. END_TRANSFERS (44) is a no-op, which Mesa pads the transfer
+ * part of every submission with. PIPE_RESOURCE_CREATE (48) makes a resource
+ * that no number of the guest's names yet: a RESOURCE_CREATE_BLOB takes it by
+ * its blob ID, which the device's view of the kept commands records
+ * (pipeResourceCreateLength words, or the command stays). */
 constexpr std::uint64_t spoolableCommandMask =
     (((std::uint64_t {1} << 42U) - 1U) &
      ~((std::uint64_t {1} << 9U) | (std::uint64_t {1} << 21U))) |
-    (std::uint64_t {1} << 44U) | (std::uint64_t {1} << 47U);
+    (std::uint64_t {1} << 44U) | (std::uint64_t {1} << 47U) |
+    (std::uint64_t {1} << 48U);
+
+constexpr std::uint32_t pipeResourceCreateCommand = 48;
+constexpr std::size_t pipeResourceCreateLength = 11;
+constexpr std::size_t pipeResourceBlobIdWord = 11;
+
+/* The key of the pipe resource a context's PIPE_RESOURCE_CREATE names by its
+ * blob ID. */
+[[nodiscard]] constexpr std::uint64_t pipeResourceKey(
+    std::uint32_t context, std::uint32_t blobId) noexcept
+{
+    return (std::uint64_t {context} << 32U) | blobId;
+}
 
 /* A buffer the renderer keeps in the guest's own pages: a PIPE_BUFFER whose
  * bind is VIRGL_BIND_CUSTOM (the renderer copies it from the pages when they
@@ -113,12 +128,39 @@ constexpr std::uint32_t virglBindStaging = std::uint32_t {1} << 19U;
         const std::size_t length = header >> 16U;
         if (command >= 64U ||
             ((spoolableCommandMask >> command) & 1U) == 0 ||
-            length > words - at - 1U) {
+            length > words - at - 1U ||
+            (command == pipeResourceCreateCommand &&
+             length != pipeResourceCreateLength)) {
             return false;
         }
         at += 1U + length;
     }
     return true;
+}
+
+/* The pipe resources the PIPE_RESOURCE_CREATE commands of a buffer that
+ * spoolableCommandBuffer accepted make, by their blob IDs. */
+[[nodiscard]] std::vector<std::uint64_t> pipeResourcesMadeBy(
+    std::uint32_t context, std::span<const std::uint8_t> commands)
+{
+    std::vector<std::uint64_t> made;
+    const std::size_t words = commands.size() / sizeof(std::uint32_t);
+    for (std::size_t at = 0; at < words;) {
+        std::uint32_t header = 0;
+        std::memcpy(
+            &header, commands.data() + at * sizeof(std::uint32_t),
+            sizeof(header));
+        if ((header & 0xffU) == pipeResourceCreateCommand) {
+            std::uint32_t blobId = 0;
+            std::memcpy(
+                &blobId,
+                commands.data() + (at + pipeResourceBlobIdWord) * sizeof(std::uint32_t),
+                sizeof(blobId));
+            made.push_back(pipeResourceKey(context, blobId));
+        }
+        at += 1U + (header >> 16U);
+    }
+    return made;
 }
 
 /* The software renderer of the iOS Simulator has no Vulkan driver, so the
@@ -1363,9 +1405,16 @@ VirtioGpuDevice::ResourceView VirtioGpuDevice::resourceInView(
     std::uint32_t id) const
 {
     if (const auto kept = heldResources_.find(id); kept != heldResources_.end()) {
-        if (!kept->second)
+        switch (kept->second) {
+        case HeldResource::ended:
             return {};
-        return {.kind = ResourceView::Kind::virgl, .backed = *kept->second};
+        case HeldResource::virgl:
+            return {.kind = ResourceView::Kind::virgl};
+        case HeldResource::virglBacked:
+            return {.kind = ResourceView::Kind::virgl, .backed = true};
+        case HeldResource::blob:
+            return {.kind = ResourceView::Kind::blob, .unmapped = true};
+        }
     }
     if (const auto virgl = virglResources_.find(id);
         virgl != virglResources_.end()) {
@@ -1489,7 +1538,48 @@ std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
                 request.subspan(sizeof(*submit), submit->size))) {
             return std::nullopt;
         }
-        return HeldEffect {};
+        HeldEffect effect;
+        effect.pipeResources = pipeResourcesMadeBy(
+            header.contextId, request.subspan(sizeof(*submit), submit->size));
+        if (!effect.pipeResources.empty())
+            effect.type = Type::pipeResourcesMade;
+        return effect;
+    }
+
+    /* A blob of host memory that takes a pipe resource a kept command made:
+     * the resource is the host's, and the guest's pages are not read. The
+     * checks are those of the request when it runs, so that what it refuses it
+     * is left to refuse then. */
+    case protocol::GpuCommand::resourceCreateBlob: {
+        const auto* create = readStructure<protocol::GpuResourceCreateBlob>(request);
+        if (create == nullptr || request.size() != sizeof(*create) ||
+            create->resourceId == protocol::invalidResourceId ||
+            create->header.flags != 0 || create->header.fenceId != 0 ||
+            create->header.ringIndex != 0 ||
+            !headerPaddingIsZero(create->header) || create->size == 0 ||
+            create->size > protocol::hostVisibleSharedMemoryRegionSize ||
+            (create->flags & ~protocol::blobFlagMask) != 0 ||
+            create->memory != protocol::blobMemoryHost3d ||
+            create->entryCount != 0 ||
+            create->blobId > std::numeric_limits<std::uint32_t>::max() ||
+            venusContexts_.contains(header.contextId) ||
+            !contextInView(header.contextId) ||
+            resourceInView(create->resourceId).kind != ResourceView::Kind::none ||
+            !heldPipeResources_.contains(pipeResourceKey(
+                header.contextId, static_cast<std::uint32_t>(create->blobId)))) {
+            return std::nullopt;
+        }
+        const auto heldBlobs = static_cast<std::size_t>(std::count_if(
+            heldResources_.begin(), heldResources_.end(),
+            [](const auto& held) { return held.second == HeldResource::blob; }));
+        if (blobResources_.size() + heldBlobs >=
+            protocol::maximumHostVisibleBlobResources) {
+            return std::nullopt;
+        }
+        HeldEffect effect {Type::blobMade, create->resourceId};
+        effect.pipeResource = pipeResourceKey(
+            header.contextId, static_cast<std::uint32_t>(create->blobId));
+        return effect;
     }
 
     case protocol::GpuCommand::resourceCreate3d: {
@@ -1622,10 +1712,14 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
     if (effect->type != HeldEffect::Type::none) {
         const bool context = effect->type == HeldEffect::Type::contextMade ||
             effect->type == HeldEffect::Type::contextEnded;
-        const bool known = context ? heldContexts_.contains(effect->id)
-                                   : heldResources_.contains(effect->id);
+        const bool pipes = effect->type == HeldEffect::Type::pipeResourcesMade;
+        const bool known = pipes ? false
+            : context ? heldContexts_.contains(effect->id)
+                      : heldResources_.contains(effect->id);
+        const std::size_t added = pipes ? effect->pipeResources.size() : 1U;
         if (!known &&
-            heldContexts_.size() + heldResources_.size() >=
+            heldContexts_.size() + heldResources_.size() +
+                    heldPipeResources_.size() + added >
                 UML_GPU_HELD_SPOOL_ENTRIES) {
             heldFigures_.boundReached = true;
             return waits;
@@ -1645,13 +1739,24 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
                 break;
             case HeldEffect::Type::resourceMade:
             case HeldEffect::Type::resourceUnbacked:
-                heldResources_.insert_or_assign(effect->id, false);
+                heldResources_.insert_or_assign(effect->id, HeldResource::virgl);
                 break;
             case HeldEffect::Type::resourceBacked:
-                heldResources_.insert_or_assign(effect->id, true);
+                heldResources_.insert_or_assign(
+                    effect->id, HeldResource::virglBacked);
                 break;
             case HeldEffect::Type::resourceEnded:
-                heldResources_.insert_or_assign(effect->id, std::nullopt);
+                heldResources_.insert_or_assign(effect->id, HeldResource::ended);
+                break;
+            case HeldEffect::Type::pipeResourcesMade:
+                heldPipeResources_.reserve(
+                    heldPipeResources_.size() + effect->pipeResources.size());
+                heldPipeResources_.insert(
+                    effect->pipeResources.begin(), effect->pipeResources.end());
+                break;
+            case HeldEffect::Type::blobMade:
+                heldResources_.insert_or_assign(effect->id, HeldResource::blob);
+                heldPipeResources_.erase(effect->pipeResource);
                 break;
             }
         } catch (...) {
@@ -1713,6 +1818,7 @@ std::optional<std::uint32_t> VirtioGpuDevice::replayOneSpooled() noexcept
         return destroyedContextId;
     heldContexts_.clear();
     heldResources_.clear();
+    heldPipeResources_.clear();
     if (replayFailures_ != 0) {
         /* One line for the whole replay, whatever failed in it. */
         std::fprintf(
@@ -1734,6 +1840,7 @@ void VirtioGpuDevice::discardSpool() noexcept
     spoolBytes_ = 0;
     heldContexts_.clear();
     heldResources_.clear();
+    heldPipeResources_.clear();
     replayFailures_ = 0;
 }
 

@@ -129,13 +129,15 @@ inline constexpr std::uint32_t otherContextB = 6;
     return submitOf(context, fence, words);
 }
 
-/* A submission of the PIPE_RESOURCE_CREATE command (48), the first thing a
- * client's new rendering context sends (the host log shows 48 bytes), with no
- * fence. */
-[[nodiscard]] inline std::vector<std::uint8_t> pipeResourceCreateSubmit(std::uint32_t context)
+/* A submission of the PIPE_RESOURCE_CREATE command (48) that makes the
+ * resource a blob create names by `blobId`: the first thing a client's new
+ * rendering context sends (the host log shows 48 bytes), with no fence. */
+[[nodiscard]] inline std::vector<std::uint8_t> pipeResourceCreateSubmit(
+    std::uint32_t context, std::uint32_t blobId = 1)
 {
     std::vector<std::uint32_t> words(12, 0);
     words[0] = virglCommand(48, 11);
+    words[11] = blobId;
     return submitOf(context, 0, words);
 }
 
@@ -254,12 +256,13 @@ inline constexpr std::uint32_t pipeTexture2d = 2;
 }
 
 [[nodiscard]] inline std::vector<std::uint8_t> resourceCreateBlob(
-    std::uint32_t context, std::uint32_t resourceId)
+    std::uint32_t context, std::uint32_t resourceId, std::uint64_t blobId = 0)
 {
     protocol::GpuResourceCreateBlob create {};
     create.header.type = static_cast<std::uint32_t>(GpuCommand::resourceCreateBlob);
     create.header.contextId = context;
     create.resourceId = resourceId;
+    create.blobId = blobId;
     create.memory = protocol::blobMemoryHost3d;
     create.flags = protocol::blobFlagMappable;
     create.size = 4096;

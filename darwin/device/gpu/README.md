@@ -16,6 +16,7 @@ a capability set it has fetched, and a cursor command; and it answers as a
 success, keeps in order and runs when the gate opens, the Virgl submissions
 that only change state, create, draw or copy on the host, and the creation and
 destruction of Virgl contexts, resources, their backing and their attachment,
+and a client's PIPE_RESOURCE_CREATE with the host-memory blob that names it,
 with a fence answered when the command is kept and not run. What needs the
 host's GPU or its data waits, parked by the server in the order it came (at most
 4 MiB of requests, and no more than the rings hold): transfers, the commands

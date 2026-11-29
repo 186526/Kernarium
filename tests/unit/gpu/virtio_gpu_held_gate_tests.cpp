@@ -39,6 +39,25 @@ const HeldSetup creationsSucceed {
     .beforeHold = {},
 };
 
+/* The contexts of "another app" for the rows below, made before the gate
+ * closes. */
+HeldSetup withOtherContexts()
+{
+    HeldSetup setup = creationsSucceed;
+    setup.beforeHold = [](OpenGate& open) {
+        (void)sendOpen(open, contextCreate(otherContextA));
+        (void)sendOpen(open, contextCreate(otherContextB));
+    };
+    return setup;
+}
+
+/* An inline write into a buffer, which reads the guest's pages, is a request
+ * that stays parked however much else the device learns to keep. */
+[[nodiscard]] std::vector<std::uint8_t> parkedSubmit(std::uint32_t context)
+{
+    return submitOf(context, 0, {virglCommand(8, 0), virglCommand(9, 0)});
+}
+
 /* A fenced SUBMIT_3D with no commands in it asks the host for nothing but the
  * fence. It is answered while the gate is closed, with its fence, so that the
  * guest thread that waits for the fence goes on; the submission runs when the
@@ -151,22 +170,58 @@ void theRequestsBehindAParkedOneAreAnsweredAndRunInItsOrder()
 }
 
 /* What a person's phone showed: a client's first requests of a new rendering
- * context that the device cannot answer (a PIPE_RESOURCE_CREATE submission, the
- * blob it names) are parked, and the glFinish of two other apps' render
- * threads, which the device can answer, are answered with their fences while
- * the gate is closed, with nothing asked of the renderer. Everything runs in
- * the order it was sent when the gate opens.
+ * context (a PIPE_RESOURCE_CREATE submission, the blob that names it) were
+ * left waiting by the device, and the glFinish of two other apps' render
+ * threads behind them waited for the whole of a hold. Now the device keeps
+ * both, and answers the glFinish with their fences and the teardown of
+ * a context, with nothing asked of the renderer; everything runs in the order
+ * it was sent when the gate opens, and nothing waited.
+ * Mutant: the device does not keep the pipe resource or the blob (and does
+ * not park, as before the change). */
+void aNewClientsFirstRequestsAreKeptAndTheGlFinishBehindThemIsAnswered()
+{
+    const auto text = captureStdout([] {
+        withClosedGate([](Held& held) {
+            const auto head = send(held, pipeResourceCreateSubmit(heldContextId, 30));
+            const auto blob = send(held, resourceCreateBlob(heldContextId, 30, 30));
+            const auto finishA = send(held, glFinishSubmit(otherContextA, heldFenceId));
+            const auto finishB = send(held, glFinishSubmit(otherContextB, heldFenceId + 1));
+            const auto endA = send(held, contextDestroy(otherContextA));
+            requireAnsweredWithoutTheGpu(held, 5,
+                "a request behind a new client's first requests was not answered while held");
+            requireAnswersInOrder(held, {head, blob, finishA, finishB, endA});
+            require(held.guest.responseTo(finishA).fenceId == heldFenceId &&
+                        held.guest.responseTo(finishB).fenceId == heldFenceId + 1 &&
+                        (held.guest.responseTo(finishA).flags & protocol::gpuFlagFence) != 0,
+                    "a glFinish was not answered with its fence");
+            held.gate.release();
+            awaitCondition([&] { return held.events().size() >= 5; });
+            settle(held.socket);
+            require(held.answered() == 5, "a request was answered twice");
+            const auto events = held.events();
+            std::string seen;
+            for (const auto& event : events)
+                seen += event + "; ";
+            require((events == Events {
+                        "submit 3", "createBlob 30", "submit 5", "submit 6", "destroyContext 5"}),
+                    "the requests did not run in the order they were sent: " + seen);
+        }, withOtherContexts());
+    });
+    require(text.find("held requests: waited=0 answered=0 spooled=5 ") != std::string::npos,
+            "something waited: " + text);
+}
+
+/* A request that stays waiting (a readback is one) is taken out of its ring,
+ * and the glFinish of two other apps' render threads and a teardown behind it
+ * are answered with their fences while the gate is closed, with nothing asked
+ * of the renderer. Everything runs in the order it was sent when the gate
+ * opens.
  * Mutant: the device does not park. */
 void aTeardownBehindAParkedRequestIsAnswered()
 {
-    HeldSetup setup = creationsSucceed;
-    setup.beforeHold = [](OpenGate& open) {
-        (void)sendOpen(open, contextCreate(otherContextA));
-        (void)sendOpen(open, contextCreate(otherContextB));
-    };
     withClosedGate([](Held& held) {
-        const auto head = send(held, pipeResourceCreateSubmit(heldContextId));
-        const auto blob = send(held, resourceCreateBlob(heldContextId, 30));
+        const auto head = send(held, parkedSubmit(heldContextId));
+        const auto readback = send(held, transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
         const auto finishA = send(held, glFinishSubmit(otherContextA, heldFenceId));
         const auto finishB = send(held, glFinishSubmit(otherContextB, heldFenceId + 1));
         const auto endA = send(held, contextDestroy(otherContextA));
@@ -181,11 +236,10 @@ void aTeardownBehindAParkedRequestIsAnswered()
         awaitCondition([&] { return held.answered() == 5; });
         settle(held.socket);
         require(held.answered() == 5, "a request was answered twice");
-        requireAnswersInOrder(held, {finishA, finishB, endA, head, blob});
-        require((held.events() == Events {
-                    "submit 3", "createBlob 30", "submit 5", "submit 6", "destroyContext 5"}),
+        requireAnswersInOrder(held, {finishA, finishB, endA, head, readback});
+        require((held.events() == Events {"submit 3", "submit 5", "submit 6", "destroyContext 5"}),
                 "the requests did not run in the order they were sent");
-    }, setup);
+    }, withOtherContexts());
 }
 
 /* The limit that stays: a parked request that carries a fence holds the fences
@@ -212,25 +266,6 @@ void aFencedParkedRequestStillHoldsLaterFences()
                     held.guest.responseTo(finish).fenceId == heldFenceId + 1,
                 "the fences did not retire in order");
     });
-}
-
-/* The contexts of "another app" for the rows below, made before the gate
- * closes. */
-HeldSetup withOtherContexts()
-{
-    HeldSetup setup = creationsSucceed;
-    setup.beforeHold = [](OpenGate& open) {
-        (void)sendOpen(open, contextCreate(otherContextA));
-        (void)sendOpen(open, contextCreate(otherContextB));
-    };
-    return setup;
-}
-
-/* An inline write into a buffer, which reads the guest's pages, is a request
- * that stays parked however much else the device learns to keep. */
-[[nodiscard]] std::vector<std::uint8_t> parkedSubmit(std::uint32_t context)
-{
-    return submitOf(context, 0, {virglCommand(8, 0), virglCommand(9, 0)});
 }
 
 /* The guest's suspend disables and enables its rings while a request is
@@ -579,6 +614,7 @@ int main(int argc, char** argv)
         {"answers-sync-only-fenced-submit", aSyncOnlyFencedSubmitIsAnsweredWhileHeld},
         {"answers-teardown", aTeardownIsAnsweredWhileHeld},
         {"parked-request-keeps-order", theRequestsBehindAParkedOneAreAnsweredAndRunInItsOrder},
+        {"new-client-kept", aNewClientsFirstRequestsAreKeptAndTheGlFinishBehindThemIsAnswered},
         {"teardown-behind-parked", aTeardownBehindAParkedRequestIsAnswered},
         {"fenced-parked-holds-fences", aFencedParkedRequestStillHoldsLaterFences},
         {"suspend-with-parked", aSuspendWhileRequestsAreParkedKeepsTheirOrder},

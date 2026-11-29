@@ -302,10 +302,11 @@ void requireItWaits(
 /* The commands of a submission that return host data, move data between the
  * host and the guest's memory, or make something the device has no record of
  * keep the submission in its ring, as does one that does not walk to its end
- * or holds a command no one knows.
+ * or holds a command no one knows. PIPE_RESOURCE_CREATE (48) is kept only at
+ * its length, which the renderer would refuse otherwise.
  * Mutant: the command check keeps every submission whose first command is
  * known, or follows the design's first list of numbers (21, 43, 44, 45, 47),
- * or keeps RESOURCE_INLINE_WRITE (9). */
+ * or keeps RESOURCE_INLINE_WRITE (9), or PIPE_RESOURCE_CREATE of any length. */
 void aSubmissionOfCommandsThatNeedTheHostWaits()
 {
     constexpr std::uint32_t inlineWrite = 9;
@@ -313,8 +314,7 @@ void aSubmissionOfCommandsThatNeedTheHostWaits()
     constexpr std::uint32_t getQueryResultQbo = 42;
     constexpr std::uint32_t transfer3d = 43;
     constexpr std::uint32_t copyTransfer3d = 45;
-    constexpr std::uint32_t pipeResourceCreate = 48;
-    for (const auto command : {inlineWrite, getQueryResult, getQueryResultQbo, transfer3d, copyTransfer3d, pipeResourceCreate, 63U}) {
+    for (const auto command : {inlineWrite, getQueryResult, getQueryResultQbo, transfer3d, copyTransfer3d, 63U}) {
         const auto what = "a submission of command " + std::to_string(command) +
             " was answered while the gate was closed";
         /* A draw first, so that the command is not the first one. */
@@ -323,6 +323,120 @@ void aSubmissionOfCommandsThatNeedTheHostWaits()
     }
     requireItWaits("a submission that does not end with a command was answered while held",
         submitOf(heldContextId, heldFenceId, {virglCommand(8, 7)}));
+    requireItWaits("a PIPE_RESOURCE_CREATE of another length was answered while held",
+        submitOf(heldContextId, heldFenceId, {virglCommand(48, 3), 0, 0, 0}));
+}
+
+/* A blob create with fields `change` sets, for a row that asks which blob
+ * creates wait. */
+[[nodiscard]] std::vector<std::uint8_t> blobCreateWith(
+    std::uint32_t context, std::uint32_t resourceId, std::uint64_t blobId,
+    const std::function<void(protocol::GpuResourceCreateBlob&)>& change)
+{
+    auto bytes = resourceCreateBlob(context, resourceId, blobId);
+    protocol::GpuResourceCreateBlob create {};
+    std::memcpy(&create, bytes.data(), sizeof(create));
+    change(create);
+    std::memcpy(bytes.data(), &create, sizeof(create));
+    return bytes;
+}
+
+/* A blob create that the device cannot keep waits, while the requests before
+ * it that it can keep are answered, and the one behind it too unless the blob
+ * carries a fence; all run, in order, when the gate opens. */
+void requireABlobWaits(
+    const char* what,
+    const std::vector<std::vector<std::uint8_t>>& before,
+    const std::vector<std::uint8_t>& blob,
+    const HeldSetup& setup)
+{
+    withClosedGate([&](Held& held) {
+        std::vector<std::size_t> answered;
+        for (const auto& request : before)
+            answered.push_back(send(held, request));
+        const auto waiting = send(held, blob);
+        const auto behind = send(held, fencedEmptySubmit(heldContextId, heldFenceId));
+        if (!carriesAFence(blob))
+            answered.push_back(behind);
+        requireAnsweredWithoutTheGpu(held, answered.size(), what);
+        requireAnswersInOrder(held, answered);
+        held.renderer.retireFences();
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == before.size() + 2U; });
+        settle(held.socket);
+        require(held.answered() == before.size() + 2U, "a request was answered twice");
+        (void)waiting;
+    }, setup);
+}
+
+/* What a new client sends first, a PIPE_RESOURCE_CREATE and the blob that
+ * names it, is answered while the gate is closed and runs in its place when it
+ * opens, with the blob's mapping, its attachment and its end kept or waiting as
+ * for any resource. A blob waits when the pipe resource it names is not one a
+ * kept command made (made before the gate closed, of another context, or taken
+ * by an earlier blob), when it carries the guest's pages or a fence, or when
+ * its number is in use.
+ * Mutant: a blob create is kept whatever it names, or a PIPE_RESOURCE_CREATE
+ * is not recorded. */
+void aPipeResourceAndTheBlobNamingItAreKept()
+{
+    withClosedGate([](Held& held) {
+        const auto made = send(held, pipeResourceCreateSubmit(heldContextId, 77));
+        const auto blob = send(held, resourceCreateBlob(heldContextId, 30, 77));
+        const auto attach = send(held, contextAttachResource(heldContextId, 30));
+        const auto end = send(held, resourceUnref(30));
+        requireAnsweredWithoutTheGpu(held, 4, "a pipe resource and its blob were not answered while held");
+        requireAnswersInOrder(held, {made, blob, attach, end});
+        held.gate.release();
+        awaitCondition([&] { return held.events().size() >= 4; });
+        settle(held.socket);
+        require(held.answered() == 4, "a request was answered twice");
+        const auto events = held.events();
+        require(events.size() >= 3 && events[0] == "submit 3" && events[1] == "createBlob 30" &&
+                    events.back() == "unref 30",
+                "the pipe resource, its blob and its end did not run in order");
+    }, creationsSucceed);
+
+    HeldSetup otherContext = creationsSucceed;
+    otherContext.beforeHold = [](OpenGate& open) {
+        (void)sendOpen(open, contextCreate(otherContextA));
+    };
+    const auto pipe = pipeResourceCreateSubmit(heldContextId, 77);
+    requireABlobWaits("a blob that names a pipe resource made while the gate was open was kept",
+        {}, resourceCreateBlob(heldContextId, 30, 77), [&] {
+            HeldSetup setup = creationsSucceed;
+            setup.beforeHold = [](OpenGate& open) {
+                (void)sendOpen(open, pipeResourceCreateSubmit(heldContextId, 77));
+            };
+            return setup;
+        }());
+    requireABlobWaits("a blob that names a pipe resource no kept command made was kept",
+        {pipe}, resourceCreateBlob(heldContextId, 30, 99), creationsSucceed);
+    requireABlobWaits("a blob that names a pipe resource of another context was kept",
+        {pipe}, resourceCreateBlob(otherContextA, 30, 77), otherContext);
+    requireABlobWaits("a second blob that names the pipe resource of the first was kept",
+        {pipe, resourceCreateBlob(heldContextId, 30, 77)}, resourceCreateBlob(heldContextId, 31, 77),
+        creationsSucceed);
+    requireABlobWaits("a blob of the guest's pages was kept", {pipe},
+        blobCreateWith(heldContextId, 30, 77, [](auto& create) {
+            create.memory = protocol::blobMemoryGuest;
+        }), creationsSucceed);
+    requireABlobWaits("a blob that carries a fence was kept", {pipe},
+        blobCreateWith(heldContextId, 30, 77, [](auto& create) {
+            create.header.flags = protocol::gpuFlagFence;
+            create.header.fenceId = heldFenceId;
+        }), creationsSucceed);
+    requireABlobWaits("a blob that asks for a fence was kept", {pipe},
+        blobCreateWith(heldContextId, 30, 77, [](auto& create) {
+            create.header.flags = protocol::gpuFlagFence;
+        }), creationsSucceed);
+    requireABlobWaits("a blob with a fence number and no fence was kept", {pipe},
+        blobCreateWith(heldContextId, 30, 77, [](auto& create) {
+            create.header.fenceId = heldFenceId;
+        }), creationsSucceed);
+    requireABlobWaits("a blob of a number in use was kept",
+        {pipe, resourceCreate3d(heldContextId, 30)}, resourceCreateBlob(heldContextId, 30, 77),
+        creationsSucceed);
 }
 
 /* The padding that a guest's flush puts before its commands, an END_TRANSFERS
@@ -603,6 +717,42 @@ void theViewOfKeptNumbersIsBoundedAcrossReHolds()
             "the view of the kept numbers was not released once the spool had run");
 }
 
+/* The pipe resources that kept submissions made are part of the same view,
+ * bounded as the spool is: a submission that would pass the bound waits, and
+ * the view is released once the spool has run.
+ * Mutant: the pipe resources are not counted in the bound. */
+void thePipeResourcesOfKeptCommandsAreBounded()
+{
+    FenceHoldingRenderer renderer;
+    renderer.setCreationsSucceed(true);
+    renderer.setHeldSpoolBounds(4, 1U << 20U);
+    VirtioGpuDevice device {renderer, noGuestReads, noGuestMappings};
+    require(!device.process(contextCreate(heldContextId), false).empty());
+    constexpr auto room = sizeof(protocol::GpuControlHeader);
+    const auto keep = [&](const std::vector<std::uint8_t>& request) {
+        return device.processHeld(request, false, false, room).answered;
+    };
+    require(keep(fencedEmptySubmit(heldContextId, heldFenceId)));
+    std::size_t kept = 0;
+    std::size_t spooled = 1;
+    for (std::uint32_t id = 1; id <= 40; ++id) {
+        if (keep(pipeResourceCreateSubmit(heldContextId, id))) {
+            ++kept;
+            ++spooled;
+        }
+        if (spooled > 1) {
+            (void)device.replayOneSpooled();
+            --spooled;
+        }
+    }
+    require(kept == 4, "the pipe resources of the kept commands were not bounded: " + std::to_string(kept));
+    require(device.takeHeldFigures().boundReached, "the bound was not reported");
+    while (device.hasSpooledWork())
+        (void)device.replayOneSpooled();
+    require(keep(pipeResourceCreateSubmit(heldContextId, 100)),
+            "the view of the pipe resources was not released once the spool had run");
+}
+
 /* The replay of a context's end reports it: the transport forgets what it
  * learned of the context's fences, as it does for the end a guest sends
  * through an open gate, so that a context that is given the same number does
@@ -819,7 +969,9 @@ int main(int argc, char** argv)
         {"replay-order", theSpoolRunsInOrderWithoutItsFences},
         {"guest-page-buffers", aBufferInTheGuestsPagesWaits},
         {"named-by-parked", aCommandNamingAParkedCreationIsParkedToo},
+        {"pipe-resource-blob", aPipeResourceAndTheBlobNamingItAreKept},
         {"bound-view", theViewOfKeptNumbersIsBoundedAcrossReHolds},
+        {"bound-pipe-view", thePipeResourcesOfKeptCommandsAreBounded},
         {"replay-context-end", aReplayedContextEndIsReported},
         {"re-hold", aGateThatClosesAgainStopsTheReplay},
         {"discard", aDiscardDropsTheSpool},
