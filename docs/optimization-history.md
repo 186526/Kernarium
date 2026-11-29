@@ -742,6 +742,21 @@ on the gadget engine.
 | Test the setting inline and strip with one branch or a branchless mask | Rejected. Both removed the exit but cost a guest with the setting off 5 to 12 percent on memory-dense probes: only a decision made at compile time takes the test off every access's path. |
 | What remains of the Android gap | Not chased. The JIT guest's remaining cost is translating cold code once (publishing blocks, finding identical blocks in the shared cache, link and dispatch tables), not memory exits. |
 
+## JIT code changes and chains
+
+A change to guest code, a flush of an unrelated page among them, emptied the
+executor's link context: every chain of the address space came apart and
+re-formed one block per executor call, each with a validation against guest
+memory. A loop of 500 blocks with a flush every other pass ran 75 host
+instructions per guest instruction against 7.4 without the flush, and the
+gadget engine's 50.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Deactivate only the link records whose guest bytes a changed range covers, and keep the epoch, the sites and the table entries; take the whole context apart when the history cannot name the change | Accepted. The same loop runs 9.9 host instructions per guest instruction with a flush every other pass and 12.2 with one every pass (the gadget engine: 50 and 90); a loop with no flush is unchanged. A record keeps the extent of its translation and the ranges are tested against it, so a block that straddles two pages goes with either. Everything the history cannot name still wipes: a flush of the whole address space, a ring that has moved on, more than 32 changes since the context was last entered. Sites and table entries name records, and a record refuses while it is inactive, so they stay trained; a block's own epoch stamp no longer says its record is active, so activation looks at the record. |
+| Index the active records by page, so a change walks the records of its pages | Not built. In a boot to the launcher on the JIT about two in three code changes were ranged and walked about 700 records for 15 to 20 microseconds, 0.1% of the boot's CPU time, and retired fewer than one record in 5,000 of what they walked; the walk is not what a boot pays. The rest were whole-space changes (a frame Linux wrote that the address space holds): the history cannot name where its translations stand, which only a per-frame record of the holders' addresses could, and that is not a ranged form of this mechanism. |
+| Bump the epoch and carry the surviving records into it | Not built. It resets every site's cells at every change, which the wipe does and which costs a miss per indirect branch; keeping the epoch costs the activation a load of the record. |
+
 ## JIT cold code per process
 
 LTP's `zram01`, which runs one `dd` per KiB it writes, exceeded its 600 s bound

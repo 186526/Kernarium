@@ -123,6 +123,12 @@ JitExecutor::Implementation::validate_stale_block(
   case JitCacheValidationResult::mismatch:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.validation_mismatches;
+    /* A block with no saved words mismatches whatever it holds, so only a
+     * block that was compared and found changed is a ranged miss. */
+    cache_validation_diagnostics_.link_ranged_misses +=
+        stale->saved_guest_words != nullptr && stale->link != nullptr &&
+        stale->link->allowed_selectors != 0 &&
+        stale->link->activation_epoch == link_epoch_;
 #endif
     *stale = {};
     break;
