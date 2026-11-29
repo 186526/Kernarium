@@ -17,10 +17,13 @@ final class BackgroundSectionUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// The two modes that keep Android running are not available unless the
+    /// launch says so (`-backgroundModes on`, as the application's
+    /// `ANDARIUM_BACKGROUND_MODES=on`): the rows of the section run with them.
     @MainActor
-    private func launch(_ screen: String) -> XCUIApplication {
+    private func launch(_ screen: String, modes: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = previewTestLanguage + ["-screen", screen]
+        app.launchArguments = previewTestLanguage + ["-screen", screen] + (modes ? ["-backgroundModes", "on"] : [])
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "\(screen) did not open")
         return app
@@ -224,6 +227,43 @@ final class BackgroundSectionUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         XCTAssertEqual(value(row), "Picture in Picture")
         XCTAssertTrue(text(Self.pictureNote, in: app).waitForExistence(timeout: 5), "the note for Picture in Picture")
+    }
+
+    // MARK: The modes are not available
+
+    /// Every shipped build: Home has no Background section, whatever the
+    /// image, the device and the guest's stored choice would have made of it,
+    /// and nothing on it names the modes.
+    @MainActor
+    func testWithTheModesOffHomeHasNoBackgroundSection() {
+        for screen in ["home-background", "home-background-picture", "home-background-mac-picture"] {
+            let app = launch(screen, modes: false)
+            let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Start")).firstMatch
+            XCTAssertTrue(start.waitForExistence(timeout: 20), "\(screen): Home did not open")
+            for _ in 0..<8 { app.swipeUp() }
+            XCTAssertFalse(row(app).exists, "\(screen): the Background row is there")
+            for label in ["When you leave", "Keep media playing", "Picture in Picture", "Pause Android"] {
+                XCTAssertFalse(text(label, in: app).exists, "\(screen): \(label)")
+            }
+            for note in [Self.pauseNote, Self.mediaNote, Self.pictureNote] {
+                XCTAssertFalse(text(note, in: app).exists, "\(screen): \(note)")
+            }
+            app.terminate()
+        }
+    }
+
+    /// The session's Settings has no Background section either.
+    @MainActor
+    func testWithTheModesOffSettingsHasNoBackgroundSection() {
+        let app = launch("settings-background-media", modes: false)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 20), "Settings did not open")
+        for _ in 0..<6 { app.swipeUp() }
+        // Settings has drawn to its end: Android's Accessibility, the last of the others, is there.
+        let above = app.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "Accessibility")).firstMatch
+        XCTAssertTrue(above.waitForExistence(timeout: 10), "Settings did not scroll to its last section")
+        XCTAssertFalse(settingsRow(app).exists, "the Background row is in Settings")
+        XCTAssertFalse(text("When you leave", in: app).exists)
+        XCTAssertFalse(text(Self.mediaNote, in: app).exists)
     }
 
     private func waitForValue(_ expected: String, of element: XCUIElement, timeout: TimeInterval = 15) -> Bool {

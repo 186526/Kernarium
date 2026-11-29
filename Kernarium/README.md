@@ -98,7 +98,7 @@ a callback; the runtime API keeps it for an application that wants the reports.
 
 The runtime API tells the guest's sound how to behave while the application is
 not in front (`set_audio_background`, runtime API 47: front, paused or media),
-whether the media session it keeps is paused (`set_audio_media_paused`, runtime API 54),
+whether the media session it keeps is paused (`set_audio_media_paused`, runtime API 55),
 and reports what the sound does (`set_audio_activity_callback`, runtime API 47):
 the stream's start, stop and release, a minute of digital silence and the sound
 that ends it. `get_audio_activity` reads the state those events leave, as one
@@ -494,7 +494,9 @@ decides what the lifecycle edges do and acts only through
   each frame marked to show at once, before it. It needs the `audio` background mode in
   `Info.plist` and a playback audio session that mixes with other audio.
 - A guest kept running has its vCPU threads at background priority
-  (`set_background_throttle`) and trims its page cache periodically
+  (`set_background_throttle`; `set_background_qos` raises them to the
+  user-initiated quality of service instead, which Andarium asks for while a
+  sound plays) and trims its page cache periodically
   (`set_page_cache_trimming`). `BackgroundPolicy.swift` and `GuestGPUHold.swift`
   document the order of the edges.
 

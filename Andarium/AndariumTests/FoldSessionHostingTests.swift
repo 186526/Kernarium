@@ -994,6 +994,9 @@ struct FoldSessionHostingTests {
         while moves < 8, try await act("Move up") { moves += 1 }
         #expect(moves > 0, "the keys offered no move up")
         rig.pose = .cover
+        // The row stubs only the fold reading: on an iPad host the real screen reader reports no cover camera,
+        // so the cover's need would stay unsettled and the closed keys never appear.
+        rig.controller.screenReader.stub = { ScreenFixtures.cover() }
         rig.sceneDidChange()
         #expect(await eventually { model.foldPose == .cover && keys() != nil }, "folded, the keys are \(String(describing: keys()))")
         try await Task.sleep(for: .milliseconds(800))

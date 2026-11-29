@@ -493,6 +493,7 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->jit_matches_prepared == nullptr ||
         api->hold_gpu_when_idle == nullptr ||
         api->set_android_display_edges == nullptr ||
+        api->set_background_qos == nullptr ||
         api->set_audio_media_paused == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
@@ -688,6 +689,12 @@ extern "C" int kernarium_runtime_loader_set_background_throttle(int enabled)
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -1 : runtime->set_background_throttle(enabled);
+}
+
+extern "C" int kernarium_runtime_loader_set_background_qos(int raised)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -1 : runtime->set_background_qos(raised);
 }
 
 extern "C" int kernarium_runtime_loader_set_frame_sink(

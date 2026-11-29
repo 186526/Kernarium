@@ -464,6 +464,9 @@ struct BackgroundMediaMachine {
         /// lets the pauser go on.
         case wakeForSpaceRetry(generation: Int)
         case setTrim(Bool), setThrottle(Bool), setMicClosed(Bool), setAudio(AudioBackground)
+        /// Raises the guest's vCPU threads to the system's user-initiated
+        /// quality of service (true), or gives them back what they had.
+        case setBoost(Bool)
         /// The guest's session says it is not playing in the Keep media
         /// playing mode (`mediaPaused`): the output rests its engine while
         /// the guest is silent.
@@ -527,6 +530,15 @@ struct BackgroundMediaMachine {
     /// the runtime was last told. A guest that runs unseen is throttled only
     /// while no sound reaches the output (`syncThrottle`).
     private(set) var throttled = false
+    /// Whether the guest's vCPUs run at the system's user-initiated quality of
+    /// service: what the runtime was last told. They do exactly while a guest
+    /// that runs unseen has its measures and is not throttled, which is the
+    /// lift for its sound (`syncBoost`), and are given back before the
+    /// throttle holds them down and before the measures end.
+    private(set) var boosted = false
+    /// Whether the measures of a guest that runs unseen stand
+    /// (`applyMeasures` to `removeMeasures`).
+    private var measured = false
     /// Until when a window's vCPUs may be held at full speed for a sound that
     /// the media reader announced and the output has not started: set at the
     /// first announcement and kept until an output has started, whether the
@@ -844,8 +856,11 @@ struct BackgroundMediaMachine {
     }
 
     /// What a guest that runs unseen runs under: its page cache trimmed and,
-    /// while no sound reaches the output, its vCPUs at background priority.
+    /// while no sound reaches the output, its vCPUs at background priority; and
+    /// while one does, its vCPUs raised to the user-initiated quality of
+    /// service (`syncBoost`).
     private mutating func applyMeasures() {
+        measured = true
         out.append(.setTrim(true))
         setThrottle(!soundPlays)
     }
@@ -877,9 +892,24 @@ struct BackgroundMediaMachine {
     }
 
     private mutating func setThrottle(_ on: Bool) {
-        guard throttled != on else { return }
-        throttled = on
-        out.append(.setThrottle(on))
+        if throttled != on {
+            throttled = on
+            // The raise ends before the throttle holds the threads down.
+            if on { syncBoost() }
+            out.append(.setThrottle(on))
+        }
+        // And begins after the throttle's end.
+        syncBoost()
+    }
+
+    /// The vCPUs are raised exactly while the measures stand and the throttle
+    /// is off: the same lift the throttle's rule decides (`setThrottle` is its
+    /// only writer), so no second rule says when a guest's sound is lifted.
+    private mutating func syncBoost() {
+        let raised = measured && !throttled
+        guard boosted != raised else { return }
+        boosted = raised
+        out.append(.setBoost(raised))
     }
 
     /// A guest that runs unseen is throttled while it plays nothing, and runs
@@ -969,6 +999,7 @@ struct BackgroundMediaMachine {
     private mutating func removeMeasures() {
         cancelTimer(.outputRecheck)
         forgetSoundExpected()
+        measured = false
         setThrottle(false)
         out.append(.setTrim(false))
     }
@@ -1092,6 +1123,9 @@ struct BackgroundMediaMachine {
         endAssertion(.window)
         if hadMeasures { removeMeasures() }
         if case .backgroundKept(let kept, _) = run { removeKeptMeasures(kept) }
+        // No raise outlives the guest, whatever run it ended in.
+        measured = false
+        syncBoost()
         openMicrophone()
         screenTurnedOff = false
         emitAudio(.front)

@@ -52,6 +52,10 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// Runs the guest's vCPUs at the system's background priority while it
     /// runs unseen.
     func setBackgroundThrottle(_ enabled: Bool)
+    /// Runs the guest's vCPUs at the user-initiated quality of service while
+    /// it runs unseen and its sound is lifted (`raised`), and gives them back
+    /// the one they had.
+    func setBackgroundBoost(_ raised: Bool)
     /// Closes the guest's microphone while it runs unseen: the guest records
     /// silence. `false` restores what the person's switch says.
     func setMicrophoneClosed(_ closed: Bool)

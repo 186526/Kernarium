@@ -52,6 +52,8 @@ struct SpaceRecoveryWindowTests {
             system: SystemInfo(version: "17", release: "r2", kernel: "Linux", architecture: "arm64", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
         model.launchApplied = true
+        // The window is a mode that a launch makes available.
+        model.backgroundModes = .on
         let space = Space(41_000_000_000)
         let runtime = LiveRuntime(
             model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")),

@@ -302,9 +302,15 @@ template <bool Aot>
   }
   if (pending_source)
     train_indirect(*pending_source, *block);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  sample_dispatch();
+#endif
   std::uint32_t deferred_exclusive = 0;
   const auto execute_native = [&](JitFunction function,
                                   bool tracked_stores) -> Event {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    count_dispatch();
+#endif
     if (tracked_stores)
       tracked_store_ranges_.fill({});
     std::uint8_t link_capabilities =
@@ -451,6 +457,9 @@ void JitExecutor::Implementation::clear_tracked_store_cache() noexcept {
 [[nodiscard]] Event JitExecutor::Implementation::run_floating_exception_mode(
     CpuState &cpu, StaticGuestMemory &memory, std::size_t &executed) {
   executed = 0;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  sample_dispatch();
+#endif
   std::uint32_t instruction{};
   if (!fetch_instruction(memory, cpu.pc, instruction))
     return Event::memory_fault;
@@ -577,6 +586,9 @@ JitExecutor::Implementation::store_single_translation(
     }
   }
   chain.link_selector = checked_link_selector(link_capabilities);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  count_dispatch();
+#endif
   const auto result = translation.function(&target, &tlb_, &chain);
   if (restore_environment)
     arm64::restore_native_fp_environment(target);
@@ -596,6 +608,9 @@ JitExecutor::Implementation::store_single_translation(
 [[nodiscard]] Event JitExecutor::Implementation::run_single_instruction(
     CpuState &cpu, std::uint32_t instruction, std::size_t &executed) {
   executed = 0;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  sample_dispatch();
+#endif
   const auto translation =
       translate_single_instruction(cpu.pc, instruction, false,
                                    guest_translation_mode(cpu));

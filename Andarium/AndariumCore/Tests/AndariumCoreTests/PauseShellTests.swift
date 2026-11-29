@@ -58,6 +58,7 @@ private final class ShellMedia: MediaBackgroundEffects {
     func waitForGuestDisplayOff(until deadline: DispatchTime) -> Bool { true }
     func setPageCacheTrimming(_ enabled: Bool) {}
     func setBackgroundThrottle(_ enabled: Bool) {}
+    func setBackgroundBoost(_ raised: Bool) {}
     func setMicrophoneClosed(_ closed: Bool) {}
     func setAudioBackground(_ mode: AudioBackground) {}
     func setMediaSessionPaused(_ paused: Bool) {}

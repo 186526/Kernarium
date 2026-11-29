@@ -230,6 +230,14 @@ final class AndroidAppsState {
     /// complete, so that it starts nothing in the guest while the guest settles
     /// from its boot.
     @ObservationIgnored var startDelay = Duration.seconds(60)
+    /// When the run's first listing is due: `startDelay` after Android reported
+    /// its boot complete. Whatever starts the task that waits for it (the boot's
+    /// end, the application's return, the end of a pause for space) waits only
+    /// for what is left of the delay, so that visits of a few seconds, minutes
+    /// apart, cannot put the listing off for good. Cleared with the run.
+    @ObservationIgnored var firstDeadline: ContinuousClock.Instant?
+    /// The time `firstDeadline` is judged by: a test sets it.
+    @ObservationIgnored var now: @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }
     /// The first refresh's attempts wait twice as long as the one before.
     @ObservationIgnored var retryInterval = Duration.seconds(5)
     /// How the first refresh waits: a test holds the wait and lets it go.
@@ -283,6 +291,13 @@ final class AndroidAppsState {
     }
 
     func ownsFirst(_ token: Int) -> Bool { firstToken == token }
+
+    /// What is left of the delay before the run's first listing: the whole of
+    /// it before the boot's end set the deadline, none of it once it passed.
+    func firstWait() -> Duration {
+        guard let deadline = firstDeadline else { return startDelay }
+        return max(.zero, deadline - now())
+    }
 
     /// The task that holds `token` ends: the handle is cleared only if it is still that task's.
     func endFirst(_ token: Int) {
@@ -343,6 +358,7 @@ final class AndroidAppsState {
         firstToken &+= 1
         firstOwed = false
         firstNeedsList = false
+        firstDeadline = nil
         bootStartedBy = nil
         opening?.cancel()
         opening = nil

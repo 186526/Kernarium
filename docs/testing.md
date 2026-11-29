@@ -709,6 +709,11 @@ reads. `HomePerformanceTests` pin the order of Home's Performance section
 (120 Hz, AOT, JIT) and JIT's note beneath the status in each of its states.
 `LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that
 states the row for a run.
+The two background modes are available only with `ANDARIUM_BACKGROUND_MODES=on`
+(`BackgroundModeAvailability`): the rows of the modes run with it, a hosted
+guest run of them gives `TEST_RUNNER_ANDARIUM_BACKGROUND_MODES=on`, and the rows
+of the modes off check Pause in force whatever a guest stores, no card, no
+section and the stored choice left as it was.
 `BackgroundSectionTests` and `BackgroundSectionUITests` (of
 `AndariumPreviewUITests`) check Home's Background section: one row, "When you
 leave", whose value is the choice in force (a mode that does not work is shown
@@ -2326,6 +2331,10 @@ guest's reading of the interrupted record, and the clip's audio not to run on
 past its video by more than a second. Whether the guest stopped its streams
 inside the wait's bound is told, not required. The runner keeps the guest's log
 of each trial in `--output-dir`.
+`kernarium-vcpu-qos` (unit) runs the raise of the vCPU carriers' quality of service
+(`KernariumVcpuQos.hpp`) over stand-in threads named as the carriers are: the
+system's priority query reads the raise for the carriers and no other thread, and
+nothing stays held after an end, a restart or a destroyed raise.
 `kernarium-gpu-hold` (unit) runs the runtime's hold of the guest's GPU requests
 (`KernariumGpuHold.hpp`) over the real request gate, camera control and run loop,
 with clocks that start at the edge: the camera's wait within what a deadline
