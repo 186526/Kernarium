@@ -637,13 +637,14 @@ struct EdgesRuntimeTests {
         #expect(await until { model.edgesLink.outcome == .told })
         let shape = try #require(model.edgesNeed).payload
         runtime.androidGoingDown()
-        // Android's boot completes again while the readings of the same display disagree: nothing can be stated.
+        // Android's boot completes again while the readings of the same display disagree, so nothing can be stated,
+        // and the scene settles back on the same shape inside the same settle: a settle that ends on the shape the
+        // boot before sent.
         var unsettled = island
         unsettled.cornersWindow = nil
         model.screen = unsettled
         #expect(model.edgesNeed == nil)
         runtime.androidIsUp()
-        await settled(model, guest)
         #expect(guest.requests.count == 1 && model.edgesLink.held == nil)
         #expect(handed == [shape, nil], "what Android held is no longer handed on for a restart: \(handed)")
         model.screen = island
