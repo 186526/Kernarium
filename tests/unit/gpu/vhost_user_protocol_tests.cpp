@@ -1192,13 +1192,13 @@ public:
         std::uint32_t index,
         std::span<const std::uint8_t> request,
         std::size_t,
-        bool blockedAhead) override
+        const HeldAhead& ahead) override
     {
         require(index == 0);
         require(request.size() == 1);
         {
             std::lock_guard lock(mutex_);
-            blockedAheadSeen_.push_back(blockedAhead);
+            blockedAheadSeen_.push_back(ahead.fenced);
             noticesAtOffers_.push_back(holdsBegun());
         }
         if (answersHeld_ != 0 && request.front() == answersHeld_) {

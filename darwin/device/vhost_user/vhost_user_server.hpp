@@ -148,6 +148,10 @@ private:
         /* What it counts against the parked bytes: its request, the chain
          * it keeps and a fixed cost for its entries. */
         std::size_t cost {};
+        /* What the device said it may change of what later requests keep
+         * (VhostUserDevice::HeldAnswer). */
+        bool readback {};
+        std::uint32_t resource {};
     };
 
     void resetConnection() noexcept;
@@ -209,6 +213,8 @@ private:
     [[nodiscard]] bool runParkedFront(
         std::array<bool, protocol::vhostVringIndexMask + 1U>& completedQueues);
     void forgetParkedFront() noexcept;
+    /* Takes a request off the account of what the parked ones may change. */
+    void forgetParkedEffect(const ParkedRequest& request) noexcept;
     /* Tells a device that asked for it that the gate has closed, once for
      * each closing, and publishes what that completes. */
     void noticeHold();
@@ -325,6 +331,10 @@ private:
     std::size_t parkedBlocking_ {};
     /* The requests parked from each ring, which its size bounds. */
     std::array<std::size_t, protocol::vhostVringIndexMask + 1U> parkedCounts_ {};
+    /* What the requests parked now say they may change: how many are
+     * readbacks, and how many name each resource. */
+    std::size_t parkedReadbacks_ {};
+    std::unordered_map<std::uint32_t, std::uint32_t> parkedResources_;
     /* How many requests the device deferred and has not completed: the ones
      * of `pendingRequests_` that the device still owes an answer. The request
      * gate is told each time it changes (`setOwed`). */

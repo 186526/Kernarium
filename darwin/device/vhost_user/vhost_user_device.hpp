@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 namespace uml::virtio {
@@ -136,21 +137,38 @@ public:
      * unless the device parks requests (parksRequestsWhileHeld()), in which
      * case the server takes it out of the ring, keeps it in arrival order
      * with what the device answered, and the requests behind it are offered
-     * to the device as well. `blockedAhead` says that a parked request that
-     * `blocksLater` is still waiting: a request that must not be answered
-     * before it (a guest's fences retire in order) is left unanswered too. */
+     * to the device as well. `ahead` says what the parked requests that are
+     * still waiting are: one that `blocksLater` means a request that must not
+     * be answered before it (a guest's fences retire in order) is left
+     * unanswered too, and a device that keeps what it answers to run later
+     * must not let it overtake a parked request that could change what it
+     * keeps: one that writes the guest's memory (`readback`), or one that names
+     * a resource (`resources`). */
+    struct HeldAhead final {
+        bool fenced {};
+        bool readback {};
+        const std::unordered_map<std::uint32_t, std::uint32_t>* resources {};
+        [[nodiscard]] bool names(std::uint32_t resource) const
+        {
+            return resources != nullptr && resources->contains(resource);
+        }
+    };
     struct HeldAnswer final {
         bool answered {};
         std::vector<std::uint8_t> response;
         /* For a request left unanswered: whether the requests that must not
          * be answered before it have to wait for it. */
         bool blocksLater {};
+        /* For a request left unanswered: what the device says it may change
+         * of what later requests keep, as `HeldAhead` gives it back. */
+        bool readback {};
+        std::uint32_t resource {};
     };
     [[nodiscard]] virtual HeldAnswer answerWhileHeld(
         std::uint32_t /* queueIndex */,
         std::span<const std::uint8_t> /* request */,
         std::size_t /* responseCapacity */,
-        bool /* blockedAhead */)
+        const HeldAhead& /* ahead */)
     {
         return {};
     }

@@ -349,7 +349,7 @@ public:
     }
     void releaseBlobScanout(void*) noexcept override { touch(); }
     [[nodiscard]] int transferResource(
-        bool,
+        bool toHost,
         std::uint32_t resourceId,
         std::uint32_t,
         std::uint32_t,
@@ -360,7 +360,40 @@ public:
     {
         touch();
         record("transfer " + std::to_string(resourceId));
+        std::lock_guard lock(transferMutex_);
+        const auto backing = backings_.find(resourceId);
+        if (backing == backings_.end())
+            return EINVAL;
+        if (!toHost) {
+            /* A readback writes the guest's pages. */
+            const auto fill = readbackFill_.load(std::memory_order_acquire);
+            if (fill >= 0) {
+                for (const auto& vector : backing->second)
+                    std::memset(vector.iov_base, fill, vector.iov_len);
+            }
+            return EINVAL;
+        }
+        /* A transfer that runs on the guest's pages reads them now. */
+        std::vector<std::uint8_t> bytes;
+        for (const auto& vector : backing->second) {
+            const auto* data = static_cast<const std::uint8_t*>(vector.iov_base);
+            bytes.insert(bytes.end(), data, data + vector.iov_len);
+        }
+        pageTransfers_.push_back(std::move(bytes));
         return EINVAL;
+    }
+    /* What a transfer from the host writes into a resource's backing: the
+     * fill byte, until it is changed. None by default. */
+    void readbackWrites(std::uint8_t fill)
+    {
+        readbackFill_.store(fill, std::memory_order_release);
+    }
+    /* The bytes of the guest's pages each transfer to the host that ran on
+     * them found, in order. */
+    [[nodiscard]] std::vector<std::vector<std::uint8_t>> pageTransfers() const
+    {
+        std::lock_guard lock(transferMutex_);
+        return pageTransfers_;
     }
     [[nodiscard]] int transferResourceFromBytes(
         std::uint32_t resourceId,
@@ -481,16 +514,22 @@ public:
         record("unref " + std::to_string(resourceId));
     }
     [[nodiscard]] int attachBacking(
-        std::uint32_t resourceId, std::span<iovec>) noexcept override
+        std::uint32_t resourceId, std::span<iovec> vectors) noexcept override
     {
         touch();
         record("attachBacking " + std::to_string(resourceId));
-        return creationsSucceed_.load(std::memory_order_acquire) ? 0 : EINVAL;
+        if (!creationsSucceed_.load(std::memory_order_acquire))
+            return EINVAL;
+        std::lock_guard lock(transferMutex_);
+        backings_[resourceId].assign(vectors.begin(), vectors.end());
+        return 0;
     }
     void detachBacking(std::uint32_t resourceId) noexcept override
     {
         touch();
         record("detachBacking " + std::to_string(resourceId));
+        std::lock_guard lock(transferMutex_);
+        backings_.erase(resourceId);
     }
     [[nodiscard]] int attachResource(
         std::uint32_t contextId, std::uint32_t resourceId) noexcept override
@@ -546,6 +585,9 @@ private:
     std::atomic_bool offersDeviceMemory_ {};
     mutable std::mutex transferMutex_;
     std::vector<std::vector<std::uint8_t>> transferred_;
+    std::vector<std::vector<std::uint8_t>> pageTransfers_;
+    std::map<std::uint32_t, std::vector<iovec>> backings_;
+    std::atomic<int> readbackFill_ {-1};
     std::atomic<std::size_t> heldEntries_ {heldSpoolMaximumEntries};
     std::atomic<std::size_t> heldBytes_ {heldSpoolMaximumBytes};
     mutable std::vector<std::string> events_;

@@ -208,6 +208,31 @@ inline constexpr std::uint32_t pipeTexture2d = 2;
     return bytes;
 }
 
+/* An attachment of backing made of several pieces of the guest's page: each
+ * entry is an offset into it and a length. */
+[[nodiscard]] inline std::vector<std::uint8_t> resourceAttachBackingEntries(
+    std::uint32_t resourceId,
+    std::span<const std::pair<std::size_t, std::size_t>> entries)
+{
+    protocol::GpuAttachBacking attach {};
+    attach.header.type = static_cast<std::uint32_t>(GpuCommand::resourceAttachBacking);
+    attach.resourceId = resourceId;
+    attach.entryCount = static_cast<std::uint32_t>(entries.size());
+    std::vector<std::uint8_t> bytes(
+        sizeof(attach) + entries.size() * sizeof(protocol::GpuMemoryEntry));
+    std::memcpy(bytes.data(), &attach, sizeof(attach));
+    for (std::size_t index = 0; index < entries.size(); ++index) {
+        const protocol::GpuMemoryEntry entry {
+            .address = SplitRing::guestBase + entries[index].first,
+            .length = static_cast<std::uint32_t>(entries[index].second),
+            .padding = 0,
+        };
+        std::memcpy(
+            bytes.data() + sizeof(attach) + index * sizeof(entry), &entry, sizeof(entry));
+    }
+    return bytes;
+}
+
 [[nodiscard]] inline std::vector<std::uint8_t> contextResource(
     GpuCommand command, std::uint32_t context, std::uint32_t resourceId)
 {

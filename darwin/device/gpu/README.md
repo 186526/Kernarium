@@ -18,7 +18,9 @@ that only change state, create, draw or copy on the host, and the creation and
 destruction of Virgl contexts, resources, their backing and their attachment,
 a client's PIPE_RESOURCE_CREATE with the host-memory blob that names it, and
 a transfer to the host of a resource that has its backing (the bytes it reads
-are copied when it arrives, to the spool's 4 MiB, and it runs on the copy),
+are copied when it arrives, to the spool's 4 MiB, and it runs on the copy,
+unless a waiting readback or a waiting request that names the resource is ahead
+of it, and then it waits too),
 with a fence answered when the command is kept and not run. What needs the
 host's GPU or its data waits, parked by the server in the order it came (no
 more than a ring's size from each ring, and at most 4 MiB counting each

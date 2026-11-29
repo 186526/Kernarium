@@ -175,17 +175,45 @@ public:
         /* A request left unanswered carries a fence: the fenced requests
          * that come after it wait for it. */
         bool fenced {};
+        /* A request left unanswered may write the guest's pages (a readback),
+         * and the resource it names: what a later transfer to the host would
+         * copy from them is not copied while one waits. */
+        bool readback {};
+        std::uint32_t resource {};
     };
-    /* `fenceBlocked` says that an earlier request that carries a fence waits
-     * (it is parked): a request that carries a fence is not answered before
-     * it, whatever it is, and one that carries none is answered as usual. The
-     * caller has answered the fences the guest was owed when the gate closed:
-     * none is owed while it is closed. */
+    /* What the earlier requests that wait (they are parked) are. `fenced`
+     * says that one carries a fence: a request that carries a fence is not
+     * answered before it, whatever it is, and one that carries none is
+     * answered as usual. A transfer to the host is not kept while a request
+     * that may write the guest's pages (`readback`) waits, or one that names
+     * its resource (`resources`), because the bytes it would copy are not yet
+     * what the guest's order makes them. */
+    struct HeldAhead {
+        bool fenced {};
+        bool readback {};
+        const std::unordered_map<std::uint32_t, std::uint32_t>* resources {};
+        [[nodiscard]] bool names(std::uint32_t resource) const
+        {
+            return resources != nullptr && resources->contains(resource);
+        }
+    };
+    /* The caller has answered the fences the guest was owed when the gate
+     * closed: none is owed while it is closed. */
+    [[nodiscard]] HeldAnswer processHeld(
+        std::span<const std::uint8_t> request,
+        bool cursorQueue,
+        const HeldAhead& ahead,
+        std::size_t responseCapacity);
     [[nodiscard]] HeldAnswer processHeld(
         std::span<const std::uint8_t> request,
         bool cursorQueue,
         bool fenceBlocked,
-        std::size_t responseCapacity);
+        std::size_t responseCapacity)
+    {
+        return processHeld(
+            request, cursorQueue, HeldAhead {.fenced = fenceBlocked},
+            responseCapacity);
+    }
     [[nodiscard]] bool hasSpooledWork() const noexcept
     {
         return !spool_.empty();
@@ -372,7 +400,13 @@ private:
      * a transfer to the host reads the guest's backing. */
     [[nodiscard]] std::optional<HeldEffect> heldEffect(
         std::span<const std::uint8_t> request,
-        const protocol::GpuControlHeader& header);
+        const protocol::GpuControlHeader& header,
+        const HeldAhead& ahead);
+    /* What a request that waits may change, for the requests behind it. */
+    void describeParked(
+        std::span<const std::uint8_t> request,
+        const protocol::GpuControlHeader& header,
+        HeldAnswer& answer) const;
     [[nodiscard]] bool capsetReadyWithoutRenderer(
         std::span<const std::uint8_t> request,
         const protocol::GpuControlHeader& header) const;

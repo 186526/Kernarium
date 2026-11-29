@@ -340,15 +340,26 @@ public:
         std::uint32_t index,
         std::span<const std::uint8_t> request,
         std::size_t responseCapacity,
-        bool blockedAhead) override
+        const HeldAhead& ahead) override
     {
         const bool cursorQueue = index == protocol::gpuCursorQueue;
         auto answer = gpu_.processHeld(
-            request, cursorQueue, blockedAhead, responseCapacity);
+            request,
+            cursorQueue,
+            VirtioGpuDevice::HeldAhead {
+                .fenced = ahead.fenced,
+                .readback = ahead.readback,
+                .resources = ahead.resources,
+            },
+            responseCapacity);
         if (!answer.answered) {
             if (heldFirstParked_.empty())
                 heldFirstParked_ = describeRequest(index, request);
-            return {.blocksLater = answer.fenced};
+            return {
+                .blocksLater = answer.fenced,
+                .readback = answer.readback,
+                .resource = answer.resource,
+            };
         }
         /* The evaluation of the memory report is a timer that waits in the
          * event source, which a held gate does not read. */

@@ -772,6 +772,128 @@ void aCommandNamingAParkedCreationIsParkedToo()
     }, creationsSucceed);
 }
 
+/* A transfer to the host is not kept behind a request that waits and may write
+ * the guest's pages: the readback ahead of it writes the backing it would copy,
+ * so the copy would be of bytes the guest's order has already replaced. It
+ * waits, in its place, and runs on the pages when the readback has written
+ * them. A request after it that needs nothing of the host is answered meanwhile.
+ * Mutant: the transfer is kept whatever waits ahead of it, or only when the
+ * readback names another resource. */
+void aTransferBehindAParkedReadbackRunsOnWhatTheReadbackWrote()
+{
+    /* The readback is of the resource the transfer names, and of another that
+     * shares its pages. */
+    for (const std::uint32_t readOf : {11U, 12U}) {
+        auto setup = withABackedResource(0x20);
+        const auto base = setup.renderer;
+        setup.renderer = [base](FenceHoldingRenderer& renderer) {
+            base(renderer);
+            renderer.readbackWrites(0x77);
+        };
+        const auto before = setup.beforeHold;
+        setup.beforeHold = [before](OpenGate& open) {
+            before(open);
+            (void)sendOpen(open, resourceCreate3d(heldContextId, 12, pipeTexture2d, 2));
+            (void)sendOpen(open, resourceAttachBacking(12));
+        };
+        withClosedGate([readOf](Held& held) {
+            const auto readback = send(held, transferHost3d(GpuCommand::transferFromHost3d, heldContextId, readOf));
+            const auto upload = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+            const auto draw = send(held, fencedEmptySubmit(heldContextId, heldFenceId));
+            requireAnsweredWithoutTheGpu(held, 1,
+                "the transfer behind a parked readback was answered while held, or the draw behind it was not");
+            require(held.guest.controlUsedHead(held.answeredAtHold) == 2U * draw);
+            held.renderer.retireFences();
+            held.gate.release();
+            awaitCondition([&] { return held.answered() == 3; });
+            settle(held.socket);
+            require(held.answered() == 3, "a request was answered twice");
+            requireAnswersInOrder(held, {draw, readback, upload});
+            const auto ran = held.renderer.pageTransfers();
+            require(ran.size() == 1 && !ran[0].empty() && ran[0][0] == 0x77 &&
+                        held.renderer.transferredBytes().empty(),
+                    "the transfer ran on bytes from before the readback");
+        }, setup);
+    }
+}
+
+/* The same for a transfer behind a parked request that names its resource: a
+ * detach that waits because the view of the numbers kept commands changed is
+ * full leaves the resource's old backing in place, and a transfer that adds
+ * nothing to the view would copy it. It waits behind the detach, and runs when
+ * the gate opens, on the resource the detach left without backing.
+ * Mutant: a transfer is kept whatever parked request names its resource. */
+void aTransferBehindAParkedRequestNamingItsResourceWaits()
+{
+    auto setup = withABackedResource(0x20);
+    const auto base = setup.renderer;
+    setup.renderer = [base](FenceHoldingRenderer& renderer) {
+        base(renderer);
+        renderer.setHeldSpoolBounds(3, 1U << 20U);
+    };
+    withClosedGate([](Held& held) {
+        std::vector<std::uint32_t> words(36, 0);
+        for (std::uint32_t pipe = 0; pipe < 3; ++pipe) {
+            words[12U * pipe] = virglCommand(48, 11);
+            words[12U * pipe + 11U] = pipe + 1U;
+        }
+        const auto pipes = send(held, submitOf(heldContextId, 0, words));
+        const auto detach = send(held, resourceDetachBacking(11));
+        const auto upload = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+        requireAnsweredWithoutTheGpu(held, 1,
+            "the detach was kept at the view's bound, or the transfer behind it was answered while held");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 3; });
+        settle(held.socket);
+        require(held.answered() == 3, "a request was answered twice");
+        requireAnswersInOrder(held, {pipes, detach, upload});
+        require(held.renderer.transferredBytes().empty(),
+                "the transfer ran on a copy of the backing the detach had ended");
+    }, setup);
+}
+
+/* The copy of a kept transfer is taken across every piece of backing it reads:
+ * from its offset to the end of the backing, whichever pieces of the guest's
+ * page they are.
+ * Mutant: the copy takes the first piece only, or restarts at each. */
+void aKeptTransferCopiesAcrossSeveralPiecesOfBacking()
+{
+    const std::vector<std::pair<std::size_t, std::size_t>> pieces {
+        {0x300, 0x30}, {0x340, 0x20}, {0x380, 0x40}};
+    HeldSetup setup = creationsSucceed;
+    setup.beforeHold = [pieces](OpenGate& open) {
+        (void)sendOpen(open, resourceCreate3d(heldContextId, 11, pipeTexture2d, 2));
+        (void)sendOpen(open, resourceAttachBackingEntries(11, pieces));
+        std::uint8_t value = 0x10;
+        for (const auto& [offset, length] : pieces) {
+            for (std::size_t index = 0; index < length; ++index)
+                open.guest.memory()[offset + index] = value++;
+        }
+    };
+    constexpr std::uint64_t offset = 0x38;
+    withClosedGate([&pieces](Held& held) {
+        std::vector<std::uint8_t> expected;
+        for (const auto& [start, length] : pieces) {
+            for (std::size_t index = 0; index < length; ++index)
+                expected.push_back(held.guest.memory()[start + index]);
+        }
+        expected.erase(expected.begin(), expected.begin() + offset);
+        const auto upload = send(held, transferHost3d(
+            GpuCommand::transferToHost3d, heldContextId, 11, offset));
+        requireAnsweredWithoutTheGpu(held, 1, "the transfer was not answered while held");
+        /* The guest reuses all of its pages once it is answered. */
+        for (const auto& [start, length] : pieces)
+            std::memset(held.guest.memory().data() + start, 0xee, length);
+        held.gate.release();
+        awaitCondition([&] { return !held.renderer.transferredBytes().empty(); });
+        settle(held.socket);
+        const auto sent = held.renderer.transferredBytes();
+        require(sent.size() == 1 && sent[0] == expected,
+                "the copy did not run on the bytes of every piece of the backing");
+        require(held.answered() == 1 && held.guest.responseTo(upload).type != 0);
+    }, setup);
+}
+
 /* A buffer the renderer keeps in the guest's own pages (a PIPE_BUFFER with the
  * CUSTOM or the STAGING bind) reads and writes those pages when it is created,
  * backed, unbacked and ended, and so does an inline write into it, and the
@@ -1105,6 +1227,9 @@ int main(int argc, char** argv)
         {"guest-page-buffers", aBufferInTheGuestsPagesWaits},
         {"named-by-parked", aCommandNamingAParkedCreationIsParkedToo},
         {"transfer-to-host", aTransferToTheHostIsKeptWithTheBytesItReads},
+        {"transfer-after-readback", aTransferBehindAParkedReadbackRunsOnWhatTheReadbackWrote},
+        {"transfer-after-named", aTransferBehindAParkedRequestNamingItsResourceWaits},
+        {"transfer-pieces", aKeptTransferCopiesAcrossSeveralPiecesOfBacking},
         {"pipe-resource-blob", aPipeResourceAndTheBlobNamingItAreKept},
         {"bound-view", theViewOfKeptNumbersIsBoundedAcrossReHolds},
         {"bound-pipe-view", thePipeResourcesOfKeptCommandsAreBounded},

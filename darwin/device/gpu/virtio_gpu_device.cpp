@@ -1476,9 +1476,50 @@ bool VirtioGpuDevice::capsetReadyWithoutRenderer(
     return !capsetId || capsetCache_.contains(*capsetId);
 }
 
+void VirtioGpuDevice::describeParked(
+    std::span<const std::uint8_t> request,
+    const protocol::GpuControlHeader& header,
+    HeldAnswer& answer) const
+{
+    switch (static_cast<protocol::GpuCommand>(header.type)) {
+    case protocol::GpuCommand::transferFromHost3d:
+        answer.readback = true;
+        [[fallthrough]];
+    case protocol::GpuCommand::transferToHost3d:
+        if (const auto* transfer = readStructure<protocol::GpuTransferHost3d>(request))
+            answer.resource = transfer->resourceId;
+        break;
+    case protocol::GpuCommand::resourceAttachBacking:
+        if (const auto* attach = readStructure<protocol::GpuAttachBacking>(request))
+            answer.resource = attach->resourceId;
+        break;
+    case protocol::GpuCommand::resourceDetachBacking:
+    case protocol::GpuCommand::resourceUnref:
+        if (const auto* reference = readStructure<protocol::GpuResourceReference>(request))
+            answer.resource = reference->resourceId;
+        break;
+    case protocol::GpuCommand::resourceCreate3d:
+        if (const auto* create = readStructure<protocol::GpuResourceCreate3d>(request))
+            answer.resource = create->resourceId;
+        break;
+    case protocol::GpuCommand::resourceCreateBlob:
+        if (const auto* create = readStructure<protocol::GpuResourceCreateBlob>(request))
+            answer.resource = create->resourceId;
+        break;
+    /* A Virgl command buffer that is not kept may copy from the host into a
+     * resource's backing; a Venus one reaches the guest through mapped memory. */
+    case protocol::GpuCommand::submit3d:
+        answer.readback = !venusContexts_.contains(header.contextId);
+        break;
+    default:
+        break;
+    }
+}
+
 std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
     std::span<const std::uint8_t> request,
-    const protocol::GpuControlHeader& header)
+    const protocol::GpuControlHeader& header,
+    const HeldAhead& ahead)
 {
     using Type = HeldEffect::Type;
     switch (static_cast<protocol::GpuCommand>(header.type)) {
@@ -1599,7 +1640,8 @@ std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
             (header.contextId != protocol::invalidContextId &&
              (!contextInView(header.contextId) ||
               venusContexts_.contains(header.contextId))) ||
-            heldResources_.contains(transfer->resourceId)) {
+            heldResources_.contains(transfer->resourceId) ||
+            ahead.readback || ahead.names(transfer->resourceId)) {
             return std::nullopt;
         }
         const auto resource = virglResources_.find(transfer->resourceId);
@@ -1708,9 +1750,10 @@ std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
 VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
     std::span<const std::uint8_t> request,
     bool cursorQueue,
-    bool fenceBlocked,
+    const HeldAhead& ahead,
     std::size_t responseCapacity)
 {
+    const bool fenceBlocked = ahead.fenced;
     /* The device has no cursor plane: its commands are consumed. */
     if (cursorQueue)
         return {.answered = true};
@@ -1730,7 +1773,8 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
     const bool fenced = (header.flags & protocol::gpuFlagFence) != 0;
     /* A request that is not answered waits for the gate's opening; if it
      * carries a fence, so do the fenced requests after it. */
-    const HeldAnswer waits {.fenced = fenced};
+    HeldAnswer waits {.fenced = fenced};
+    describeParked(request, header, waits);
 
     switch (static_cast<protocol::GpuCommand>(header.type)) {
     case protocol::GpuCommand::getCapsetInfo:
@@ -1761,7 +1805,7 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
             heldFigures_.boundReached = true;
         return waits;
     }
-    const auto effect = heldEffect(request, header);
+    const auto effect = heldEffect(request, header, ahead);
     if (!effect)
         return waits;
     /* The view of the numbers the kept commands made and ended is released

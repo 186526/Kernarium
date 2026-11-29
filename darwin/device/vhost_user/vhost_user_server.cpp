@@ -630,6 +630,8 @@ void VhostUserServer::resetDeviceState() noexcept
     parkedBytes_ = 0;
     parkedBlocking_ = 0;
     parkedCounts_ = {};
+    parkedReadbacks_ = 0;
+    parkedResources_.clear();
     heldCompletions_.clear();
     changeDeferredOwed(0);
 }
@@ -1915,9 +1917,21 @@ bool VhostUserServer::holdsWork() const noexcept
     return device_->hasHeldWork() || !parked_.empty();
 }
 
+void VhostUserServer::forgetParkedEffect(const ParkedRequest& request) noexcept
+{
+    if (request.readback && parkedReadbacks_ != 0)
+        --parkedReadbacks_;
+    if (request.resource != 0) {
+        if (const auto named = parkedResources_.find(request.resource);
+            named != parkedResources_.end() && --named->second == 0)
+            parkedResources_.erase(named);
+    }
+}
+
 void VhostUserServer::forgetParkedFront() noexcept
 {
     const auto& front = parked_.front();
+    forgetParkedEffect(front);
     parkedBytes_ -= front.cost;
     if (front.queueIndex < parkedCounts_.size() &&
         parkedCounts_[front.queueIndex] != 0)
@@ -1986,11 +2000,17 @@ void VhostUserServer::adoptParked(std::deque<ParkedRequest> parked) noexcept
     parkedBytes_ = 0;
     parkedBlocking_ = 0;
     parkedCounts_ = {};
+    parkedReadbacks_ = 0;
+    parkedResources_.clear();
     for (const auto& request : parked_) {
         parkedBytes_ += request.cost;
         ++parkedCounts_[request.queueIndex];
         if (request.blocksLater)
             ++parkedBlocking_;
+        if (request.readback)
+            ++parkedReadbacks_;
+        if (request.resource != 0)
+            ++parkedResources_[request.resource];
     }
 }
 
@@ -2199,7 +2219,10 @@ void VhostUserServer::processQueue(std::uint32_t index)
             auto request = readRequest(segments, requestSize);
             const bool parks = device_->parksRequestsWhileHeld();
             auto answer = device_->answerWhileHeld(
-                index, request, responseCapacity, parkedBlocking_ != 0);
+                index, request, responseCapacity,
+                {.fenced = parkedBlocking_ != 0,
+                 .readback = parkedReadbacks_ != 0,
+                 .resources = &parkedResources_});
             if (answer.answered && answer.response.size() <= responseCapacity) {
                 const PendingRequest answered {
                     .requestId = 0,
@@ -2244,6 +2267,10 @@ void VhostUserServer::processQueue(std::uint32_t index)
                 ++parkedCounts_[index];
                 if (answer.blocksLater)
                     ++parkedBlocking_;
+                if (answer.readback)
+                    ++parkedReadbacks_;
+                if (answer.resource != 0)
+                    ++parkedResources_[answer.resource];
                 parked_.push_back(ParkedRequest {
                     .requestId = requestId,
                     .queueIndex = index,
@@ -2251,6 +2278,8 @@ void VhostUserServer::processQueue(std::uint32_t index)
                     .keptBefore = device_->heldWorkAdded(),
                     .blocksLater = answer.blocksLater,
                     .cost = cost,
+                    .readback = answer.readback,
+                    .resource = answer.resource,
                 });
                 ++queue.lastAvailable;
                 heldWorkPossible = true;
