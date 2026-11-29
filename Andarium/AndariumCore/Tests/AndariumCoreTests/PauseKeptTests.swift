@@ -866,6 +866,128 @@ struct PauseKeptThrottleTests {
         #expect(rig.calls == ["throttle(false)"])
     }
 
+    // MARK: A Play of the person in a window
+
+    @Test func aPlayInAWindowLiftsTheThrottleForTheBound() throws {
+        let rig = try pausedWindow()
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
+        #expect(!rig.controller.isThrottled)
+        // No output starts: the lift ends at its bound and the throttle returns.
+        rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound - 0.1)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
+        rig.timers.advance(by: 0.2)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)"])
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aPlayLiftsAgainWhenTheReadersLiftWasSpent() throws {
+        let rig = try pausedWindow()
+        rig.controller.mediaSessionDidChange(musicSession())
+        rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
+        #expect(rig.calls == ["throttle(false)", "throttle(true)"])
+        // The person's Play always has a fresh bound.
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls == ["throttle(false)", "throttle(true)", "dispatch(play)", "throttle(false)"])
+        rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
+        #expect(rig.calls.suffix(2) == ["throttle(false)", "throttle(true)"])
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aRestartEndsAPlaysLift() throws {
+        let rig = try pausedWindow()
+        rig.controller.remoteCommand(.play)
+        rig.timers.advance(by: 0.5)
+        rig.clearCalls()
+        rig.controller.guestDidRestart()
+        // The new kernel has nothing of the old one's lift.
+        #expect(rig.controller.isThrottled)
+        #expect(rig.calls.contains("throttle(true)"))
+        rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound)
+        #expect(rig.controller.isThrottled)
+    }
+
+    @Test func anOutputThatStartsInAPlaysLiftFlapsNothing() throws {
+        let rig = try pausedWindow()
+        rig.controller.remoteCommand(.play)
+        rig.timers.advance(by: 1)
+        rig.controller.mediaSessionDidChange(musicSession())
+        rig.controller.audioEvent(.outputStarted)
+        rig.timers.advance(by: 60)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aReportInAPlaysLiftDoesNotEndItNorSpendTheReadersLift() throws {
+        let rig = try pausedWindow()
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
+        // The command settles: Android says buffering, then paused, inside the
+        // lift, as a streaming resume does before it plays.
+        rig.timers.advance(by: 0.2)
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.buffering))
+        rig.timers.advance(by: 0.8)
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(!rig.controller.isThrottled)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
+        // The Play's own lift ends at its bound.
+        rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound - 1.0 + 0.1)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)"])
+        // Playing after it is the reader's report, and has the reader's one lift.
+        rig.controller.mediaSessionDidChange(musicSession())
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)", "throttle(false)"])
+        rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
+        #expect(rig.calls.suffix(2) == ["throttle(false)", "throttle(true)"])
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aPlayWithNoOutputStartDoesNotSpendTheReadersLift() throws {
+        let rig = try pausedWindow()
+        rig.controller.remoteCommand(.play)
+        rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)"])
+        // A tap inside Android's own screen: the session plays, and the
+        // reader's allowance is whole.
+        rig.controller.mediaSessionDidChange(musicSession())
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)", "throttle(false)"])
+        rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound + 0.1)
+        #expect(rig.calls.suffix(2) == ["throttle(false)", "throttle(true)"])
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aPlayOnAnOutputThatRunsAndSoundsArmsNothing() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls == ["dispatch(play)"])
+        #expect(rig.timers.pending == 0)
+    }
+
+    @Test func aPauseASkipAndAPlayTheSessionDoesNotOfferLiftNothingInAWindow() throws {
+        let rig = try pausedWindow()
+        rig.controller.remoteCommand(.pause)
+        rig.controller.remoteCommand(.nextTrack)
+        #expect(!rig.calls.contains("throttle(false)"))
+        #expect(rig.controller.isThrottled)
+        let refused = try Rig.pictureInPicture()
+        refused.play()
+        refused.controller.didEnterBackground()
+        refused.controller.windowDidStart()
+        refused.controller.mediaSessionDidChange(
+            musicSession(state: AndroidPlayback.paused, actions: [.pause, .skipToNext]))
+        refused.controller.audioEvent(.outputStopped)
+        refused.controller.audioEvent(.outputReleased)
+        refused.timers.advance(by: OutputState.stopWindow + 0.2)
+        #expect(refused.controller.isThrottled)
+        refused.clearCalls()
+        refused.controller.remoteCommand(.play)
+        #expect(refused.calls.isEmpty)
+        #expect(refused.controller.isThrottled)
+    }
+
     @Test func aWindowWhoseGuestRestartedIsAskedAgainWhateverTheOldKernelWas() throws {
         let rig = try Rig.pictureInPicture()
         rig.controller.didEnterBackground()

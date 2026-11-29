@@ -57,6 +57,12 @@ struct Observed {
     /// A Pause or Stop was sent, or the guest quiesced, since the last
     /// interruption began.
     var paused = false
+    /// Until when the vCPUs of a guest kept for media run at full speed for the
+    /// person's Play that was sent to it: that Play's time and the lift's
+    /// bound, until an output starts or the run leaves the media mode.
+    var liftUntil: Double?
+    /// The person's own Play has restarted the grace that runs.
+    var graceRestarted = false
 }
 
 struct World {
@@ -555,7 +561,8 @@ enum Explorer {
         case .backgroundMedia(let grace, let n):
             switch grace {
             case .keeping: parts.append("Mk\(n)")
-            case .inGrace(let lossAt, let duration): parts.append("Mg\(n)d\(Int(duration))a\(exact(sim.now - lossAt, cap: 26))")
+            case .inGrace(let lossAt, let duration, _):
+                parts.append("Mg\(n)d\(Int(duration))a\(exact(sim.now - lossAt, cap: 26))r\(sim.observed.graceRestarted)")
             }
         case .backgroundKept(let kept, let n): parts.append("K\(kept)\(n)")
         case .backgroundWaking(let stage, let origin, _, let n):
@@ -614,6 +621,7 @@ enum Explorer {
         }
         parts.append("w\(sim.world.display)\(sim.world.spacePauser)\(sim.outstanding.count)\(min(sim.orphans.count, 2))\(sim.staleRun >= 0)\(sim.world.guestSuspended)\(sim.front)")
         parts.append("th\(sim.world.throttle)")
+        parts.append("lf\(sim.observed.liftUntil.map { sim.now <= $0 ? exact($0 - sim.now, cap: 2.1) : -3 } ?? -2)")
         parts.append("m\(sim.env.mode)")
         let g = sim.ghost
         parts.append("g\(g.live)\(g.outputRunning)\(g.silent)\(g.personPaused)\(g.beganSinceStart)\(g.cancelSinceBegan)\(g.endedYes)\(sim.observed.paused)\(g.userPlay)\(g.selectedOtherSinceBegan)\(g.beganPackage?.suffix(1) ?? "-")")
@@ -968,7 +976,7 @@ struct MediaModelFoundTests {
 
     @Test func aGraceThatAChangedSessionShortensPastNowEndsAtOnce() {
         let sim = replay([.aBuffer, .started, .stopped, .enterBackground, .wait15, .aPlay])
-        guard case .backgroundMedia(.inGrace(_, let duration), _) = sim.machine.run else {
+        guard case .backgroundMedia(.inGrace(_, let duration, _), _) = sim.machine.run else {
             Issue.record("not in a grace: \(sim.machine.run)")
             return
         }

@@ -2895,3 +2895,247 @@ struct PauseMediaDrainedStreamTests {
         #expect(rig.controller.phase == .media)
     }
 }
+
+// MARK: A Play in the grace
+
+/// The person presses Play while the guest is in the grace that the media's end
+/// started and its vCPUs are throttled: a throttled guest needs time to start
+/// its stream, so the Play lifts the throttle for the announced-sound bound and
+/// restarts the grace, once.
+@MainActor
+struct PauseMediaPlayLiftTests {
+    /// The person paused: the reading started a grace of 10 s, the stream
+    /// stopped and was released, and the vCPUs are throttled 3 s after it.
+    private func pausedInGrace() throws -> Rig {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: OutputState.stopWindow + 0.06)
+        #expect(rig.controller.isThrottled)
+        #expect(rig.controller.phase == .media)
+        rig.clearCalls()
+        return rig
+    }
+
+    /// The time the grace of `pausedInGrace` has run when the Play comes.
+    private static let lateInTheGrace = 8.0 - OutputState.stopWindow - 0.06
+
+    @Test func aPlayInTheGraceLiftsTheThrottleAndRestartsTheGrace() throws {
+        let rig = try pausedInGrace()
+        rig.timers.advance(by: Self.lateInTheGrace)
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
+        // The grace of the media's end would have ended at 10 s.
+        rig.timers.advance(by: 2.5)
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 7.4)
+        #expect(rig.controller.phase == .media)
+        #expect(!rig.calls.contains { $0.hasPrefix("quiesce") })
+        // It runs 10 s from the Play.
+        rig.timers.advance(by: 0.2)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+    }
+
+    @Test func theLiftWithNoOutputStartEndsAtItsBoundAndTheThrottleReturns() throws {
+        let rig = try pausedInGrace()
+        rig.timers.advance(by: Self.lateInTheGrace)
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
+        rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound - 0.1)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
+        #expect(!rig.controller.isThrottled)
+        rig.timers.advance(by: 0.2)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)"])
+        #expect(rig.controller.isThrottled)
+    }
+
+    @Test func anOutputThatStartsInTheLiftKeepsTheGuestAndFlapsNothing() throws {
+        let rig = try pausedInGrace()
+        rig.timers.advance(by: Self.lateInTheGrace)
+        rig.controller.remoteCommand(.play)
+        rig.timers.advance(by: 1)
+        rig.controller.mediaSessionDidChange(musicSession())
+        rig.controller.audioEvent(.outputStarted)
+        rig.timers.advance(by: 60)
+        #expect(rig.controller.phase == .media)
+        #expect(!rig.controller.isThrottled)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "task-end:media-grace"])
+    }
+
+    @Test func aPlayThatComesAfterTheGraceWasDueLeavesItToEnd() throws {
+        let rig = try pausedInGrace()
+        // The process was suspended: the grace's timer is due and has not run.
+        rig.timers.now += 9
+        rig.controller.remoteCommand(.play)
+        #expect(!rig.calls.contains("throttle(false)"))
+        // The timer that was due ends the grace; the Play moved nothing.
+        rig.timers.advance(by: 0)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("quiesce(media ended,wait)"))
+    }
+
+    @Test func aRestartEndsAPlaysLiftInTheGrace() throws {
+        let rig = try pausedInGrace()
+        rig.controller.remoteCommand(.play)
+        rig.timers.advance(by: 0.5)
+        rig.clearCalls()
+        rig.controller.guestDidRestart()
+        #expect(rig.controller.isThrottled)
+        rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound)
+        #expect(rig.controller.isThrottled)
+    }
+
+    @Test func aReportInThePlaysLiftDoesNotEndItInTheGrace() throws {
+        let rig = try pausedInGrace()
+        rig.timers.advance(by: Self.lateInTheGrace)
+        rig.controller.remoteCommand(.play)
+        rig.timers.advance(by: 0.2)
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.timers.advance(by: 0.8)
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(!rig.controller.isThrottled)
+        rig.timers.advance(by: BackgroundMediaMachine.soundExpectedBound - 1.0 + 0.1)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)", "throttle(true)"])
+    }
+
+    @Test func aSecondPlayInTheSameGraceRestartsNothing() throws {
+        let rig = try pausedInGrace()
+        rig.timers.advance(by: Self.lateInTheGrace)
+        rig.controller.remoteCommand(.play)
+        // The lift ended at 10 s; the person presses Play again.
+        rig.timers.advance(by: 4)
+        #expect(rig.controller.isThrottled)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        // The throttle is lifted again for a fresh bound, and the grace is not.
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
+        rig.timers.advance(by: 5.9)
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 0.2)
+        // Ten seconds after the first Play, not after the second.
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aNewGraceCanBeRestartedAgain() throws {
+        let rig = try pausedInGrace()
+        rig.timers.advance(by: Self.lateInTheGrace)
+        rig.controller.remoteCommand(.play)
+        rig.timers.advance(by: 1)
+        rig.controller.mediaSessionDidChange(musicSession())
+        rig.controller.audioEvent(.outputStarted)
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .media)
+        // The person pauses again: a new grace, and its first Play restarts it.
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: 8)
+        #expect(rig.controller.phase == .media)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls == ["dispatch(play)", "throttle(false)"])
+        rig.timers.advance(by: 9.9)
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 0.2)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func tappingPlayCannotHoldTheGuestAwakeBeyondTwoGraces() throws {
+        let rig = try pausedInGrace()
+        // The first Play comes at the end of the first grace, and the person
+        // goes on tapping every second; no sound ever comes.
+        var elapsed = OutputState.stopWindow + 0.06
+        rig.timers.advance(by: MediaRule.plainGrace - 0.5 - elapsed)
+        elapsed = MediaRule.plainGrace - 0.5
+        while rig.controller.phase == .media, elapsed < 60 {
+            rig.controller.remoteCommand(.play)
+            rig.timers.advance(by: 1)
+            elapsed += 1
+        }
+        #expect(rig.controller.phase == .paused)
+        #expect(elapsed <= 2 * MediaRule.plainGrace)
+    }
+
+    @Test func aGuestThatRestartsInTheRestartedGraceDoesNotLetAPlayRestartItAgain() throws {
+        let rig = try pausedInGrace()
+        rig.timers.advance(by: Self.lateInTheGrace)
+        rig.controller.remoteCommand(.play)
+        // The new kernel tells its session, which still says paused, and the
+        // person presses Play again.
+        rig.timers.advance(by: 1)
+        rig.controller.guestDidRestart()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.timers.advance(by: 1)
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls.contains("dispatch(play)"))
+        // Ten seconds after the first Play: the grace was restarted once.
+        rig.timers.advance(by: 7.9)
+        #expect(rig.controller.phase == .media)
+        rig.timers.advance(by: 0.3)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aPauseAStopASkipAndTheToggleOfWhatPlaysLiftNothing() throws {
+        for command in [RemoteCommand.pause, .stop, .nextTrack, .skipForward(seconds: 15)] {
+            let rig = try pausedInGrace()
+            rig.timers.advance(by: Self.lateInTheGrace)
+            rig.controller.remoteCommand(command)
+            #expect(!rig.calls.contains("throttle(false)"), "\(command)")
+            #expect(rig.controller.isThrottled, "\(command)")
+            // The grace is the media's, ending at 10 s.
+            rig.timers.advance(by: 2.1)
+            #expect(rig.controller.phase == .paused, "\(command)")
+        }
+        // A toggle of what plays asks for a Pause.
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls == ["dispatch(pause)"])
+        #expect(!rig.controller.isThrottled)
+    }
+
+    @Test func aPlayTheSessionDoesNotOfferLiftsNothing() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(
+            musicSession(state: AndroidPlayback.paused, actions: [.pause, .skipToNext]))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: 8)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls.isEmpty)
+        #expect(rig.controller.isThrottled)
+        rig.timers.advance(by: 2.1)
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func aPlayThatWakesAPausedGuestIsTheWakesAndLiftsNothing() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.last == "dispatch(play)")
+        #expect(!rig.calls.contains("throttle(false)"))
+    }
+
+    @Test func aPlayInAGraceThatTheGuestEndedLiftsNothing() throws {
+        // A guest that keeps its media plays already.
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls == ["dispatch(play)"])
+        rig.timers.advance(by: 30)
+        #expect(rig.calls == ["dispatch(play)"])
+    }
+}
