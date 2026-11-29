@@ -909,6 +909,30 @@ void a_unit_with_stores_is_tracked_while_a_reservation_is_held()
 	require(direct.v2.data == tracked.v2.data);
 }
 
+/* A unit of loads that follows one with a store is no unit with stores: with
+ * a reservation held it runs as itself, and only the first is tracked. */
+void a_unit_after_one_with_stores_is_not_tracked()
+{
+	const std::vector<std::uint32_t> words{
+		add_x0_one,
+		0xf9000023,  // str x3, [x1]
+		0x14000001,  // b .+4
+		0xf9400025,  // ldr x5, [x1]
+		0xf9400426,  // ldr x6, [x1, #8]
+		svc,
+	};
+	const auto cpu = initial_state();
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	const auto result = both(words, cpu);
+	arm64::end_jit_reservation(holder);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == words.size());
+	require(result.v2.v2_counts.units == 2);
+	require(result.v2.v2_counts.tracked == 1);
+	require(result.v2.v2_counts.dispatches == 1);
+}
+
 /* A failed requirement aborts; this names the row that was running. */
 const char *current_row = "";
 
@@ -960,6 +984,7 @@ int main(int argc, char **argv)
 	ROW(the_fp_environment_survives_a_refill);
 	ROW(a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it);
 	ROW(a_unit_with_stores_is_tracked_while_a_reservation_is_held);
+	ROW(a_unit_after_one_with_stores_is_not_tracked);
 	ROW(an_sp_access_that_leaves_its_block_at_a_page_end_faults);
 	ROW(a_store_to_a_page_cached_for_reads_only_faults);
 	ROW(a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it);
