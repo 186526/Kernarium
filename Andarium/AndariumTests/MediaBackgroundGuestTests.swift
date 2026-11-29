@@ -266,7 +266,7 @@ struct MediaBackgroundGuestTests {
         }) { model, operations in
             let runtime = try #require(runtime)
             let driver = try #require(model.driver)
-            try await Self.playTone(operations)
+            try await Self.playTone(operations, lasting: max(600, stayLength + 300))
             try await Self.requireSound(runtime)
 
             // A screen the return must draw again: the player's, in front.
@@ -470,24 +470,31 @@ struct MediaBackgroundGuestTests {
 
     private static let cleanup = "am force-stop \(player); rm -f \(tone)"
 
-    /// A WAV of a tone, ten minutes of it, written by the guest's own shell:
-    /// 8 kHz mono 16-bit samples whose pattern repeats every three, which is
-    /// a tone of 2.7 kHz (the pattern of the line `ab`).
-    private static let writeTone =
-        "mkdir -p /sdcard/Music; { printf 'RIFF\\044\\174\\222\\000WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000"
-        + "\\100\\037\\000\\000\\200\\076\\000\\000\\002\\000\\020\\000data\\000\\174\\222\\000'; "
-        + "yes ab | head -c 9600000; } > \(tone)"
+    /// A WAV of a tone, `seconds` of it (ten minutes by default), written by
+    /// the guest's own shell: 8 kHz mono 16-bit samples whose pattern repeats
+    /// every three, which is a tone of 2.7 kHz (the pattern of the line `ab`).
+    /// A stay that outlasts the tone ends the media session, and the guest
+    /// suspends, so a case lasts less than its tone.
+    private static func writeTone(seconds: Int = 600) -> String {
+        let dataBytes = seconds * 16_000
+        func octal(_ value: Int) -> String {
+            (0..<4).map { String(format: "\\%03o", (value >> (8 * $0)) & 0xff) }.joined()
+        }
+        return "mkdir -p /sdcard/Music; { printf 'RIFF\(octal(dataBytes + 36))WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000"
+            + "\\100\\037\\000\\000\\200\\076\\000\\000\\002\\000\\020\\000data\(octal(dataBytes))'; "
+            + "yes ab | head -c \(dataBytes); } > \(tone)"
+    }
 
     /// Writes the tone, has the music player index it and play it, and waits
     /// until Android's media service holds a playing session of the player.
     /// Opening the file from outside (a VIEW intent) plays it in the viewer
     /// with no media session; the session is the one the library's own
     /// "Play random songs" button makes, which the test presses.
-    private static func playTone(_ operations: AdbGuestOperations) async throws {
+    private static func playTone(_ operations: AdbGuestOperations, lasting seconds: Int = 600) async throws {
         var listing = ""
         for _ in 0..<3 where !listing.contains("probe-tone.wav") {
             let prepared = try await operations.shell(
-                "\(writeTone); ls -l \(tone); pm grant \(player) android.permission.READ_MEDIA_AUDIO; "
+                "\(writeTone(seconds: seconds)); ls -l \(tone); pm grant \(player) android.permission.READ_MEDIA_AUDIO; "
                     + "pm grant \(player) android.permission.POST_NOTIFICATIONS; "
                     + "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://\(tone) >/dev/null 2>&1; sleep 3",
                 limit: .seconds(120))
