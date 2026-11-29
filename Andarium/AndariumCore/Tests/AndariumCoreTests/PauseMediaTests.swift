@@ -584,7 +584,7 @@ struct PauseMediaEdgeTests {
         // Full speed first; the output plays as before; the hold goes; the
         // screen, which needs the GPU and a running guest, comes last, and
         // the microphone with it. No resume: the guest never paused.
-        #expect(rig.calls == ["audio(front)", "release", "power-key", "mic(open)"])
+        #expect(rig.calls == ["trim(false)", "audio(front)", "release", "power-key", "mic(open)"])
         #expect(rig.controller.phase == .foreground)
         #expect(!rig.markerArmed)
         #expect(rig.controller.guestIsAwake)
@@ -653,7 +653,7 @@ struct PauseMediaGraceTests {
         // session; the storage is written back with the whole budget; the
         // assertion ends after it.
         #expect(rig.calls == [
-            "task:media-grace", "audio(paused)", "quiesce(media ended,wait)", "task-end:media-grace",
+            "task:media-grace", "trim(false)", "audio(paused)", "quiesce(media ended,wait)", "task-end:media-grace",
         ])
         #expect(rig.controller.phase == .paused)
         #expect(rig.clock.isPaused)
@@ -956,7 +956,7 @@ struct PauseMediaGraceTests {
         rig.clearCalls()
         rig.controller.audioEvent(.interruptionBegan)
         #expect(rig.calls == [
-            "dispatch(pause)", "task:media-quiesce", "audio(paused)", "quiesce(interruption,wait)",
+            "dispatch(pause)", "task:media-quiesce", "trim(false)", "audio(paused)", "quiesce(interruption,wait)",
             "task-end:media-quiesce",
         ])
         #expect(rig.controller.phase == .paused)
@@ -1759,7 +1759,7 @@ struct PauseMediaLifecycleTests {
         rig.controller.mediaSessionDidChange(musicSession(state: 2))
         rig.clearCalls()
         #expect(rig.controller.beginSpacePause())
-        #expect(rig.calls == ["task-end:media-grace", "audio(paused)"])
+        #expect(rig.calls == ["task-end:media-grace", "trim(false)", "audio(paused)"])
         #expect(rig.controller.phase == .paused)
         #expect(rig.clock.isPaused)
         let outcome = await rig.controller.settleSpacePause()
@@ -1794,7 +1794,7 @@ struct PauseMediaLifecycleTests {
         rig.leaveWhilePlaying()
         rig.clearCalls()
         rig.controller.willTerminate()
-        #expect(rig.calls == ["quiesce(terminating,wait)"])
+        #expect(rig.calls == ["trim(false)", "quiesce(terminating,wait)"])
         #expect(!rig.markerArmed)
     }
 
@@ -1806,7 +1806,7 @@ struct PauseMediaLifecycleTests {
         rig.controller.guestDidEnd()
         // What the phase did to the host is given back before it is
         // forgotten: the microphone opens and the audio mode goes to front.
-        #expect(rig.calls == ["task-end:media-grace", "mic(open)", "audio(front)"])
+        #expect(rig.calls == ["task-end:media-grace", "trim(false)", "mic(open)", "audio(front)"])
         #expect(rig.controller.mediaState == MediaState())
         #expect(rig.controller.phase == .paused)
         rig.timers.advance(by: 60)
@@ -1821,7 +1821,7 @@ struct PauseMediaLifecycleTests {
         rig.controller.guestDidRestart()
         // And nothing of the old kernel's media counts: the grace waits for
         // fresh evidence.
-        #expect(rig.calls == ["trim(true)", "throttle(true)", "mic(closed)", "task:media-grace"])
+        #expect(rig.calls == ["throttle(true)", "trim(true)", "mic(closed)", "task:media-grace"])
         let front = try Rig()
         front.controller.guestDidRestart()
         #expect(front.calls.isEmpty)
@@ -3269,12 +3269,15 @@ struct PauseMediaTrimTests {
         #expect(!rig.controller.isTrimmed)
     }
 
-    @Test func aGuestThatPlaysWhenItIsReturnedHasNothingToUntrim() throws {
+    @Test func aGuestThatPlaysWhenItIsReturnedIsAskedToStopTrimmingAllTheSame() throws {
         let rig = try Rig()
         rig.leaveWhilePlaying()
         rig.clearCalls()
         rig.controller.willEnterForeground()
-        #expect(!rig.calls.contains("trim(false)") && !rig.calls.contains("throttle(false)"))
+        // The trim-off goes out at every return, as it always did, whatever the
+        // machine believes was delivered; the throttle was never on.
+        #expect(rig.calls.contains("trim(false)") && !rig.calls.contains("throttle(false)"))
+        #expect(rig.calls.filter { $0 == "trim(false)" }.count == 1, "asked once: \(rig.calls)")
     }
 
     @Test func aRestartedGuestIsTrimmedAgainWhileItIsSilentAndNotWhileItsSoundIsLifted() throws {

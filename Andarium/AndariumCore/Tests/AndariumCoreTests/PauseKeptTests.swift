@@ -235,7 +235,7 @@ struct PauseKeptWindowTests {
         rig.clearCalls()
         rig.controller.windowDidStart()
         // iOS keeps the GPU and the process while the window is up.
-        #expect(rig.calls == ["task-end:picture-in-picture", "release", "trim(true)", "throttle(true)"])
+        #expect(rig.calls == ["task-end:picture-in-picture", "release", "throttle(true)", "trim(true)"])
         #expect(rig.controller.phase == .pictureInPicture)
         rig.timers.advance(by: 120)
         #expect(rig.controller.phase == .pictureInPicture)
@@ -247,7 +247,7 @@ struct PauseKeptWindowTests {
         rig.settings.window = .active
         rig.controller.didEnterBackground()
         #expect(rig.calls == [
-            "mic(closed)", "audio(media)", "hold", "flush-wait", "release", "trim(true)", "throttle(true)",
+            "mic(closed)", "audio(media)", "hold", "flush-wait", "release", "throttle(true)", "trim(true)",
         ])
         #expect(rig.timers.pending == 0)
     }
@@ -538,7 +538,7 @@ struct PauseKeptThrottleTests {
         let rig = try Rig.pictureInPicture()
         rig.controller.didEnterBackground()
         rig.controller.windowDidStart()
-        #expect(rig.calls.suffix(2) == ["trim(true)", "throttle(true)"])
+        #expect(rig.calls.suffix(2) == ["throttle(true)", "trim(true)"])
         #expect(rig.controller.isThrottled)
     }
 
@@ -632,22 +632,22 @@ struct PauseKeptThrottleTests {
         #expect(rig.calls == ["throttle(true)", "trim(true)", "throttle(false)", "trim(false)"])
     }
 
-    @Test func aWindowThatPlaysIsRestoredWithNothingToUndo() throws {
+    @Test func aWindowThatPlaysIsRestoredWithOnlyTheTrimOffAskedAgain() throws {
         let rig = try Rig.pictureInPicture()
         rig.play()
         rig.controller.didEnterBackground()
         rig.controller.windowDidStart()
         rig.clearCalls()
         rig.controller.willEnterForeground()
-        #expect(rig.calls.prefix(2) == ["audio(front)", "mic(open)"])
-        #expect(!rig.calls.contains("throttle(false)") && !rig.calls.contains("trim(false)"), "a guest that was never trimmed has nothing to undo")
+        #expect(rig.calls.prefix(3) == ["trim(false)", "audio(front)", "mic(open)"])
+        #expect(!rig.calls.contains("throttle(false)"), "the throttle was never on")
         let closed = try Rig.pictureInPicture()
         closed.play()
         closed.controller.didEnterBackground()
         closed.controller.windowDidStart()
         closed.clearCalls()
         closed.controller.windowDidStop()
-        #expect(closed.calls == ["hold", "audio(paused)", "quiesce(picture in picture closed,wait)"])
+        #expect(closed.calls == ["trim(false)", "hold", "audio(paused)", "quiesce(picture in picture closed,wait)"])
     }
 
     @Test func theGuestsRecoveryFromAnUnderrunFlapsNothingInAWindow() throws {

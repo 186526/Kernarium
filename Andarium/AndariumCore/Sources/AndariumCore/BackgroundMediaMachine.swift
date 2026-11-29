@@ -836,7 +836,6 @@ struct BackgroundMediaMachine {
     /// service (`syncBoost`).
     private mutating func applyMeasures() {
         measured = true
-        setTrim(!soundPlays)
         setThrottle(!soundPlays)
     }
 
@@ -986,8 +985,12 @@ struct BackgroundMediaMachine {
         cancelTimer(.outputRecheck)
         forgetSoundExpected()
         measured = false
+        // The trim goes off before the throttle's end settles it, so that the
+        // request below is the one the guest gets, as on main: whatever the
+        // machine believes was delivered, a return or an end asks again.
+        trimmed = false
         setThrottle(false)
-        setTrim(false)
+        out.append(.setTrim(false))
     }
 
     /// What a kept guest runs under goes with the keep: a guest in a window is
