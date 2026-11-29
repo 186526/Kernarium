@@ -230,7 +230,11 @@ struct MediaBackgroundGuestTests {
             let driver = try #require(model.driver)
             #expect(!model.mediaPassthroughOffered)
             #expect(runtime.effectiveBackgroundMode == .pause)
-            #expect(!runtime.media.active && runtime.media.channel == nil && runtime.media.session == nil)
+            // The audio-session observer exists on every image (it is no part
+            // of the passthrough; `LiveMediaGateTests`): the reader, the
+            // channel and the card are not.
+            #expect(!runtime.media.active && runtime.media.channel == nil)
+            #expect(runtime.media.session != nil)
             try await Self.playTone(operations)
             try await Self.requireSound(runtime)
             Self.leave()
