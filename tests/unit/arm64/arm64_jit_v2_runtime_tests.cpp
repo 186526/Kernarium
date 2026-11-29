@@ -404,11 +404,19 @@ struct SignalWalk final {
 
 SignalWalk signal_walk;
 std::atomic<int> spin_flag{0};
+/* The unit's code, [begin, end): a signal samples the frame only at a PC in
+ * it. One that arrives before the unit started, or after it left, finds the
+ * test's own frames and is left for the sender to send again. */
+std::atomic<std::uintptr_t> unit_begin{0};
+std::atomic<std::uintptr_t> unit_end{0};
 
 void on_signal(int, siginfo_t *, void *context)
 {
 	auto *state = &static_cast<ucontext_t *>(context)->uc_mcontext->__ss;
-	signal_walk.pc = __darwin_arm_thread_state64_get_pc(*state);
+	const std::uintptr_t pc = __darwin_arm_thread_state64_get_pc(*state);
+	if (pc < unit_begin.load() || pc >= unit_end.load())
+		return;
+	signal_walk.pc = pc;
 	const auto *frame =
 		reinterpret_cast<const std::uintptr_t *>(
 			__darwin_arm_thread_state64_get_fp(*state));
@@ -431,6 +439,9 @@ void a_signal_inside_a_unit_sees_the_frame_record()
 	unit.emit(nop);
 	unit.exit(ExitKind::end, 2, 0x4f50'0000);
 	const auto *code = fixture.install(unit);
+	unit_begin.store(reinterpret_cast<std::uintptr_t>(code));
+	unit_end.store(reinterpret_cast<std::uintptr_t>(code) +
+		       unit.words().size() * sizeof(std::uint32_t));
 
 	struct sigaction action{};
 	action.sa_sigaction = on_signal;
@@ -442,6 +453,10 @@ void a_signal_inside_a_unit_sees_the_frame_record()
 	signal_walk.seen.store(false);
 	signal_walk.pc = signal_walk.return_address = signal_walk.second_return_address = 0;
 	const auto target = ::pthread_self();
+	/* A delivery outside the unit is ignored: this one arrives, to this
+	 * thread, before the unit runs. */
+	require(::pthread_kill(target, SIGUSR1) == 0);
+	require(!signal_walk.seen.load());
 	std::thread sender{[target] {
 		for (unsigned attempt = 0; attempt < 500 && !signal_walk.seen.load();
 		     ++attempt) {
@@ -455,6 +470,8 @@ void a_signal_inside_a_unit_sees_the_frame_record()
 	const auto outcome = fixture.run(code, cpu);
 	sender.join();
 	require(::sigaction(SIGUSR1, &previous, nullptr) == 0);
+	unit_begin.store(0);
+	unit_end.store(0);
 	require(signal_walk.seen.load());
 	require(outcome.event == Event::continued);
 	require(inside(reinterpret_cast<const void *>(signal_walk.pc), code, 4096));
