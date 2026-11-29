@@ -138,6 +138,8 @@ struct Sim {
     var outstanding: [Int] = []
     var orphans: [Int] = []
     var staleRun = -1
+    /// The last token given to a frame of the bridge (`MediaSession.frame`).
+    var lastFrame: UInt32 = 0
     var previous: Ev?
     var violations: [String] = []
     var trace: [Ev] = []
@@ -349,6 +351,15 @@ struct Sim {
         return readAt + Self.readInterval
     }
 
+    /// A frame the tool writes is a new frame for the host; a session that
+    /// states Android's time (the dump's) has no frame.
+    mutating func stamped(_ session: MediaSession?) -> MediaSession? {
+        guard var session, session.updatedMs == 0 else { return session }
+        lastFrame += 1
+        session.frame = lastFrame
+        return session
+    }
+
     mutating func advance(by seconds: Double) {
         let target = now + seconds
         while true {
@@ -356,14 +367,11 @@ struct Sim {
             if let read = nextReadDue, read <= target, timer == nil || read < timer!.value.due {
                 now = max(now, read)
                 let before = self
-                // What the reader reads is the session as it stands: a position
-                // that moves with the sound, and one the session stamps again.
-                var session = machine.media.session
-                if let current = session, current.updatedMs == 0, let ms = ghost.positionMs(at: now) {
-                    session = Frames.session(
-                        current.package, current.state, actions: current.actions, positionMs: Int64(ms.rounded()),
-                        updatedMs: 0, title: current.title)
-                }
+                // What the reader reads is the session as it stands: the bridge
+                // writes a frame only when the session says something new, so
+                // between frames it gives the frame it holds, with the position
+                // that frame stated, and the host carries the position on.
+                let session = machine.media.session
                 let input = M.Input.mediaSession(session, uptimeMs: nil, guestRun: runId)
                 let effects = feed(input)
                 ghost.readAt = now
@@ -392,11 +400,11 @@ struct Sim {
         switch ev {
         case .aPlay, .aBuffer, .aPause, .aSeek, .aStopOnly, .aNoActions, .aTitle, .aStamped, .bPause, .bPlay, .noSession:
             let frame = Frames.of(ev)!
-            effects = feed(.mediaSession(frame.session, uptimeMs: frame.uptimeMs, guestRun: runId))
+            effects = feed(.mediaSession(stamped(frame.session), uptimeMs: frame.uptimeMs, guestRun: runId))
         case .staleFrame:
             guard staleRun >= 0 else { return false }
             let frame = Frames.of(ev)!
-            effects = feed(.mediaSession(frame.session, uptimeMs: nil, guestRun: staleRun))
+            effects = feed(.mediaSession(stamped(frame.session), uptimeMs: nil, guestRun: staleRun))
         case .started: effects = feed(.audio(.outputStarted))
         case .stopped: effects = feed(.audio(.outputStopped))
         case .released: effects = feed(.audio(.outputReleased))

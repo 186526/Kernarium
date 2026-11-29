@@ -102,12 +102,19 @@ public struct MediaSession: Equatable, Sendable {
     /// The bridge's id for the album art it sent, nil when there is none.
     public var artworkID: UInt32?
     public var source: Source
+    /// The host's token of the bridge frame (NOW) this session was built from,
+    /// nil for a session the dump read. Every frame the host applies gets a
+    /// new one, and every reading of the same frame carries the same one: the
+    /// tool's own serial counts from 0 in each stream, so it is not a key. The
+    /// tool writes a frame only when the session says something new, so a
+    /// reading of the frame the host already holds states no new position.
+    public var frame: UInt32?
 
     public init(
         package: String, state: Int, positionMs: Int64 = -1, speed: Double = 1, updatedMs: Int64 = 0,
         actions: MediaActions = [], usage: Int = 1, playbackType: Int = MediaSession.localPlayback,
         title: String = "", artist: String = "", album: String = "", durationMs: Int64 = -1,
-        artworkID: UInt32? = nil, source: Source = .dump
+        artworkID: UInt32? = nil, source: Source = .dump, frame: UInt32? = nil
     ) {
         self.package = package
         self.state = state
@@ -123,6 +130,7 @@ public struct MediaSession: Equatable, Sendable {
         self.durationMs = durationMs
         self.artworkID = artworkID
         self.source = source
+        self.frame = frame
     }
 
     public var isPlaying: Bool { AndroidPlayback.isPlaying(state) }
@@ -601,10 +609,16 @@ public struct MediaState: Equatable, Sendable {
     /// time it was read at; one that states none (a frame of the media bridge)
     /// states its position as of the host's reading. A reading that changes
     /// nothing of the position, a title say, keeps the position as it has
-    /// come to stand.
+    /// come to stand, and so does a reading of the frame the host already
+    /// holds: the frame's figure is where the position was when it was
+    /// written, so anchoring on it again would step the position back.
     private mutating func anchor(old: MediaSession?, new: MediaSession?, uptimeMs: Int64?, at now: Double) {
         guard let new, new.positionMs >= 0 else {
             position = nil
+            return
+        }
+        if let frame = new.frame, position != nil, let old, old.frame == frame, old.package == new.package {
+            position?.keep(durationMs: new.durationMs)
             return
         }
         if uptimeMs == nil, new.updatedMs > 0, position != nil, let old,

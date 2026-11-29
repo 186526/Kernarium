@@ -941,7 +941,10 @@ channel reads at most once
   state frames per second with a burst allowance, unknown frames, pictures and
   their bytes per minute, a stalled frame, the shell traffic that carries no
   media, and the reader's own work in messages and packets); the host applies
-  at most four state frames a second. A violation,
+  at most four state frames a second, and only a new frame anchors the
+  position: a read that returns the frame the host holds
+  (`MediaSession.frame`) renews the reading's age and leaves the position
+  where it has come to stand. A violation,
   a stall, an end inside a frame (whose time runs from its first byte,
   whichever adb messages carry it) and an end after HELLO was due, with none
   said, close the stream as violations, and what the stream does is timed by

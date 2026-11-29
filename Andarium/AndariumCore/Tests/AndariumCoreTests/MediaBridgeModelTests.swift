@@ -232,6 +232,44 @@ struct MediaBridgeModelTests {
         #expect(shown(second)?.artworkID == 3, "the first picture of the next stream reuses a token")
     }
 
+    @Test func everyAppliedFrameHasATokenThatReadingsOfItShare() {
+        var model = MediaBridgeModel()
+        _ = model.receive(playing(serial: 0), at: 0)
+        let first = shown(model)?.frame
+        #expect(first != nil)
+        // Reading the held frame again is the same frame.
+        #expect(shown(model)?.frame == first)
+        // A frame that waits for its turn changes nothing until it applies.
+        _ = model.receive(playing(serial: 1), at: 0.1)
+        #expect(shown(model)?.frame == first)
+        #expect(model.release(at: 0.25) == .changed)
+        let second = shown(model)?.frame
+        #expect(second != nil && second != first)
+        // A picture that clears the shown artwork is not a new frame.
+        _ = model.receive(picture(9), at: 1)
+        _ = model.receive(playing(serial: 2, artwork: 9), at: 1)
+        let third = shown(model)?.frame
+        _ = model.receive(.artworkRefused, at: 1.5)
+        #expect(shown(model)?.artworkID == nil && shown(model)?.frame == third)
+    }
+
+    @Test func aFrameTokenIsNotTheToolsSerialAndIsNotGivenTwiceInARun() {
+        var first = MediaBridgeModel()
+        _ = first.receive(playing(serial: 0), at: 0)
+        _ = first.receive(playing(serial: 1), at: 1)
+        #expect(first.lastFrame == 2)
+        // The next stream's serial counts from 0 again, whatever the last said.
+        var second = MediaBridgeModel(tokensAfter: first.lastToken, framesAfter: first.lastFrame)
+        _ = second.receive(playing(serial: 1), at: 0)
+        #expect(shown(second)?.frame == 3 && shown(second)?.frame != shown(first)?.frame)
+        // A frame that repeats the serial of the last one is a frame of its own.
+        _ = second.receive(playing(serial: 1), at: 1)
+        #expect(shown(second)?.frame == 4)
+        // No session is no frame.
+        _ = second.receive(.now(MediaBridgeNow(serial: 2, session: nil)), at: 2)
+        #expect(second.reading.outcome == .session(nil))
+    }
+
     @Test func aRefusedPictureTakesTheHeldOneAway() {
         var model = MediaBridgeModel()
         _ = model.receive(picture(9), at: 0)
