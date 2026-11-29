@@ -82,14 +82,16 @@ struct BackgroundMediaMachine {
     /// Added to a wait for the output's verdict to change, so that the look
     /// comes after it.
     static let recheckSlack = 0.05
-    /// How long a guest kept for its window runs at full speed for the sound
-    /// of a session that the media reader reported playing, while the output
-    /// has not started: the guest's ring is half empty at the first start, and
-    /// a vCPU at background priority is too slow to fill it. The reader tells
-    /// before the guest's stream opens; a session that plays no sound by then
-    /// is throttled as any silent window is. The bound is all the lift a
-    /// window has until an output has started: a session that flaps between
-    /// waiting and playing is not lifted again.
+    /// How long a guest that runs unseen runs at full speed for a sound that
+    /// is due and the output has not started: the guest's ring is half empty at
+    /// the first start, and a vCPU at background priority is too slow to fill
+    /// it. A window's guest is lifted for the session that the media reader
+    /// reported playing, which comes before the guest's stream opens; a guest
+    /// in a window, or in the grace of Keep media playing, is lifted for the
+    /// person's own Play that went to it. A sound that does not come by then
+    /// is throttled as any silent guest is. The bound is all the lift the reader's reports give
+    /// until an output has started: a session that flaps between waiting and
+    /// playing is not lifted again.
     static let soundExpectedBound = 2.0
     /// How old the end of an interruption may be when its Play goes out: a
     /// recovery that waited longer than this for a timer, a resume or an
@@ -329,8 +331,10 @@ struct BackgroundMediaMachine {
         /// The rule holds.
         case keeping
         /// The rule failed at `lossAt`, and the guest is quiesced `duration`
-        /// after it unless the rule holds again.
-        case inGrace(lossAt: Double, duration: Double)
+        /// after it unless the rule holds again. `restarted` says the person's
+        /// own Play has already restarted this grace (`personPlayed`): it does
+        /// so once.
+        case inGrace(lossAt: Double, duration: Double, restarted: Bool = false)
     }
 
     enum WakeOrigin: Equatable, Sendable {
@@ -516,14 +520,14 @@ struct BackgroundMediaMachine {
     /// the runtime was last told. A guest that runs unseen is throttled only
     /// while no sound reaches the output (`syncThrottle`).
     private(set) var throttled = false
-    /// Until when a window's vCPUs may be held at full speed for a sound that
-    /// the media reader announced and the output has not started: set at the
-    /// first announcement and kept until an output has started, whether the
-    /// lift ended or not, so that no second lift is given
-    /// (`soundExpectedBound`).
+    /// Until when the vCPUs of a guest that runs unseen may be held at full
+    /// speed for a sound that is due and the output has not started: set at the
+    /// first announcement of a window's reader and kept until an output has
+    /// started, whether the lift ended or not, so that no second lift is
+    /// given; a Play of the person sets it afresh (`soundExpectedBound`).
     private var soundLiftEnd: Double?
-    /// The reader's last word is that a sound is due, and the output has not
-    /// started it.
+    /// A sound is due and the output has not started it: the reader's last
+    /// word for a window, or the person's Play that went to the guest.
     private var soundAnnounced = false
 
     private var env = Environment()
@@ -817,10 +821,15 @@ struct BackgroundMediaMachine {
     /// that has not played 60 s of digital silence.
     private var soundPlays: Bool { media.output.isSounding(at: now) }
 
-    /// Whether a sound that the media reader announced is still awaited at the
-    /// output.
+    /// Whether a sound that was announced (the media reader's report for a
+    /// window, the person's Play) is still awaited at the output.
     private var soundExpected: Bool {
         soundAnnounced && (soundLiftEnd.map { now <= $0 } ?? false)
+    }
+
+    /// The end of the lift that stands, if it has not ended.
+    private var soundLiftAhead: Double? {
+        soundAnnounced ? soundLiftEnd.flatMap { $0 >= now ? $0 : nil } : nil
     }
 
     private mutating func forgetSoundExpected() {
@@ -836,12 +845,12 @@ struct BackgroundMediaMachine {
 
     /// A guest that runs unseen is throttled while it plays nothing, and runs
     /// at full speed while sound reaches the output: the sound path has about
-    /// 20 ms of slack, which a throttled vCPU does not keep. Looked at after
-    /// every input, and at the end of the sound window by the recheck timer.
+    /// 20 ms of slack, which a throttled vCPU does not keep; and while a sound
+    /// that was announced is awaited. Looked at after every input, and at the
+    /// end of the sound window and of the lift by the recheck timer.
     private mutating func syncThrottle() {
         switch run {
-        case .backgroundMedia: setThrottle(!soundPlays)
-        case .backgroundKept(.window, _): setThrottle(!(soundPlays || soundExpected))
+        case .backgroundMedia, .backgroundKept(.window, _): setThrottle(!(soundPlays || soundExpected))
         default: break
         }
     }
@@ -1129,8 +1138,9 @@ struct BackgroundMediaMachine {
     /// which a period already running keeps, shortened to the plain length.
     private mutating func enterRestartGrace(from grace: Grace, resuming: Int) {
         switch grace {
-        case .inGrace(let lossAt, let duration):
-            run = .backgroundMedia(grace: .inGrace(lossAt: lossAt, duration: MediaRule.plainGrace), resuming: resuming)
+        case .inGrace(let lossAt, let duration, let restarted):
+            run = .backgroundMedia(
+                grace: .inGrace(lossAt: lossAt, duration: MediaRule.plainGrace, restarted: restarted), resuming: resuming)
             if duration != MediaRule.plainGrace { armTimer(.grace, after: lossAt + MediaRule.plainGrace - now) }
         case .keeping:
             beginAssertion(.mediaGrace)
@@ -1790,7 +1800,7 @@ struct BackgroundMediaMachine {
         guard env.mode.passesMediaThrough, let session = media.session else { return }
         switch run {
         case .foreground(.awake, .none), .backgroundMedia, .backgroundKept:
-            send(command, to: session.package)
+            if send(command, to: session.package), plays { personPlayed() }
         case .backgroundWaking(.resuming(let startedEarly, var queue, var autoPlay, var cancelled), let origin, let wake, let resuming):
             // A wake that was ended takes nothing more, but a Play brings it back.
             if cancelled, !plays { return }
@@ -1815,6 +1825,40 @@ struct BackgroundMediaMachine {
         default:
             break
         }
+    }
+
+    /// The person's own Play (or a toggle of what does not play) went to a
+    /// guest that runs unseen and plays nothing: a window's, or the one kept
+    /// for media that is in its grace. The throttled guest needs time to start
+    /// its stream, so its vCPUs run at full speed from now until the output
+    /// starts or `soundExpectedBound` has passed, a fresh bound whatever the
+    /// reader announced before; and the grace that the media's end started runs
+    /// again from now, once: a second Play in the same grace restarts nothing,
+    /// so that tapping Play cannot hold the guest awake for more than about two
+    /// graces. A guest that keeps its media already plays, and a Play that waits
+    /// for the guest to wake, a Pause, a skip and a toggle of what plays are not
+    /// this.
+    private mutating func personPlayed() {
+        switch run {
+        case .backgroundMedia(.inGrace(_, let duration, let restarted), let resuming):
+            liftThrottle()
+            if !restarted {
+                run = .backgroundMedia(
+                    grace: .inGrace(lossAt: now, duration: duration, restarted: true), resuming: resuming)
+                armTimer(.grace, after: duration)
+            }
+            syncRecheckTimer()
+        case .backgroundKept(.window, _):
+            liftThrottle()
+            syncRecheckTimer()
+        default:
+            break
+        }
+    }
+
+    private mutating func liftThrottle() {
+        soundAnnounced = true
+        soundLiftEnd = now + Self.soundExpectedBound
     }
 
     /// Whether `command` is neither a Play nor a Pause or Stop: what a later
@@ -2445,9 +2489,10 @@ struct BackgroundMediaMachine {
             beginAssertion(.mediaGrace)
             run = .backgroundMedia(grace: .inGrace(lossAt: now, duration: duration), resuming: resuming)
             armTimer(.grace, after: duration)
-        case .inGrace(let lossAt, let current):
+        case .inGrace(let lossAt, let current, let restarted):
             if current != duration {
-                run = .backgroundMedia(grace: .inGrace(lossAt: lossAt, duration: duration), resuming: resuming)
+                run = .backgroundMedia(
+                    grace: .inGrace(lossAt: lossAt, duration: duration, restarted: restarted), resuming: resuming)
                 armTimer(.grace, after: lossAt + duration - now)
             }
         }
@@ -2463,17 +2508,17 @@ struct BackgroundMediaMachine {
         let next: Double?
         switch run {
         case .backgroundMedia(.keeping, _):
-            next = [media.output.soundWindowExpiresAt(at: now), media.readingExpiresAt].compactMap({ $0 }).min()
+            next = [media.output.soundWindowExpiresAt(at: now), media.readingExpiresAt, soundLiftAhead]
+                .compactMap({ $0 }).min()
         case .backgroundMedia(.inGrace, _):
             // Nothing but the throttle waits on the sound window of a guest
-            // that is in its grace.
-            next = media.output.soundWindowExpiresAt(at: now)
+            // that is in its grace, or on a Play that lifted it.
+            next = [media.output.soundWindowExpiresAt(at: now), soundLiftAhead].compactMap({ $0 }).min()
         case .backgroundKept(.window, _):
             // The throttle of a guest kept for its window waits on the sound
             // window, and on a sound that the reader announced and the output
             // has not started.
-            let expected = soundAnnounced ? soundLiftEnd.flatMap { $0 >= now ? $0 : nil } : nil
-            next = [media.output.soundWindowExpiresAt(at: now), expected].compactMap({ $0 }).min()
+            next = [media.output.soundWindowExpiresAt(at: now), soundLiftAhead].compactMap({ $0 }).min()
         default:
             next = nil
         }

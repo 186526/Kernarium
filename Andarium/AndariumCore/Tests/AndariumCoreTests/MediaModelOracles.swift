@@ -201,6 +201,13 @@ enum Oracles {
     private static func recheckHasItsWindow(_ sim: Sim) -> Bool {
         if let due = sim.world.timers[.outputRecheck]?.due, due <= sim.now { return true }
         return sim.ghost.windowPending(at: sim.now - BackgroundMediaMachine.recheckSlack)
+            || liftStands(sim, at: sim.now - BackgroundMediaMachine.recheckSlack)
+    }
+
+    /// Whether the person's Play still lifts the throttle at `time`: the look
+    /// that ends the lift comes a little after its bound.
+    private static func liftStands(_ sim: Sim, at time: Double) -> Bool {
+        sim.observed.liftUntil.map { time <= $0 } ?? false
     }
 
     static func checkState(_ sim: inout Sim) {
@@ -266,7 +273,7 @@ enum Oracles {
             switch grace {
             case .keeping:
                 if armed[.grace] != nil || w.assertions.contains(.mediaGrace) { fail("I10: a grace while keeping") }
-            case .inGrace(let lossAt, let duration):
+            case .inGrace(let lossAt, let duration, _):
                 if armed[.grace] == nil || !w.assertions.contains(.mediaGrace) { fail("I10: a grace without its timer or assertion") }
                 // A grace that a changed session shortens past now ends at once.
                 if let due = w.timers[.grace]?.due, abs(due - max(lossAt + duration, sim.now)) > 1e-6, due >= sim.now {
@@ -345,7 +352,9 @@ enum Oracles {
             let overdue = w.timers.values.contains { $0.due <= sim.now }
             if w.throttle != m.throttled { fail("I17: the effects and the state disagree on the throttle") }
             if w.throttle, sim.ghost.heard(at: sim.now) { fail("I17: the vCPUs are throttled while sound reaches the output") }
-            if !w.throttle, !sim.ghost.heard(at: sim.now - BackgroundMediaMachine.recheckSlack), !overdue {
+            if w.throttle, liftStands(sim, at: sim.now) { fail("I17: the vCPUs are throttled for the lift of the person's Play") }
+            if !w.throttle, !sim.ghost.heard(at: sim.now - BackgroundMediaMachine.recheckSlack), !overdue,
+               !liftStands(sim, at: sim.now - BackgroundMediaMachine.recheckSlack) {
                 fail("I17: the vCPUs run at full speed while nothing is heard")
             }
         default:

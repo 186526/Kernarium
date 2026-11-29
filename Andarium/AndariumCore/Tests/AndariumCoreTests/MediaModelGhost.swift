@@ -402,6 +402,52 @@ extension Sim {
             for case .dispatch(.play, let package) in effects { ghost.playSent = (package, now) }
         }
         settleDebts(effects)
+        trackPlayLift(before: before, event: event, effects: effects)
+    }
+
+    /// What the person's own Play does to a guest that runs unseen for media,
+    /// from what the machine sent: a Play that went to the guest lifts the
+    /// vCPUs' throttle until an output starts or the bound passes, and restarts
+    /// the grace that runs, once. The lift ends with an output's start and with
+    /// the run behind the edge; a grace is a new one when the rule failed again
+    /// after it held, and keeps its start otherwise.
+    private mutating func trackPlayLift(before: Sim, event: Ev?, effects: [M.Effect]) {
+        // A new kernel has nothing of the old one's, and the output's start is
+        // the sound that was awaited.
+        if event == .started || event == .restart { observed.liftUntil = nil }
+        guard case .backgroundMedia(_, _) = machine.run else {
+            observed.liftUntil = nil
+            observed.graceRestarted = false
+            return
+        }
+        let sentPlay = (event == .cmdPlay || event == .cmdToggle)
+            && effects.contains { if case .dispatch(.play, _) = $0 { true } else { false } }
+        var restarts = false
+        // A guest that keeps its media plays already: only the grace is lifted.
+        if sentPlay, case .backgroundMedia(.inGrace, _) = before.machine.run {
+            observed.liftUntil = now + M.soundExpectedBound
+            restarts = !before.observed.graceRestarted
+            // The grace's timer is armed again by the Play that restarts it,
+            // and by no other.
+            let armed = effects.contains { if case .armTimer(.grace, _, _, _) = $0 { true } else { false } }
+            if armed != restarts {
+                fail("G1: the person's Play \(armed ? "armed" : "did not arm") the grace's timer, and \(restarts ? "restarts" : "does not restart") the grace")
+            }
+        }
+        switch (before.machine.run, machine.run) {
+        case (.backgroundMedia(.inGrace(let start, let duration, _), _), .backgroundMedia(.inGrace(let after, let lasts, _), _)):
+            let expected = restarts ? now : start
+            if abs(after - expected) > 1e-9 {
+                fail("G1: the grace began at \(after), not at \(expected) (\(restarts ? "the person's Play restarts it once" : "nothing restarts it"))")
+            }
+            if lasts != duration, restarts { fail("G1: a restarted grace changed its length") }
+            if restarts { observed.graceRestarted = true }
+        case (_, .backgroundMedia(.inGrace, _)):
+            // A grace that begins: it has not been restarted.
+            observed.graceRestarted = false
+        default:
+            observed.graceRestarted = false
+        }
     }
 
     /// The person's Pause (or Stop) is owed where the session offers it.

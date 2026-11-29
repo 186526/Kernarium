@@ -816,7 +816,10 @@ address space holds, so this is a fallback.
   another session or run became current while it waited; a card that waits to be
   taken away or replaced keeps the run it was shown for. The guest pauses once the
   media has ended, or once the guest has not told its session for 40 s (a read
-  that stalls, fails or cannot be read renews nothing). A Pause the host asked
+  that stalls, fails or cannot be read renews nothing). The person's Play from
+  iOS that reaches a guest in that grace runs its vCPUs at full speed until the
+  output starts or 2 s pass and restarts the grace once, so that a throttled
+  guest has time to start its sound. A Pause the host asked
   for (a route lost, a call) is held to a deadline of its own: a guest whose
   session still plays 8 s after it, or at the next edge, is paused whether or
   not Android obeyed and whatever the stream did meanwhile; a call over a
