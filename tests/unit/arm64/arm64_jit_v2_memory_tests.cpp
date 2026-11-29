@@ -47,10 +47,12 @@ constexpr std::uint64_t tag = 0xab00'0000'0000'0000ULL;
 constexpr std::uint32_t svc = 0xd400'0001U;
 constexpr std::uint32_t add_x0_one = 0x9100'0400U;
 
-[[nodiscard]] JitExecutor make_executor(JitBackend backend)
+/* `arena` is the code arena's size, 0 for the default. */
+[[nodiscard]] JitExecutor make_executor(JitBackend backend,
+					std::size_t arena = 0)
 {
 	return JitExecutor{JitExecutorOptions{.jit_backend = backend},
-			   JitExecutorDiagnosticsOptions{}};
+			   JitExecutorDiagnosticsOptions{.code_arena_size = arena}};
 }
 
 /* The guest's memory: the program at the start of a code page, two pages of
@@ -58,15 +60,16 @@ constexpr std::uint32_t add_x0_one = 0x9100'0400U;
 class Machine final {
 public:
 	Machine(unsigned long generation,
-		const std::vector<std::uint32_t> &words)
-		: generation_{generation}, code_{1}, data_{data_pages},
+		const std::vector<std::uint32_t> &words,
+		std::size_t pages = data_pages)
+		: generation_{generation}, pages_{pages}, code_{1}, data_{pages},
 		  code_mapping_{generation, code_base, code_, 1},
-		  data_mapping_{generation, data_base, data_, data_pages,
+		  data_mapping_{generation, data_base, data_, pages,
 				PROT_READ | PROT_WRITE, false}
 	{
 		for (std::size_t index = 0; index < words.size(); ++index)
 			code_.put32(index * 4, words[index]);
-		std::vector<std::byte> pattern(data_pages * page);
+		std::vector<std::byte> pattern(pages * page);
 		for (std::size_t index = 0; index < pattern.size(); ++index)
 			pattern[index] = static_cast<std::byte>(index * 7U + 3U);
 		data_.put(0, pattern);
@@ -79,7 +82,7 @@ public:
 
 	[[nodiscard]] std::vector<std::byte> data() const
 	{
-		std::vector<std::byte> bytes(data_pages * page);
+		std::vector<std::byte> bytes(pages_ * page);
 		data_.get(0, bytes);
 		return bytes;
 	}
@@ -98,6 +101,7 @@ public:
 
 private:
 	unsigned long generation_;
+	std::size_t pages_;
 	JitBacking code_;
 	JitBacking data_;
 	JitMapping code_mapping_;
@@ -113,6 +117,7 @@ struct V2Counts final {
 	std::uint64_t tracked{};
 	std::uint64_t tracked_single{};
 	std::uint64_t mismatches{};
+	std::uint64_t arena_resets{};
 };
 
 [[nodiscard]] V2Counts counts_of(const JitExecutor &executor)
@@ -125,7 +130,8 @@ struct V2Counts final {
 		diagnostics.v2_handoffs_refused,
 		diagnostics.v2_handoffs_tracked,
 		diagnostics.v2_handoffs_tracked_single,
-		diagnostics.validation_mismatches};
+		diagnostics.validation_mismatches,
+		diagnostics.arena_resets};
 }
 
 [[nodiscard]] V2Counts operator-(const V2Counts &after, const V2Counts &before)
@@ -137,7 +143,8 @@ struct V2Counts final {
 		after.refused - before.refused,
 		after.tracked - before.tracked,
 		after.tracked_single - before.tracked_single,
-		after.mismatches - before.mismatches};
+		after.mismatches - before.mismatches,
+		after.arena_resets - before.arena_resets};
 }
 
 struct Result final {
@@ -229,15 +236,17 @@ unsigned long next_generation = 9200;
 /* The program on each backend, from the same state and the same memory. */
 template <typename Prepare>
 [[nodiscard]] Both both(const std::vector<std::uint32_t> &words,
-			arm64::CpuState initial, Prepare &&prepare)
+			arm64::CpuState initial, Prepare &&prepare,
+			std::size_t pages = data_pages, std::size_t arena = 0,
+			std::size_t blocks = 64)
 {
 	Both pair;
 	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, words};
+		Machine machine{next_generation++, words, pages};
 		prepare(machine);
-		auto executor = make_executor(backend);
+		auto executor = make_executor(backend, arena);
 		auto cpu = initial;
-		auto result = run(executor, machine, cpu);
+		auto result = run(executor, machine, cpu, blocks);
 		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
 			std::move(result);
 	}
@@ -415,6 +424,34 @@ void a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired()
 				     : result.v2.data == result.legacy.data);
 		}
 	}
+}
+
+/* A full arena is recycled with its units' stubs: the units after the reset
+ * take their misses through the records of their own stubs. Each unit touches
+ * a page that no earlier one did, so each one misses. */
+void a_full_arena_drops_its_stubs_and_the_next_units_refill()
+{
+	constexpr std::size_t units = 300;
+	std::vector<std::uint32_t> words;
+	for (std::size_t index = 0; index < units; ++index) {
+		words.push_back(0x91400421);  // add x1, x1, #1, lsl #12
+		words.push_back(0xf9400022);  // ldr x2, [x1]
+		words.push_back(0x14000001);  // b .+4
+	}
+	words.push_back(svc);
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base - page;
+	const auto result = both(words, cpu, [](Machine &) {}, units, 16 * 1024,
+				 4 * units);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.cpu.registers[1] == data_base + (units - 1) * page);
+	/* The last unit's load read its page's first bytes. */
+	std::uint64_t expected = 0;
+	std::memcpy(&expected, result.v2.data.data() + (units - 1) * page,
+		    sizeof(expected));
+	require(result.v2.cpu.registers[2] == expected);
+	require(result.v2.v2_counts.units >= units);
+	require(result.v2.v2_counts.arena_resets >= 1);
 }
 
 /* A load into its own base keeps the loaded value and moves nothing; a store
@@ -730,6 +767,7 @@ int main()
 	every_addressing_mode_matches_the_legacy_backend();
 	an_access_across_a_page_end_is_the_legacy_backends();
 	a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired();
+	a_full_arena_drops_its_stubs_and_the_next_units_refill();
 	a_load_into_its_own_base_keeps_the_loaded_value();
 	a_cross_page_stp_that_faults_writes_neither_page();
 	a_simd_structure_load_across_the_page_end_is_the_legacy_backends();
