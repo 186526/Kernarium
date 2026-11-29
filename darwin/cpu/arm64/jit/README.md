@@ -172,8 +172,7 @@ T32 never reach it, and neither does a guest in an SME mode.
 of `v2/` where it can: the integer data-processing words, ADR, ADRP and the
 branches, each branch ending its unit and returning to the dispatcher. Every
 other word, a guest in an SME mode, a single step and trapped floating point
-stay on the backend above, which is the default (`legacy`); the units are
-denser, which has the effect of a larger cache.
+stay on the backend above, which is the default (`legacy`).
 
 ## Streaming mode
 
