@@ -99,6 +99,22 @@ nonisolated enum TranslatedLibrariesLaunch {
     }
 }
 
+/// A harness launch's choice of the vCPU threads' quality of service while a
+/// sound plays behind the screen (`ANDARIUM_BACKGROUND_QOS`): `user-initiated`
+/// raises them for as long as the throttle is lifted for the sound, and
+/// `default` leaves them as they are, as the application did before the raise.
+/// Anything else is no setting, and the raise stands. It is how a device run
+/// compares the two, since the runner passes only `KERNARIUM_` and
+/// `ANDARIUM_` names; it keeps nothing, and a launch that states only it is
+/// still the person's own.
+nonisolated enum BackgroundQoSLaunch {
+    static let environmentName = "ANDARIUM_BACKGROUND_QOS"
+
+    static func raises(in environment: [String: String]) -> Bool {
+        environment[environmentName] != "default"
+    }
+}
+
 /// Whether a harness launch makes the two background modes that keep Android
 /// running behind the screen available (`ANDARIUM_BACKGROUND_MODES=on`;
 /// `BackgroundModeAvailability`). Anything else, and no setting, leaves them

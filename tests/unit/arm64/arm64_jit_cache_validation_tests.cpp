@@ -1378,6 +1378,316 @@ void exclusive_and_system_blocks_are_translated()
 	require(run.executed >= 1);
 }
 
+/* A dispatch is counted when it starts a translated block, and as reserved
+ * when any vCPU holds a reservation at that moment, whether or not its block
+ * stores: the share the step 0 measurement of the next backend reads. */
+void dispatches_count_the_reservation_held_at_their_start()
+{
+	constexpr unsigned long generation = 19'710U;
+	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	constexpr std::uint64_t base = 0x480'0000U;
+	constexpr std::uint64_t plain = base;
+	constexpr std::uint64_t load_exclusive = base + 64U;
+	constexpr std::uint64_t clear = base + 128U;
+	JitBacking backing{2};
+	backing.put32(0, move_immediate(0, 1));
+	backing.put32(4, system_call);
+	backing.put32(64, 0xc85f'7c23U); // ldxr x3, [x1]
+	backing.put32(68, system_call);
+	backing.put32(128, 0xd503'3f5fU); // clrex
+	backing.put32(132, system_call);
+	backing.put64(page, 41);
+	JitMapping mapping{generation, base, backing, 2};
+	JitExecutor executor;
+	StaticGuestMemory memory;
+	arm64::CpuState cpu{};
+	cpu.registers[1] = base + page;
+	const auto held = [] {
+		return jit_test::exclusive_monitor_state_for_testing()
+			.active_reservations;
+	};
+	/* The reservation lives as long as the run does, so one run holds all
+	 * the dispatches. */
+	const auto dispatch = [&](std::uint64_t pc) {
+		cpu.pc = pc;
+		std::size_t executed = 0;
+		const auto event =
+			executor.run_block(cpu, memory, generation, executed);
+		require(event == ::uml::cpu::EngineEvent::system_call ||
+			event == ::uml::cpu::EngineEvent::continued);
+		return executed;
+	};
+	require(held() == 0);
+	require(executor.begin_execution(generation, base));
+
+	require(dispatch(plain) == 2);
+	auto diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 1);
+	require(diagnostics.reserved_dispatches == 0);
+
+	/* The load-exclusive's own dispatch starts before it holds anything. */
+	require(dispatch(load_exclusive) == 1);
+	require(held() == 1);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 2);
+	require(diagnostics.reserved_dispatches == 0);
+
+	/* A block that never stores counts as well. */
+	require(dispatch(plain) == 2);
+	require(dispatch(plain) == 2);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 4);
+	require(diagnostics.reserved_dispatches == 2);
+
+	/* The CLREX starts under the reservation and ends it. */
+	require(dispatch(clear) == 1);
+	require(held() == 0);
+	require(dispatch(plain) == 2);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 6);
+	require(diagnostics.reserved_dispatches == 3);
+	executor.end_execution();
+	require(held() == 0);
+}
+
+[[nodiscard]] std::size_t dispatch_once(JitExecutor &executor,
+	StaticGuestMemory &memory, unsigned long generation,
+	arm64::CpuState &cpu, ::uml::cpu::EngineEvent expected)
+{
+	std::size_t executed = 0;
+	require(executor.run_block(cpu, memory, generation, executed) ==
+		expected);
+	return executed;
+}
+
+/* A dispatch that runs translated code counts once on every path that does:
+ * the one instruction a trap-enabled FPCR, a single step or a live IT state
+ * runs alone counts as a block does, and its reservation sample is the one
+ * taken when it was ready to run. The sequence is the review's: LDXR, MSR
+ * FPCR enabling the invalid-operation trap, FADD, MOV, SVC. */
+void single_instruction_dispatches_are_counted_once()
+{
+	constexpr unsigned long generation = 19'711U;
+	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	constexpr std::uint64_t base = 0x490'0000U;
+	using Event = ::uml::cpu::EngineEvent;
+	JitBacking backing{2};
+	backing.put32(0, 0xc85f'7c23U); // ldxr x3, [x1]
+	backing.put32(4, 0xd51b'4402U); // msr fpcr, x2
+	backing.put32(8, 0x1e62'2820U); // fadd d0, d1, d2
+	backing.put32(12, move_immediate(4, 1));
+	backing.put32(16, system_call);
+	backing.put64(page, 41);
+	JitMapping mapping{generation, base, backing, 2};
+	const auto held = [] {
+		return jit_test::exclusive_monitor_state_for_testing()
+			.active_reservations;
+	};
+	{
+		JitExecutor executor;
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		cpu.pc = base;
+		cpu.registers[1] = base + page;
+		cpu.registers[2] = 0x100U; // FPCR.IOE
+		require(held() == 0);
+		require(executor.begin_execution(generation, base));
+		const std::array<std::pair<std::uint64_t, std::uint64_t>, 5> after{{
+			{1, 0}, {2, 1}, {3, 2}, {4, 3}, {5, 4}}};
+		for (std::size_t step = 0; step < after.size(); ++step) {
+			require(dispatch_once(executor, memory, generation, cpu,
+				step + 1U < after.size() ? Event::continued
+							 : Event::system_call) == 1);
+			const auto diagnostics =
+				executor.cache_validation_diagnostics();
+			require(diagnostics.dispatches == after[step].first);
+			require(diagnostics.reserved_dispatches ==
+				after[step].second);
+			if (step == 0)
+				require(held() == 1);
+		}
+		require(cpu.registers[4] == 1 && cpu.registers[3] == 41);
+		executor.end_execution();
+		require(held() == 0);
+	}
+	/* A single step: every instruction is a dispatch. */
+	{
+		JitExecutor executor;
+		StaticGuestMemory memory;
+		arm64::CpuState cpu{};
+		cpu.pc = base + 12U;
+		executor.set_single_step(true);
+		require(executor.begin_execution(generation, base));
+		require(dispatch_once(executor, memory, generation, cpu,
+			Event::continued) == 1);
+		require(dispatch_once(executor, memory, generation, cpu,
+			Event::system_call) == 1);
+		executor.end_execution();
+		const auto diagnostics = executor.cache_validation_diagnostics();
+		require(diagnostics.dispatches == 2);
+		require(diagnostics.reserved_dispatches == 0);
+		require(cpu.registers[4] == 1);
+	}
+}
+
+/* The AArch32 entry's one-instruction paths: a single step, and an entry in
+ * the middle of an IT block, which no block translation serves. */
+void aarch32_single_instruction_dispatches_are_counted_once()
+{
+	constexpr unsigned long generation = 19'712U;
+	constexpr std::uint32_t base = 0x4a0'0000U;
+	JitBacking backing{1};
+	backing.put32(0, 0xe280'0001U);  // add r0, r0, #1
+	backing.put32(4, 0xe280'000aU);  // add r0, r0, #10
+	backing.put32(8, 0xef00'0000U);  // svc #0
+	const std::uint16_t thumb_move = 0x2005U; // movs r0, #5
+	backing.put(0x100, std::as_bytes(std::span{&thumb_move, 1}));
+	JitMapping mapping{generation, base, backing, 1};
+	StaticGuestMemory memory;
+	const auto step = [&](JitExecutor &executor, arm64::CpuState &cpu) {
+		require(executor.begin_execution(generation, cpu.pc));
+		std::size_t executed = 0;
+		const auto event = executor.run_a32_block(
+			cpu, memory, generation, executed);
+		executor.end_execution();
+		require(executed == 1);
+		return event;
+	};
+	{
+		JitExecutor executor;
+		executor.set_single_step(true);
+		arm64::CpuState cpu{};
+		cpu.a32 = 1;
+		cpu.pc = arm64::aarch32::a32_key(base);
+		require(step(executor, cpu) == ::uml::cpu::EngineEvent::continued);
+		require(step(executor, cpu) == ::uml::cpu::EngineEvent::continued);
+		require(step(executor, cpu) ==
+			::uml::cpu::EngineEvent::system_call);
+		require(cpu.registers[0] == 11);
+		const auto diagnostics = executor.cache_validation_diagnostics();
+		require(diagnostics.dispatches == 3);
+		require(diagnostics.reserved_dispatches == 0);
+	}
+	{
+		JitExecutor executor;
+		arm64::CpuState cpu{};
+		cpu.a32 = 1;
+		cpu.a32_itstate = 0xe8; // the last instruction of an IT AL block
+		cpu.pc = arm64::aarch32::t32_key(base + 0x100U);
+		require(step(executor, cpu) == ::uml::cpu::EngineEvent::continued);
+		require(cpu.registers[0] == 5 && cpu.a32_itstate == 0);
+		const auto diagnostics = executor.cache_validation_diagnostics();
+		require(diagnostics.dispatches == 1);
+		require(diagnostics.reserved_dispatches == 0);
+	}
+}
+
+/* A reservation is the process's, not the executing vCPU's: one vCPU holds
+ * one across another executor's dispatches, which count it, in both
+ * instruction sets, and a dispatch whose tracked variant cannot be made falls
+ * back to one instruction without counting twice. */
+void a_peer_reservation_counts_for_the_other_executors_dispatches()
+{
+	constexpr unsigned long generation = 19'713U;
+	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	constexpr std::uint64_t base = 0x4b0'0000U;
+	using Event = ::uml::cpu::EngineEvent;
+	JitBacking backing{2};
+	backing.put32(0, 0xc85f'7c23U); // ldxr x3, [x1]
+	backing.put32(4, system_call);
+	backing.put32(64, move_immediate(0, 1));
+	backing.put32(68, system_call);
+	backing.put32(128, 0xf900'0020U); // str x0, [x1]
+	backing.put32(132, system_call);
+	backing.put32(192, 0xe280'0001U); // add r0, r0, #1 (A32)
+	backing.put32(196, 0xef00'0000U); // svc #0 (A32)
+	backing.put64(page, 41);
+	JitMapping mapping{generation, base, backing, 2};
+	const auto held = [] {
+		return jit_test::exclusive_monitor_state_for_testing()
+			.active_reservations;
+	};
+	/* The budget admits two executors. The peer keeps no saved words, so it
+	 * cannot rebuild a block's tracked variant. */
+	JitExecutor holder;
+	JitExecutor peer{
+		JitExecutorOptions{},
+		JitExecutorDiagnosticsOptions{.saved_word_capacity = 0}};
+	StaticGuestMemory memory;
+	arm64::CpuState holder_cpu{};
+	arm64::CpuState peer_cpu{};
+	holder_cpu.pc = base;
+	holder_cpu.registers[1] = base + page;
+	require(held() == 0);
+
+	/* Nothing is held: the peer's dispatch is not reserved. */
+	require(peer.begin_execution(generation, base + 64U));
+	peer_cpu.pc = base + 64U;
+	require(dispatch_once(peer, memory, generation, peer_cpu,
+		Event::system_call) == 2);
+	peer.end_execution();
+	auto diagnostics = peer.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 1);
+	require(diagnostics.reserved_dispatches == 0);
+
+	require(holder.begin_execution(generation, base));
+	require(dispatch_once(holder, memory, generation, holder_cpu,
+		Event::continued) == 1);
+	require(held() == 1);
+	diagnostics = holder.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 1);
+	require(diagnostics.reserved_dispatches == 0);
+
+	/* The peer's block does not store, and its vCPU holds nothing. */
+	require(peer.begin_execution(generation, base + 64U));
+	peer_cpu.pc = base + 64U;
+	require(dispatch_once(peer, memory, generation, peer_cpu,
+		Event::system_call) == 2);
+	peer.end_execution();
+	require(held() == 1);
+	diagnostics = peer.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 2);
+	require(diagnostics.reserved_dispatches == 1);
+
+	/* So does an AArch32 dispatch. */
+	{
+		arm64::CpuState a32_cpu{};
+		a32_cpu.a32 = 1;
+		a32_cpu.pc = arm64::aarch32::a32_key(
+			static_cast<std::uint32_t>(base + 192U));
+		require(peer.begin_execution(generation, a32_cpu.pc));
+		std::size_t executed = 0;
+		require(peer.run_a32_block(a32_cpu, memory, generation,
+			executed) == Event::system_call);
+		peer.end_execution();
+		diagnostics = peer.cache_validation_diagnostics();
+		require(diagnostics.dispatches == 3);
+		require(diagnostics.reserved_dispatches == 2);
+	}
+
+	/* A store under the reservation needs its tracked variant, which an
+	 * executor with no saved words cannot make: the dispatch falls back to
+	 * its first instruction and counts once, reserved. */
+	{
+		arm64::CpuState cpu{};
+		cpu.pc = base + 128U;
+		cpu.registers[1] = base + page + 8U;
+		require(peer.begin_execution(generation, cpu.pc));
+		require(dispatch_once(peer, memory, generation, cpu,
+			Event::continued) == 1);
+		peer.end_execution();
+		diagnostics = peer.cache_validation_diagnostics();
+		require(diagnostics.dispatches == 4);
+		require(diagnostics.reserved_dispatches == 3);
+	}
+
+	holder.end_execution();
+	require(held() == 0);
+	diagnostics = holder.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 1);
+	require(diagnostics.reserved_dispatches == 0);
+}
+
 /* The AArch32 entry stores what it translates the way the A64 one does: each
  * block is a translation, and one with a direct exit takes a link record. */
 void aarch32_blocks_are_counted_like_aarch64_ones()
@@ -1419,6 +1729,9 @@ void aarch32_blocks_are_counted_like_aarch64_ones()
 	require(diagnostics.translations == 2);
 	require(diagnostics.target_link_refusals == 0);
 	require(diagnostics.direct_link_table_high_water > 0);
+	/* Two blocks, the second translated after the first, so no chain. */
+	require(diagnostics.dispatches == 2);
+	require(diagnostics.reserved_dispatches == 0);
 }
 
 } // namespace
@@ -1431,6 +1744,10 @@ int main()
 	require(arm64::set_jit_cache_budget(2U * 256U * mib, 2));
 	native_translation_preserves_fault_prefixes();
 	exclusive_and_system_blocks_are_translated();
+	dispatches_count_the_reservation_held_at_their_start();
+	single_instruction_dispatches_are_counted_once();
+	aarch32_single_instruction_dispatches_are_counted_once();
+	a_peer_reservation_counts_for_the_other_executors_dispatches();
 	pointer_authentication_instructions_are_undefined();
 	aarch32_blocks_are_counted_like_aarch64_ones();
 	geometry_stays_inside_representative_budgets();
