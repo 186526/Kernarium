@@ -165,6 +165,28 @@ inline void closeAtGuestEnd(void* context) noexcept
     (void)static_cast<QosRaise*>(context)->close();
 }
 
+/* The application's stop, in the order that holds against a boot that begins
+ * meanwhile: the request is published first and the raise closes after, so a
+ * boot that opens the raise before the close sees the request (`openForBoot`),
+ * and one that opens it after the close finds the request already there. */
+template <typename PublishStop>
+void closeForStop(QosRaise& raise, PublishStop&& publishStop)
+{
+    publishStop();
+    (void)raise.close();
+}
+
+/* A boot begins, with no carrier yet: the raise may begin for it, unless the
+ * application's stop is pending, which a close made before this open could not
+ * have kept out. */
+template <typename StopPending>
+void openForBoot(QosRaise& raise, StopPending&& stopPending)
+{
+    raise.open();
+    if (stopPending())
+        (void)raise.close();
+}
+
 /* The guest's carriers are gone, or about to be: what the application held on
  * them ends with them. The raise's overrides end while their threads live when
  * the object was closed before (`QosRaise::close`); this is for what is still

@@ -1768,9 +1768,11 @@ public:
     {
         boot_.reset();
         bootIndex.store(restarts, std::memory_order_release);
-        /* The boot has no carrier yet: a raise may begin for it. */
+        /* The boot has no carrier yet: a raise may begin for it, unless the
+         * application's stop is already on its way (runtimeRequestStop). */
         if (vcpuQosGuestEndHooked.load(std::memory_order_acquire))
-            vcpuQosRaise.open();
+            kernarium::vcpu::openForBoot(
+                vcpuQosRaise, [] { return lifecycle.stopRequested(); });
         /* What the session record says of this boot: an Android guest's
          * console reports when the boot finished, and the record counts the
          * restarts before it. */
@@ -2995,9 +2997,9 @@ void runtimeRequestStop(void)
      * between two boots is, so the loop keeps the request itself and looks at
      * it before every run. */
     /* The carriers retire once the guest has stopped: the raise ends first,
-     * while they live, and no later one starts. */
-    (void)vcpuQosRaise.close();
-    lifecycle.requestStop();
+     * while they live, and no later one starts. The request goes first, so a
+     * boot that begins meanwhile closes the raise again. */
+    kernarium::vcpu::closeForStop(vcpuQosRaise, [] { lifecycle.requestStop(); });
     std::lock_guard lock(activeEmulatorMutex);
     if (activeEmulator != nullptr)
         uml_emulator_request_stop(activeEmulator);

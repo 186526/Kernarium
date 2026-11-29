@@ -451,6 +451,85 @@ void theThrottleIntervalEndsWithTheCarriers()
     platform::forgetBackgroundFigures();
 }
 
+/* A stop that comes in the gap between two boots leaves the raise closed, in
+ * every order of its two steps (the request, then the close) against the
+ * boot's two (the open, then the look at the request): the carriers of the boot
+ * that was opened retire without a raise standing on them. */
+void aStopInTheGapBetweenTwoBootsLeavesTheRaiseClosed()
+{
+    const BackgroundRole role;
+    auto workers = carriers(2);
+    kernarium::vcpu::QosRaise raise;
+    std::atomic_bool stop {false};
+    const auto publish = [&] { stop.store(true); };
+    const auto pending = [&] { return stop.load(); };
+
+    /* The stop is over before the boot opens: the open finds the request. */
+    raise.close();
+    kernarium::vcpu::closeForStop(raise, publish);
+    kernarium::vcpu::openForBoot(raise, pending);
+    require(raise.set(true) == 0, "a boot that opened after a stop raised the carriers");
+    require(raise.raised() == 0, "an override stood after a stop that came before the open");
+
+    /* The request comes after the boot's open and before its look: the look
+     * finds it, and the stop's own close, which comes later, finds the raise
+     * closed. */
+    stop.store(false);
+    kernarium::vcpu::openForBoot(raise, [&] {
+        publish();
+        return pending();
+    });
+    require(raise.set(true) == 0, "a stop between the open and the look left the raise open");
+    kernarium::vcpu::closeForStop(raise, [] {});
+    require(raise.set(true) == 0, "the stop's close opened the raise");
+
+    /* The request comes after the boot's look: the close, which comes after the
+     * request, ends what the boot raised. */
+    stop.store(false);
+    kernarium::vcpu::openForBoot(raise, pending);
+    require(raise.set(true) == 2, "a boot with no stop pending did not raise the carriers");
+    kernarium::vcpu::closeForStop(raise, publish);
+    require(raise.raised() == 0, "the stop's close left an override standing");
+    require(raise.set(true) == 0, "a raise asked after the stop raised the carriers");
+
+    /* A boot after that, with the request gone, raises again. */
+    stop.store(false);
+    kernarium::vcpu::openForBoot(raise, pending);
+    require(raise.set(true) == 2, "the next run's boot did not raise the carriers");
+    require(raise.close() == 2, "the close did not end the two overrides");
+}
+
+/* The same against threads that race: whichever way the two interleave, the
+ * raise is closed once both have run. */
+void aStopRacingABootsOpenLeavesTheRaiseClosed()
+{
+    const BackgroundRole role;
+    auto workers = carriers(2);
+    kernarium::vcpu::QosRaise raise;
+    std::atomic_bool stop {false};
+    for (int round = 0; round < 2000; ++round) {
+        stop.store(false);
+        raise.close();
+        std::atomic<int> ready {0};
+        const auto meet = [&ready] {
+            ready.fetch_add(1);
+            while (ready.load() < 2) {
+            }
+        };
+        std::thread boot {[&] {
+            meet();
+            kernarium::vcpu::openForBoot(raise, [&] { return stop.load(); });
+        }};
+        std::thread stopper {[&] {
+            meet();
+            kernarium::vcpu::closeForStop(raise, [&] { stop.store(true); });
+        }};
+        boot.join();
+        stopper.join();
+        require(raise.set(true) == 0, "a stop racing a boot's open left the raise open");
+    }
+}
+
 /* No carrier, no raise: the call says zero and holds nothing. */
 void noCarriersNoRaise()
 {
@@ -500,6 +579,8 @@ int main()
     anEndLeavesNoMachRightBehind();
     theGuestsOwnReportClosesTheRaiseBeforeItsThreadsGo();
     theThrottleIntervalEndsWithTheCarriers();
+    aStopInTheGapBetweenTwoBootsLeavesTheRaiseClosed();
+    aStopRacingABootsOpenLeavesTheRaiseClosed();
     noCarriersNoRaise();
     theTimeOfTheRaiseIsCounted();
     callsFromSeveralThreadsDoNotLeak();
