@@ -1564,6 +1564,10 @@ struct Counts final {
   std::size_t v2_words_lowered{};
   std::size_t v2_words_handed{};
   std::size_t v2_cases_without_lowered_words{};
+  /* The unit v2 compiles at each program's entry: its guest instructions and
+   * the words it takes, charge and exits included. */
+  std::size_t v2_unit_instructions{};
+  std::size_t v2_unit_words{};
   std::size_t v2_lane_comparisons{};
   std::size_t v2_mismatches{};
   std::size_t jit_skipped_host_feature{};
@@ -1852,6 +1856,7 @@ private:
                : counts_.v2_entry_handed);
         counts_.v2_words_lowered += lowered_words;
         counts_.v2_words_handed += program.words.size() - lowered_words;
+        count_entry_unit(program);
       } else {
         ++(lane == Lane::gadgets ? counts_.gadgets : counts_.jit);
       }
@@ -2027,6 +2032,32 @@ private:
       if (auto failure = region->check(unwritten))
         return failure;
     return std::nullopt;
+  }
+
+  /* The unit the v2 backend compiles at a program's entry, from the words
+   * that follow it in a row. */
+  void count_entry_unit(const Program &program) {
+    std::vector<std::uint32_t> words;
+    for (std::uint32_t offset = program.entry;; offset += 4U) {
+      const auto found = std::ranges::find(
+          program.words, offset, &ProgramWord::offset);
+      if (found == program.words.end() ||
+          words.size() == ::uml::cpu::arm64::jit::v2::maximum_unit_instructions)
+        break;
+      words.push_back(found->word);
+    }
+    const auto length = ::uml::cpu::arm64::jit::v2::unit_length(words);
+    if (length == 0U)
+      return;
+    const auto unit =
+        std::make_unique<::uml::cpu::arm64::jit::v2::UnitBuilder>(
+            0x4f00'0000U + program.entry, length);
+    ::uml::cpu::arm64::jit::v2::lower_unit(
+        *unit, std::span{words}.first(length));
+    if (!unit->ok())
+      return;
+    counts_.v2_unit_instructions += length;
+    counts_.v2_unit_words += unit->words().size();
   }
 
   /* How the v2 lane's outcome differs from a reference lane's, which both
@@ -2699,12 +2730,14 @@ int main(int argc, char **argv) {
                   "first-word-handed-to-legacy=%zu program-words-lowered=%zu "
                   "program-words-handed-to-legacy=%zu "
                   "cases-without-a-lowered-word=%zu lane-comparisons=%zu "
-                  "mismatches=%zu\n",
+                  "mismatches=%zu entry-unit-instructions=%zu "
+                  "entry-unit-words=%zu\n",
                   counts.jit_v2, counts.v2_entry_lowered,
                   counts.v2_entry_handed, counts.v2_words_lowered,
                   counts.v2_words_handed,
                   counts.v2_cases_without_lowered_words,
-                  counts.v2_lane_comparisons, counts.v2_mismatches);
+                  counts.v2_lane_comparisons, counts.v2_mismatches,
+                  counts.v2_unit_instructions, counts.v2_unit_words);
     if (!counts.gadgets_missing_features.empty()) {
       std::printf("gadgets host-feature skips:");
       for (const auto &[feature, count] : counts.gadgets_missing_features)
