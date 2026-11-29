@@ -330,10 +330,13 @@ void aKeptRequestRunsAheadOfAParkedOneThatCameAfterIt()
 }
 
 /* The front-end stops the control ring with a request parked and a draw kept:
- * the guest's driver has forgotten both, so the gate's opening runs and
- * answers neither.
- * Mutant: the parked list or the kept draw outlives the stopped ring. */
-void aStoppedRingDropsWhatWasParkedAndKept()
+ * the parked request is the driver's no more, so the gate's opening neither
+ * runs nor answers it, and the draw, which the guest was answered for when it
+ * was kept, runs once, as the device's own, with no second answer. The base
+ * the front-end is given counts both as taken.
+ * Mutant: the parked request outlives the stopped ring, or the stop resets the
+ * device and drops the kept draw. */
+void aStoppedRingRetiresItsParkedRequestsAndTheKeptDrawStillRuns()
 {
     withClosedGate([](Held& held) {
         (void)send(held, parkedSubmit(otherContextA));
@@ -341,12 +344,42 @@ void aStoppedRingDropsWhatWasParkedAndKept()
         requireAnsweredWithoutTheGpu(held, 1,
             "the draw behind a parked request was not answered while held");
         held.guest.stop(controlQueue);
+        require(held.calls() == 0 && held.renderer.contextsDestroyed() == 0,
+                "stopping the ring reached the renderer while the gate was closed");
         held.renderer.retireFences();
         held.gate.release();
+        awaitCondition([&] { return held.renderer.submissions() == 1; });
         settle(held.socket);
-        require(held.answered() == 1 && held.renderer.submissions() == 0,
+        require(held.answered() == 1 && held.renderer.submissions() == 1,
                 "a request of a stopped ring ran or was answered when the gate opened");
+        require((held.events() == Events {"submit 3"}),
+                "the kept draw did not run alone: " + held.events().front());
     }, withOtherContexts());
+}
+
+/* The front-end stops the cursor ring while the control ring has a readback
+ * parked and a query answered: nothing reaches the renderer while the gate is
+ * closed, the context stays, and the readback, which belongs to the control
+ * ring that was not stopped, keeps its place and is answered once when the gate
+ * opens, behind the answer already given.
+ * Mutant: the stop of one ring resets the device, which retires the context
+ * and loses the control ring's parked request. */
+void aStoppedCursorRingLeavesTheControlRingsParkedRequestAlone()
+{
+    withClosedGate([](Held& held) {
+        const auto readback = send(held, transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
+        const auto query = send(held, displayInfoQuery(), sizeof(protocol::GpuDisplayInfo));
+        requireAnsweredWithoutTheGpu(held, 1, "the query behind the readback was not answered while held");
+        held.guest.stop(cursorQueue);
+        require(held.calls() == 0 && held.renderer.contextsDestroyed() == 0,
+                "stopping the cursor ring reached the renderer while the gate was closed");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 2; });
+        settle(held.socket);
+        require(held.answered() == 2, "the readback was lost or answered twice");
+        requireAnswersInOrder(held, {query, readback});
+        require(held.renderer.contextsDestroyed() == 0, "the stop retired the context");
+    });
 }
 
 /* A guest that ends with requests parked has each of them answered once, in
@@ -645,7 +678,8 @@ int main(int argc, char** argv)
         {"fenced-parked-holds-fences", aFencedParkedRequestStillHoldsLaterFences},
         {"suspend-with-parked", aSuspendWhileRequestsAreParkedKeepsTheirOrder},
         {"kept-before-parked", aKeptRequestRunsAheadOfAParkedOneThatCameAfterIt},
-        {"stopped-ring", aStoppedRingDropsWhatWasParkedAndKept},
+        {"stopped-ring", aStoppedRingRetiresItsParkedRequestsAndTheKeptDrawStillRuns},
+        {"stopped-cursor-ring", aStoppedCursorRingLeavesTheControlRingsParkedRequestAlone},
         {"end-with-parked", aGuestThatEndsWithRequestsParkedIsAnsweredOnce},
         {"idle-trim-waits", theIdleTrimWaitsForTheGate},
         {"fence-poll-waits", theFencePollWaitsForTheGate},

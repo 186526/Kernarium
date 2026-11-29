@@ -33,6 +33,9 @@ it came when the gate opens, except that a request with a fence waits behind a
 waiting one that has one, because the guest retires its fences in order. A fence
 the guest is owed when the gate closes is answered then, without the renderer
 (at the risk of one frame at the return), so none is owed while it is closed.
+A ring the front end stops while it is closed ends the chains it parked and
+nothing else, and the base the front end is given counts them as taken; the
+device is not reset, so nothing reaches the renderer.
 The device's own timers (the idle trim, the memory evaluation,
 the fence poll) wait for the gate too, also while it discards for a guest that
 is ending, which the device then answers without the renderer.

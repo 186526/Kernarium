@@ -1980,13 +1980,49 @@ bool VhostUserServer::runParkedFront(
     return false;
 }
 
+void VhostUserServer::adoptParked(std::deque<ParkedRequest> parked) noexcept
+{
+    parked_ = std::move(parked);
+    parkedBytes_ = 0;
+    parkedBlocking_ = 0;
+    parkedCounts_ = {};
+    for (const auto& request : parked_) {
+        parkedBytes_ += request.cost;
+        ++parkedCounts_[request.queueIndex];
+        if (request.blocksLater)
+            ++parkedBlocking_;
+    }
+}
+
+/* The ring is stopped (GET_VRING_BASE) while the gate holds requests that a
+ * device parks: the chains the ring had taken and not answered end with the
+ * stop, as those a deferred request holds do at a reset, and the base the front
+ * end is given counts them as taken, so that it does not offer them again.
+ * What other rings parked keeps its place and its answer, and the device is not
+ * reset, so that nothing reaches its renderer while the gate is held. */
+void VhostUserServer::retireParkedRequests(std::uint32_t index)
+{
+    for (auto pending = pendingRequests_.begin(); pending != pendingRequests_.end();) {
+        if (pending->second.queueIndex == index)
+            pending = pendingRequests_.erase(pending);
+        else
+            ++pending;
+    }
+    std::erase_if(heldCompletions_, [this](const HeldCompletion& held) {
+        return !pendingRequests_.contains(held.requestId);
+    });
+    std::deque<ParkedRequest> remaining;
+    for (auto& request : parked_) {
+        if (request.queueIndex != index)
+            remaining.push_back(std::move(request));
+    }
+    adoptParked(std::move(remaining));
+}
+
 void VhostUserServer::discardParked()
 {
     std::array<bool, protocol::vhostVringIndexMask + 1U> completedQueues {};
     std::deque<ParkedRequest> remaining;
-    std::size_t remainingBytes = 0;
-    std::size_t remainingBlocking = 0;
-    std::array<std::size_t, protocol::vhostVringIndexMask + 1U> remainingCounts {};
     for (auto& parked : parked_) {
         const auto found = pendingRequests_.find(parked.requestId);
         if (found == pendingRequests_.end())
@@ -1996,10 +2032,6 @@ void VhostUserServer::discardParked()
             /* A ring the guest disabled is one it no longer waits on, and its
              * requests are left alone, as those still in the ring are: the
              * request is completed if the ring is enabled again. */
-            remainingBytes += parked.cost;
-            ++remainingCounts[queueIndex];
-            if (parked.blocksLater)
-                ++remainingBlocking;
             remaining.push_back(std::move(parked));
             continue;
         }
@@ -2010,10 +2042,7 @@ void VhostUserServer::discardParked()
         completedQueues[queueIndex] = true;
         pendingRequests_.erase(found);
     }
-    parked_ = std::move(remaining);
-    parkedBytes_ = remainingBytes;
-    parkedBlocking_ = remainingBlocking;
-    parkedCounts_ = remainingCounts;
+    adoptParked(std::move(remaining));
     for (std::uint32_t index = 0; index < queues_.size(); ++index) {
         if (completedQueues[index])
             notifyQueue(index);
@@ -2656,8 +2685,18 @@ void VhostUserServer::handleMessage(
             payloadAs<protocol::VringState>(message.payload);
         if (state.index >= queues_.size() || state.value != 0)
             throw std::runtime_error("invalid GET_VRING_BASE");
-        if (!pendingRequests_.empty())
-            resetDeviceState();
+        if (!pendingRequests_.empty()) {
+            if (requestGate_ && requestGate_->held() &&
+                device_->parksRequestsWhileHeld()) {
+                /* What the device owed the guest when the gate closed is
+                 * answered first, and then only this ring's parked chains end
+                 * with it. */
+                noticeHold();
+                retireParkedRequests(state.index);
+            } else {
+                resetDeviceState();
+            }
+        }
         const protocol::VringState reply {
             .index = state.index,
             .value = queues_[state.index].lastAvailable,

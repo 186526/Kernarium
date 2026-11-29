@@ -216,6 +216,11 @@ private:
      * it, on the queues that are enabled; those of a disabled ring stay for its
      * enabling. */
     void discardParked();
+    /* Takes `parked` as the list and counts what it holds. */
+    void adoptParked(std::deque<ParkedRequest> parked) noexcept;
+    /* Ends what `index` parked, for a ring that is stopped while the gate is
+     * held. */
+    void retireParkedRequests(std::uint32_t index);
     /* Runs queue `index` after its kick was answered, with the guest's kicks
      * suppressed meanwhile, until no buffer is waiting that the guest added
      * while kicks were off. */
