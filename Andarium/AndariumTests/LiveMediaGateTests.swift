@@ -21,6 +21,19 @@ struct LiveMediaGateTests {
         let runtime: LiveRuntime
     }
 
+    /// Holds the runtime's run until the test lets it end.
+    private nonisolated final class RunGate: @unchecked Sendable {
+        private let semaphore = DispatchSemaphore(value: 0)
+        func hold() { semaphore.wait() }
+        func release() { semaphore.signal() }
+    }
+
+    private func until(_ seconds: Double = 10, _ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while !condition() && ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+        return condition()
+    }
+
     private final class NeverRead: MediaSource, @unchecked Sendable {
         func read() async throws -> MediaReading { MediaReading(outcome: .session(nil)) }
         func send(_ op: AndroidMediaOp, to package: String) async throws -> MediaSendResult { .sent }
@@ -134,10 +147,11 @@ struct LiveMediaGateTests {
 
     /// The modes are not available unless the launch says so: a guest that
     /// stores each of the three choices has Pause in force on an image that
-    /// passes media through and a device that shows a window, the window is not
-    /// wanted, and Now Playing shows no card for the media that plays. The edge
-    /// that pauses the guest is `PauseMediaEdgeTests`', over the same mode
-    /// the runtime hands the controller (`LiveRuntime.effectiveBackgroundMode`).
+    /// passes media through and a device that shows a window, and Now Playing
+    /// shows no card for the media that plays. The window is the next row's,
+    /// which runs with a run active. The edge that pauses the guest is
+    /// `PauseMediaEdgeTests`', over the same mode the runtime hands the
+    /// controller (`LiveRuntime.effectiveBackgroundMode`).
     @Test func withTheModesOffAGuestThatStoresAnyChoiceHasPauseInForceAndShowsNoCard() throws {
         for stored in BackgroundMode.allCases {
             let rig = try rig(background: stored, modes: .off, pictureInPicture: true)
@@ -145,7 +159,6 @@ struct LiveMediaGateTests {
             rig.runtime.makeMediaSource = { _ in NeverRead() }
             #expect(rig.model.backgroundModeInForce == .pause, "\(stored)")
             #expect(rig.runtime.effectiveBackgroundMode == .pause, "\(stored)")
-            #expect(!rig.runtime.windowWanted, "\(stored)")
             rig.runtime.pause.guestDidStart()
             rig.runtime.beginMedia()
             // Android plays, and its sound reaches the output.
@@ -160,6 +173,47 @@ struct LiveMediaGateTests {
             #expect(rig.runtime.pause.mediaState.session?.isPlaying == true, "\(stored)")
             rig.runtime.endMedia()
         }
+    }
+
+    /// The window of a run is wanted by the mode in force, which the modes
+    /// off make Pause whatever the guest stores: with a run active, a stored
+    /// Picture in Picture choice, a device that shows a window and a system
+    /// that can, the window is not wanted and none is armed, and the
+    /// availability alone, turned on, makes it wanted and armed. (A run that
+    /// is not active wants no window whatever the mode, which says nothing of
+    /// what the mode is.)
+    @Test func withTheModesOffAnActiveRunWithAStoredPictureInPictureChoiceWantsNoWindow() async throws {
+        let rig = try rig(background: .pictureInPicture, modes: .off, pictureInPicture: true)
+        rig.model.mediaPassthroughOffered = true
+        let gate = RunGate()
+        rig.runtime.prepareFilesOverride = { _ in }
+        rig.runtime.guestRunOverride = {
+            gate.hold()
+            return 0
+        }
+        defer { gate.release() }
+        let window = rig.runtime.background.window
+        // The window is armed only where the system can show one, and the
+        // Simulator's iPhone cannot: the test says it can.
+        window.supported = { true }
+        rig.model.start(.normal)
+        let view = GuestMetalView(frame: .zero, device: nil)
+        rig.runtime.viewDidLayout(view, GuestDisplayGeometry(pixelSize: CGSize(width: 100, height: 100), dotsPerInch: 160))
+        try #require(await until { rig.runtime.runActive }, "the run never started")
+
+        #expect(rig.model.guest?.background == .pictureInPicture)
+        #expect(rig.model.host.supportsPictureInPicture)
+        #expect(rig.runtime.effectiveBackgroundMode == .pause)
+        #expect(!rig.runtime.windowWanted)
+        #expect(window.currentController == nil, "a window is armed with the modes off")
+
+        // Only the availability changes: the choice, the device, the system and
+        // the run stay as they are.
+        rig.model.backgroundModes = .on
+        #expect(rig.runtime.effectiveBackgroundMode == .pictureInPicture)
+        #expect(rig.runtime.windowWanted)
+        rig.runtime.background.modeChanged()
+        #expect(window.currentController != nil, "the window is not armed with the modes on")
     }
 
     @Test func withTheModesOnTheModeInForceIsTheStoredOneWhereItWorks() throws {
