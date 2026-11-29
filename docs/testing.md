@@ -996,8 +996,10 @@ included), a boot that was told the shape (its area from the first frame, a
 fold or a failed check before and after it, what is handed on for the next
 boot, a reading that comes during the kernel's start), `EdgesBootStartTests`
 what a start tells and when it tells none (a window tells none), how a start at
-launch waits for the scene's first reading (`AndroidAppsModelTests` for the
-requests that arrive during the wait), and, on the real runtime with a held
+launch waits for the scene's first reading and, on a folding iPhone, for the
+hinge's first report (`FoldReportWaitTests` of `AndariumCoreTests`, and rows of
+`FoldSessionHostingTests`; `AndroidAppsModelTests` for the requests that arrive
+during the wait), and, on the real runtime with a held
 run, the file a told boot leaves until Android's completion (a crash, a stop or
 a power-off before it, an erase, a restart in place, which boot owns it across
 a Recovery, a rescue, an untold boot and a start that failed, the next boot's

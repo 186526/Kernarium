@@ -253,7 +253,9 @@ reads and runs them:
   place, is told none and stands in the safe area. A start at launch (the
   automated one, a request to open an Android app) waits for the scene's first
   reading, for 0.5 s at most, and past that starts as a release without the
-  option does. A boot that told a shape leaves a file from just before the
+  option does. On a folding iPhone (`FoldingModels`) it waits for the hinge's
+  first report and a settled reading too, for 1.5 s at most in all, and past
+  that is made from the reading it has. A boot that told a shape leaves a file from just before the
   guest runs until that boot completes in Android, or the guest is erased, or
   its memory is refused: while it is there, whatever ended the boot (a crash
   that needs a relaunch, the person's stop, a power-off, a Recovery), the next
