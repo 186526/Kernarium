@@ -15,6 +15,7 @@
 #include <atomic>
 #include <csignal>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
 #include <execinfo.h>
@@ -1059,6 +1060,54 @@ void top_byte_ignore_probes_the_untagged_address()
 	}
 }
 
+/* A misaligned SP leaves for the stub before the access even when the TLB
+ * holds the page: the check is the unit's own, and the stub's refill, which
+ * sees the SP, leaves for the terminal exit. */
+void a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached()
+{
+	Fixture fixture;
+	alignas(4096) static std::array<std::uint64_t, 512> host_page{};
+	host_page = {};
+	refill_host_page = reinterpret_cast<std::uintptr_t>(host_page.data());
+	terminal_seen = {};
+	terminal_event = Event::memory_fault;
+	terminal_retired = 0;
+	/* The context's own refill: it leaves a misaligned SP for the terminal
+	 * exit and is never reached by an access that finds its entry. */
+	fixture.context.entries.terminal = &recording_terminal;
+	constexpr std::uint64_t guest_page = 0x6000'0000'1000ULL;
+	auto &entry = fixture.tlb->entries[(guest_page >> 12) &
+					   (uml::memory::tlb_entry_count - 1)];
+	entry.read_page = guest_page >> 12;
+	entry.read_data_minus_address = refill_host_page - guest_page;
+	entry.write_page = guest_page >> 12;
+	entry.write_data_minus_address = refill_host_page - guest_page;
+	/* ldr x0, [sp, #8] and str x2, [sp] */
+	for (const std::uint32_t access : {0xf940'07e0U, 0xf900'03e2U}) {
+		UnitBuilder unit{unit_pc, 1};
+		lower_access(unit, access, 0);
+		unit.exit(ExitKind::end, 0, unit_pc + 4);
+		const auto *code = fixture.install(unit);
+		record_sites(fixture.context, unit, code);
+		terminal_seen = {};
+		CpuState cpu = distinct_state();
+		cpu.registers[0] = 0x7777;
+		cpu.sp = guest_page + 0x808;
+		const auto outcome = fixture.run(code, cpu);
+		require(outcome.event == Event::memory_fault && outcome.retired == 0);
+		/* The terminal exit ran with the instruction. */
+		require(terminal_seen.calls == 1);
+		require(terminal_seen.instruction == access && terminal_seen.sp == cpu.sp);
+		require(cpu.registers[0] == 0x7777 && host_page[0x100] == 0);
+		/* With SP aligned the same unit does the access. */
+		cpu = distinct_state();
+		cpu.sp = guest_page + 0x800;
+		const auto aligned = fixture.run(code, cpu);
+		require(aligned.event == Event::continued && aligned.retired == 1);
+		require(terminal_seen.calls == 1 && cpu.registers[0] != 0x7777);
+	}
+}
+
 } // namespace
 
 int main()
@@ -1079,5 +1128,6 @@ int main()
 	a_hit_skips_the_refill_and_a_miss_calls_it_once();
 	the_terminal_exit_reports_the_instruction_and_its_count();
 	top_byte_ignore_probes_the_untagged_address();
+	a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached();
 	return 0;
 }

@@ -614,14 +614,20 @@ void a_misaligned_sp_is_the_alignment_fault_before_any_access()
 	};
 	for (const bool tbi : {false, true}) {
 		for (const auto &row : rows) {
-			const std::vector<std::uint32_t> words{add_x0_one, row.word, svc};
+			/* The page is cached for reads and writes first (x1 is in it),
+			 * so that the access finds its entry: the alignment check is
+			 * the unit's own, not the refill's. */
+			const std::vector<std::uint32_t> words{
+				0xf9000023,  // str x3, [x1]
+				0xf9400025,  // ldr x5, [x1]
+				row.word, svc};
 			auto cpu = initial_state();
 			cpu.sp = (tbi ? tag : 0) | (data_base + 0x808);
 			cpu.tbi_enabled = tbi;
 			const auto result = both(words, cpu);
 			require(result.v2.event == Event::memory_fault);
-			require(result.v2.executed == 1);
-			require(result.v2.cpu.pc == code_base + 4);
+			require(result.v2.executed == 2);
+			require(result.v2.cpu.pc == code_base + 8);
 			require(result.v2.fault_alignment);
 			/* The report is the SP as the guest has it, and the write-back
 			 * did not move it. */
