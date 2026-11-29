@@ -19,13 +19,16 @@ destruction of Virgl contexts, resources, their backing and their attachment,
 with a fence answered when the command is kept and not run. What needs the
 host's GPU or its data waits, parked by the server in the order it came (at most
 4 MiB of requests, and no more than the rings hold): transfers, the commands
-that return host data, resource mapping, the scanout, every Venus command, a
-fence owed to the guest, anything that reads or writes the guest's pages when it runs (a buffer the
+that return host data, resource mapping, the scanout, every Venus command,
+anything that reads or writes the guest's pages when it runs (a buffer the
 renderer keeps in them: its creation, backing and end, and an inline write), and
 a command that would pass the spool's 4 MiB or 2,048 entries. The requests
 behind a waiting one are answered all the same, and everything runs in the order
 it came when the gate opens, except that a request with a fence waits behind a
-waiting one that has one, because the guest retires its fences in order. The device's own timers (the idle trim, the memory evaluation,
+waiting one that has one, because the guest retires its fences in order. A fence
+the guest is owed when the gate closes is answered then, without the renderer
+(at the risk of one frame at the return), so none is owed while it is closed.
+The device's own timers (the idle trim, the memory evaluation,
 the fence poll) wait for the gate too, also while it discards for a guest that
 is ending, which the device then answers without the renderer.
 

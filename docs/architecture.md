@@ -1132,7 +1132,9 @@ began or ended. `holdWhenQuiet()` closes the gate once none runs, none is owed
 and none began or ended for the quiet time, or at the caller's deadline, and
 reports which (quiet counts only if its time was complete by the deadline); the
 decision and the closing are one step under the gate's lock, and the gate is
-open until then. A call that closes the gate ends the wait of the others.
+open until then. A call that closes the gate ends the wait of the others. A
+device that asks (`wantsHoldNotice()`) is told of each closing on the server's
+thread (`holdBegun()`); the GPU answers the fences it owes then.
 
 The [Virtio video devices](../darwin/device/video/README.md) bridge the shared
 V4L2 drivers to the platform VideoToolbox decoder and encoder over their own

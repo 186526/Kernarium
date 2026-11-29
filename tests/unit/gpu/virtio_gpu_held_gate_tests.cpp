@@ -361,9 +361,10 @@ void theIdleTrimWaitsForTheGate()
     });
 }
 
-/* The poll of the host's fences is the same: a command the host still runs
- * when the gate closes is not polled for its fence until the gate opens, and
- * then it is answered.
+/* The poll of the host's fences is the same: the host retires a fence after
+ * the gate closed, and nothing is polled for it until the gate opens. The
+ * fence the guest was owed was answered by the closing, without the renderer
+ * and not by a poll.
  * Mutant: as above. */
 void theFencePollWaitsForTheGate()
 {
@@ -373,14 +374,16 @@ void theFencePollWaitsForTheGate()
         awaitCondition([&] { return open.renderer.submissions() == 1; });
         settle(open.socket);
         require(open.gate.hold(std::chrono::milliseconds {500}));
+        awaitCondition([&] { return open.guest.controlUsed() == 2; });
         open.guest.takeCalls();
         const auto calls = open.renderer.rendererCalls();
         open.renderer.retireFences();
         std::this_thread::sleep_for(std::chrono::milliseconds {800});
-        require(open.guest.controlUsed() == 1 && open.renderer.rendererCalls() == calls,
-                "the fence was polled while the gate was closed");
+        require(open.guest.controlUsed() == 2 && open.renderer.rendererCalls() == calls,
+                "the host's fences were polled while the gate was closed");
         open.gate.release();
-        awaitCondition([&] { return open.guest.controlUsed() == 2; });
+        settle(open.socket);
+        require(open.guest.controlUsed() == 2, "the fence was answered again by a poll");
         require(open.guest.responseTo(draw).fenceId == heldFenceId);
     });
 }
@@ -444,11 +447,12 @@ void aDevicesTimerDoesNotPostponeAQuietHold()
 
 /* A guest that ends while the gate is closed turns it to discarding. The
  * device's event source stays masked, since the application is no nearer the
- * host's GPU, and what the guest is owed behind a fence is answered without
- * the renderer, so that its shutdown finishes: the poll of the fence and the
- * idle trim do not run, and the fence's answer is the one the guest waits for.
+ * host's GPU: the poll of the fence and the idle trim do not run. What the
+ * guest was owed behind a fence was answered when the gate closed, so its
+ * shutdown does not wait for it.
  * Mutant: the event source is read while the gate discards (the renderer is
- * polled and trimmed), or the owed fence is not completed. */
+ * polled and trimmed), or the owed fence is not answered when the gate
+ * closes. */
 void aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu()
 {
     withOpenGate([](OpenGate& open) {
@@ -458,14 +462,14 @@ void aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu()
         awaitCondition([&] { return open.renderer.submissions() == 1; });
         settle(open.socket);
         require(open.gate.hold(std::chrono::milliseconds {500}));
+        awaitCondition([&] { return open.guest.controlUsed() == 2; });
         open.guest.takeCalls();
         const auto calls = open.renderer.rendererCalls();
-        require(open.guest.controlUsed() == 1, "the draw was answered before its fence retired");
         require(open.gate.discard());
-        awaitCondition([&] { return open.guest.controlUsed() == 2; });
         std::this_thread::sleep_for(std::chrono::milliseconds {1200});
         require(open.renderer.idleTrims() == 0 && open.renderer.rendererCalls() == calls,
                 "the renderer was asked while the gate discarded");
+        require(open.guest.controlUsed() == 2, "the fence was answered twice");
         const auto answer = open.guest.responseTo(draw);
         require(answer.type == static_cast<std::uint32_t>(GpuResponse::okNoData) &&
                     (answer.flags & protocol::gpuFlagFence) != 0 && answer.fenceId == heldFenceId,
@@ -475,8 +479,7 @@ void aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu()
 
 /* A request with no readable bytes is a request like any other to the gate: a
  * closed gate answers it (a header cannot be read from it) and asks the
- * renderer nothing, with or without a fence owed, whose poll it would
- * otherwise run.
+ * renderer nothing.
  * Mutant: the server lets a request with no readable bytes past the gate. */
 void aRequestWithNoReadableBytesIsHeldLikeAnyOther()
 {
@@ -485,26 +488,6 @@ void aRequestWithNoReadableBytesIsHeldLikeAnyOther()
         requireAnsweredWithoutTheGpu(held, 1,
             "a request with no readable bytes was not answered while the gate was closed");
         require(held.guest.responseType(empty) == GpuResponse::errorInvalidParameter);
-    });
-    withOpenGate([](OpenGate& open) {
-        const auto draw = open.guest.post(fencedDraw(heldContextId, heldFenceId));
-        open.guest.kickControl();
-        awaitCondition([&] { return open.renderer.submissions() == 1; });
-        settle(open.socket);
-        require(open.gate.hold(std::chrono::milliseconds {500}));
-        open.guest.takeCalls();
-        const auto calls = open.renderer.rendererCalls();
-        open.renderer.retireFences();
-        const auto empty = open.guest.post(std::span<const std::uint8_t> {});
-        open.guest.kickControl();
-        awaitCondition([&] { return open.guest.controlUsed() == 2; });
-        settle(open.socket);
-        require(open.guest.controlUsed() == 2 && open.renderer.rendererCalls() == calls,
-                "a request with no readable bytes polled the renderer while the gate was closed");
-        require(open.guest.responseType(empty) == GpuResponse::errorInvalidParameter);
-        open.gate.release();
-        awaitCondition([&] { return open.guest.controlUsed() == 3; });
-        require(open.guest.responseTo(draw).fenceId == heldFenceId);
     });
 }
 

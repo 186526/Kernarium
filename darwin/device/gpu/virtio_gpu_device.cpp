@@ -1559,7 +1559,6 @@ std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
 VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
     std::span<const std::uint8_t> request,
     bool cursorQueue,
-    bool fencesOwed,
     bool fenceBlocked,
     std::size_t responseCapacity)
 {
@@ -1594,8 +1593,8 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
     case protocol::GpuCommand::getEdid:
     case protocol::GpuCommand::umlGetMemory: {
         /* An answer that carries a fence retires it, so it waits for the
-         * fences owed before it, as every fence does. */
-        if (fenced && (fencesOwed || fenceBlocked))
+         * fence of a request parked before it, as every fence does. */
+        if (fenced && fenceBlocked)
             return waits;
         auto result = processWithDeferredFence(
             request, false, 0, responseCapacity);
@@ -1606,10 +1605,10 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
         break;
     }
 
-    if (fencesOwed || (fenced && fenceBlocked) ||
+    if ((fenced && fenceBlocked) ||
         spool_.size() >= UML_GPU_HELD_SPOOL_ENTRIES ||
         request.size() > UML_GPU_HELD_SPOOL_BYTES - spoolBytes_) {
-        if (!fencesOwed && !(fenced && fenceBlocked))
+        if (!(fenced && fenceBlocked))
             heldFigures_.boundReached = true;
         return waits;
     }

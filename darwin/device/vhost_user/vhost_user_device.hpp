@@ -154,6 +154,15 @@ public:
     {
         return {};
     }
+    /* Whether the device asks to be told when the request gate closes, on the
+     * server's thread: it wants to settle what it owes the guest before it
+     * answers a request while held. A device that does not ask is not told,
+     * and the gate does not wake the server for it. */
+    [[nodiscard]] virtual bool wantsHoldNotice() const noexcept { return false; }
+    /* The gate has closed (once for each closing, before the device is asked
+     * anything while held). What the device completes here is published
+     * (takeQueueCompletion) before the requests that wait. */
+    virtual void holdBegun() noexcept {}
     /* Whether the server parks what the device does not answer while the gate
      * is held, so that later requests can be answered. The requests wait in
      * the server, not in the ring, in the order they came, and run when the

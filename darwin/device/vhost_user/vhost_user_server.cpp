@@ -554,6 +554,22 @@ void VhostUserServer::setSharedMemoryRegions(
 void VhostUserServer::setRequestGate(std::shared_ptr<RequestGate> gate)
 {
     requestGate_ = std::move(gate);
+    if (requestGate_) {
+        requestGate_->noticeHolds(device_->wantsHoldNotice());
+        holdsNoticed_ = requestGate_->holds();
+    }
+}
+
+void VhostUserServer::noticeHold()
+{
+    if (!requestGate_ || !device_->wantsHoldNotice())
+        return;
+    const auto holds = requestGate_->holds();
+    if (holds == holdsNoticed_ || !requestGate_->held())
+        return;
+    holdsNoticed_ = holds;
+    device_->holdBegun();
+    drainQueueCompletions();
 }
 
 void VhostUserServer::setStopShutsDownConnection() noexcept
@@ -2039,6 +2055,7 @@ void VhostUserServer::processQueue(std::uint32_t index)
 {
     if (index >= queues_.size())
         throw std::runtime_error("invalid virtqueue index");
+    noticeHold();
     auto& queue = queues_[index];
     if (!queue.started || queue.size == 0)
         return;
@@ -3016,6 +3033,7 @@ void VhostUserServer::serveConnection(
                  * would run them. A gate that closed again meanwhile has
                  * nothing for the server to do. */
                 requestGate_->acknowledgeWake();
+                noticeHold();
                 const auto gateState = requestGate_->state();
                 std::size_t waiting = parked_.size();
                 for (std::uint32_t index = 0; index < queues_.size(); ++index)

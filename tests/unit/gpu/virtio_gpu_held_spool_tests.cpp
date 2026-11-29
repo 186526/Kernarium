@@ -385,36 +385,60 @@ void theDisplayAndTheScanoutWait()
     requireItWaits("a scanout was answered while held", {scanoutBytes.begin(), scanoutBytes.end()});
 }
 
-/* While a fence is owed to the guest, nothing is kept: its fences retire in
- * order, and a fence answered ahead of it would retire it as well. A query
- * with no fence is still answered.
- * Mutant: the device ignores the fences it owes. */
-void nothingIsKeptWhileAFenceIsOwed()
+/* A fence the guest is owed when the gate closes could not retire while it is
+ * closed, so it is answered then, without the renderer and with no request
+ * to prompt it, closing the gate after the request's time or at the limit of
+ * a wait for quiet. The guest's waits behind it end, and the fenced requests
+ * after it are answered with their own fences, in the order they came, as they
+ * are when no fence was owed: nothing is owed for the length of a hold.
+ * Mutant: the fence is answered only when the gate opens, or the device is
+ * not told of the closing. */
+void aFenceOwedWhenTheGateClosesIsAnsweredAtOnce()
 {
-    withOpenGate([](OpenGate& open) {
-        const auto draw = open.guest.post(fencedDraw(heldContextId, heldFenceId));
-        open.guest.kickControl();
-        awaitCondition([&] { return open.renderer.submissions() == 1; });
-        settle(open.socket);
-        require(open.gate.hold(std::chrono::milliseconds {500}));
-        open.guest.takeCalls();
-        const auto calls = open.renderer.rendererCalls();
-        const auto info = open.guest.post(displayInfoQuery(), sizeof(protocol::GpuDisplayInfo));
-        const auto sync = open.guest.post(fencedEmptySubmit(heldContextId, heldFenceId + 1));
-        const auto unref = open.guest.post(resourceUnref(9));
-        open.guest.kickControl();
-        awaitCondition([&] { return open.guest.controlUsed() == 2; });
-        settle(open.socket);
-        require(open.guest.controlUsed() == 2 && open.renderer.rendererCalls() == calls,
-                "a request with a fence was answered, or the renderer asked, while a fence was owed");
-        require(open.guest.responseType(info) == GpuResponse::okDisplayInfo);
-        open.renderer.retireFences();
-        open.gate.release();
-        awaitCondition([&] { return open.guest.controlUsed() == 5; });
-        (void)draw;
-        (void)sync;
-        (void)unref;
-    });
+    for (const bool atTheLimit : {false, true}) {
+        withOpenGate([&](OpenGate& open) {
+            const auto draw = open.guest.post(fencedDraw(heldContextId, heldFenceId));
+            open.guest.kickControl();
+            awaitCondition([&] { return open.renderer.submissions() == 1; });
+            settle(open.socket);
+            require(open.guest.controlUsed() == 1, "the draw was answered before its fence retired");
+            if (atTheLimit) {
+                const auto result = open.gate.holdWhenQuiet(
+                    std::chrono::milliseconds {50},
+                    RequestGate::Clock::now() + std::chrono::milliseconds {150},
+                    std::chrono::milliseconds {500});
+                require(result.outcome == RequestGate::Quiet::limit,
+                        "the gate closed before its limit with a fence owed");
+            } else {
+                require(open.gate.hold(std::chrono::milliseconds {500}));
+            }
+            awaitCondition([&] { return open.guest.controlUsed() == 2; });
+            const auto calls = open.renderer.rendererCalls();
+            const auto answer = open.guest.responseTo(draw);
+            require(answer.type == static_cast<std::uint32_t>(GpuResponse::okNoData) &&
+                        (answer.flags & protocol::gpuFlagFence) != 0 && answer.fenceId == heldFenceId,
+                    "the fence the guest was owed was not answered when the gate closed");
+
+            const auto info = open.guest.post(displayInfoQuery(), sizeof(protocol::GpuDisplayInfo));
+            const auto sync = open.guest.post(fencedEmptySubmit(heldContextId, heldFenceId + 1));
+            const auto unref = open.guest.post(resourceUnref(9));
+            open.guest.kickControl();
+            awaitCondition([&] { return open.guest.controlUsed() == 4; });
+            settle(open.socket);
+            require(open.guest.controlUsed() == 4 && open.renderer.rendererCalls() == calls,
+                    "a request was not answered with a fence owed before the closing, or the renderer was asked");
+            require(open.guest.responseType(info) == GpuResponse::okDisplayInfo);
+            require(open.guest.responseTo(sync).fenceId == heldFenceId + 1,
+                    "the fence of a request after the owed one was not answered");
+            open.renderer.retireFences();
+            open.gate.release();
+            awaitCondition([&] { return open.guest.controlUsed() == 5; });
+            settle(open.socket);
+            require(open.guest.controlUsed() == 5, "an answered request was answered again");
+            require(open.guest.responseType(unref) == GpuResponse::errorInvalidResource,
+                    "the request that waited did not run when the gate opened");
+        });
+    }
 }
 
 /* The spool's bounds: a command that would pass either bound waits in its
@@ -555,7 +579,7 @@ void theViewOfKeptNumbersIsBoundedAcrossReHolds()
     require(!device.process(context, false).empty());
     constexpr auto room = sizeof(protocol::GpuControlHeader);
     const auto keep = [&](const std::vector<std::uint8_t>& request) {
-        return device.processHeld(request, false, false, false, room).answered;
+        return device.processHeld(request, false, false, room).answered;
     };
     std::size_t kept = 0;
     require(keep(fencedEmptySubmit(heldContextId, heldFenceId)));
@@ -591,8 +615,8 @@ void aReplayedContextEndIsReported()
     VirtioGpuDevice device {renderer, noGuestReads, noGuestMappings};
     require(!device.process(contextCreate(heldContextId), false).empty());
     constexpr auto room = sizeof(protocol::GpuControlHeader);
-    require(device.processHeld(contextDestroy(heldContextId), false, false, false, room).answered);
-    require(device.processHeld(contextCreate(heldContextId), false, false, false, room).answered);
+    require(device.processHeld(contextDestroy(heldContextId), false, false, room).answered);
+    require(device.processHeld(contextCreate(heldContextId), false, false, room).answered);
     const auto ended = device.replayOneSpooled();
     require(ended.has_value() && *ended == heldContextId,
             "the replay of a context's end did not report the context");
@@ -789,7 +813,7 @@ int main(int argc, char** argv)
         {"flush-padding", thePaddingOfAFlushIsKept},
         {"needs-the-host", whatNeedsTheHostWaits},
         {"display-and-scanout", theDisplayAndTheScanoutWait},
-        {"fence-owed", nothingIsKeptWhileAFenceIsOwed},
+        {"fence-owed", aFenceOwedWhenTheGateClosesIsAnsweredAtOnce},
         {"bound-entries", theSpoolsEntriesAreBounded},
         {"bound-bytes", theSpoolsBytesAreBounded},
         {"replay-order", theSpoolRunsInOrderWithoutItsFences},

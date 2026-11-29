@@ -344,7 +344,7 @@ public:
     {
         const bool cursorQueue = index == protocol::gpuCursorQueue;
         auto answer = gpu_.processHeld(
-            request, cursorQueue, !fences_.empty(), blockedAhead, responseCapacity);
+            request, cursorQueue, blockedAhead, responseCapacity);
         if (!answer.answered) {
             if (heldFirstParked_.empty())
                 heldFirstParked_ = describeRequest(index, request);
@@ -399,16 +399,40 @@ public:
     }
 
     /* The guest is ending while the gate keeps the host's GPU from it: what
-     * was kept never runs, and what the guest is owed behind a fence is
-     * answered without the renderer, so that its shutdown can finish. */
+     * was kept never runs. What the guest was owed behind a fence was
+     * answered when the gate closed (holdBegun()), so its shutdown can
+     * finish. */
     void dropHeldWork() noexcept override
     {
         gpu_.discardSpool();
+    }
+
+    [[nodiscard]] bool wantsHoldNotice() const noexcept override
+    {
+        return true;
+    }
+
+    /* The gate has closed with the host's GPU about to be taken from the
+     * guest, so no fence the guest is owed can retire for as long as it is
+     * closed: they are answered now, without the renderer, and nothing is
+     * owed for the length of a hold. A guest thread that waits for one (a
+     * glFinish at a context's teardown) goes on, and the fenced requests of
+     * the other threads are answered as the device answers any, by the order
+     * the guest sent them, with no earlier fence left to retire behind.
+     *
+     * The risk is one frame at the return: a fence answered here may still
+     * have its host work queued, which iOS may have dropped or which
+     * finishes after the guest has reused what it read, so the picture of the
+     * job in flight at the closing can be missing or torn once. Nothing
+     * else is lost: the host's GPU is idle again when the gate opens. */
+    void holdBegun() noexcept override
+    {
         try {
             (void)fences_.completeAll();
         } catch (const std::exception&) {
-            /* A completion that cannot be queued is not answered: the guest
-             * is ending, and what it was owed goes with the device's state. */
+            /* A completion that cannot be queued is not answered, and the
+             * guest is not left waiting on a fence the device has forgotten:
+             * it is the same loss as the end of a guest's context. */
             fences_.clear();
         }
     }

@@ -1199,6 +1199,7 @@ public:
         {
             std::lock_guard lock(mutex_);
             blockedAheadSeen_.push_back(blockedAhead);
+            noticesAtOffers_.push_back(holdsBegun());
         }
         if (answersHeld_ != 0 && request.front() == answersHeld_) {
             return {
@@ -1223,6 +1224,24 @@ public:
     [[nodiscard]] bool parksRequestsWhileHeld() const noexcept override
     {
         return parks_;
+    }
+    /* The device asks to be told when the gate closes. */
+    void wantsNotice(bool wanted) { wantsNotice_ = wanted; }
+    [[nodiscard]] bool wantsHoldNotice() const noexcept override { return wantsNotice_; }
+    void holdBegun() noexcept override
+    {
+        holdsBegun_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    [[nodiscard]] unsigned holdsBegun() const noexcept
+    {
+        return holdsBegun_.load(std::memory_order_acquire);
+    }
+    /* How many closings the device had been told of at each request it was
+     * offered while held. */
+    [[nodiscard]] std::vector<unsigned> noticesAtOffers() const
+    {
+        std::lock_guard lock(mutex_);
+        return noticesAtOffers_;
     }
     /* A parked request is one the device owes an answer, as the GPU's are:
      * a disable of the ring does not reset the device under it. */
@@ -1269,6 +1288,9 @@ private:
     bool parks_ {};
     bool blocks_ {};
     std::vector<bool> blockedAheadSeen_;
+    std::vector<unsigned> noticesAtOffers_;
+    bool wantsNotice_ {};
+    std::atomic_uint holdsBegun_ {};
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     std::vector<std::uint8_t> calls_;
@@ -1789,6 +1811,107 @@ void aRestartedRingHasNoParkedListBehindIt()
         require(!recorder.blockedAheadSeen().front(),
                 "a request waiting before the ring was stopped still blocks the ones after it");
     }, true);
+}
+
+/* The gate wakes the server at a closing only when the device asked to be
+ * told of it, and counts every closing from open, whoever asked, whatever
+ * the gate did between.
+ * Mutant: the gate wakes the server at every closing, or at none. */
+void aGateWakesTheServerAtAClosingOnlyWhenAsked()
+{
+    RequestGate gate;
+    const auto wakes = [&] {
+        pollfd wake {.fd = gate.wakeDescriptor(), .events = POLLIN};
+        const bool readable = ::poll(&wake, 1, 50) == 1;
+        gate.acknowledgeWake();
+        return readable;
+    };
+    require(gate.holds() == 0 && !wakes());
+    require(gate.hold(std::chrono::milliseconds {10}));
+    require(gate.holds() == 1 && !wakes(), "an unasked gate woke the server at a closing");
+    gate.release();
+    require(wakes());
+
+    gate.noticeHolds(true);
+    require(gate.hold(std::chrono::milliseconds {10}));
+    require(gate.holds() == 2 && wakes(), "the gate did not wake the server at a closing");
+    /* A closed gate closed again is not a closing, and neither is its
+     * discarding or its return to a hold. */
+    require(gate.hold(std::chrono::milliseconds {10}));
+    require(gate.discard());
+    gate.acknowledgeWake();
+    gate.returnToHold();
+    require(gate.holds() == 2 && !wakes());
+    gate.release();
+    gate.acknowledgeWake();
+
+    const auto quiet = gate.holdWhenQuiet(
+        std::chrono::milliseconds {0},
+        RequestGate::Clock::now() + std::chrono::seconds {1},
+        std::chrono::milliseconds {10});
+    require(quiet.outcome == RequestGate::Quiet::idle);
+    require(gate.holds() == 3 && wakes(), "a closing that waited for quiet did not wake the server");
+    const auto again = gate.holdWhenQuiet(
+        std::chrono::milliseconds {0},
+        RequestGate::Clock::now() + std::chrono::seconds {1},
+        std::chrono::milliseconds {10});
+    require(again.outcome == RequestGate::Quiet::alreadyHeld && gate.holds() == 3 && !wakes());
+}
+
+/* A device that asks is told of each closing, once, on the server's thread,
+ * with no request to prompt it, and before it is offered any request while
+ * the gate is held. A device that does not ask is never told, and its gate does
+ * not wake the server, so that it behaves as it always has.
+ * Mutant: the server tells the device of every closing, asked or not, or only
+ * when a request arrives, or twice for one closing. */
+void aDeviceIsToldOfEachClosingOnlyWhenItAsks()
+{
+    for (const bool asks : {false, true}) {
+        auto device = std::make_unique<OrderedRequestDevice>(true, false);
+        auto* recorder = device.get();
+        device->wantsNotice(asks);
+        device->answerWhileHeld(2, true);
+        const auto gate = std::make_shared<RequestGate>();
+        VhostUserServer server {std::move(device)};
+        server.setRequestGate(gate);
+        OrderedRequestRing requests {0};
+
+        withServerConnection(server, [&](int socket) {
+            negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+            configureMemory(socket, requests.ring().descriptor());
+            const auto channels = startQueue(socket, requests.ring());
+            /* The first closing, with the guest idle. */
+            require(gate->hold(std::chrono::milliseconds {100}));
+            if (asks)
+                awaitCondition([&] { return recorder->holdsBegun() == 1; });
+            else
+                std::this_thread::sleep_for(std::chrono::milliseconds {200});
+            require(recorder->holdsBegun() == (asks ? 1U : 0U),
+                    "the device was told of a closing it did not ask for, or not told of the one it did");
+            /* Closing a closed gate, and discarding it, are no new closing. */
+            require(gate->hold(std::chrono::milliseconds {100}));
+            requests.append(0);
+            requests.append(1);
+            writeKick(channels.kick);
+            awaitCall(channels.call.readEnd.get());
+            require(requests.ring().usedIndex() == 1);
+            require(recorder->holdsBegun() == (asks ? 1U : 0U));
+            require(recorder->noticesAtOffers().front() == (asks ? 1U : 0U),
+                    "a request was offered before the device was told of the closing");
+            require(gate->discard());
+            gate->release();
+            awaitCondition([&] { return requests.ring().usedIndex() == 2; });
+
+            /* A second closing is told again. */
+            require(gate->hold(std::chrono::milliseconds {100}));
+            if (asks)
+                awaitCondition([&] { return recorder->holdsBegun() == 2; });
+            else
+                std::this_thread::sleep_for(std::chrono::milliseconds {200});
+            require(recorder->holdsBegun() == (asks ? 2U : 0U));
+            gate->release();
+        });
+    }
 }
 
 /* The guest's suspend disables its rings. A request held meanwhile is not
@@ -3038,6 +3161,8 @@ void runVhostUserProtocolTests()
     aStoppedRingDropsTheParkedList();
     aDiscardingGateLeavesTheParkedListOfADisabledRingAlone();
     aRestartedRingHasNoParkedListBehindIt();
+    aGateWakesTheServerAtAClosingOnlyWhenAsked();
+    aDeviceIsToldOfEachClosingOnlyWhenItAsks();
     answeredKickRunsAfterItsReply();
     unansweredKickWaitsForTheQueue();
     kickWithoutAcknowledgementRunsTheQueue();

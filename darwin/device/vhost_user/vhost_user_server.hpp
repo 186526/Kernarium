@@ -206,6 +206,9 @@ private:
     [[nodiscard]] bool runParkedFront(
         std::array<bool, protocol::vhostVringIndexMask + 1U>& completedQueues);
     void forgetParkedFront() noexcept;
+    /* Tells a device that asked for it that the gate has closed, once for
+     * each closing, and publishes what that completes. */
+    void noticeHold();
     /* Completes every parked request as the gate discards it, without running
      * it, on the queues that are enabled; those of a disabled ring stay for its
      * enabling. */
@@ -308,6 +311,8 @@ private:
     /* The requests parked while the gate is held, in arrival order, the bytes
      * of their requests and how many of them block later ones. */
     std::deque<ParkedRequest> parked_;
+    /* The closings of the gate the device has been told of. */
+    std::uint64_t holdsNoticed_ {};
     std::size_t parkedBytes_ {};
     std::size_t parkedBlocking_ {};
     /* How many requests the device deferred and has not completed: the ones

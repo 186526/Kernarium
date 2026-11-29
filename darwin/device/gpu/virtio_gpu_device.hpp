@@ -162,12 +162,13 @@ public:
      * command that fails when it runs is lost: that failure is logged. A
      * fence the command carries is answered with it and not run, so that
      * the guest's wait for it ends; the guest's fences retire in order, which
-     * is why nothing is kept while an earlier fence is owed (`fencesOwed`).
+     * is why a fenced request is not answered behind one that waits.
      *
-     * Everything else stays in the ring: every Venus command, transfers
-     * between the host's resources and the guest's memory, the commands that
-     * return host data, resource mapping, the scanout, and a request that
-     * would pass heldSpoolMaximumEntries or heldSpoolMaximumBytes. */
+     * Everything else waits, and the server parks it: every Venus command,
+     * transfers between the host's resources and the guest's memory, the
+     * commands that return host data, resource mapping, the scanout, and a
+     * request that would pass heldSpoolMaximumEntries or
+     * heldSpoolMaximumBytes. */
     struct HeldAnswer {
         bool answered {};
         std::vector<std::uint8_t> response;
@@ -177,11 +178,12 @@ public:
     };
     /* `fenceBlocked` says that an earlier request that carries a fence waits
      * (it is parked): a request that carries a fence is not answered before
-     * it, whatever it is, and one that carries none is answered as usual. */
+     * it, whatever it is, and one that carries none is answered as usual. The
+     * caller has answered the fences the guest was owed when the gate closed:
+     * none is owed while it is closed. */
     [[nodiscard]] HeldAnswer processHeld(
         std::span<const std::uint8_t> request,
         bool cursorQueue,
-        bool fencesOwed,
         bool fenceBlocked,
         std::size_t responseCapacity);
     [[nodiscard]] bool hasSpooledWork() const noexcept
