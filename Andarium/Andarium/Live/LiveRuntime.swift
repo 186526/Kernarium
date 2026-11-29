@@ -11,12 +11,20 @@ nonisolated final class ConsoleSink: @unchecked Sendable {
     private let lock = NSLock()
     private var scanner = ConsoleScanner()
     private let report: @Sendable ([BootMilestone], Bool, Bool) -> Void
+    private let goingDown: @Sendable () -> Void
 
     /// `report` gets the milestones a chunk completes, whether Android
     /// reported `sys.boot_completed` in it and whether the recovery image
-    /// started in it.
-    init(report: @escaping @Sendable ([BootMilestone], Bool, Bool) -> Void) {
+    /// started in it; `goingDown` hears that init accepted a power-off or a
+    /// restart in it. A chunk that has both reports what came before the
+    /// record, then the record, then what came after it, so that the events
+    /// reach the runtime in the order of the lines whatever the chunking.
+    init(
+        report: @escaping @Sendable ([BootMilestone], Bool, Bool) -> Void,
+        goingDown: @escaping @Sendable () -> Void = {}
+    ) {
         self.report = report
+        self.goingDown = goingDown
     }
 
     /// The guest restarted itself in place (`LiveRuntime.guestRestarted`): the
@@ -26,12 +34,26 @@ nonisolated final class ConsoleSink: @unchecked Sendable {
     }
 
     func feed(_ data: Data) {
-        let (found, completed, recovery) = lock.withLock { () -> ([BootMilestone], Bool, Bool) in
-            let before = (scanner.bootCompletedCount, scanner.recoveryStartedCount)
-            let found = scanner.feed(data)
-            return (found, scanner.bootCompletedCount > before.0, scanner.recoveryStartedCount > before.1)
+        let reports = lock.withLock { scanner.reports(feeding: data) }
+        var milestones: [BootMilestone] = []
+        var completed = false
+        var recovery = false
+        func flush() {
+            if !milestones.isEmpty || completed || recovery { report(milestones, completed, recovery) }
+            milestones = []
+            completed = false
+            recovery = false
         }
-        if !found.isEmpty || completed || recovery { report(found, completed, recovery) }
+        for line in reports {
+            if let milestone = line.milestone { milestones.append(milestone) }
+            completed = completed || line.bootCompleted
+            recovery = recovery || line.recoveryStarted
+            if line.shutdownStarted {
+                flush()
+                goingDown()
+            }
+        }
+        flush()
     }
 }
 
@@ -57,6 +79,10 @@ final class LiveRuntime: RuntimeDriver {
     /// Android reached `sys.boot_completed` in the boot under way, which a
     /// clean end records. Recovery never does.
     var reachedBootCompleted = false
+    /// Android began to power off or restart in the boot under way (`androidGoingDown`): what is asked of its adb
+    /// meanwhile fails for that alone, so nothing more is, until the guest restarts or Android completes its boot
+    /// again.
+    private(set) var androidIsGoingDown = false
     let pause: PauseController
     /// The effects of the pause, on the one serial queue of the runtime calls
     /// that wait: a stop is delivered on it too.
@@ -198,7 +224,7 @@ final class LiveRuntime: RuntimeDriver {
     private lazy var rotation = GuestRotationController(
         apply: { [weak self] policy in
             guard let self else { throw CancellationError() }
-            let result = try await operations.shell(policy.command, limit: .seconds(15))
+            let result = try await runtimeShell(policy.command, limit: .seconds(15))
             guard result.exitCode == 0 else {
                 print("Andarium: display rotation command failed: \(result.text)")
                 throw AdbFailure(message: String(localized: "Close and reopen Andarium to try again."))
@@ -241,7 +267,7 @@ final class LiveRuntime: RuntimeDriver {
     private(set) lazy var edges: EdgesRuntime = {
         let runtime = EdgesRuntime(model: model!, shell: { [weak self] command, limit in
             guard let self else { throw CancellationError() }
-            return try await self.operations.shell(command, limit: limit)
+            return try await self.runtimeShell(command, limit: limit)
         })
         runtime.heldChanged = { [weak self] held in self?.tellNextBoot(held) }
         return runtime
@@ -804,6 +830,7 @@ final class LiveRuntime: RuntimeDriver {
         let releasePath = storage.releaseDirectory.path
         let dataGiB = storage.dataGiB(for: run.guest)
         reachedBootCompleted = false
+        androidIsGoingDown = false
         edgesMarkerArmedAfterCompletion = false
         normalRun = run.mode == .normal
         // What Android is told of the screen's shape at this boot: the shape the start decided, for the size the
@@ -1088,6 +1115,21 @@ final class LiveRuntime: RuntimeDriver {
 
     // MARK: Android operations
 
+    /// One command in the guest's shell, for what the runtime itself asks of Android (the screen's shape and the
+    /// display's rotation).
+    private func runtimeShell(_ command: String, limit: Duration) async throws -> ShellResult {
+        #if DEBUG
+        if let runtimeShellOverride { return try await runtimeShellOverride(command, limit) }
+        #endif
+        return try await operations.shell(command, limit: limit)
+    }
+
+    #if DEBUG
+    /// A test's stand-in for the guest's shell, which the runtime asks for the screen's shape and the display's
+    /// rotation.
+    var runtimeShellOverride: (@MainActor (String, Duration) async throws -> ShellResult)?
+    #endif
+
     /// What adb does for the screens, with the key this boot carries.
     var operations: AdbGuestOperations {
         AdbGuestOperations(
@@ -1290,11 +1332,26 @@ final class LiveRuntime: RuntimeDriver {
     /// restart events on the same queue, and any hop of the report's own
     /// would run after the restart's.
     func makeConsoleSink() -> ConsoleSink {
-        ConsoleSink { [weak self] milestones, bootCompleted, recovery in
-            MainActor.assumeIsolated {
-                self?.reached(milestones, bootCompleted: bootCompleted, recoveryStarted: recovery)
-            }
-        }
+        ConsoleSink(
+            report: { [weak self] milestones, bootCompleted, recovery in
+                MainActor.assumeIsolated {
+                    self?.reached(milestones, bootCompleted: bootCompleted, recoveryStarted: recovery)
+                }
+            },
+            goingDown: { [weak self] in
+                MainActor.assumeIsolated { self?.androidGoingDown() }
+            })
+    }
+
+    /// init accepted a request to power off or restart (`ConsoleScanner.shutdownStartedCount`): its adb goes first, so
+    /// what runs into its end is no failure of the run's own. The screen's shape is asked no more (`EdgesRuntime`) and
+    /// the display's rotation, which asks the same shell, is not set or reported on (`rotation`). The restart that
+    /// follows, the run's end, or Android completing its boot again begins anew.
+    func androidGoingDown() {
+        guard runActive, !androidIsGoingDown else { return }
+        androidIsGoingDown = true
+        edges.androidGoingDown()
+        updateGuestRotation()
     }
 
     /// The application is away while a start is being prepared, before the
@@ -1344,6 +1401,7 @@ final class LiveRuntime: RuntimeDriver {
         }
         if bootCompleted {
             reachedBootCompleted = true
+            androidIsGoingDown = false
             // Android's completion is the end of what a told boot owed (`AppModel.edgesBootMarker`): a boot that
             // told nothing leaves what an earlier boot owes alone.
             if model.edgesBootToldAtStart { model.edgesBootMarker?.disarm() }
@@ -1390,6 +1448,7 @@ final class LiveRuntime: RuntimeDriver {
         // reaching sys.boot_completed itself, and its console is read afresh.
         let previousBootCompleted = reachedBootCompleted
         reachedBootCompleted = false
+        androidIsGoingDown = false
         // The boot that follows is told what Android held (`tellNextBoot`), so the guest keeps its area across it.
         edges.begin(told: toldToNextBoot)
         model.edgesBootToldAtStart = edges.link.outcome == .boot
@@ -1552,7 +1611,9 @@ final class LiveRuntime: RuntimeDriver {
         // sample.
         if motionMount.update(policy: policy, interface: interfaceMotionAxes) { motion.restart() }
         updateCameraRotation(policy: policy)
-        rotation.update(policy: policy, ready: normalRun && reachedBootCompleted && active && !holdsGuestStill)
+        rotation.update(
+            policy: policy,
+            ready: normalRun && reachedBootCompleted && !androidIsGoingDown && active && !holdsGuestStill)
         updateMotionSensors()
         updateHaptics()
         updateGameControllers()

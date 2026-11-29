@@ -6,11 +6,12 @@ import Testing
 
 // The exhaustive search of the rules of "Screen area": the real `EdgesLink` and `EdgesAreaRule`, driven through every
 // order of the events that matter (a start, Android being up, a fold, a window, the readings settling, a return, an
-// answer of the helper, its delivery late, twice or for another request, an outside loss of what Android holds) over
-// abstract shapes, scenes and options, and checked against the invariants (I1 to I12 of the design) in every state
-// reached. The world keeps what the helper may actually hold apart from the replies: an answer is made, and can
-// stay in transit while events happen. It keeps its own record of triggers, of the quarantine and of stale or wrong
-// replies, so that what it checks is not read from the link.
+// answer of the helper, its delivery late, twice or for another request, an outside loss of what Android holds, Android
+// beginning to power off or restart) over abstract shapes, scenes and options, and checked against the invariants (I1
+// to I12 of the design, and I16 of Android going down) in every state reached. The world keeps what the helper may
+// actually hold apart from the replies: an answer is made, and can stay in transit while events happen. It keeps its
+// own record of triggers, of the quarantine, of stale or wrong replies and of Android going down, so that what it
+// checks is not read from the link.
 //
 // A change of the scene is live at once, and the trigger that states it is the settle's, a moment later
 // (`EdgesRuntime`): an answer can arrive in between. The runtime looks at an exchange in flight when the scene
@@ -96,7 +97,7 @@ private enum HelperAnswer: CaseIterable {
 
 private enum LinkEvent: Hashable {
     case restart(keepQuarantine: Bool), restartTold(applied: Bool), up, fold, window, unsettle, settle, elapse, foreground
-    case resize, overtake
+    case resize, overtake, goingDown
     case answer(Int), deliver, redeliver, wrongId, staleDeliver, lose, dismiss
 }
 
@@ -155,6 +156,9 @@ private struct LinkWorld {
     var bootDelivered = false
     /// While the readings disagree the area uses the last settled need, if it was for the same display.
     var lastNeed: NeedShape?, lastHousing = true, lastWindowed = false
+    /// Android has begun to power off or restart, as the search records it apart from the link: nothing may be sent
+    /// for the rest of the boot, and no reply changes what stands.
+    var wentDown = false
     /// The requests sent by the step being checked; not state.
     var sends: [EdgesLink.Ticket] = []
 
@@ -213,6 +217,8 @@ private struct LinkWorld {
         put(lastNeed.map { $0.rawValue + 1 } ?? 0, 3)
         put((pending ? 1 : 0) | (changedInFlight ? 2 : 0) | (overtakePending ? 4 : 0) | (bootDelivered ? 8 : 0), 4)
         put((lastHousing ? 1 : 0) | (lastWindowed ? 2 : 0), 2)
+        put((wentDown ? 1 : 0) | (link.goingDown ? 2 : 0), 2)
+        put(NeedShape.of(link.letGo).map { $0.rawValue + 1 } ?? 0, 3)
         return bits
     }
 
@@ -263,7 +269,7 @@ private struct LinkWorld {
             var last = lastID
             let ticket = link.trigger(need?.payload, makeID: { last = 1 - last; return Self.ids[last] })
             lastID = last
-            if link.up && need != nil { owed = true }
+            if link.up && need != nil && !wentDown { owed = true }
             sent(ticket)
         }
         if first { standingAtTrigger = area == .whole }
@@ -274,6 +280,7 @@ private struct LinkWorld {
         if let told { link.startTold(told.payload) } else { link.guestStarted() }
         answer = nil; owed = false; triggeredInFlight = false; changedInFlight = false; pending = false
         bootDelivered = false
+        wentDown = false
         dismissed = false
         if !keepQuarantine { quarantined = nil }
         if lossActive { triggerSinceLoss = true; freshDelivered = false; standingAtTrigger = false }
@@ -295,17 +302,21 @@ private struct LinkSearch {
     /// The runtime forgets a shape held that the scene no longer needs, at the change; a search without it is the
     /// runtime before that look, which the traces after a loss and the full search must find.
     let forgetsHeld: Bool
+    /// The link hears that Android is going down (`EdgesRuntime.androidGoingDown`); a search without it is the
+    /// application before that rule, which the invariants of Android going down must find.
+    let hearsGoingDown: Bool
 
-    init(full: Bool, overtake: Overtake = .all, forgetsHeld: Bool = true) {
+    init(full: Bool, overtake: Overtake = .all, forgetsHeld: Bool = true, hearsGoingDown: Bool = true) {
         self.full = full
         self.overtake = overtake
         self.forgetsHeld = forgetsHeld
+        self.hearsGoingDown = hearsGoingDown
     }
 
     var events: [LinkEvent] {
         var events: [LinkEvent] = [.restart(keepQuarantine: false)]
         if full { events += [.restart(keepQuarantine: true), .restartTold(applied: true), .restartTold(applied: false)] }
-        events += [.up, .fold, .window, .unsettle, .settle, .elapse, .foreground, .resize, .overtake]
+        events += [.up, .fold, .window, .unsettle, .settle, .elapse, .foreground, .resize, .overtake, .goingDown]
         events += (0..<HelperAnswer.allCases.count).map { .answer($0) }
         events += [.deliver, .redeliver, .wrongId, .staleDeliver, .dismiss]
         if full { events.append(.lose) }
@@ -396,6 +407,17 @@ private struct LinkSearch {
             guard w.overtakePending else { return nil }
             w.overtakePending = false
             w.overtakeExchange()
+        case .goingDown:
+            // Android's init received a power-off or restart: its adb goes next, and an exchange in flight runs into
+            // it. The exchange is let go, so that a reply of it, which may still come, says nothing, and nothing is
+            // sent for the rest of the boot. A boot that began to go down before it was up asks nothing anyway.
+            guard w.helperPresent, w.link.up, !w.wentDown else { return nil }
+            w.wentDown = true
+            guard hearsGoingDown else { return w }
+            if let sending = w.link.sending { w.stale = sending }
+            w.link.androidGoingDown()
+            w.answer = nil; w.owed = false; w.triggeredInFlight = false
+            w.changedInFlight = false; w.inflightFresh = false
         case .answer(let index):
             let a = HelperAnswer.allCases[index]
             guard let sending = w.link.sending, w.answer == nil, let shape = NeedShape.of(sending.request.payload) else { return nil }
@@ -428,6 +450,12 @@ private struct LinkSearch {
             w.lastID = last
             w.bootDelivered = w.outcome == .boot
             w.sent(done.next)
+            // I16 an answer after Android began to go down changes nothing that stands.
+            if w0.wentDown {
+                check(
+                    w.outcome == outcomeBefore && w.link.held == w0.link.held && w.area == before && w.notice == noticeBefore,
+                    "I16 an answer after Android began to go down changed what stands", "\(a)")
+            }
             // The link classified the reply as the answer was.
             check(done.failure == a.failure, "I0 reply classified", "\(a): \(String(describing: done.failure))")
             // I6: no exchange from a result alone.
@@ -518,12 +546,13 @@ private struct LinkSearch {
             check(w0.area == a, "I4 bottom area changed", "by \(e)")
         }
         // I5 every trigger while up with a settled need is served by an exchange sent after it.
-        if w.link.sending == nil && w.need != nil && w.link.up && w.helperPresent && !w.pending {
+        if w.link.sending == nil && w.need != nil && w.link.up && w.helperPresent && !w.pending && !w.wentDown {
             check(!w.owed, "I5 trigger left unserved", "after \(e)")
         }
         // I7 nothing is sent before Android is up, without the helper, or for anything but the settled need.
         for ticket in w.sends {
             check(w.link.up, "I7 sent while not up", "")
+            check(!w.wentDown, "I7 sent while Android is going down", "after \(e)")
             check(w.helperPresent, "I7 sent without the helper", "")
             check(w.need != nil && NeedShape.of(ticket.request.payload) == w.need, "I7 sent something other than the settled need", "")
         }
@@ -550,6 +579,18 @@ private struct LinkSearch {
         if e == .restartTold(applied: true) || e == .restartTold(applied: false) {
             check(a == (o == .whole ? .whole : (w.windowed ? .safe : .bottom)), "I15 a boot that was told lacks its area", "\(a) \(o)")
         }
+        // I16 Android going down changes neither what the boot came to, nor what is held, the area (the exchange let go
+        // still bounds what covers the need) or the notice, and nothing is in flight for the rest of the boot.
+        if e == .goingDown {
+            check(
+                w.outcome == w0.outcome && w.link.held == w0.link.held && a == w0.area && w.notice == w0.notice,
+                "I16 Android going down changed what stands", "\(w0.area)->\(a) \(w0.outcome)->\(w.outcome)")
+        }
+        if w.wentDown && hearsGoingDown {
+            check(
+                w.link.sending == nil && w.link.goingDown, "I16 an exchange in flight after Android began to go down",
+                "after \(e)")
+        }
         // I12 while an exchange is in flight the held shape is nil or covers the shape sent.
         if let sending = w.link.sending, let held = w.link.held {
             check(
@@ -562,6 +603,8 @@ private struct LinkSearch {
     mutating func converges(_ start: LinkWorld) -> String? {
         var w = start
         func run(_ search: inout LinkSearch, _ e: LinkEvent) { w = search.step(w, e)! }
+        // The boot that goes down asks nothing more: the next one starts clean.
+        if w.wentDown { run(&self, .restart(keepQuarantine: false)) }
         if !w.settled { run(&self, .settle) }
         if w.overtakePending { run(&self, .overtake) }
         if w.pending { run(&self, .elapse) }
@@ -713,6 +756,19 @@ struct EdgesLinkSearchTests {
             search.stopAfter = 1
             _ = search.run()
             #expect(search.failures.keys.contains { $0.hasPrefix("I13") }, "\(rules)")
+        }
+    }
+
+    /// A link that does not hear Android going down lets an exchange that runs into it fail for that alone, and sends
+    /// again in the boot that goes down: found by the invariants of Android going down, which the search that hears it
+    /// does not violate (`theReducedSearchFindsNoViolation`).
+    @Test func aLinkThatDoesNotHearAndroidGoingDownIsCaught() {
+        for name in ["I16 an answer after", "I7 sent while Android is going down"] {
+            var search = LinkSearch(full: false, hearsGoingDown: false)
+            search.only = name
+            search.stopAfter = 1
+            _ = search.run()
+            #expect(search.failures.keys.contains { $0.hasPrefix(name) }, "\(name): \(search.failures)")
         }
     }
 

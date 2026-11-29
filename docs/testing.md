@@ -969,9 +969,10 @@ settle apart from the change, the runtime's looks at an exchange in flight or a
 shape held (at the change, in the next turn and before its answer is judged,
 each a step of its own that a change or its undo can come between), a trigger,
 an answer that is late, repeated, of another id or boot, lost or refused without
-the shape's digest, a restart, a first boot that was told the shape, the full
-size also one that Android did not apply and a restart into either, and a fold
-while the readings disagree, the person dismissing the notice) through the real
+the shape's digest, Android beginning to power off or restart, a restart, a
+first boot that was told the shape, the full size also one that Android did not
+apply and a restart into either, and a fold while the readings disagree, the
+person dismissing the notice) through the real
 `EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
 safe area only while Android holds what covers the need (after an outside loss
 of what it holds, the Whole screen that stood at the next trigger may stand
@@ -1003,9 +1004,12 @@ during the wait), and, on the real runtime with a held
 run, the file a told boot leaves until Android's completion (a crash, a stop or
 a power-off before it, an erase, a restart in place, which boot owns it across
 a Recovery, a rescue, an untold boot and a start that failed, the next boot's
-value for another display size, and none while a resize is under way), the one
-follow-up, a restart during an exchange and a boot begun in the turn of
-another, a return to the
+value for another display size, and none while a resize is under way; a
+power-off that overtakes an exchange: no notice, no rotation alert, the restart
+told the shape held), the one follow-up, a restart during an exchange and a
+boot begun in the turn of another, Android going down (the exchange in flight
+let go, nothing sent after it, a failure before it kept, the next boot clean,
+a boot that completes again clean, a request init refuses), a return to the
 foreground (also while the readings disagree, or queued behind an exchange), a
 burst of changes and a change undone inside the settle (also a change of the
 gesture deferral before the first screen's settle ends), a fold during an

@@ -656,6 +656,133 @@ final class EdgesBootStartTests {
         await finish(rig)
     }
 
+    // MARK: Android going down
+
+    /// The guest's shell as it is while Android powers off: every command is parked, and fails once `open` says its
+    /// adb is gone. What the runtime asked of it is counted by kind.
+    @MainActor private final class DyingShell {
+        private let gate = EdgesRuntimeTests.Gate()
+        private(set) var exchanges = 0
+        private(set) var rotations = 0
+        func shell(_ command: String, _ limit: Duration) async throws -> ShellResult {
+            if command.contains(EdgesProtocol.requestKey) { exchanges += 1 } else { rotations += 1 }
+            await gate.wait()
+            throw CancellationError()
+        }
+        func open() { gate.open() }
+    }
+
+    /// What init prints on the console for a power-off it accepted: the request, then the record that it began the
+    /// shutdown.
+    private static let powerctl = Data("""
+        [  127.889770][   T84] init: Received sys.powerctl='shutdown,' from pid: 571 (system_server)
+        [  127.890463][    T1] init: Got shutdown_command 'shutdown,' Calling HandlePowerctlMessage()
+        [  127.890594][    T1] init: Clear action queue and start shutdown trigger
+
+        """.utf8)
+
+    /// What it prints for a request it refuses: a shell may write the property, and init has no userspace reboot.
+    private static let refusedPowerctl = Data("""
+        [  127.889770][   T84] init: Received sys.powerctl='reboot,userspace' from pid: 571 (sh)
+        [  127.889900][   T84] init: Unable to set property 'sys.powerctl' from uid:2000 gid:2000 pid:571: \
+        Userspace reboot is deprecated.
+
+        """.utf8)
+
+    /// A run whose Android has completed its boot, so that the first exchange and the display's rotation wait for
+    /// `shell`; `sink` is its console.
+    private func completedBoot(_ rig: RuntimeRig, _ shell: DyingShell) async throws -> ConsoleSink {
+        rig.runtime.runtimeShellOverride = { command, limit in try await shell.shell(command, limit) }
+        try await startAndRun(rig)
+        let sink = rig.runtime.makeConsoleSink()
+        rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        try #require(
+            await eventually { shell.exchanges == 1 && shell.rotations == 1 },
+            "the exchange after boot and the rotation are in flight")
+        return sink
+    }
+
+    @Test func anExchangeThatAndroidsPowerOffOvertakesRaisesNoNoticeAndShrinksNothing() async throws {
+        let rig = try runtimeRig()
+        let shell = DyingShell()
+        let sink = try await completedBoot(rig, shell)
+        #expect(rig.model.edgesLink.sending != nil, "the exchange after boot is in flight")
+        // init receives the power-off, its adb goes, and the exchange fails with it.
+        sink.feed(Self.powerctl)
+        #expect(rig.model.edgesLink.sending == nil, "the exchange in flight is let go")
+        shell.open()
+        // The application comes to the front while Android is going down.
+        rig.runtime.edges.foreground()
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(shell.exchanges == 1, "nothing more is asked of Android")
+        #expect(!rig.model.edgesNoticeShowing && rig.model.edgesLink.outcome == .boot, "no fallback is recorded")
+        #expect(rig.model.guestAreaKind == .whole, "the guest keeps the area it had")
+        await finish(rig)
+    }
+
+    @Test func aRestartInPlaceThatAndroidsPowerOffOvertookAnExchangeOfIsStillToldTheShapeItHeld() async throws {
+        let rig = try runtimeRig()
+        let shell = DyingShell()
+        let sink = try await completedBoot(rig, shell)
+        let held = try #require(rig.model.edgesLink.held)
+        sink.feed(Self.powerctl)
+        shell.open()
+        rig.runtime.edges.foreground()
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(!rig.values.all.contains { $0 == nil }, "nothing is forgotten for the next boot: \(rig.values.all)")
+        rig.runtime.guestRestarted(.began(restart: 1))
+        #expect(rig.model.edgesLink.outcome == .boot && rig.model.edgesLink.held == held, "the restart's boot is told it")
+        #expect(rig.model.edgesBootToldAtStart && rig.model.guestAreaKind == .whole)
+        // The restart's boot starts clean: its Android is asked once it is up.
+        #expect(!rig.runtime.androidIsGoingDown)
+        rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        #expect(await eventually { shell.exchanges == 2 }, "the next boot's exchange is sent")
+        await finish(rig)
+    }
+
+    @Test func aDisplayRotationThatAndroidsPowerOffOvertakesRaisesNoAlertAndIsNotAskedAgain() async throws {
+        let rig = try runtimeRig()
+        let shell = DyingShell()
+        let sink = try await completedBoot(rig, shell)
+        sink.feed(Self.powerctl)
+        shell.open()
+        // The scene changes and the application returns while Android is going down: nothing asks for the rotation.
+        rig.runtime.sceneGeometryDidChange()
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(rig.model.alert == nil, "no \"Display rotation unavailable\": \(String(describing: rig.model.alert?.title))")
+        #expect(shell.rotations == 1, "and nothing more is asked")
+        await finish(rig)
+    }
+
+    @Test func aPowerRequestThatInitRefusesLeavesTheLiveSessionAsking() async throws {
+        let rig = try runtimeRig()
+        let shell = DyingShell()
+        let sink = try await completedBoot(rig, shell)
+        sink.feed(Self.refusedPowerctl)
+        #expect(!rig.runtime.androidIsGoingDown && !rig.model.edgesLink.goingDown)
+        #expect(rig.model.edgesLink.sending != nil, "the exchange in flight is not let go")
+        // Android is still up, so what its shell does is its own: a failure now is a real one.
+        shell.open()
+        #expect(await eventually { rig.model.edgesLink.outcome == .failed }, "the failure is recorded")
+        #expect(rig.model.edgesNoticeShowing && rig.model.guestAreaKind == .safe, "and shown")
+        // A return is asked again: nothing latched for the session.
+        rig.runtime.edges.foreground()
+        #expect(await eventually { shell.exchanges == 2 }, "the session still asks")
+        await finish(rig)
+    }
+
+    @Test func aFailureBeforeAndroidsPowerOffKeepsItsNoticeInTheHostedRuntimeToo() async throws {
+        let rig = try runtimeRig()
+        let shell = DyingShell()
+        let sink = try await completedBoot(rig, shell)
+        shell.open()
+        #expect(await eventually { rig.model.edgesLink.outcome == .failed }, "the exchange failed while Android ran")
+        #expect(rig.model.edgesNoticeShowing)
+        sink.feed(Self.powerctl)
+        #expect(rig.model.edgesNoticeShowing && rig.model.edgesLink.outcome == .failed, "it stays announced")
+        await finish(rig)
+    }
+
     private static func marker() -> PauseMarker {
         PauseMarker(
             url: FileManager.default.temporaryDirectory.appendingPathComponent("andarium-edges-boot-\(UUID().uuidString)")
