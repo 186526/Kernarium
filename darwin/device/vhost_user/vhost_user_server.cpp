@@ -2102,6 +2102,10 @@ bool VhostUserServer::runDeviceHeldWork()
             }
         } else {
             device_->runHeldWork();
+            /* What a kept command asked of the front-end's memory (the
+             * unmap of a blob a parked request mapped, say) goes out now, as
+             * it does for a request that runs. */
+            dispatchSharedMemoryActions();
         }
     }
     for (std::uint32_t index = 0; index < queues_.size(); ++index) {
