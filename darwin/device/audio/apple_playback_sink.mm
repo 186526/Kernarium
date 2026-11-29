@@ -672,13 +672,14 @@ public:
         if (!configured_ || state_->pending.load(std::memory_order_acquire) != 0)
             return false;
         @try {
-            // The engine of a release that waited still runs, and needs no
-            // preparing; the wait goes on for the start.
+            // A release that waited keeps its own time through a prepare,
+            // and ends here when that has passed or the output must end it;
+            // the engine of one that still waits still runs, and needs no
+            // preparing.
+            serviceEnd(true);
             if (!health_.mustReplace(outputRouteUp(engine_)) &&
                 !engine_.isRunning)
                 [engine_ prepare];
-            endDeferral_.prepared(std::chrono::steady_clock::now());
-            armEndTimer();
             prepared_ = true;
             faulted_ = false;
             return true;
@@ -830,8 +831,9 @@ public:
         // stream for good. The player has stopped and the periods are back
         // whichever it is.
         EndEffects effects {*this};
-        endDeferral_.released(
-            std::chrono::steady_clock::now(), mustEndAtOnce(), effects);
+        endDeferral_.released(std::chrono::steady_clock::now(),
+            ReleaseDeferral::mustEndAtRelease(endInputs(), engineRanStream()),
+            effects);
         armEndTimer();
 #if TARGET_OS_IPHONE
         endStreamMute();
@@ -2031,7 +2033,7 @@ private:
             in.decided = decided_;
             in.modeSet = word.sets != modeSeen_;
             modeSeen_ = word.sets;
-            in.streamLive = prepared_ || running_;
+            in.streamLive = endDeferral_.live(prepared_, running_);
             in.running = running_ && mayStart;
 #if TARGET_OS_IPHONE
             in.interrupted = interrupted_;
@@ -2168,9 +2170,9 @@ private:
         ApplePlaybackSink& sink;
     };
 
-    [[nodiscard]] bool mustEndAtOnce() const noexcept
+    [[nodiscard]] ReleaseDeferral::Inputs endInputs() const noexcept
     {
-        return ReleaseDeferral::mustEndAtOnce({
+        return {
             .effective = effective_,
             .claimGood = claim_.good(),
             .faulted = faulted_,
@@ -2180,13 +2182,28 @@ private:
             .waitingForOutput = routeWait_.waiting(),
             .resuming = resumption_ != nullptr,
 #endif
-        });
+        };
+    }
+
+    [[nodiscard]] bool mustEndAtOnce() const noexcept
+    {
+        return ReleaseDeferral::mustEndAtOnce(endInputs());
+    }
+
+    // Whether the engine is running with a route to play on.
+    [[nodiscard]] bool engineRanStream() const noexcept
+    {
+        @try {
+            return engine_.isRunning && outputRouteUp(engine_);
+        } @catch (NSException*) {
+            return false;
+        }
     }
 
     /* A release that waited is performed when its time has come, and at once
      * when the output must end the stream after all: on every look of the
      * device thread, which the timer wakes at the deadline. */
-    void serviceEnd() noexcept
+    void serviceEnd(bool preparing = false) noexcept
     {
         if (!endDeferral_.pending())
             return;
@@ -2197,8 +2214,11 @@ private:
             return;
         }
         EndEffects effects {*this};
-        endDeferral_.look(
-            std::chrono::steady_clock::now(), mustEndAtOnce(), effects);
+        const auto now = std::chrono::steady_clock::now();
+        if (preparing)
+            endDeferral_.prepared(now, mustEndAtOnce(), effects);
+        else
+            endDeferral_.look(now, mustEndAtOnce(), effects);
         if (!endDeferral_.pending())
             disarmEndTimer();
     }
@@ -2272,6 +2292,7 @@ private:
     {
         // The engine pauses here, so no release is left waiting to pause it.
         endDeferral_.forget();
+        disarmEndTimer();
         state_->epoch.fetch_add(1, std::memory_order_acq_rel);
         @try {
             [player_ stop];

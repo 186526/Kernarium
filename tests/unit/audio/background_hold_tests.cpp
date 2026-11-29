@@ -808,15 +808,17 @@ void aResetClaimsNothingBehindItself()
  * output does them. */
 class EndRecorder final : public ReleaseDeferral::Effects {
 public:
-    EndRecorder(Rig& rig, BackgroundMode& mode)
+    EndRecorder(Rig& rig, BackgroundMode& mode, bool& engineRuns)
         : rig_(rig)
         , mode_(mode)
+        , engineRuns_(engineRuns)
     {
     }
 
     void pauseEngine() noexcept override
     {
         rig_.effects.log.push_back("pauseEngine");
+        engineRuns_ = false;
     }
 
     void giveSessionBack() noexcept override { rig_.claim.endStream(mode_); }
@@ -824,6 +826,7 @@ public:
 private:
     Rig& rig_;
     BackgroundMode& mode_;
+    bool& engineRuns_;
 };
 
 /* The output's calls for a guest's stream, in the order the device makes them
@@ -845,25 +848,54 @@ struct StreamRig final {
         return in;
     }
 
-    /* The guest's start: the session is asked for as a start asks. */
+    /* The guest's start: the session is asked for as a start asks, and the
+     * engine runs. */
     Acquired start()
     {
         const bool kept = deferral.started();
-        return rig.claim.useForStart(mode, kept, rig.epoch.load());
+        const auto taken = rig.claim.useForStart(mode, kept, rig.epoch.load());
+        engineRuns = true;
+        return taken;
     }
 
     void release(const ReleaseDeferral::Inputs& in)
     {
-        EndRecorder end(rig, mode);
-        deferral.released(now, ReleaseDeferral::mustEndAtOnce(in), end);
+        EndRecorder end(rig, mode, engineRuns);
+        deferral.released(
+            now, ReleaseDeferral::mustEndAtRelease(in, engineRuns), end);
     }
 
     void release() { release(inputs()); }
 
     void look(bool endNow = false)
     {
-        EndRecorder end(rig, mode);
+        EndRecorder end(rig, mode, engineRuns);
         deferral.look(now, endNow || ReleaseDeferral::mustEndAtOnce(inputs()), end);
+    }
+
+    /* The guest's prepare, which the output answers with a look. */
+    void prepare()
+    {
+        EndRecorder end(rig, mode, engineRuns);
+        deferral.prepared(now, ReleaseDeferral::mustEndAtOnce(inputs()), end);
+    }
+
+    /* The plan at the media mode's edge: the output acts on it. */
+    void inMedia()
+    {
+        auto input = rig.in(BackgroundMode::media);
+        input.modeSet = true;
+        require(!rig.run(input));
+    }
+
+    /* The session's plan at a look of the output, with the stream as the
+     * output counts it: not running, not prepared, whatever its release
+     * waits for. */
+    bool plan(BackgroundMode effective)
+    {
+        auto input = rig.in(effective);
+        input.streamLive = deferral.live(false, false);
+        return rig.run(input);
     }
 
     void advance(Clock::duration by) { now += by; }
@@ -871,6 +903,8 @@ struct StreamRig final {
     Rig rig;
     BackgroundMode mode;
     ReleaseDeferral deferral;
+    // Whether the engine runs, as the output's pause leaves it.
+    bool engineRuns {};
     Clock::time_point now {Clock::time_point {} + 1000s};
 };
 
@@ -888,7 +922,7 @@ void aReleaseThatAStartFollowsInsideTheBoundKeepsTheEngineAndTheSession()
         require(stream.deferral.pending());
         require(stream.rig.effects.log.empty(), "the engine or the session went at the release");
         stream.advance(4ms);
-        stream.deferral.prepared(stream.now);
+        stream.prepare();
         stream.advance(6ms);
         require(stream.start() == Acquired::activated);
         require(!stream.deferral.pending());
@@ -939,24 +973,151 @@ void theMediaModeKeepsTheSessionWhenTheReleaseIsPerformed()
     require(stream.rig.port.attempts == 1);
 }
 
-void aPrepareMovesTheBoundForAStreamThatNeverStarts()
+/* A guest that prepares its stream again and again and never starts it: the
+ * first release's time stands, and a prepare does not move it. */
+void aGuestThatKeepsPreparingEndsTheStreamAtTheFirstDeadline()
+{
+    StreamRig stream;
+    require(stream.start() == Acquired::activated);
+    const auto released = stream.now;
+    stream.release();
+    while (stream.now < released + 30s) {
+        stream.advance(300ms);
+        stream.prepare();
+        if (stream.now - released < bound) {
+            require(stream.deferral.pending() && stream.rig.effects.log.empty());
+        } else {
+            require(!stream.deferral.pending(),
+                "a guest that keeps preparing kept the engine and the session");
+        }
+    }
+    require(stream.rig.effects.log == Log({"pauseEngine", "release"}),
+        "the end was made once, engine first");
+    require(stream.rig.port.releases == 1 && !stream.rig.claim.held());
+    // A start after that asks for the session again, as it always did.
+    require(stream.start() == Acquired::activated);
+    require(stream.rig.port.attempts == 2 && stream.rig.port.activations == 2);
+}
+
+/* The same guest that releases the stream it prepared, over and over: the first
+ * release's time stands across the releases too. */
+void aGuestThatPreparesAndReleasesEndsTheStreamAtTheFirstDeadline()
+{
+    StreamRig stream;
+    require(stream.start() == Acquired::activated);
+    const auto released = stream.now;
+    stream.release();
+    while (stream.now < released + 30s) {
+        stream.advance(300ms);
+        stream.prepare();
+        stream.advance(10ms);
+        stream.release();
+        if (stream.now - released < bound) {
+            require(stream.deferral.pending() && stream.rig.effects.log.empty());
+        } else {
+            require(!stream.deferral.pending(),
+                "a guest that prepares and releases kept the engine and the session");
+        }
+    }
+    // The session went back once, after the engine's pause; the releases that
+    // came after the end find the engine already paused and end at once.
+    const auto& log = stream.rig.effects.log;
+    require(log.size() >= 2 && log[0] == "pauseEngine" && log[1] == "release",
+        "the end was not made engine first");
+    for (std::size_t index = 2; index < log.size(); ++index)
+        require(log[index] == "pauseEngine");
+    require(stream.rig.port.releases == 1 && !stream.rig.claim.held());
+}
+
+/* A release that waits is ended by the look that finds it due, whichever call
+ * made it. */
+void aPrepareAfterTheDeadlineEndsTheReleaseThatWaited()
 {
     StreamRig stream;
     require(stream.start() == Acquired::activated);
     stream.release();
-    stream.advance(bound - 100ms);
-    stream.deferral.prepared(stream.now);
-    // The release's own bound has passed; the prepare's has not.
-    stream.advance(150ms);
-    stream.look();
-    require(stream.deferral.pending() && stream.rig.effects.log.empty());
-    stream.advance(bound - 150ms);
-    stream.look();
-    require(stream.rig.effects.log == Log({"pauseEngine", "release"}),
-        "a stream that was prepared and never started kept the session");
+    stream.advance(bound);
+    stream.prepare();
+    require(stream.rig.effects.log == Log({"pauseEngine", "release"}));
     // A prepare with no release waiting waits for nothing.
-    stream.deferral.prepared(stream.now);
+    stream.prepare();
     require(!stream.deferral.pending());
+}
+
+/* A start that found no route and was stopped has an engine that never ran and
+ * nothing else to keep: its release ends at once. */
+void anEngineThatNeverRanHasNothingToKeep()
+{
+    StreamRig stream;
+    require(stream.start() == Acquired::activated);
+    stream.engineRuns = false;
+    // The engine's route is judged at the release alone.
+    require(!ReleaseDeferral::mustEndAtOnce(stream.inputs()));
+    stream.release();
+    require(!stream.deferral.pending());
+    require(stream.rig.effects.log == Log({"pauseEngine", "release"}));
+}
+
+/* The media mode gives way to the front mode (the return from Picture in
+ * Picture) while a release waits: the session stays the stream's for the start
+ * that follows, which makes the one activation of the whole. */
+void aReleaseThatWaitsKeepsTheSessionAcrossTheEndOfTheMediaMode()
+{
+    StreamRig stream(BackgroundMode::media);
+    require(stream.start() == Acquired::activated);
+    stream.inMedia();
+    stream.release();
+    stream.advance(20ms);
+    // The mode leaves media at its next look.
+    stream.mode = BackgroundMode::front;
+    require(!stream.plan(BackgroundMode::front));
+    require(stream.rig.claim.good() && stream.rig.port.releases == 0,
+        "the session went back before the engine was paused");
+    require(stream.deferral.pending() && stream.rig.effects.log.empty());
+    stream.advance(80ms);
+    require(stream.start() == Acquired::activated);
+    require(stream.rig.port.attempts == 1 && stream.rig.port.activations == 1,
+        "the start that follows the release asked for the session again");
+    require(stream.rig.port.releases == 0);
+    // With no start, the end pauses the engine, then gives the session back
+    // in the front mode.
+    StreamRig quiet(BackgroundMode::media);
+    require(quiet.start() == Acquired::activated);
+    quiet.inMedia();
+    quiet.release();
+    quiet.mode = BackgroundMode::front;
+    quiet.advance(10ms);
+    require(!quiet.plan(BackgroundMode::front));
+    require(quiet.rig.claim.good() && quiet.rig.effects.log.empty());
+    quiet.advance(bound);
+    quiet.look();
+    require(quiet.rig.effects.log == Log({"pauseEngine", "release"}));
+    require(!quiet.rig.claim.held());
+}
+
+/* A claim the system took while a release waits: the engine is paused before
+ * the session is given back, as the session's documentation asks, and the plan
+ * leaves the claim to that end. */
+void aStaleClaimWithAReleaseWaitingPausesTheEngineBeforeItGivesTheSessionBack()
+{
+    StreamRig stream;
+    require(stream.start() == Acquired::activated);
+    stream.release();
+    ++stream.rig.epoch;
+    stream.advance(10ms);
+    require(!stream.plan(BackgroundMode::front));
+    require(stream.rig.claim.held() && stream.rig.port.releases == 0,
+        "the session went back with the engine still running");
+    stream.look();
+    require(stream.rig.effects.log == Log({"pauseEngine", "release"}));
+    require(!stream.rig.claim.held());
+    // With the stream over for good, the plan gives a stale claim back as
+    // it always did.
+    StreamRig over;
+    require(over.start() == Acquired::activated);
+    ++over.rig.epoch;
+    require(!over.rig.run(over.rig.in(BackgroundMode::front)));
+    require(!over.rig.claim.held());
 }
 
 void whatTheOutputOwesAtOnceIsStillDoneAtOnce()
@@ -1095,7 +1256,12 @@ int main()
     aReleaseThatAStartFollowsInsideTheBoundKeepsTheEngineAndTheSession();
     aReleaseThatNoStartFollowsGivesBothBackAfterTheBound();
     theMediaModeKeepsTheSessionWhenTheReleaseIsPerformed();
-    aPrepareMovesTheBoundForAStreamThatNeverStarts();
+    aGuestThatKeepsPreparingEndsTheStreamAtTheFirstDeadline();
+    aGuestThatPreparesAndReleasesEndsTheStreamAtTheFirstDeadline();
+    aPrepareAfterTheDeadlineEndsTheReleaseThatWaited();
+    anEngineThatNeverRanHasNothingToKeep();
+    aReleaseThatWaitsKeepsTheSessionAcrossTheEndOfTheMediaMode();
+    aStaleClaimWithAReleaseWaitingPausesTheEngineBeforeItGivesTheSessionBack();
     whatTheOutputOwesAtOnceIsStillDoneAtOnce();
     aWaitingReleaseEndsAtOnceWhenTheOutputMustEndItAfterAll();
     aTeardownWithAReleaseWaitingLeavesNothingBehind();

@@ -69,16 +69,21 @@ releases the stream too. A release therefore stops the player and hands its
 periods back at once, and waits `ReleaseDeferral::bound` (400 ms) for a start
 before it pauses the engine and gives the audio session back (`front`; the
 `media` mode keeps the session). A start inside the bound finds the engine
-running and the session claimed, and asks the system for neither; a prepare
-that follows the release waits the bound again from there, so a stream that is
-prepared and never started does not keep them. What the release owes at once is
-done at once (`ReleaseDeferral::mustEndAtOnce`): the host's pause or hold, a
-session the output does not hold or the system took, an interruption, an output
-that did not run the stream (failed, muted or waiting for a route or a
-session), a stream set up again with new parameters, and a reset. A claim the
-system took ends a waiting release at the next look. macOS has no session, so
-there only the engine's pause waits. The device thread's timer wakes it at the
-deadline, and the sink cancels the timer when it is reset or destroyed.
+running and the session claimed, and asks the system for neither. The first
+release's time is the only one: a prepare or a further release of a stream that
+was not started again does not move it, so a stream that is prepared and never
+started ends at it like any other, and a start after that asks for the session
+again. A release that waits counts as a live stream for the session's plan, so
+that the media mode giving way to the front mode (the return from Picture in
+Picture) keeps the claim for the start that follows, and a claim the system took
+is given back by the end, after the engine's pause. What the release owes at
+once is done at once (`ReleaseDeferral::mustEndAtOnce`): the host's pause or
+hold, a session the output does not hold or the system took, an interruption, an
+output that did not run the stream (failed, muted or waiting for a route or a
+session, or an engine with no route to play on at the release), a stream set up
+again with new parameters, and a reset. macOS has no session, so there only the
+engine's pause waits. The device thread's timer wakes it at the deadline, and
+the sink cancels the timer when it is reset or destroyed.
 
 ## Interruptions on iOS
 

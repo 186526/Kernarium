@@ -22,8 +22,11 @@ namespace uml::audio {
  * What the stream's release owes at once stays at once, and the caller says so
  * (`endNow`): the host's pause or hold, an interruption or a session that is no
  * longer the output's, an output that did not run, a mute or a wait for the
- * route. Everything is for the device's thread, which owns the output; the
- * time is the caller's, so that a test advances it by hand. */
+ * route. The first release's time is the only one: a prepare or a further
+ * release of a stream that was never started again does not move it, so that a
+ * guest that keeps preparing cannot keep the engine and the session for good.
+ * Everything is for the device's thread, which owns the output; the time is the
+ * caller's, so that a test advances it by hand. */
 class ReleaseDeferral final {
 public:
     using Clock = std::chrono::steady_clock;
@@ -66,6 +69,17 @@ public:
             in.resuming;
     }
 
+    /* The same at the release itself, which also asks whether the engine ran
+     * the stream with a route to play on: a start that found none and was
+     * stopped has an engine and nothing else to keep. Asked at the release
+     * only: a route change that comes while a release waits stops the engine,
+     * and the start that follows brings it back. */
+    [[nodiscard]] static constexpr bool mustEndAtRelease(
+        const Inputs& in, bool engineRan) noexcept
+    {
+        return !engineRan || mustEndAtOnce(in);
+    }
+
     /* What ending the stream does, in this order. */
     class Effects {
     public:
@@ -76,11 +90,16 @@ public:
     };
 
     /* The guest released its stream at `now`, and its periods are back. The
-     * stream ends at once when `endNow`, and after `bound` otherwise. */
+     * stream ends at once when `endNow`, and after `bound` otherwise. A
+     * release that is still waiting stands as it was: the stream it was
+     * released from was never started again, so this is a look. */
     void released(Clock::time_point now, bool endNow, Effects& effects) noexcept
     {
+        if (pending_) {
+            look(now, endNow, effects);
+            return;
+        }
         if (endNow) {
-            pending_ = false;
             end(effects);
             return;
         }
@@ -88,13 +107,23 @@ public:
         deadline_ = now + bound;
     }
 
-    /* The guest prepares its stream again: a release that is still waiting
-     * waits `bound` more for the start, so that a prepared stream that never
-     * starts does not keep the engine and the session for good. */
-    void prepared(Clock::time_point now) noexcept
+    /* The guest prepares its stream again: the release that is waiting keeps
+     * its own time (a prepared stream that is never started ends like any
+     * other, and a start after that asks for the session again), or ends at
+     * once when `endNow`. */
+    void prepared(Clock::time_point now, bool endNow, Effects& effects) noexcept
     {
-        if (pending_)
-            deadline_ = now + bound;
+        look(now, endNow, effects);
+    }
+
+    /* Whether the stream counts as live for the session's plan: it is prepared
+     * or runs, or its release is waiting, so that a change of mode that comes
+     * meanwhile does not give back a session that this release is about to
+     * hand to the start that follows, or to the end that pauses the engine
+     * first. */
+    [[nodiscard]] bool live(bool prepared, bool running) const noexcept
+    {
+        return prepared || running || pending_;
     }
 
     /* The guest starts its stream: a release that was waiting is over, and the
