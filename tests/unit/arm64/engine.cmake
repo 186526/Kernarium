@@ -315,20 +315,24 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             illegal_runtime
             publication_gate
             reservation_alias
+            a64_indirect_targets
             exclusive_completion
             exclusive_run_fetch
             exclusive_run_runtime
             exclusive_run_contention
             reservation_life)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
-        if(JIT_TEST STREQUAL "cache_validation")
+        if(JIT_TEST STREQUAL "cache_validation" OR
+           JIT_TEST STREQUAL "a64_indirect_targets")
             set(_jit_test_objects ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
         endif()
         uml_add_arm64_unit_test(jit_${JIT_TEST} NAME arm64-jit-${JIT_TEST}
             WITHOUT_HARNESS OBJECTS ${_jit_test_objects})
     endforeach()
-    target_compile_definitions(uml_arm64_jit_cache_validation_tests PRIVATE
-        UML_JIT_RUNTIME_DIAGNOSTICS=1)
+    foreach(JIT_DIAGNOSTIC_TEST IN ITEMS cache_validation a64_indirect_targets)
+        target_compile_definitions(uml_arm64_jit_${JIT_DIAGNOSTIC_TEST}_tests
+            PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)
+    endforeach()
     set_property(TEST arm64-jit-publication_gate APPEND PROPERTY LABELS tsan)
 
     # The C entry points the guest kernel calls live in the guest selector.

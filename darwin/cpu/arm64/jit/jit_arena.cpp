@@ -157,6 +157,7 @@ void ExecutableArena::activate_link(
 	link.allowed_selectors =
 		activation.internal_entry != 0 ? activation.allowed_selectors : 0U;
 	link.activation_epoch = activation.epoch;
+	link.guest_span_bytes = activation.guest_span_bytes;
 }
 
 void ExecutableArena::deactivate_links(
@@ -167,6 +168,7 @@ void ExecutableArena::deactivate_links(
 		link->internal_entry = 0;
 		link->allowed_selectors = 0;
 		link->activation_epoch = 0;
+		link->listed = 0;
 	}
 }
 
