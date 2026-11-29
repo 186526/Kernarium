@@ -4,6 +4,7 @@
 #include "guest_end.hpp"
 #include "in_process_service.hpp"
 #include "in_process_service_testing.hpp"
+#include "virgl_renderer.hpp"
 
 #include <array>
 #include <chrono>
@@ -216,6 +217,26 @@ void holdRequestsHoldsTheServicesRequests()
     require(service.holdRequests(std::chrono::milliseconds {100}));
     service.releaseRequests();
     service.stop();
+}
+
+/* A service that is destroyed without stop() does not leave the process's
+ * background hold (the flag that keeps the renderer's memory reclaim from the
+ * host's GPU) set for the next one. */
+void aServiceDestroyedWithoutStopLeavesNoBackgroundHold()
+{
+    {
+        InProcessGpuOptions options;
+        options.vncPort = 0;
+        options.width = 64;
+        options.height = 64;
+        InProcessGpuService service {std::move(options)};
+        UniqueDescriptor transport {descriptorFromName(service.takeConnectionName())};
+        UniqueDescriptor input {descriptorFromName(service.takeInputConnectionName())};
+        require(service.holdRequests(std::chrono::milliseconds {100}));
+        require(VirglRenderer::backgroundHeld(), "a held service did not set the background hold");
+    }
+    require(!VirglRenderer::backgroundHeld(),
+            "a service destroyed without stop() left the background hold set");
 }
 
 /* The hold that waits for the guest's requests to be quiet closes the same gate:
@@ -660,6 +681,7 @@ void failedNextConnectionLeavesTheServiceRecoverable()
 void runInProcessServiceTests()
 {
     holdRequestsHoldsTheServicesRequests();
+    aServiceDestroyedWithoutStopLeavesNoBackgroundHold();
     holdRequestsWhenQuietHoldsTheServicesRequests();
     aQuietHoldAfterTheGuestEndedDiscards();
     displayStatisticsBelongToTheDisplay();

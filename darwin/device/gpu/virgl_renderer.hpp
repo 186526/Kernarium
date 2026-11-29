@@ -142,6 +142,8 @@ public:
      * reclaim, which frees driver allocations and so touches it, does nothing:
      * it returns 0. Setting it waits for a reclaim that is inside; any thread. */
     static void setBackgroundHeld(bool held) noexcept;
+    /* Whether it is set. */
+    [[nodiscard]] static bool backgroundHeld() noexcept;
 
     VirglRenderer(const VirglRenderer&) = delete;
     VirglRenderer& operator=(const VirglRenderer&) = delete;

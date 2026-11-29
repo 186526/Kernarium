@@ -543,6 +543,12 @@ void VirglRenderer::setBackgroundHeld(bool held) noexcept
     deviceMemoryBackgroundHeld = held;
 }
 
+bool VirglRenderer::backgroundHeld() noexcept
+{
+    std::lock_guard lock(deviceMemoryReadMutex);
+    return deviceMemoryBackgroundHeld;
+}
+
 std::uint64_t VirglRenderer::reclaimCachedMemory() noexcept
 {
     std::lock_guard lock(deviceMemoryReadMutex);
