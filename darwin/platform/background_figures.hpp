@@ -4,7 +4,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <thread>
 
 namespace uml::platform {
 
@@ -19,9 +18,9 @@ namespace uml::platform {
  *
  * The runtime notes a change where it applies it, after the threads have
  * changed: a throttle or a raise is in force while at least one thread holds
- * it. The notes are rare (a few a minute at most) and take turns; the reader
- * takes no lock and waits for nothing. One copy per image, and the
- * application's runtime and the record share an image. */
+ * it. The notes are rare (a few a minute at most); the reader takes no lock
+ * and waits for nothing. One copy per image, and the application's runtime and
+ * the record share an image. */
 struct BackgroundFigures final {
     std::uint64_t throttle_ns {};
     std::uint64_t raise_ns {};
@@ -38,70 +37,77 @@ namespace detail {
             .count()) + 1U;
 }
 
-/* The time one condition has been in force: its total and, while it stands,
- * when it began (0: it does not). The writers take turns under a flag; the
- * reader takes nothing and never waits: it reads a consistent pair by the
- * writers' sequence number and, if a writer stays in the middle of an update
- * past a bounded number of looks (it cannot, but the checkpoint must not
- * hang), answers the total alone. */
+/* The time one condition has been in force, in one word: its low 63 bits hold
+ * the time it was in force before its present stretch (when it is not in
+ * force), or that time minus the moment the present stretch began (when it is),
+ * modulo 2^63, and the top bit says which. A writer changes the word with one
+ * compare-and-swap and a reader loads it once, so a reader can never meet a
+ * writer in the middle of a change: it reads the state before or after, and
+ * the total at a later moment is the word's value plus that moment while the
+ * stretch lasts. Neither side waits for the other, and the totals only grow. */
 class Meter final {
 public:
-    void note(bool inForce, std::uint64_t nowNs) noexcept
-    {
-        while (writing_.test_and_set(std::memory_order_acquire))
-            std::this_thread::yield();
-        auto total = total_.load(std::memory_order_relaxed);
-        auto since = since_.load(std::memory_order_relaxed);
-        if (inForce ? since == 0 : since != 0) {
-            sequence_.fetch_add(1, std::memory_order_relaxed);
-            std::atomic_thread_fence(std::memory_order_release);
-            if (inForce) {
-                since = nowNs;
-            } else {
-                total += nowNs > since ? nowNs - since : 0;
-                since = 0;
-            }
-            total_.store(total, std::memory_order_relaxed);
-            since_.store(since, std::memory_order_relaxed);
-            sequence_.fetch_add(1, std::memory_order_release);
+    /* One reading of the word, to be taken at a moment that is not before the
+     * last change: take the moment after `load()`. */
+    class Word final {
+    public:
+        constexpr Word() noexcept = default;
+        [[nodiscard]] std::uint64_t at(std::uint64_t nowNs) const noexcept
+        {
+            const std::uint64_t value = packed_ >> 1;
+            return (packed_ & inForce) != 0 ? (value + nowNs) & mask : value;
         }
-        writing_.clear(std::memory_order_release);
+
+    private:
+        friend class Meter;
+        explicit constexpr Word(std::uint64_t packed) noexcept : packed_(packed) {}
+        std::uint64_t packed_ {};
+    };
+
+    /* The condition is in force from `nowNs` on (true), or is not any more
+     * (false). A call that changes nothing changes nothing. */
+    void note(bool force, std::uint64_t nowNs) noexcept
+    {
+        change(force, [nowNs] { return nowNs; });
     }
 
-    [[nodiscard]] std::uint64_t read(std::uint64_t nowNs) const noexcept
+    /* The same at the moment of the change itself: the clock is read just
+     * before each attempt to publish, so that a writer that was preempted
+     * does not publish a moment that has long passed. */
+    void note(bool force) noexcept
     {
-        constexpr int looks = 1000;
-        for (int look = 0; look < looks; ++look) {
-            const auto before = sequence_.load(std::memory_order_acquire);
-            if ((before & 1U) != 0)
-                continue;
-            const auto total = total_.load(std::memory_order_relaxed);
-            const auto since = since_.load(std::memory_order_relaxed);
-            std::atomic_thread_fence(std::memory_order_acquire);
-            if (sequence_.load(std::memory_order_relaxed) == before)
-                return total + (since != 0 && nowNs > since ? nowNs - since : 0);
-        }
-        return total_.load(std::memory_order_relaxed);
+        change(force, [] { return backgroundNanoseconds(); });
+    }
+
+    [[nodiscard]] Word load() const noexcept
+    {
+        return Word {word_.load(std::memory_order_acquire)};
     }
 
     /* Forgets everything: for a test of the figure itself. */
-    void clear() noexcept
-    {
-        while (writing_.test_and_set(std::memory_order_acquire))
-            std::this_thread::yield();
-        sequence_.fetch_add(1, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
-        total_.store(0, std::memory_order_relaxed);
-        since_.store(0, std::memory_order_relaxed);
-        sequence_.fetch_add(1, std::memory_order_release);
-        writing_.clear(std::memory_order_release);
-    }
+    void clear() noexcept { word_.store(0, std::memory_order_release); }
 
 private:
-    std::atomic_flag writing_;
-    std::atomic<std::uint64_t> sequence_ {0};
-    std::atomic<std::uint64_t> total_ {0};
-    std::atomic<std::uint64_t> since_ {0};
+    template <typename Now>
+    void change(bool force, Now&& now) noexcept
+    {
+        auto word = word_.load(std::memory_order_relaxed);
+        for (;;) {
+            if (((word & inForce) != 0) == force)
+                return;
+            const std::uint64_t nowNs = now();
+            const std::uint64_t value = word >> 1;
+            const std::uint64_t next = force ? value - nowNs : value + nowNs;
+            const std::uint64_t packed = ((next & mask) << 1) | (force ? inForce : 0U);
+            if (word_.compare_exchange_weak(
+                    word, packed, std::memory_order_release, std::memory_order_relaxed))
+                return;
+        }
+    }
+
+    static constexpr std::uint64_t inForce = 1U;
+    static constexpr std::uint64_t mask = ~std::uint64_t {0} >> 1;
+    std::atomic<std::uint64_t> word_ {0};
 };
 
 inline Meter throttleMeter;
@@ -110,23 +116,43 @@ inline Meter raiseMeter;
 } // namespace detail
 
 /* The throttle is in force (some thread is held down), or is not. */
-inline void noteBackgroundThrottle(
-    bool inForce, std::uint64_t nowNs = detail::backgroundNanoseconds()) noexcept
+inline void noteBackgroundThrottle(bool inForce) noexcept
+{
+    detail::throttleMeter.note(inForce);
+}
+
+/* The same at `nowNs`, a test's own clock. */
+inline void noteBackgroundThrottle(bool inForce, std::uint64_t nowNs) noexcept
 {
     detail::throttleMeter.note(inForce, nowNs);
 }
 
 /* The raise is in force (some thread is raised), or is not. */
-inline void noteBackgroundRaise(
-    bool inForce, std::uint64_t nowNs = detail::backgroundNanoseconds()) noexcept
+inline void noteBackgroundRaise(bool inForce) noexcept
+{
+    detail::raiseMeter.note(inForce);
+}
+
+inline void noteBackgroundRaise(bool inForce, std::uint64_t nowNs) noexcept
 {
     detail::raiseMeter.note(inForce, nowNs);
 }
 
-[[nodiscard]] inline BackgroundFigures backgroundFigures(
-    std::uint64_t nowNs = detail::backgroundNanoseconds()) noexcept
+/* The figures at `nowNs`, which must not be before the last change of either
+ * condition (a test's own clock). */
+[[nodiscard]] inline BackgroundFigures backgroundFigures(std::uint64_t nowNs) noexcept
 {
-    return {detail::throttleMeter.read(nowNs), detail::raiseMeter.read(nowNs)};
+    return {detail::throttleMeter.load().at(nowNs), detail::raiseMeter.load().at(nowNs)};
+}
+
+/* The figures now: the clock is read after the words, so no change a reader
+ * sees is later than the moment it counts to. */
+[[nodiscard]] inline BackgroundFigures backgroundFigures() noexcept
+{
+    const auto throttle = detail::throttleMeter.load();
+    const auto raise = detail::raiseMeter.load();
+    const auto nowNs = detail::backgroundNanoseconds();
+    return {throttle.at(nowNs), raise.at(nowNs)};
 }
 
 /* For a test of the figures: nothing was ever in force. */

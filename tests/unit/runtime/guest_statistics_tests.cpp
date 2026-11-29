@@ -397,6 +397,82 @@ void the_background_times_are_the_applications_own_count()
 	platform::forgetBackgroundFigures();
 }
 
+/* A reader never meets a writer in the middle of a change, because the count
+ * is one word: the sequence that a writer paused inside its change used to give
+ * (10000 ms, then 0, then 12000 ms, which the row then charged to its two
+ * seconds) cannot be read, and what is read at any moment is the count of the
+ * moment. */
+void the_background_times_have_no_half_changed_state()
+{
+	namespace platform = uml::platform;
+	constexpr std::uint64_t ms = 1'000'000ULL;
+	platform::forgetBackgroundFigures();
+	platform::noteBackgroundThrottle(true, 0);
+	require(platform::backgroundFigures(10'000 * ms).throttle_ns == 10'000 * ms,
+		"a stretch in progress was not counted to the moment");
+	/* The writer ends the stretch at 11 s; a reader before and after reads the
+	 * same totals as the stretch's own, with nothing lost and nothing twice. */
+	require(platform::backgroundFigures(10'900 * ms).throttle_ns == 10'900 * ms,
+		"a reading before the end was not the stretch so far");
+	platform::noteBackgroundThrottle(false, 11'000 * ms);
+	require(platform::backgroundFigures(11'500 * ms).throttle_ns == 11'000 * ms,
+		"a reading after the end was not the whole stretch");
+	require(platform::backgroundFigures(12'000 * ms).throttle_ns == 11'000 * ms,
+		"a total went on counting after the end");
+	platform::forgetBackgroundFigures();
+}
+
+/* Writers that change the counts as fast as they can, each on a clock of its
+ * own that the test moves, and a reader that reads as fast as it can: no
+ * reading passes the clock it counts to, and when the writers are done the
+ * totals are exactly the stretches they made, so that nothing a reader met in
+ * the middle of a change is lost. */
+void the_background_times_hold_under_writers()
+{
+	namespace platform = uml::platform;
+	constexpr std::uint64_t changes = 200'000;
+	constexpr std::uint64_t quantum = 1'000;
+	platform::forgetBackgroundFigures();
+	std::atomic<std::uint64_t> throttle_clock{0};
+	std::atomic<std::uint64_t> raise_clock{0};
+	std::thread throttle{[&] {
+		for (std::uint64_t index = 0; index < changes; ++index)
+			platform::noteBackgroundThrottle(index % 2 == 0,
+				throttle_clock.fetch_add(quantum) + quantum);
+	}};
+	std::thread raise{[&] {
+		for (std::uint64_t index = 0; index < changes; ++index)
+			platform::noteBackgroundRaise(index % 2 == 0,
+				raise_clock.fetch_add(quantum) + quantum);
+	}};
+	std::uint64_t reads = 0;
+	const auto read_once = [&] {
+		/* The words first and the clocks after, as the figures read them. */
+		const auto throttle_word = uml::platform::detail::throttleMeter.load();
+		const auto raise_word = uml::platform::detail::raiseMeter.load();
+		const std::uint64_t throttle_now = throttle_clock.load();
+		const std::uint64_t raise_now = raise_clock.load();
+		require(throttle_word.at(throttle_now) <= throttle_now &&
+				raise_word.at(raise_now) <= raise_now,
+			"a total passed the clock it counted to");
+		++reads;
+	};
+	while (throttle_clock.load() < changes * quantum ||
+		raise_clock.load() < changes * quantum)
+		read_once();
+	throttle.join();
+	raise.join();
+	read_once();
+	require(reads > 1000, "the reader did not run");
+	/* Every stretch is one quantum long, and half the changes began one. */
+	const auto ended = platform::backgroundFigures(
+		std::max(throttle_clock.load(), raise_clock.load()) + quantum);
+	require(ended.throttle_ns == changes / 2 * quantum &&
+			ended.raise_ns == changes / 2 * quantum,
+		"a stretch was lost, or counted twice, under concurrent readers");
+	platform::forgetBackgroundFigures();
+}
+
 /* The host's state is the stall watch's own observation, read where it was
  * published; nothing is known until it is. */
 void the_host_state_is_the_one_the_watch_published()
@@ -532,6 +608,10 @@ int main()
 			the_audio_underruns_are_the_output_s_own_count},
 		{"the-background-times-are-the-application-s-own-count",
 			the_background_times_are_the_applications_own_count},
+		{"the-background-times-have-no-half-changed-state",
+			the_background_times_have_no_half_changed_state},
+		{"the-background-times-hold-under-writers",
+			the_background_times_hold_under_writers},
 		{"the-host-state-is-the-one-the-watch-published",
 			the_host_state_is_the_one_the_watch_published},
 		{"the-cache-ledger-is-read-after-a-forced-relief",
