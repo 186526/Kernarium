@@ -301,6 +301,9 @@ JitExecutor::Implementation::translate_a32_single(
   }
   if (pending_source)
     train_indirect(*pending_source, *block);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  count_dispatch();
+#endif
   std::uint32_t deferred_exclusive = 0;
   const auto execute_native = [&](JitFunction function,
                                   bool tracked_stores) -> Event {

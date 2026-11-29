@@ -1378,6 +1378,78 @@ void exclusive_and_system_blocks_are_translated()
 	require(run.executed >= 1);
 }
 
+/* A dispatch is counted when it starts a translated block, and as reserved
+ * when any vCPU holds a reservation at that moment, whether or not its block
+ * stores: the share the step 0 measurement of the next backend reads. */
+void dispatches_count_the_reservation_held_at_their_start()
+{
+	constexpr unsigned long generation = 19'710U;
+	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
+	constexpr std::uint64_t base = 0x480'0000U;
+	constexpr std::uint64_t plain = base;
+	constexpr std::uint64_t load_exclusive = base + 64U;
+	constexpr std::uint64_t clear = base + 128U;
+	JitBacking backing{2};
+	backing.put32(0, move_immediate(0, 1));
+	backing.put32(4, system_call);
+	backing.put32(64, 0xc85f'7c23U); // ldxr x3, [x1]
+	backing.put32(68, system_call);
+	backing.put32(128, 0xd503'3f5fU); // clrex
+	backing.put32(132, system_call);
+	backing.put64(page, 41);
+	JitMapping mapping{generation, base, backing, 2};
+	JitExecutor executor;
+	StaticGuestMemory memory;
+	arm64::CpuState cpu{};
+	cpu.registers[1] = base + page;
+	const auto held = [] {
+		return jit_test::exclusive_monitor_state_for_testing()
+			.active_reservations;
+	};
+	/* The reservation lives as long as the run does, so one run holds all
+	 * the dispatches. */
+	const auto dispatch = [&](std::uint64_t pc) {
+		cpu.pc = pc;
+		std::size_t executed = 0;
+		const auto event =
+			executor.run_block(cpu, memory, generation, executed);
+		require(event == ::uml::cpu::EngineEvent::system_call ||
+			event == ::uml::cpu::EngineEvent::continued);
+		return executed;
+	};
+	require(held() == 0);
+	require(executor.begin_execution(generation, base));
+
+	require(dispatch(plain) == 2);
+	auto diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 1);
+	require(diagnostics.reserved_dispatches == 0);
+
+	/* The load-exclusive's own dispatch starts before it holds anything. */
+	require(dispatch(load_exclusive) == 1);
+	require(held() == 1);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 2);
+	require(diagnostics.reserved_dispatches == 0);
+
+	/* A block that never stores counts as well. */
+	require(dispatch(plain) == 2);
+	require(dispatch(plain) == 2);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 4);
+	require(diagnostics.reserved_dispatches == 2);
+
+	/* The CLREX starts under the reservation and ends it. */
+	require(dispatch(clear) == 1);
+	require(held() == 0);
+	require(dispatch(plain) == 2);
+	diagnostics = executor.cache_validation_diagnostics();
+	require(diagnostics.dispatches == 6);
+	require(diagnostics.reserved_dispatches == 3);
+	executor.end_execution();
+	require(held() == 0);
+}
+
 /* The AArch32 entry stores what it translates the way the A64 one does: each
  * block is a translation, and one with a direct exit takes a link record. */
 void aarch32_blocks_are_counted_like_aarch64_ones()
@@ -1419,6 +1491,9 @@ void aarch32_blocks_are_counted_like_aarch64_ones()
 	require(diagnostics.translations == 2);
 	require(diagnostics.target_link_refusals == 0);
 	require(diagnostics.direct_link_table_high_water > 0);
+	/* Two blocks, the second translated after the first, so no chain. */
+	require(diagnostics.dispatches == 2);
+	require(diagnostics.reserved_dispatches == 0);
 }
 
 } // namespace
@@ -1431,6 +1506,7 @@ int main()
 	require(arm64::set_jit_cache_budget(2U * 256U * mib, 2));
 	native_translation_preserves_fault_prefixes();
 	exclusive_and_system_blocks_are_translated();
+	dispatches_count_the_reservation_held_at_their_start();
 	pointer_authentication_instructions_are_undefined();
 	aarch32_blocks_are_counted_like_aarch64_ones();
 	geometry_stays_inside_representative_budgets();

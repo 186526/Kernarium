@@ -145,6 +145,14 @@ private:
   [[nodiscard]] Event run_floating_exception_mode(
       CpuState &cpu, StaticGuestMemory &memory, std::size_t &executed);
   void select_cpu(CpuState &cpu) noexcept;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  /* Counts the dispatch of a translated block that is about to run. */
+  void count_dispatch() noexcept {
+    ++cache_validation_diagnostics_.dispatches;
+    cache_validation_diagnostics_.reserved_dispatches +=
+        active_jit_reservations.load(std::memory_order_relaxed) != 0U;
+  }
+#endif
   void release_current_reservation() noexcept;
   /* Called at every dispatch end, with the guest instructions the dispatch
    * retired: registers or ends the vCPU's software reservation, and clears

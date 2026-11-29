@@ -63,6 +63,11 @@ struct JitCacheValidationDiagnostics final {
 	/* Blocks whose bytes had changed that a pass had left active: always
 	 * zero unless a change reached the history without its range. */
 	std::uint64_t link_ranged_misses{};
+	/* Dispatches that ran a translated block (a chain it follows is part of
+	 * its dispatch), and those of them that began while any vCPU held a
+	 * reservation: their stores publish tracked. */
+	std::uint64_t dispatches{};
+	std::uint64_t reserved_dispatches{};
 };
 
 struct JitIndirectLinkDiagnostics final {
