@@ -322,6 +322,28 @@ void the_guest_registers_of_the_frame_are_read_and_written_in_place()
 	require(cpu.registers[29] == 0xffff'ffff'1234'ffffULL);
 }
 
+/* The second operand of a conditional compare with an immediate is the
+ * immediate, even where its value names a register the frame holds, and the
+ * flags it sets are the word's own. */
+void a_conditional_compare_immediate_is_no_register()
+{
+	Runner runner;
+	for (const unsigned immediate : {0U, 18U, 23U, 25U, 29U, 31U}) {
+		/* ccmp x0, #imm, #0, eq with the compare equal. */
+		auto cpu = state();
+		cpu.registers[0] = immediate;
+		cpu.nzcv = 0x4000'0000U;
+		runner.run({0xfa40'0800U | (immediate << 16U)}, cpu);
+		require(cpu.nzcv == 0x6000'0000U);
+		/* The condition false, the flags are the word's nzcv field. */
+		cpu = state();
+		cpu.registers[0] = immediate;
+		cpu.nzcv = 0;
+		runner.run({0xfa40'0800U | (immediate << 16U) | 5U}, cpu);
+		require(cpu.nzcv == 0x5000'0000U);
+	}
+}
+
 /* The link register: BL writes it, BLR reads its target first, and RET
  * through x30 leaves for the value x30 held. */
 void the_link_register_is_written_after_the_target_is_read()
@@ -483,6 +505,7 @@ int main()
 	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();
 	the_guest_registers_of_the_frame_are_read_and_written_in_place();
+	a_conditional_compare_immediate_is_no_register();
 	the_link_register_is_written_after_the_target_is_read();
 	conditional_branches_leave_by_the_exit_their_condition_picks();
 	pc_relative_words_and_branch_targets_are_computed_at_the_unit();
