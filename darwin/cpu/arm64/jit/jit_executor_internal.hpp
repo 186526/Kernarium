@@ -315,6 +315,18 @@ private:
   );
   void clear_cache() noexcept;
 
+  /* The v2 backend (jit_executor_v2.cpp). compile_v2_block lowers the words
+   * of `fetched` that v2 lowers and stores them as the cache's block for
+   * `key`, or returns null when v2 has none (the PC's first word is not one
+   * it lowers, or the unit cannot be placed) and the legacy backend compiles
+   * it. run_v2_block runs the block: a dispatch enters at the unit, and the
+   * AOT step (`one_block`) past its charge. */
+  [[nodiscard]] CompiledBlock *compile_v2_block(
+      unsigned long generation, std::uint64_t changes, std::uint64_t key,
+      std::uint64_t pc, std::span<const std::uint32_t> fetched);
+  [[nodiscard]] Event run_v2_block(CpuState &cpu, CompiledBlock &block,
+                                   bool one_block, std::size_t &executed);
+
   // The AArch32 entry (jit_executor_a32.cpp), which stores, installs and
   // publishes through the A64 functions above; a T32 block counts its saved
   // halfwords apart from its instructions.

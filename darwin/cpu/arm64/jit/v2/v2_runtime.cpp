@@ -83,4 +83,15 @@ Installed install(jit::detail::ExecutableArena &arena,
 	return {code, InstallStatus::installed};
 }
 
+std::uint64_t enter(::uml::cpu::arm64::CpuState &cpu, ::uml::memory::Tlb &tlb,
+		    const void *code, std::size_t length, bool step) noexcept
+{
+	if (!step)
+		return uml_arm64_jit_v2_enter(&cpu, &tlb, code, dispatch_budget,
+					      dispatch_budget);
+	return uml_arm64_jit_v2_enter(
+		&cpu, &tlb, static_cast<const std::byte *>(code) + charge_bytes,
+		step_budget, step_b0(length));
+}
+
 } // namespace uml::cpu::arm64::jit::v2

@@ -180,6 +180,8 @@ template <bool Aot>
     std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
     bool one_block, std::size_t &executed) {
   auto *block = find(generation, code_changes, block_key, memory);
+  if (block != nullptr && block->v2)
+    return run_v2_block(cpu, *block, one_block, executed);
   if (block == nullptr) {
     const auto mode = guest_translation_mode(cpu);
     const auto key = translation_key(cpu.pc, mode);
@@ -201,6 +203,12 @@ template <bool Aot>
       return Event::memory_fault;
     }
     const auto fetched = std::span{instructions}.first(count);
+    /* A v2 executor lowers what v2 does, and the legacy backend the rest. */
+    if (v2_ && guest_sme_mode(cpu) == 0U) {
+      if (auto *unit = compile_v2_block(generation, code_changes, key, cpu.pc,
+                                        fetched))
+        return run_v2_block(cpu, *unit, one_block, executed);
+    }
     compile_arena_.reset();
     JitCompiler compiler{
         this, &Implementation::resolve_block_link, false,

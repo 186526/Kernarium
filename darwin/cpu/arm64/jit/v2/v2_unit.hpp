@@ -90,6 +90,8 @@ public:
 	/* False once a lowering overflowed the words or the fixups: the unit is
 	 * then not to be installed. */
 	[[nodiscard]] bool ok() const noexcept { return !failed_; }
+	/* Marks the unit refused: a lowering found a form it cannot give. */
+	void fail() noexcept { failed_ = true; }
 	[[nodiscard]] std::uint64_t pc() const noexcept { return pc_; }
 	[[nodiscard]] std::size_t length() const noexcept { return length_; }
 	[[nodiscard]] std::span<std::uint32_t> words() noexcept

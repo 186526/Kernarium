@@ -48,6 +48,14 @@ struct Installed final {
 				std::span<std::uint32_t> words,
 				const FixupTable &fixups) noexcept;
 
+/* Runs the unit of `length` instructions at `code`: a dispatch enters at its
+ * charge with the dispatch's budget, and the AOT step (`step`) past it with a
+ * budget no charge can empty, so that it retires exactly the unit's own
+ * instructions and never chains. Returns pack_jit_result(event, retired). */
+[[nodiscard]] std::uint64_t enter(::uml::cpu::arm64::CpuState &cpu,
+				  ::uml::memory::Tlb &tlb, const void *code,
+				  std::size_t length, bool step) noexcept;
+
 } // namespace uml::cpu::arm64::jit::v2
 
 extern "C" {

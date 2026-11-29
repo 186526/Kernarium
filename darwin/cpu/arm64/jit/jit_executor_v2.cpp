@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The v2 side of the JIT executor (v2/): compiling a unit of the A64 words
+// v2 lowers into the executor's arena as a cached block, and running it. A v2
+// block is the cache's like any other (found by its key, validated by its
+// saved words, replaced and cleared with the cache) but has no link record:
+// every exit returns to the dispatcher.
+
+#include "jit_executor_internal.hpp"
+
+#include "v2/v2_compiler.hpp"
+#include "v2/v2_runtime.hpp"
+
+#include "cpu/arm64/jit/jit_emitter.hpp"
+
+namespace uml::cpu::arm64 {
+
+namespace {
+
+namespace v2 = ::uml::cpu::arm64::jit::v2;
+
+/* A dispatch enters a unit with the chain budget of the legacy backend, so a
+ * unit (at most 64 instructions) can never fail its first charge. */
+static_assert(v2::dispatch_budget ==
+              static_cast<std::int64_t>(maximum_chain_instructions));
+static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
+
+} // namespace
+
+[[nodiscard]] CompiledBlock *JitExecutor::Implementation::compile_v2_block(
+    unsigned long generation, std::uint64_t changes, std::uint64_t key,
+    std::uint64_t pc, std::span<const std::uint32_t> fetched) {
+  const auto length = v2::unit_length(fetched);
+  if (length == 0) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_handoffs;
+#endif
+    return nullptr;
+  }
+  v2::UnitBuilder unit{pc, length};
+  v2::lower_unit(unit, fetched.first(length));
+  if (!unit.ok())
+    return nullptr;
+  auto installed = v2::install(arena_, unit.words(), unit.fixups());
+  if (installed.status == v2::InstallStatus::arena_full) {
+    /* The cache's recycling, as a full arena takes the legacy backend's. */
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.arena_resets;
+#endif
+    clear_cache();
+    arena_.reset();
+    installed = v2::install(arena_, unit.words(), unit.fixups());
+  }
+  if (installed.status != v2::InstallStatus::installed)
+    return nullptr;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  ++cache_validation_diagnostics_.v2_units;
+  cache_validation_diagnostics_.v2_guest_instructions += length;
+  cache_validation_diagnostics_.v2_words += unit.words().size();
+#endif
+  auto &block = store_native(
+      generation, changes, key,
+      sign_jit_function<JitFunction>(const_cast<void *>(installed.code)), 0,
+      nullptr, {}, 0, fetched.first(length), length, length, 0, 0, false, false,
+      false, false);
+  block.v2 = true;
+  return &block;
+}
+
+[[nodiscard]] Event JitExecutor::Implementation::run_v2_block(
+    CpuState &cpu, CompiledBlock &block, bool one_block,
+    std::size_t &executed) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  sample_dispatch();
+  count_dispatch();
+#endif
+  /* The AOT step never chains and runs only what the unit holds. */
+  const auto result = v2::enter(
+      cpu, tlb_,
+      reinterpret_cast<const void *>(callable_address(
+          reinterpret_cast<const void *>(block.function))),
+      block.instruction_count, one_block);
+  debug_check_host_streaming_state(host_capabilities_);
+  const auto [event, retired] = unpack_jit_result(result);
+  executed = retired;
+  if (event == Event::memory_fault)
+    tlb_.discard(tlb_.fault_address);
+  reconcile_reservation(cpu, executed);
+  return event;
+}
+
+} // namespace uml::cpu::arm64

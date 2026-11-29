@@ -511,6 +511,7 @@ set(_uml_cpu_jit_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_compiler_simd_permute.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_emitter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_tlb_translate.S
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_compiler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_fixups.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_runtime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_trampolines.S
@@ -534,6 +535,7 @@ set(_uml_cpu_jit_executor_sources
     arm64/jit/jit_executor_lifecycle.cpp
     arm64/jit/jit_executor_pool.cpp
     arm64/jit/jit_executor_linking.cpp
+    arm64/jit/jit_executor_v2.cpp
     arm64/jit/jit_linking.cpp
     arm64/jit/jit_memory_preparation.cpp
     arm64/jit/jit_publication_state.cpp

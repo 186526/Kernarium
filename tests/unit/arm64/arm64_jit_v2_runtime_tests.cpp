@@ -303,25 +303,24 @@ void a_step_enters_past_the_charge_and_retires_its_instructions()
 		UnitBuilder unit{unit_pc, length};
 		for (std::uint32_t index = 0; index + 1 < length; ++index)
 			unit.emit(add_x0_one);
-		if (length == 1)
-			unit.emit(nop);
-		else
-			unit.emit(add_x0_one);
+		unit.emit(length == 1 ? nop : add_x0_one);
 		unit.exit(ExitKind::end, length - 1, 0x4f30'0000);
 		const auto *code = fixture.install(unit);
 		CpuState cpu{};
-		const auto *entry =
-			static_cast<const std::byte *>(code) + v2::charge_bytes;
-		const auto outcome = unpack(uml_v2_test_enter(
-			&cpu, fixture.tlb.get(), entry, v2::step_budget,
-			v2::step_b0(length)));
+		const auto outcome =
+			unpack(v2::enter(cpu, *fixture.tlb, code, length, true));
 		require(outcome.event == Event::continued);
 		require(outcome.retired == length);
 		require(cpu.registers[0] == (length == 1 ? 0U : length));
 		require(cpu.pc == 0x4f30'0000);
+		/* The same unit entered as a dispatch retires the same. */
+		cpu = {};
+		const auto dispatched =
+			unpack(v2::enter(cpu, *fixture.tlb, code, length, false));
+		require(dispatched.retired == length && cpu.pc == 0x4f30'0000);
 	}
-	/* Entered at word 0 with the same small budget, the charge would have
-	 * failed; past it, nothing can. */
+	/* A step runs a unit that a dispatch's small budget would refuse: the
+	 * charge it skipped counts as paid, and nothing it leaves by is chained. */
 	UnitBuilder unit{unit_pc, 3};
 	unit.emit(add_x0_one);
 	unit.emit(add_x0_one);
@@ -331,11 +330,19 @@ void a_step_enters_past_the_charge_and_retires_its_instructions()
 	CpuState cpu{};
 	require(fixture.run(code, cpu, 2).retired == 0);
 	cpu = {};
-	const auto *entry = static_cast<const std::byte *>(code) + v2::charge_bytes;
-	require(unpack(uml_v2_test_enter(&cpu, fixture.tlb.get(), entry,
-					 v2::step_budget, v2::step_b0(3)))
-			.retired == 3 &&
+	require(unpack(v2::enter(cpu, *fixture.tlb, code, 3, true)).retired == 3 &&
 		cpu.registers[0] == 3);
+	/* A step ending in a conditional exit counts the instructions it ran
+	 * and not the ones after the branch: add; cbz x0 is taken at index 1
+	 * of a unit of five whose charge was skipped. */
+	UnitBuilder branchy{unit_pc, 5};
+	branchy.emit(add_x0_one);
+	branchy.exit(ExitKind::conditional, 1, 0x4f40'0000);
+	const auto *branched = fixture.install(branchy);
+	cpu = {};
+	const auto partial =
+		unpack(v2::enter(cpu, *fixture.tlb, branched, 5, true));
+	require(partial.retired == 2 && cpu.pc == 0x4f40'0000);
 }
 
 /* One call from translated code into the host, the way a later step's slow

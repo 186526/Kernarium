@@ -73,6 +73,13 @@ struct JitCacheValidationDiagnostics final {
 	 * published. */
 	std::uint64_t dispatches{};
 	std::uint64_t reserved_dispatches{};
+	/* The v2 backend (JitBackend::v2): units compiled, the guest
+	 * instructions and the code words they hold, and the translations whose
+	 * first word v2 does not lower, which the legacy backend compiled. */
+	std::uint64_t v2_units{};
+	std::uint64_t v2_guest_instructions{};
+	std::uint64_t v2_words{};
+	std::uint64_t v2_handoffs{};
 };
 
 struct JitIndirectLinkDiagnostics final {
