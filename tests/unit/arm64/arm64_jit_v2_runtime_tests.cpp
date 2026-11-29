@@ -988,6 +988,77 @@ void the_terminal_exit_reports_the_instruction_and_its_count()
 	}
 }
 
+/* With top-byte-ignore the unit untags the address of every base before it
+ * probes: the refill is asked for the untagged address, and the entry it
+ * fills serves the next tagged access, whatever the tag. */
+void top_byte_ignore_probes_the_untagged_address()
+{
+	struct Row final {
+		std::uint32_t word;
+		std::uint64_t offset;
+		bool loads;
+	};
+	constexpr std::uint64_t tag = 0xab00'0000'0000'0000ULL;
+	constexpr std::uint64_t guest_page = 0x6000'0000'1000ULL;
+	constexpr std::uint64_t address = guest_page + 0x40;
+	for (const auto &row : {
+		     Row{0xf940'0020U, 0, true},    // ldr x0, [x1]
+		     Row{0xf940'0820U, 16, true},   // ldr x0, [x1, #16]
+		     Row{0xf863'6820U, 0x20, true}, // ldr x0, [x1, x3]
+		     Row{0xf863'4820U, 0x20, true}, // ldr x0, [x1, w3, uxtw]
+		     Row{0xf940'03e0U, 0, true},    // ldr x0, [sp]
+		     Row{0xf940'07e0U, 8, true},    // ldr x0, [sp, #8]
+		     Row{0xa940'1020U, 0, true},    // ldp x0, x4, [x1]
+		     Row{0xf840'8c20U, 8, true},    // ldr x0, [x1, #8]!
+		     Row{0xf800'8422U, 0, false},   // str x2, [x1], #8
+	     }) {
+		Fixture fixture;
+		alignas(4096) static std::array<std::uint64_t, 512> host_page{};
+		for (std::size_t index = 0; index < host_page.size(); ++index)
+			host_page[index] = 0x1000U + index;
+		refill_host_page = reinterpret_cast<std::uintptr_t>(host_page.data());
+		fixture.context.entries.refill = &plain_refill;
+		UnitBuilder unit{unit_pc, 1, true};
+		lower_access(unit, row.word, 0);
+		unit.exit(ExitKind::end, 0, unit_pc + 4);
+		const auto *code = fixture.install(unit);
+		record_sites(fixture.context, unit, code);
+		auto &entry = fixture.tlb->entries[(guest_page >> 12) &
+						   (uml::memory::tlb_entry_count - 1)];
+
+		for (const bool filled : {false, true}) {
+			if (filled) {
+				entry.read_page = guest_page >> 12;
+				entry.read_data_minus_address = refill_host_page - guest_page;
+				entry.write_page = guest_page >> 12;
+				entry.write_data_minus_address = refill_host_page - guest_page;
+			}
+			refill_seen = {};
+			CpuState cpu = distinct_state();
+			cpu.registers[1] = tag | address;
+			cpu.registers[2] = 0xfeed'f00dULL;
+			cpu.registers[3] = 0x20;
+			cpu.sp = tag | address;
+			const auto before = cpu;
+			require(fixture.run(code, cpu).event == Event::continued);
+			/* A miss is asked for the untagged address, once; a hit asks
+			 * for nothing. */
+			require(refill_seen.calls == (filled ? 0U : 1U));
+			if (!filled)
+				require(refill_seen.address == address + row.offset);
+			if (row.loads) {
+				require(cpu.registers[0] ==
+					0x1000U + (0x40U + row.offset) / 8U);
+			} else {
+				require(host_page[0x40 / 8] == 0xfeed'f00dULL);
+			}
+			/* A written-back base keeps its tag. */
+			if (row.word == 0xf840'8c20U || row.word == 0xf800'8422U)
+				require(cpu.registers[1] == before.registers[1] + 8U);
+		}
+	}
+}
+
 } // namespace
 
 int main()
@@ -1007,5 +1078,6 @@ int main()
 	the_bridge_keeps_what_the_refill_may_not_change();
 	a_hit_skips_the_refill_and_a_miss_calls_it_once();
 	the_terminal_exit_reports_the_instruction_and_its_count();
+	top_byte_ignore_probes_the_untagged_address();
 	return 0;
 }
