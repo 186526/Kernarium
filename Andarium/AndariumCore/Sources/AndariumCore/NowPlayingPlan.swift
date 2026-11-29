@@ -265,12 +265,24 @@ public struct NowPlayingPlan: Equatable, Sendable {
         return delays.min()
     }
 
-    public static func make(
-        state: MediaState, mode: BackgroundMode, now: Double, appLabel: String? = nil
-    ) -> NowPlayingPlan? {
+    /// The session whose card shows at `now`, or nil when none does.
+    private static func cardSession(state: MediaState, mode: BackgroundMode, now: Double) -> MediaSession? {
         guard mode.passesMediaThrough, let session = state.session else { return nil }
         guard MediaRule.mediaRefusal(of: session) == nil else { return nil }
         guard state.cardIsKept(at: now) else { return nil }
+        return session
+    }
+
+    /// Whether a card shows and says paused: what the output's rest follows,
+    /// so that iOS's card and its output stop together.
+    public static func showsPaused(state: MediaState, mode: BackgroundMode, now: Double) -> Bool {
+        cardSession(state: state, mode: mode, now: now) != nil && !state.isPlayingNow(at: now)
+    }
+
+    public static func make(
+        state: MediaState, mode: BackgroundMode, now: Double, appLabel: String? = nil
+    ) -> NowPlayingPlan? {
+        guard let session = cardSession(state: state, mode: mode, now: now) else { return nil }
         // One effective state for the card, the Toggle and the wake: a
         // session that says it plays while no sound reaches the output (a
         // guest paused behind the edge, or one stuck playing) shows as

@@ -75,6 +75,30 @@ struct NowPlayingPlanTests {
         #expect(plan(musicSession(), sounding: false) == nil)
     }
 
+    // MARK: Whether the card says paused
+
+    /// `showsPaused` is the card's own verdict, which the output's rest follows:
+    /// a card that shows and says paused, and none else.
+    @Test func theCardSaysPausedExactlyWhenItShowsAndIsNotPlaying() throws {
+        var paused = MediaState()
+        paused.update(session: musicSession(), at: 100)
+        paused.apply(.outputStarted, at: 100)
+        paused.update(session: musicSession(state: AndroidPlayback.paused), at: 200)
+        #expect(NowPlayingPlan.showsPaused(state: paused, mode: .media, now: 201))
+        #expect(NowPlayingPlan.make(state: paused, mode: .media, now: 201)?.playback == .paused)
+        // Not in the Pause mode, and not once the card has gone.
+        #expect(!NowPlayingPlan.showsPaused(state: paused, mode: .pause, now: 201))
+        #expect(!NowPlayingPlan.showsPaused(state: paused, mode: .media, now: 200 + 601))
+        // A session that plays, a session that was never heard, and none.
+        #expect(!NowPlayingPlan.showsPaused(state: mediaState(musicSession(), at: 100), mode: .media, now: 101))
+        #expect(!NowPlayingPlan.showsPaused(state: mediaState(musicSession(), sounding: false), mode: .media, now: 101))
+        #expect(!NowPlayingPlan.showsPaused(state: MediaState(), mode: .media, now: 101))
+        // A session that says playing while no sound reaches the output.
+        var silent = mediaState(musicSession(), at: 100)
+        silent.apply(.outputStopped, at: 110)
+        #expect(NowPlayingPlan.showsPaused(state: silent, mode: .media, now: 200))
+    }
+
     @Test func theCardCarriesThePositionByAndroidsClockAndRewindsBackwards() throws {
         var state = MediaState()
         let session = musicSession(

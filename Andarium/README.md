@@ -859,7 +859,10 @@ channel reads at most once
   comes first. Writes to iOS's Now Playing display are a second apart at least
   (`NowPlayingCenter`): a change inside the interval waits and the state that is
   true at its end is the one written, except that a change between playing and
-  paused waits a quarter of a second at most. A Toggle follows the Play or Pause
+  paused waits a quarter of a second at most. While the kept card says paused,
+  in the media mode, the output is told so (`set_audio_media_paused`, from the
+  machine after the guest's own answer) and rests its engine for the guest's
+  silence. A Toggle follows the Play or Pause
   the host last sent until the guest answers or 2 s pass, so two taps in a row ask
   for the opposite things. A card looks again when it may change with
   no input: the sound window of a stream that stopped ends, and a paused card ages

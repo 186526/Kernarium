@@ -71,6 +71,8 @@ struct World {
     var throttle = false
     var micClosed = false
     var audio = AudioBackground.front
+    /// What the output was last told about the kept card.
+    var mediaPaused = false
     var display = true
     var assertions: Set<BackgroundMediaMachine.AssertionKind> = []
     var timers: [BackgroundMediaMachine.TimerKind: (token: Int, due: Double)] = [:]
@@ -272,6 +274,10 @@ struct Sim {
             case .setAudio(let mode):
                 if world.audio == mode { fail("redundant setAudio(\(mode))") }
                 world.audio = mode
+            case .setMediaPaused(let paused):
+                if world.mediaPaused == paused { fail("redundant setMediaPaused(\(paused))") }
+                if paused, world.audio != .media { fail("I17: the output was told the session is paused outside the media mode") }
+                world.mediaPaused = paused
             case .pressPowerKey: world.display.toggle()
             case .waitDisplayOff: break
             // The model's world has no window: only the machine's own tests

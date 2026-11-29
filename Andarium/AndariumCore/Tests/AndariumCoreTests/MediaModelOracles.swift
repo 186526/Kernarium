@@ -224,6 +224,14 @@ enum Oracles {
         // I1, I3.
         if w.gpuHeld != m.gpuHeld { fail("I1: the hold is \(w.gpuHeld), the state says \(m.gpuHeld)") }
         if m.audio != w.audio { fail("I3: the machine's audio level is not the one set") }
+        // I17: what the output was told of the kept card is the machine's, and
+        // it is told paused in the media mode only and never while the session
+        // plays and its sound reaches the output.
+        if w.mediaPaused != m.mediaPaused { fail("I17: the output's word and the state disagree") }
+        if w.mediaPaused && w.audio != .media { fail("I17: the session is said paused outside the media mode") }
+        if w.mediaPaused, let session = m.media.session, session.isPlaying, m.media.output.isSounding(at: sim.now) {
+            fail("I17: the session is said paused while it plays")
+        }
         if m.audio != m.desiredAudio { fail("I3: the audio level \(m.audio) is not \(m.desiredAudio)") }
         // And the level is the one the world's own facts call for: front in
         // front or with no guest; behind the edge for media while the guest

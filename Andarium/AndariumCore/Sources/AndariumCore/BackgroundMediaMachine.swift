@@ -464,6 +464,9 @@ struct BackgroundMediaMachine {
         /// lets the pauser go on.
         case wakeForSpaceRetry(generation: Int)
         case setTrim(Bool), setThrottle(Bool), setMicClosed(Bool), setAudio(AudioBackground)
+        /// The kept card says paused (`mediaPaused`): the output rests its
+        /// engine while the guest is silent.
+        case setMediaPaused(Bool)
         case dispatch(AndroidMediaOp, package: String)
         /// Closes the Picture in Picture window if one is up.
         case stopWindow
@@ -494,6 +497,9 @@ struct BackgroundMediaMachine {
     private(set) var screenTurnedOff = false
     private(set) var microphoneClosed = false
     private(set) var audio = AudioBackground.front
+    /// What the output was last told of the kept card: it says paused while
+    /// the output is in the media mode (`syncMediaPaused`).
+    private(set) var mediaPaused = false
     private(set) var armedTimers: [TimerKind: Int] = [:]
     private(set) var assertions: Set<AssertionKind> = []
     private(set) var markerArmed = false
@@ -748,12 +754,24 @@ struct BackgroundMediaMachine {
         payLedger()
         syncThrottle()
         media.held = heldPackage
+        syncMediaPaused()
         let effects = out
         out = []
         return effects
     }
 
     // MARK: Helpers
+
+    /// The output rests its engine for a card that says paused, and for none
+    /// else: the card's own answer (a tap changes nothing until the guest
+    /// says so), only in the media mode, so that a quiesce, a reset, a return
+    /// to the front and the end of the session all clear it.
+    private mutating func syncMediaPaused() {
+        let paused = audio == .media && NowPlayingPlan.showsPaused(state: media, mode: env.mode, now: now)
+        guard mediaPaused != paused else { return }
+        mediaPaused = paused
+        out.append(.setMediaPaused(paused))
+    }
 
     private mutating func emitAudio(_ mode: AudioBackground) {
         guard audio != mode else { return }

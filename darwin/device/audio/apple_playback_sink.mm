@@ -9,6 +9,7 @@
 #include "playback_output_cycle.hpp"
 #include "platform/audio_figures.hpp"
 #include "playback_output_recovery.hpp"
+#include "playback_rest.hpp"
 #include "playback_underrun.hpp"
 #include "protocol.hpp"
 #include "release_deferral.hpp"
@@ -594,6 +595,8 @@ public:
             // was to end included.
             endDeferral_.forget();
             disarmEndTimer();
+            rest_.forget();
+            disarmRestTimer();
             streamEnded();
 #if TARGET_OS_IPHONE
             endStreamMute();
@@ -620,6 +623,8 @@ public:
             muteClock_ = MuteClock(parameters.sampleRate, frameCapacity);
 #endif
             periodFrames_ = frameCapacity;
+            rest_.configure(
+                parameters.sampleRate, frameCapacity, state->slotCount);
             periodsPerSecond_ = static_cast<double>(parameters.sampleRate) /
                 static_cast<double>(frameCapacity);
             outputCycle_ = OutputCycle::seconds(parameters);
@@ -703,6 +708,9 @@ public:
 #endif
         refresh(false);
         state_->underruns.forget();
+        // A start that finds the output at rest (the plan's restart) ends it
+        // here: the engine starts below.
+        handBackRest();
         // A release that waited for this start finds the engine running and
         // the session claimed: both are the stream's again as they stand.
         const bool kept = endDeferral_.started();
@@ -801,6 +809,7 @@ public:
             [player_ pause];
         } @catch (NSException*) {
         }
+        handBackRest();
         state_->underruns.forget();
         running_ = false;
 #if TARGET_OS_IPHONE
@@ -826,6 +835,8 @@ public:
         } @catch (NSException*) {
         }
         abortPending();
+        rest_.forget();
+        disarmRestTimer();
         // The engine's pause and the session's return wait for a start that
         // may follow at once (ReleaseDeferral), unless something ends the
         // stream for good. The player has stopped and the periods are back
@@ -863,6 +874,8 @@ public:
         // it is gone before the sink is.
         endDeferral_.forget();
         cancelEndTimer();
+        rest_.forget();
+        cancelRestTimer();
         claim_.release();
 #if TARGET_OS_IPHONE
         endStreamMute();
@@ -924,6 +937,23 @@ public:
             [[maybe_unused]] const auto queued =
                 state->pending.fetch_add(1, std::memory_order_release);
             ++arrived_;
+            if (restArmed() || rest_.resting()) {
+                RestEffects effects {*this};
+                switch (rest_.arrived(restArmed(), pcm, queued == 0,
+                    OutputRest::Clock::now(), effects)) {
+                case OutputRest::Verdict::play:
+                    break;
+                case OutputRest::Verdict::held:
+                    // The rest clock completes the period; nothing is played.
+                    state->underruns.forget();
+                    armRest();
+                    return PlaybackEnqueueResult::accepted;
+                case OutputRest::Verdict::resumed:
+                    return PlaybackEnqueueResult::accepted;
+                }
+            } else {
+                rest_.disarmed();
+            }
 #if TARGET_OS_IPHONE
             if (muted_) {
                 // The mute clock completes the period; nothing is played.
@@ -964,6 +994,8 @@ public:
             refresh();
             watchPace();
             serviceEnd();
+            lookRest();
+            serviceRest();
 #if TARGET_OS_IPHONE
             // A resumption in flight owns the engine: a configuration change
             // it provokes is acted on once it has ended.
@@ -1107,6 +1139,32 @@ private:
         }
     }
 
+    // The period completes as played: the mute clock and the rest clock keep
+    // the rate the output would have, so the device has nothing left to pace.
+    void completeOldest(PlaybackState& state) noexcept
+    {
+        std::size_t oldest = state.slotCount;
+        std::uint64_t oldestTicket {};
+        for (std::size_t index = 0; index < state.slotCount; ++index) {
+            const auto ticket =
+                state.slots[index].ticket.load(std::memory_order_acquire);
+            if (ticket != 0 && (oldest == state.slotCount ||
+                                   ticket < oldestTicket)) {
+                oldest = index;
+                oldestTicket = ticket;
+            }
+        }
+        if (oldest == state.slotCount)
+            return;
+        auto expected = oldestTicket;
+        if (state.slots[oldest].ticket.compare_exchange_strong(
+                expected, 0, std::memory_order_acq_rel)) {
+            state.finishedByMute.fetch_add(1, std::memory_order_relaxed);
+            state.finish(
+                state.slots[oldest].requestId, PlaybackOutcome::played, 0);
+        }
+    }
+
 #if TARGET_OS_IPHONE
     using Clock = MuteClock::Clock;
 
@@ -1159,6 +1217,9 @@ private:
     {
         const auto now = Clock::now();
         if (!muted_) {
+            // The periods the output rested with are the mute clock's now.
+            rest_.forget();
+            disarmRestTimer();
             muted_ = true;
             muteStarted_ = now;
             // One line per mute, and none for a mute that follows a recovery
@@ -1579,32 +1640,6 @@ private:
         armMute();
     }
 
-    // The period completes as played: the mute clock keeps the rate the
-    // output would have, so the device has nothing left to pace.
-    void completeOldest(PlaybackState& state) noexcept
-    {
-        std::size_t oldest = state.slotCount;
-        std::uint64_t oldestTicket {};
-        for (std::size_t index = 0; index < state.slotCount; ++index) {
-            const auto ticket =
-                state.slots[index].ticket.load(std::memory_order_acquire);
-            if (ticket != 0 && (oldest == state.slotCount ||
-                                   ticket < oldestTicket)) {
-                oldest = index;
-                oldestTicket = ticket;
-            }
-        }
-        if (oldest == state.slotCount)
-            return;
-        auto expected = oldestTicket;
-        if (state.slots[oldest].ticket.compare_exchange_strong(
-                expected, 0, std::memory_order_acq_rel)) {
-            state.finishedByMute.fetch_add(1, std::memory_order_relaxed);
-            state.finish(
-                state.slots[oldest].requestId, PlaybackOutcome::played, 0);
-        }
-    }
-
     // Wakes the device thread when the next period or the next poll is due.
     void armMute()
     {
@@ -1906,12 +1941,13 @@ private:
         }
     }
 
+    // The periods the sink holds are a clock's, not the player's.
     [[nodiscard]] bool mutedNow() const noexcept
     {
 #if TARGET_OS_IPHONE
-        return muted_;
+        return muted_ || rest_.resting();
 #else
-        return false;
+        return rest_.resting();
 #endif
     }
 
@@ -2009,6 +2045,7 @@ private:
                                           : AudioBackground::Hold {};
             effective_ = hold.on ? BackgroundMode::paused : word.mode;
             ackGeneration_ = hold.on ? hold.generation : 0;
+            mediaPaused_ = background_ && background_->mediaPaused();
 #if TARGET_OS_IPHONE
             if (began) {
                 // The interruption owns the mute now and has its own way
@@ -2270,6 +2307,161 @@ private:
         }
     }
 
+    /* The output may rest now: the stream runs, the application says the
+     * media session it keeps is paused in the media mode, and no interruption,
+     * mute or resumption owns the engine (OutputRest). */
+    [[nodiscard]] bool restArmed() const noexcept
+    {
+        return running_ && !faulted_ &&
+            OutputRest::armed(effective_, mediaPaused_)
+#if TARGET_OS_IPHONE
+            && !muted_ && !interrupted_ && resumption_ == nullptr
+#endif
+            ;
+    }
+
+    // What the rest does, on the device thread.
+    struct RestEffects final : OutputRest::Effects {
+        explicit RestEffects(ApplePlaybackSink& sink) noexcept
+            : sink(sink)
+        {
+        }
+
+        void pause() override { sink.pauseForRest(); }
+        void resume() override { sink.resumeFromRest(); }
+        [[nodiscard]] std::size_t held() const override
+        {
+            return static_cast<std::size_t>(
+                sink.state_->pending.load(std::memory_order_acquire));
+        }
+        void complete() override { sink.completeOldest(*sink.state_); }
+
+        ApplePlaybackSink& sink;
+    };
+
+    /* The engine pauses and the player stops, with the session kept: the
+     * handlers of the periods the player holds stand down first, so that
+     * stopping it does not complete them as played, and the periods are the
+     * rest clock's. */
+    void pauseForRest() noexcept
+    {
+        state_->epoch.fetch_add(1, std::memory_order_acq_rel);
+        state_->underruns.forget();
+        @try {
+            [player_ stop];
+            [engine_ pause];
+        } @catch (NSException*) {
+        }
+        armRest();
+        std::fputs("Audio engine paused: the media session is paused\n",
+            stderr);
+    }
+
+    /* The rest ends where it stands: the periods the clock held go to the
+     * player, and the output starts as the guest's own start would, on this
+     * thread, which completes no period meanwhile. */
+    void resumeFromRest()
+    {
+        const auto began = std::chrono::steady_clock::now();
+        disarmRestTimer();
+        @try {
+            scheduleQueued();
+        } @catch (NSException*) {
+            abortPending();
+            fault("a period could not be queued");
+            return;
+        }
+        running_ = false;
+        (void)start();
+        const auto milliseconds =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - began);
+        std::fprintf(stderr, "Audio engine restarted after %lld ms\n",
+            static_cast<long long>(milliseconds.count()));
+    }
+
+    /* A rest that ends without the engine (a stop, or a start that follows
+     * the plan's restart): the periods the clock held go back to the player,
+     * which holds them. */
+    void handBackRest() noexcept
+    {
+        if (!rest_.resting()) {
+            rest_.forget();
+            return;
+        }
+        rest_.forget();
+        disarmRestTimer();
+        @try {
+            scheduleQueued();
+        } @catch (NSException*) {
+            abortPending();
+            fault("a period could not be queued");
+        }
+    }
+
+    // The levels may have ended the rest.
+    void lookRest()
+    {
+        RestEffects effects {*this};
+        rest_.look(restArmed(), OutputRest::Clock::now(), effects);
+        armRest();
+    }
+
+    // Completes the periods that are due on the rest clock.
+    void serviceRest()
+    {
+        if (!rest_.resting())
+            return;
+        RestEffects effects {*this};
+        rest_.service(OutputRest::Clock::now(), effects);
+        armRest();
+    }
+
+    // Wakes the device thread when the next period of the rest is due.
+    void armRest()
+    {
+        if (!rest_.resting() ||
+            state_->pending.load(std::memory_order_acquire) == 0) {
+            disarmRestTimer();
+            return;
+        }
+        if (restTimer_ == nil) {
+            restTimer_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+            if (restTimer_ == nil)
+                return;
+            const std::weak_ptr<NotificationFlags> weakNotifications =
+                notifications_;
+            dispatch_source_set_event_handler(restTimer_, ^{
+              if (const auto flags = weakNotifications.lock())
+                  flags->wake->notify();
+            });
+            dispatch_resume(restTimer_);
+        }
+        const auto delay = std::max(OutputRest::Clock::duration::zero(),
+            rest_.deadline() - OutputRest::Clock::now());
+        dispatch_source_set_timer(restTimer_,
+            dispatch_time(DISPATCH_TIME_NOW,
+                std::chrono::duration_cast<std::chrono::nanoseconds>(delay)
+                    .count()),
+            DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
+    }
+
+    void disarmRestTimer() noexcept
+    {
+        if (restTimer_ != nil)
+            dispatch_source_set_timer(
+                restTimer_, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+    }
+
+    void cancelRestTimer() noexcept
+    {
+        if (restTimer_ != nil) {
+            dispatch_source_cancel(restTimer_);
+            restTimer_ = nil;
+        }
+    }
+
     /* A device reset ends the guest the earlier requests were about. What the
      * host set stays; the effects of the requests that were not applied yet
      * do not happen. */
@@ -2293,6 +2485,8 @@ private:
         // The engine pauses here, so no release is left waiting to pause it.
         endDeferral_.forget();
         disarmEndTimer();
+        rest_.forget();
+        disarmRestTimer();
         state_->epoch.fetch_add(1, std::memory_order_acq_rel);
         @try {
             [player_ stop];
@@ -2363,6 +2557,12 @@ private:
     // the device thread when it is due.
     ReleaseDeferral endDeferral_;
     dispatch_source_t __strong endTimer_ {};
+    // The engine's rest while the media session is paused, the timer that
+    // wakes the device thread for the periods its clock completes, and
+    // whether the application said the session is paused at the last look.
+    OutputRest rest_;
+    dispatch_source_t __strong restTimer_ {};
+    bool mediaPaused_ {};
     // What the last look read: the mode in force (paused while the host
     // holds the guest), the session's epoch before the notifications were
     // drained, how many times the application had set the mode, and the

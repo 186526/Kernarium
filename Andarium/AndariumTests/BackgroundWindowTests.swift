@@ -84,6 +84,7 @@ private final class PolicyEffects: PauseEffects, MediaBackgroundEffects {
     func setBackgroundThrottle(_ enabled: Bool) {}
     func setMicrophoneClosed(_ closed: Bool) {}
     func setAudioBackground(_ mode: AudioBackground) {}
+    func setMediaSessionPaused(_ paused: Bool) {}
     func stopPictureInPicture() { calls.entries.append("stop window") }
     func dispatchMedia(_ op: AndroidMediaOp, package: String) {}
 }

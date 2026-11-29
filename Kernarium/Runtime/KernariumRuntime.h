@@ -9,8 +9,9 @@
  * a request for the JIT, which 51 no longer does (KERNARIUM_RUNTIME_ENGINE_);
  * 52 adds hold_gpu_when_idle at the end of the table; 53 adds
  * android_display_edges to the boot request and set_android_display_edges at
- * the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 53U
+ * the end of the table; 54 adds set_audio_media_paused at the end of the
+ * table. */
+#define KERNARIUM_RUNTIME_API_VERSION 54U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -1358,6 +1359,20 @@ enum {
  * the microphone through set_microphone. */
 typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
 
+/* Says whether the media session the application keeps for the guest is paused
+ * (nonzero), or plays or is gone (zero), and returns 0 (runtime API 54). It is
+ * a level like the mode, which applies on the sound thread, which it wakes; the
+ * process starts with it off. While the mode is media and the level is on, an
+ * output that has been given digital silence for 150 ms (and for as long as the
+ * stream's whole buffer) pauses its engine, so that the system sees the output
+ * stop, and keeps the audio session. The guest's periods keep completing at
+ * the rate the output would have kept, and the engine starts again, on the
+ * sound thread, at the first period that is not silent and when the level goes
+ * off, the mode leaves media, or the host holds the guest. Nothing else the
+ * output does depends on it. The application clears it when the media session
+ * plays, ends or is gone, and when the guest is quiesced. */
+typedef int (*kernarium_runtime_set_audio_media_paused_function)(int paused);
+
 /* The value (runtime API 53) that every restart of the run carries as
  * androidboot.kernarium.edges, in the grammar of
  * kernarium_runtime_boot.android_display_edges; null or an empty string says
@@ -1432,6 +1447,7 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_hold_gpu_when_idle_function hold_gpu_when_idle;
     kernarium_runtime_set_android_display_edges_function
         set_android_display_edges;
+    kernarium_runtime_set_audio_media_paused_function set_audio_media_paused;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

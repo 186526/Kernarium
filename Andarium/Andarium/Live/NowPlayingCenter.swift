@@ -201,6 +201,7 @@ final class NowPlayingCenter {
         surface.enable(plan.commands)
         sink.info = Self.info(for: plan, artwork: artwork(for: plan))
         sink.state = plan.playback == .playing ? .playing : .paused
+        print("Andarium: Now Playing \(plan.playback == .playing ? "playing" : "paused") (rate \(plan.rate))")
     }
 
     /// Takes the card away, and asks no more commands of iOS.

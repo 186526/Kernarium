@@ -88,6 +88,10 @@ private final class MediaFake: MediaBackgroundEffects {
     func setAudioBackground(_ mode: AudioBackground) {
         log.calls.append("audio(\(["front", "paused", "media"][mode.rawValue]))")
     }
+    /// Every word the output was told about the media session's pause, in
+    /// order (not in the log, which the flows assert as a whole).
+    var mediaPausedWords: [Bool] = []
+    func setMediaSessionPaused(_ paused: Bool) { mediaPausedWords.append(paused) }
     func stopPictureInPicture() { log.calls.append("stop-window") }
     /// Every package a command was sent to, in order.
     var dispatchedTo: [String] = []
@@ -1288,6 +1292,110 @@ struct PauseMediaGraceTests {
 /// A guest that runs behind the screen is throttled only while no sound
 /// reaches the output: the sound path has about 20 ms of slack, which vCPUs at
 /// background priority do not keep.
+// MARK: The word that the media session is paused
+
+/// The output is told that the kept card says paused (it rests its engine for
+/// the guest's silence), after the guest's own answer and in the media mode
+/// only.
+@MainActor
+struct PauseMediaRestWordTests {
+    @Test func aSessionThatPlaysIsToldNothing() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.timers.advance(by: 30)
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+
+    @Test func theGuestsAnswerThatItPausedTellsTheOutputOnce() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords == [true])
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused, positionMs: 2_000))
+        rig.timers.advance(by: 5)
+        #expect(rig.media.mediaPausedWords == [true])
+    }
+
+    @Test func aTapAloneTellsTheOutputNothing() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.remoteCommand(.pause)
+        #expect(rig.calls.contains("dispatch(pause)"))
+        #expect(rig.media.mediaPausedWords.isEmpty)
+        // The guest's word follows, and the output hears it then.
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords == [true])
+    }
+
+    @Test func theGuestPlayingAgainWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.playing))
+        rig.controller.audioEvent(.outputStarted)
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aSessionThatEndsWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.mediaSessionDidChange(nil)
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func theQuiesceWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("audio(paused)"))
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func theReturnToTheFrontWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.willEnterForeground()
+        #expect(rig.calls.contains("audio(front)"))
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aGuestThatRestartsWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.guestDidRestart()
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aGuestThatEndsWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.guestDidEnd()
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aPausedSessionInTheFrontIsToldNothing() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+
+    @Test func thePauseModeTellsNothing() throws {
+        let rig = try Rig(mode: .pause)
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+}
+
 @MainActor
 struct PauseMediaThrottleTests {
     @Test func aGuestThatPlaysKeepsFullSpeedBehindTheEdgeAndAfterEverySessionFrame() throws {
