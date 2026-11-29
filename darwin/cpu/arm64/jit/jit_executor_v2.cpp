@@ -50,6 +50,34 @@ void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
   }
 }
 
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+/* A diagnostics executor counts what its units' accesses do: the context's
+ * entries are replaced by these, which count in the executor that is running
+ * a unit on this thread and then do what the originals do. */
+thread_local JitCacheValidationDiagnostics *counting = nullptr;
+
+const v2::ContextEntries &original_entries() noexcept {
+  static const v2::ContextEntries entries = v2::RuntimeContext{}.entries;
+  return entries;
+}
+
+v2::RefillResult counting_refill(v2::RuntimeContext *context,
+                                 ::uml::memory::Tlb *tlb, std::uint64_t stub,
+                                 std::uint64_t address,
+                                 std::uint64_t guest_sp) noexcept {
+  if (counting != nullptr)
+    ++counting->v2_refills;
+  return original_entries().refill(context, tlb, stub, address, guest_sp);
+}
+
+std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
+                                const v2::MemSite *site) noexcept {
+  if (counting != nullptr)
+    ++counting->v2_terminals;
+  return original_entries().terminal(cpu, tlb, site);
+}
+#endif
+
 } // namespace
 
 [[nodiscard]] CompiledBlock *JitExecutor::Implementation::compile_v2_block(
@@ -91,6 +119,8 @@ void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
   }
   register_sites(v2_context_->sites, unit, installed.code);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
+  if (!unit.sites().empty())
+    v2_memory_unit_code_.insert(reinterpret_cast<std::uintptr_t>(installed.code));
   ++cache_validation_diagnostics_.v2_units;
   cache_validation_diagnostics_.v2_guest_instructions += length;
   cache_validation_diagnostics_.v2_words += unit.words().size();
@@ -113,12 +143,21 @@ void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
   count_dispatch();
   ++cache_validation_diagnostics_.v2_dispatches;
 #endif
+  const auto *code = reinterpret_cast<const void *>(callable_address(
+      reinterpret_cast<const void *>(block.function)));
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  if (v2_context_->entries.refill != &counting_refill)
+    v2_context_->entries = {&counting_refill, &counting_terminal};
+  cache_validation_diagnostics_.v2_memory_units +=
+      v2_memory_unit_code_.contains(reinterpret_cast<std::uintptr_t>(code));
+  counting = &cache_validation_diagnostics_;
+#endif
   /* The AOT step never chains and runs only what the unit holds. */
-  const auto result = v2::enter(
-      cpu, tlb_, *v2_context_,
-      reinterpret_cast<const void *>(callable_address(
-          reinterpret_cast<const void *>(block.function))),
-      block.instruction_count, one_block);
+  const auto result = v2::enter(cpu, tlb_, *v2_context_, code,
+                                block.instruction_count, one_block);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  counting = nullptr;
+#endif
   debug_check_host_streaming_state(host_capabilities_);
   const auto [event, retired] = unpack_jit_result(result);
   executed = retired;

@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -498,6 +499,9 @@ private:
   JitCacheValidationDiagnostics cache_validation_diagnostics_{};
   JitIndirectLinkDiagnostics indirect_link_diagnostics_{};
   bool dispatch_reserved_{};
+  /* The code of the v2 units that hold a memory access: what the count of
+   * v2_memory_units asks of a unit it enters. */
+  std::unordered_set<std::uintptr_t> v2_memory_unit_code_;
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};

@@ -99,6 +99,14 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_handoffs_cached{};
 	std::uint64_t v2_handoffs_tracked{};
 	std::uint64_t v2_handoffs_tracked_single{};
+	/* What the units' memory accesses did: the units entered that hold a
+	 * load or store, the TLB misses that took the refill, and the accesses
+	 * that left through the terminal exit to the legacy helper (a fault, a
+	 * page crossing, a misaligned SP). The accesses that hit are not
+	 * counted. */
+	std::uint64_t v2_memory_units{};
+	std::uint64_t v2_refills{};
+	std::uint64_t v2_terminals{};
 };
 
 struct JitIndirectLinkDiagnostics final {

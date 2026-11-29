@@ -254,6 +254,9 @@ void JitExecutor::Implementation::clear_cache() noexcept {
   /* The cold stubs of the cleared units go with them. */
   if (v2_context_ != nullptr)
     v2_context_->sites.clear();
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  v2_memory_unit_code_.clear();
+#endif
   saved_words_used_ = 0;
   link_generation_ = 0;
   link_code_changes_ = 0;

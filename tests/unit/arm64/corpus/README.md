@@ -33,7 +33,9 @@ and the legacy backend, and fails a case whose outcomes differ. The lane's v2
 engine is an executor of its own, and it also fails a case whose entry word v2
 lowers where that executor entered no unit, unless its own counts show a
 handoff that the entry state explains (an SME mode, an enabled floating-point
-trap); a JIT that is unavailable fails it too. `--force-legacy-v2` makes the
+trap); a JIT that is unavailable fails it too. A pinned plain access of each
+form v2 lowers fails unless the runtime's counts show a unit with a memory
+access entered and no terminal exit or tracked handoff for it. `--force-legacy-v2` makes the
 executor with the legacy backend, and then passes only if the lane fails for
 that reason alone.
 [`docs/testing.md`](../../../../docs/testing.md#cpu-instruction-tests) lists

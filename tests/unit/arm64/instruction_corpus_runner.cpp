@@ -1135,6 +1135,12 @@ struct V2Counts final {
    * when it could not be had. */
   std::uint64_t handed_tracked{};
   std::uint64_t handed_tracked_single{};
+  /* What the units' memory accesses did, as the runtime counted it: units
+   * entered that hold a load or store, the TLB misses that took the refill
+   * and the accesses that took the terminal exit to the legacy helper. */
+  std::uint64_t memory_units{};
+  std::uint64_t refills{};
+  std::uint64_t terminals{};
 
   /* Whether the handoffs these counts hold are the executor's design for a
    * case entered in the state `entry`: an SME mode, which the executor
@@ -1165,7 +1171,10 @@ struct V2Counts final {
             handed_trap - before.handed_trap,
             handed_cached - before.handed_cached,
             handed_tracked - before.handed_tracked,
-            handed_tracked_single - before.handed_tracked_single};
+            handed_tracked_single - before.handed_tracked_single,
+            memory_units - before.memory_units,
+            refills - before.refills,
+            terminals - before.terminals};
   }
   V2Counts &operator+=(const V2Counts &other) noexcept {
     units_compiled += other.units_compiled;
@@ -1180,6 +1189,9 @@ struct V2Counts final {
     handed_cached += other.handed_cached;
     handed_tracked += other.handed_tracked;
     handed_tracked_single += other.handed_tracked_single;
+    memory_units += other.memory_units;
+    refills += other.refills;
+    terminals += other.terminals;
     return *this;
   }
 };
@@ -1263,7 +1275,10 @@ public:
               seen.v2_handoffs_trap,
               seen.v2_handoffs_cached,
               seen.v2_handoffs_tracked,
-              seen.v2_handoffs_tracked_single};
+              seen.v2_handoffs_tracked_single,
+              seen.v2_memory_units,
+              seen.v2_refills,
+              seen.v2_terminals};
     }
 #endif
     return {};
@@ -1712,6 +1727,49 @@ struct V2MemoryWords final {
   }
 };
 
+/* The plain accesses the jit-v2 lane pins: one case for each form v2 lowers,
+ * whose one access has a mapped page and fits it. The lane fails unless the
+ * runtime counted a unit with a memory access entered for each, and no
+ * terminal exit and no tracked handoff: the access was v2's own, and the
+ * legacy backend's helper did not run it. `record` is the name of the pack's
+ * record up to the producer's file, `name` the case's own. */
+struct PinnedAccess final {
+  std::string_view record;
+  std::string_view name;
+  ::uml::cpu::arm64::jit::v2::MemoryForm::Mode mode;
+  bool pair;
+  bool load;
+};
+
+[[nodiscard]] const std::array<PinnedAccess, 15> &pinned_accesses() {
+  using Mode = ::uml::cpu::arm64::jit::v2::MemoryForm::Mode;
+  static constexpr std::string_view immediate =
+      "arm64-base-immediate-memory-behavior/";
+  static constexpr std::string_view reg = "arm64-base-load-store-register/";
+  static constexpr std::string_view pair = "arm64-base-load-store-pair/";
+  static constexpr std::string_view literal = "arm64-literal-load-behavior/";
+  static const std::array<PinnedAccess, 15> table{{
+      {immediate, "str-x unscaled SP/XZR", Mode::offset, false, false},
+      {immediate, "ldr-x unscaled SP/XZR", Mode::offset, false, true},
+      {immediate, "str-x pre-index SP/XZR", Mode::pre_index, false, false},
+      {immediate, "ldr-w pre-index Rt=0", Mode::pre_index, false, true},
+      {immediate, "str-w post-index Rt=0", Mode::post_index, false, false},
+      {immediate, "ldr-w post-index Rt=0", Mode::post_index, false, true},
+      {reg, "str-w option=2 scaled=0 rm=0", Mode::register_offset, false,
+       false},
+      {reg, "ldr-w option=2 scaled=0 rm=0", Mode::register_offset, false,
+       true},
+      {literal, "ldr-x reads code page", Mode::literal, false, true},
+      {pair, "store-32 mode=0 imm7=0", Mode::offset, true, false},
+      {pair, "load-32 mode=0 imm7=0", Mode::offset, true, true},
+      {pair, "store-32 mode=3 imm7=0", Mode::pre_index, true, false},
+      {pair, "load-32 mode=3 imm7=0", Mode::pre_index, true, true},
+      {pair, "store-32 mode=1 imm7=0", Mode::post_index, true, false},
+      {pair, "load-32 mode=1 imm7=0", Mode::post_index, true, true},
+  }};
+  return table;
+}
+
 struct Counts final {
   std::size_t records{};
   std::size_t cases{};
@@ -1740,6 +1798,11 @@ struct Counts final {
   std::size_t v2_not_run{};
   std::size_t v2_lane_comparisons{};
   std::size_t v2_mismatches{};
+  /* The pinned accesses (pinned_accesses()) that ran, and those among them
+   * the runtime counted as v2's own. */
+  std::array<bool, 15> v2_pinned_run{};
+  std::size_t v2_pinned_served{};
+  std::size_t v2_pinned_failed{};
   std::size_t jit_skipped_host_feature{};
   std::size_t gadgets_skipped_host_feature{};
   std::size_t jit_unavailable{};
@@ -2114,6 +2177,7 @@ private:
        * have entered a unit, or been handed off for the state it entered
        * with; otherwise the lane's outcome came from the legacy backend. */
       bool v2_not_run = false;
+      bool v2_pinned_failed = false;
       if (lane == Lane::jit_v2) {
         const auto seen = engines.v2_counts().since(v2_before);
         counts_.v2_observed += seen;
@@ -2137,6 +2201,11 @@ private:
                       std::to_string(seen.handed_cached) + ")";
           }
         }
+        /* A pinned plain access must have been v2's own. */
+        if (!failure.has_value())
+          failure = check_pinned(record, test_case, program, seen);
+        if (failure.has_value() && !v2_not_run)
+          v2_pinned_failed = true;
       }
       if (attempts > 1U) {
         ++counts_.exclusive_retried;
@@ -2151,12 +2220,48 @@ private:
                           : " (attempt " + std::to_string(attempts) + ")";
         report(record, index, lane, *failure);
         if (lane == Lane::jit_v2)
-          ++(v2_not_run ? counts_.v2_not_run : counts_.v2_mismatches);
+          ++(v2_not_run ? counts_.v2_not_run
+             : v2_pinned_failed ? counts_.v2_pinned_failed
+                                : counts_.v2_mismatches);
         if (++counts_.failures == options_.max_failures)
           return false;
       }
     }
     return true;
+  }
+
+  /* The pinned access of `test_case` (pinned_accesses()), if it is one: its
+   * entry word is the form the table says, and the runtime counted a unit
+   * with a memory access entered, no terminal exit and no tracked handoff.
+   * A case the table does not name passes. */
+  [[nodiscard]] std::optional<std::string>
+  check_pinned(const Record &record, const CorpusCase &test_case,
+               const Program &program, const V2Counts &seen) {
+    const auto &table = pinned_accesses();
+    for (std::size_t index = 0; index < table.size(); ++index) {
+      const auto &pin = table[index];
+      if (!record.name.starts_with(pin.record) || test_case.name != pin.name)
+        continue;
+      const auto form =
+          ::uml::cpu::arm64::jit::v2::decode_memory(program.entry_word);
+      if (!form || form->mode != pin.mode || form->pair != pin.pair ||
+          form->load != pin.load)
+        return "pinned access \"" + std::string{pin.name} +
+               "\" is no longer the form the lane pins";
+      counts_.v2_pinned_run[index] = true;
+      if (seen.memory_units != 0U && seen.terminals == 0U &&
+          seen.handed_tracked == 0U) {
+        ++counts_.v2_pinned_served;
+        return std::nullopt;
+      }
+      return "v2 did not serve the pinned access \"" +
+             std::string{pin.name} + "\" itself: units with a memory access "
+             "entered " + std::to_string(seen.memory_units) +
+             ", terminal exits " + std::to_string(seen.terminals) +
+             ", tracked handoffs " + std::to_string(seen.handed_tracked) +
+             " (refills " + std::to_string(seen.refills) + ")";
+    }
+    return std::nullopt;
   }
 
   /* A run's SME register files: expected and actual, at the record's SVL. */
@@ -2980,6 +3085,12 @@ int main(int argc, char **argv) {
                   seen.handed_trap, seen.handed_cached, seen.handed_tracked,
                   seen.handed_tracked_single, counts.v2_lane_comparisons,
                   counts.v2_mismatches);
+      std::printf("jit-v2 lane, memory accesses counted by its runtime: "
+                  "units-with-a-memory-access-entered=%" PRIu64
+                  " refills=%" PRIu64 " terminal-exits=%" PRIu64
+                  " pinned-plain-accesses-served=%zu of %zu\n",
+                  seen.memory_units, seen.refills, seen.terminals,
+                  counts.v2_pinned_served, pinned_accesses().size());
     }
     if (!counts.gadgets_missing_features.empty()) {
       std::printf("gadgets host-feature skips:");
@@ -3017,6 +3128,34 @@ int main(int argc, char **argv) {
                      counts.jit_unavailable, counts.jit_v2,
                      counts.v2_observed.units_entered);
         return 1;
+      }
+      /* The whole pack's lane stands on v2's memory code having run: a unit
+       * with a memory access was entered, and every pinned access ran and
+       * was served by it. A selection of records or cases may hold none. */
+      const bool whole_pack = options->records.empty() &&
+                              options->producers.empty() &&
+                              options->cases.empty() &&
+                              options->ordinals.empty() && !options->inject;
+      if (!options->force_legacy_v2 && whole_pack) {
+        std::size_t unrun = 0;
+        for (std::size_t index = 0; index < counts.v2_pinned_run.size();
+             ++index) {
+          if (!counts.v2_pinned_run[index]) {
+            ++unrun;
+            std::fprintf(stderr, "jit-v2 lane: the pinned access \"%.*s\" "
+                                 "did not run\n",
+                         static_cast<int>(pinned_accesses()[index].name.size()),
+                         pinned_accesses()[index].name.data());
+          }
+        }
+        if (counts.v2_observed.memory_units == 0U || unrun != 0U) {
+          std::fprintf(stderr, "jit-v2 lane: no unit with a memory access "
+                               "was entered (%" PRIu64 "), or a pinned access "
+                               "did not run (%zu), so v2's memory code was "
+                               "not proved\n",
+                       counts.v2_observed.memory_units, unrun);
+          return 1;
+        }
       }
       /* The control: every failure must be the lane's own proof failing. */
       if (options->force_legacy_v2) {
