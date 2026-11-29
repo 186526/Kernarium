@@ -17,10 +17,12 @@
 #include "memory/static_guest_memory.hpp"
 
 #include <array>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <unistd.h>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -763,6 +765,27 @@ void a_unit_with_stores_is_tracked_while_a_reservation_is_held()
 	require(direct.v2.data == tracked.v2.data);
 }
 
+/* A failed requirement aborts; this names the row that was running. */
+const char *current_row = "";
+
+void report_row(int)
+{
+	constexpr char prefix[] = "row: ";
+	(void)!::write(2, prefix, sizeof(prefix) - 1);
+	(void)!::write(2, current_row, std::strlen(current_row));
+	(void)!::write(2, "\n", 1);
+	std::signal(SIGABRT, SIG_DFL);
+	std::raise(SIGABRT);
+}
+
+void row(const char *name, void (*body)())
+{
+	current_row = name;
+	body();
+}
+
+#define ROW(name) row(#name, &name)
+
 } // namespace
 
 int main()
@@ -770,17 +793,18 @@ int main()
 	const uml::testing::RuntimeTestRoute runtime_route;
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
-	every_addressing_mode_matches_the_legacy_backend();
-	an_access_across_a_page_end_is_the_legacy_backends();
-	a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired();
-	a_full_arena_drops_its_stubs_and_the_next_units_refill();
-	a_load_into_its_own_base_keeps_the_loaded_value();
-	a_cross_page_stp_that_faults_writes_neither_page();
-	a_simd_structure_load_across_the_page_end_is_the_legacy_backends();
-	top_byte_ignore_applies_to_every_base();
-	a_misaligned_sp_is_the_alignment_fault_before_any_access();
-	the_fp_environment_survives_a_refill();
-	a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it();
-	a_unit_with_stores_is_tracked_while_a_reservation_is_held();
+	std::signal(SIGABRT, &report_row);
+	ROW(every_addressing_mode_matches_the_legacy_backend);
+	ROW(an_access_across_a_page_end_is_the_legacy_backends);
+	ROW(a_store_to_an_unmapped_page_faults_with_the_instruction_not_retired);
+	ROW(a_full_arena_drops_its_stubs_and_the_next_units_refill);
+	ROW(a_load_into_its_own_base_keeps_the_loaded_value);
+	ROW(a_cross_page_stp_that_faults_writes_neither_page);
+	ROW(a_simd_structure_load_across_the_page_end_is_the_legacy_backends);
+	ROW(top_byte_ignore_applies_to_every_base);
+	ROW(a_misaligned_sp_is_the_alignment_fault_before_any_access);
+	ROW(the_fp_environment_survives_a_refill);
+	ROW(a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it);
+	ROW(a_unit_with_stores_is_tracked_while_a_reservation_is_held);
 	return 0;
 }

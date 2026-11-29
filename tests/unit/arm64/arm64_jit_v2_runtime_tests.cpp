@@ -23,6 +23,7 @@
 #include <pthread.h>
 #include <set>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 using namespace uml::emulator::tests;
@@ -1108,26 +1109,48 @@ void a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached()
 	}
 }
 
+/* A failed requirement aborts; this names the row that was running. */
+const char *current_row = "";
+
+void report_row(int)
+{
+	constexpr char prefix[] = "row: ";
+	(void)!::write(2, prefix, sizeof(prefix) - 1);
+	(void)!::write(2, current_row, std::strlen(current_row));
+	(void)!::write(2, "\n", 1);
+	std::signal(SIGABRT, SIG_DFL);
+	std::raise(SIGABRT);
+}
+
+void row(const char *name, void (*body)())
+{
+	current_row = name;
+	body();
+}
+
+#define ROW(name) row(#name, &name)
+
 } // namespace
 
 int main()
 {
 	require(jit_available() == 1);
-	the_exit_table_gives_each_exit_its_resume_and_refund();
-	the_guest_state_goes_through_the_frame_unchanged();
-	a_unit_reads_and_writes_the_registers_of_the_map();
-	each_exit_reports_what_its_row_says();
-	a_failed_charge_leaves_at_the_start_with_nothing_run();
-	a_full_unit_at_dispatch_start_runs_whole();
-	a_step_enters_past_the_charge_and_retires_its_instructions();
-	a_host_unwinder_walks_through_a_unit_by_its_frame_record();
-	a_signal_inside_a_unit_sees_the_frame_record();
-	a_unit_in_a_later_slab_exits_through_its_own_thunk();
-	a_unit_that_does_not_reach_is_refused_and_stores_nothing();
-	the_bridge_keeps_what_the_refill_may_not_change();
-	a_hit_skips_the_refill_and_a_miss_calls_it_once();
-	the_terminal_exit_reports_the_instruction_and_its_count();
-	top_byte_ignore_probes_the_untagged_address();
-	a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached();
+	std::signal(SIGABRT, &report_row);
+	ROW(the_exit_table_gives_each_exit_its_resume_and_refund);
+	ROW(the_guest_state_goes_through_the_frame_unchanged);
+	ROW(a_unit_reads_and_writes_the_registers_of_the_map);
+	ROW(each_exit_reports_what_its_row_says);
+	ROW(a_failed_charge_leaves_at_the_start_with_nothing_run);
+	ROW(a_full_unit_at_dispatch_start_runs_whole);
+	ROW(a_step_enters_past_the_charge_and_retires_its_instructions);
+	ROW(a_host_unwinder_walks_through_a_unit_by_its_frame_record);
+	ROW(a_signal_inside_a_unit_sees_the_frame_record);
+	ROW(a_unit_in_a_later_slab_exits_through_its_own_thunk);
+	ROW(a_unit_that_does_not_reach_is_refused_and_stores_nothing);
+	ROW(the_bridge_keeps_what_the_refill_may_not_change);
+	ROW(a_hit_skips_the_refill_and_a_miss_calls_it_once);
+	ROW(the_terminal_exit_reports_the_instruction_and_its_count);
+	ROW(top_byte_ignore_probes_the_untagged_address);
+	ROW(a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached);
 	return 0;
 }
