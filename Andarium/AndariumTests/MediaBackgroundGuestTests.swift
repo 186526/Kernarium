@@ -16,15 +16,19 @@ import UIKit
 ///         -only-testing:AndariumTests/MediaBackgroundGuestTests
 ///
 /// The image's music player plays a tone the test writes to the guest's
-/// storage. The cases of the edge use an image of today, which has no media
-/// reader tool, so a test that needs the passthrough offered says so itself and
-/// reads through `DumpMediaSource`, which is how these tests see Android's
-/// session; the test of the gate leaves the model as a release has it. The one
+/// storage. The accepted image carries the media reader tool (every release
+/// from r30 on), so each case states what its model says of the passthrough:
+/// the cases of the edge say it is offered and read through `DumpMediaSource`,
+/// which is how these tests see Android's session, and the test of the gate
+/// says it is not, as the model of an image without the tool has it. The one
 /// case of the tool (`theMediaReaderToolOfTheImageGivesTheSessionItsPictureAndSeeking`,
 /// opt in with `TEST_RUNNER_ANDARIUM_MEDIA_BRIDGE_TESTS=1`) needs an image that
-/// carries it. What proves a guest is kept is that it answers adb and its CPU
-/// time goes on while the application is away; what proves one is held is that
-/// nothing answers and the CPU time stands still.
+/// carries it. A fresh test instance has not finished Android's setup, and
+/// Android drops media keys until it has (`playTone` completes it), so a
+/// command from iOS reaches the player only then. What proves a guest is kept
+/// is that it answers adb and its CPU time goes on while the application is
+/// away; what proves one is held is that nothing answers and the CPU time
+/// stands still.
 ///
 /// A Simulator run is silent: the scheme asks the runtime for its null audio
 /// output, whose activity events, which are what these tests read, are the real
@@ -68,6 +72,10 @@ struct MediaBackgroundGuestTests {
 
     private static let player = "org.lineageos.twelve"
     private static let tone = "/sdcard/Music/probe-tone.wav"
+    /// What the guest's own setup would have set, so that Android takes media
+    /// keys from the test's instance (the same two settings the Files cases
+    /// of `GuestFilesGuestTests` put).
+    private static let completeSetup = "settings put global device_provisioned 1; settings put secure user_setup_complete 1"
 
     /// A reader that sees no session whatever plays: the case of a game, whose
     /// sound reaches the output with no media session behind it.
@@ -186,9 +194,11 @@ struct MediaBackgroundGuestTests {
         var offered = false
         defer { Self.restore(runtime, offered: offered) }
         try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
-            // The model as a release has it: the image's manifest says no
-            // bridge and no client exists. The person's choice is Media.
+            // The model of an image whose manifest says no bridge, which the
+            // staged image no longer is: no client exists. The person's
+            // choice is Media.
             offered = model.mediaPassthroughOffered
+            model.mediaPassthroughOffered = false
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
         }) { model, operations in
@@ -492,6 +502,10 @@ struct MediaBackgroundGuestTests {
     /// with no media session; the session is the one the library's own
     /// "Play random songs" button makes, which the test presses.
     private static func playTone(_ operations: AdbGuestOperations, lasting seconds: Int = 600) async throws {
+        // A fresh instance reads `device_provisioned` and `user_setup_complete`
+        // as 0, and Android then drops media keys ("user setup is in
+        // progress") while the dispatch still exits 0.
+        _ = try await operations.shell(completeSetup, limit: .seconds(30))
         var listing = ""
         for _ in 0..<3 where !listing.contains("probe-tone.wav") {
             let prepared = try await operations.shell(
