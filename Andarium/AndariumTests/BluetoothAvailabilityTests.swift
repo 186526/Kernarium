@@ -97,6 +97,8 @@ struct BluetoothAvailabilityTests {
         #expect(try JSONDecoder().decode(Guest.self, from: saved).bluetooth)
     }
 
+    // Send feedback's information block exists only in a build that has a receiver for it.
+    #if FEEDBACK_MAIL
     @Test func withTheValueOffTheFeedbackHasNoBluetoothLine() {
         let (model, _) = model(stored: true)
         model.bluetoothAccess = .allowed
