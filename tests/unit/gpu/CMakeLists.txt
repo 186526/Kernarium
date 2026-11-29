@@ -877,9 +877,9 @@ if(TARGET uml_gpu_service)
         UNIT_DIRECTORY)
 
     # What a closed request gate does to a guest's commands while the guest
-    # keeps running (Keep media playing): the DEFECT rows pin the commands
-    # that need no GPU and still wait for the gate, the PARKS rows hold the
-    # ones that must keep waiting, and the debug log names what waited.
+    # keeps running (Keep media playing): the commands that need no GPU are
+    # answered at once, the device's own timers wait, and the debug log names
+    # what waited.
     uml_add_gpu_unit_test(gpu-device-held-gate
         uml_gpu_device_held_gate_tests
         virtio_gpu_held_gate_tests.cpp
@@ -890,8 +890,10 @@ if(TARGET uml_gpu_service)
             ${CMAKE_CURRENT_SOURCE_DIR}
         UNIT_DIRECTORY)
 
-    # What the device answers from its own figures while the request gate is
-    # closed, with nothing asked of the renderer.
+    # What the device keeps while the gate is closed and runs when it opens:
+    # the commands it answers at once and the ones that wait, the spool's
+    # order, bounds and discard, and the view a later command is checked
+    # against.
     uml_add_gpu_unit_test(gpu-device-held-spool
         uml_gpu_device_held_spool_tests
         virtio_gpu_held_spool_tests.cpp

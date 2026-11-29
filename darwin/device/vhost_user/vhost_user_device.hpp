@@ -135,6 +135,22 @@ public:
     {
         return {};
     }
+    /* Whether the device holds work it answered while the gate was held and has
+     * yet to do. The server has it run before any request it takes once the
+     * gate is open, one call of runHeldWork() in each entry of the gate, so
+     * that a gate that closes again between two stops after the one: the work
+     * that is left waits for the next opening. It is dropped, never run, when
+     * the gate discards or the device resets. */
+    [[nodiscard]] virtual bool hasHeldWork() const noexcept { return false; }
+    virtual void runHeldWork() {}
+    virtual void dropHeldWork() noexcept {}
+    /* What the device did while the gate was held, for the one line the server
+     * prints when the gate opens, and the figures start again; empty when it
+     * did nothing. `waiting` is how many requests the hold left in the rings. */
+    [[nodiscard]] virtual std::string takeHeldReport(std::size_t /* waiting */)
+    {
+        return {};
+    }
     /* A short description of a request for the debug log of the requests a
      * closed gate held back (`UML_GPU_HELD_REQUEST_LOG`, vhost_user_server.cpp):
      * its kind and what tells it from another of that kind. Reads the request

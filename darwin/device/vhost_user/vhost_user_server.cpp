@@ -1807,6 +1807,26 @@ std::vector<std::uint8_t> VhostUserServer::readRequest(
     return request;
 }
 
+bool VhostUserServer::runDeviceHeldWork()
+{
+    const auto state = requestGate_
+        ? requestGate_->state()
+        : RequestGate::State::discarding;
+    if (state == RequestGate::State::discarding) {
+        device_->dropHeldWork();
+        return true;
+    }
+    if (state == RequestGate::State::held)
+        return false;
+    while (device_->hasHeldWork()) {
+        auto entry = requestGate_->enter();
+        if (!entry)
+            return false;
+        device_->runHeldWork();
+    }
+    return true;
+}
+
 void VhostUserServer::processQueue(std::uint32_t index)
 {
     if (index >= queues_.size())
@@ -1850,6 +1870,15 @@ void VhostUserServer::processQueue(std::uint32_t index)
     if (pending > queue.size)
         throw std::runtime_error("virtqueue producer advanced beyond ring size");
 
+    /* What the device answered while the gate was held and has yet to do runs
+     * before any request taken now, whatever order the gate's opening and the
+     * kicks come in. */
+    bool heldWorkPossible = device_->hasHeldWork();
+    if (heldWorkPossible &&
+        (!requestGate_ || requestGate_->state() != RequestGate::State::held)) {
+        heldWorkPossible = !runDeviceHeldWork();
+    }
+
     bool completed = false;
     while (queue.lastAvailable != availableIndex) {
         const auto ringOffset =
@@ -1881,6 +1910,13 @@ void VhostUserServer::processQueue(std::uint32_t index)
         const auto gateState = requestSize != 0 && requestGate_
             ? requestGate_->state()
             : RequestGate::State::open;
+        /* A gate that opened while this pass answered requests puts what the
+         * device did for them ahead of the next request. */
+        if (heldWorkPossible && gateState != RequestGate::State::held) {
+            if (!runDeviceHeldWork())
+                break;
+            heldWorkPossible = false;
+        }
         if (gateState == RequestGate::State::held && queue.enabled) {
             /* A device may answer what needs no GPU while the gate is held;
              * what it does not stays, and so do the requests behind it. */
@@ -1897,6 +1933,7 @@ void VhostUserServer::processQueue(std::uint32_t index)
                 completeRequest(answered, answer.response);
                 ++queue.lastAvailable;
                 completed = true;
+                heldWorkPossible = true;
                 continue;
             }
         }
@@ -2732,6 +2769,11 @@ void VhostUserServer::serveConnection(
                             : "opened",
                         waiting);
                     (void)std::fflush(stdout);
+                    if (const auto report = device_->takeHeldReport(waiting);
+                        !report.empty()) {
+                        std::fprintf(stdout, "%s %s\n", device_->name(), report.c_str());
+                        (void)std::fflush(stdout);
+                    }
                     if (waiting != 0 && heldRequestLogEnabled())
                         logWaitingRequests();
                 }

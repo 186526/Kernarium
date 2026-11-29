@@ -177,6 +177,11 @@ private:
     void configureKick(VhostUserMessage& message);
     void drainKick(std::uint32_t index);
     void processQueue(std::uint32_t index);
+    /* Runs what the device answered while the gate was held and has yet to do,
+     * one call in each entry of the gate; drops it when the gate discards.
+     * Returns whether none is left, which it is not when the gate closes
+     * again meanwhile. */
+    [[nodiscard]] bool runDeviceHeldWork();
     /* Runs queue `index` after its kick was answered, with the guest's kicks
      * suppressed meanwhile, until no buffer is waiting that the guest added
      * while kicks were off. */

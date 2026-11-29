@@ -338,13 +338,64 @@ public:
         const bool cursorQueue = index == protocol::gpuCursorQueue;
         auto answer = gpu_.processHeld(
             request, cursorQueue, !fences_.empty(), responseCapacity);
-        if (!answer.answered)
+        if (!answer.answered) {
+            if (heldFirstParked_.empty())
+                heldFirstParked_ = describeRequest(index, request);
             return {};
+        }
         /* The evaluation of the memory report is a timer that waits in the
          * event source, which a held gate does not read. */
         if (isMemoryQuery(cursorQueue, request))
             armMemoryDeadline();
         return {.answered = true, .response = std::move(answer.response)};
+    }
+
+    [[nodiscard]] bool hasHeldWork() const noexcept override
+    {
+        return gpu_.hasSpooledWork();
+    }
+
+    /* One command of the spool runs on the renderer. What the last of them
+     * handed it is what the idle trim and the fence poll are for, as for a
+     * command that came from the guest. */
+    void runHeldWork() override
+    {
+        gpu_.replayOneSpooled();
+        if (gpu_.hasSpooledWork())
+            return;
+        if (fences_.empty() && gpu_.rendererHasPendingWork())
+            bringPollForward();
+        armIdleTrimTimer();
+    }
+
+    void dropHeldWork() noexcept override
+    {
+        gpu_.discardSpool();
+    }
+
+    [[nodiscard]] std::string takeHeldReport(std::size_t waiting) override
+    {
+        const auto figures = gpu_.takeHeldFigures();
+        const auto firstParked = std::move(heldFirstParked_);
+        heldFirstParked_.clear();
+        if (waiting == 0 && figures.answered == 0 && figures.spooled == 0 &&
+            firstParked.empty()) {
+            return {};
+        }
+        char text[512];
+        (void)std::snprintf(
+            text,
+            sizeof(text),
+            "held requests: waited=%zu answered=%zu spooled=%zu "
+            "peak_entries=%zu peak_bytes=%zu%s first_parked=%s",
+            waiting,
+            figures.answered,
+            figures.spooled,
+            figures.peakEntries,
+            figures.peakBytes,
+            figures.boundReached ? " bound_reached=1" : "",
+            firstParked.empty() ? "none" : firstParked.c_str());
+        return text;
     }
 
     /* The command, its context and fence, and for a submission its size and
@@ -493,6 +544,7 @@ public:
         pollDeadline_.disarmed();
         fences_.clear();
         gpu_.reset();
+        heldFirstParked_.clear();
         configChangePending_ = false;
         memoryChangePending_ = false;
     }
@@ -950,6 +1002,9 @@ private:
     bool displayLocked_ {};
     bool deliveredDisplay_ {};
     bool deliveredMemory_ {};
+    /* The first request a held gate left in its ring, until the gate's
+     * opening reports it. */
+    std::string heldFirstParked_;
     std::atomic_bool memoryTickArmed_ {};
     bool idleTrimTimerArmed_ {};
     UniqueDescriptor eventQueue_;
