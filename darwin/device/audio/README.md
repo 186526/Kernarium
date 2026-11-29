@@ -149,8 +149,9 @@ The mode is applied on the device thread, and setting it wakes that thread.
   carries on the output's own schedule. At the first period that is not silent,
   or when the word, the mode or the hold ends it, the clock passes to the mute
   and the output starts again on the thread that takes the session back, as
-  after an interruption, so the guest's ring never waits for the start; no
-  other silence rests, and macOS never does.
+  after an interruption, so the guest's ring never waits for the start. Sound
+  that arrives while the engine restarts after a rest is completed on the
+  clock and not played. No other silence rests, and macOS never does.
 
 The hub keeps levels, not a history: the mode with the number of times the
 application set it, whether the kept media session is paused, and the host's hold (the generation of the latest hold and
