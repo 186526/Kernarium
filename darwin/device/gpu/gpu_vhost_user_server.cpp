@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -297,6 +298,12 @@ public:
         return true;
     }
 
+    /* Neither queue holds a buffer the device only fills. */
+    [[nodiscard]] bool gatesRequestsWithoutReadableBytes() const noexcept override
+    {
+        return true;
+    }
+
     /* A fenced command can still be running on the host when the guest
      * suspends, and the guest's contexts and resources are alive across the
      * suspend: a ring disable must not reset the device under it. The
@@ -329,12 +336,245 @@ public:
             request, index == protocol::gpuCursorQueue);
     }
 
+    [[nodiscard]] HeldAnswer answerWhileHeld(
+        std::uint32_t index,
+        std::span<const std::uint8_t> request,
+        std::size_t responseCapacity) override
+    {
+        const bool cursorQueue = index == protocol::gpuCursorQueue;
+        auto answer = gpu_.processHeld(
+            request, cursorQueue, !fences_.empty(), responseCapacity);
+        if (!answer.answered) {
+            if (heldFirstParked_.empty())
+                heldFirstParked_ = describeRequest(index, request);
+            return {};
+        }
+        /* The evaluation of the memory report is a timer that waits in the
+         * event source, which a held gate does not read. */
+        if (isMemoryQuery(cursorQueue, request))
+            armMemoryDeadline();
+        return {.answered = true, .response = std::move(answer.response)};
+    }
+
+    [[nodiscard]] bool hasHeldWork() const noexcept override
+    {
+        return gpu_.hasSpooledWork();
+    }
+
+    /* One command of the spool runs on the renderer. What the last of them
+     * handed it is what the idle trim and the fence poll are for, as for a
+     * command that came from the guest. */
+    void runHeldWork() override
+    {
+        if (const auto destroyed = gpu_.replayOneSpooled()) {
+            /* As for a context the guest destroyed with the gate open. */
+            const bool held = !fences_.empty();
+            fences_.forgetContext(*destroyed);
+            if (held)
+                bringPollForward();
+        }
+        if (gpu_.hasSpooledWork())
+            return;
+        if (fences_.empty() && gpu_.rendererHasPendingWork())
+            bringPollForward();
+        armIdleTrimTimer();
+    }
+
+    /* The guest is ending while the gate keeps the host's GPU from it: what
+     * was kept never runs, and what the guest is owed behind a fence is
+     * answered without the renderer, so that its shutdown can finish. */
+    void dropHeldWork() noexcept override
+    {
+        gpu_.discardSpool();
+        try {
+            (void)fences_.completeAll();
+        } catch (const std::exception&) {
+            /* A completion that cannot be queued is not answered: the guest
+             * is ending, and what it was owed goes with the device's state. */
+            fences_.clear();
+        }
+    }
+
+    [[nodiscard]] std::string takeHeldReport(std::size_t waiting) override
+    {
+        const auto figures = gpu_.takeHeldFigures();
+        const auto firstParked = std::move(heldFirstParked_);
+        heldFirstParked_.clear();
+        if (waiting == 0 && figures.answered == 0 && figures.spooled == 0 &&
+            firstParked.empty()) {
+            return {};
+        }
+        char text[512];
+        (void)std::snprintf(
+            text,
+            sizeof(text),
+            "held requests: waited=%zu answered=%zu spooled=%zu "
+            "peak_entries=%zu peak_bytes=%zu%s first_parked=%s",
+            waiting,
+            figures.answered,
+            figures.spooled,
+            figures.peakEntries,
+            figures.peakBytes,
+            figures.boundReached ? " bound_reached=1" : "",
+            firstParked.empty() ? "none" : firstParked.c_str());
+        return text;
+    }
+
+    /* The command, its context and fence, and for a submission its size and
+     * first command word, which is a Virgl command's header: the command in
+     * its low byte, its length in words above bit 16. */
+    [[nodiscard]] std::string describeRequest(
+        std::uint32_t index,
+        std::span<const std::uint8_t> request) const override
+    {
+        if (request.size() < sizeof(protocol::GpuControlHeader))
+            return "short";
+        const auto header =
+            loadUnaligned<protocol::GpuControlHeader>(request.data());
+        const char* name = nullptr;
+        switch (static_cast<protocol::GpuCommand>(header.type)) {
+        case protocol::GpuCommand::getDisplayInfo: name = "GET_DISPLAY_INFO"; break;
+        case protocol::GpuCommand::resourceCreate2d: name = "RESOURCE_CREATE_2D"; break;
+        case protocol::GpuCommand::resourceUnref: name = "RESOURCE_UNREF"; break;
+        case protocol::GpuCommand::setScanout: name = "SET_SCANOUT"; break;
+        case protocol::GpuCommand::resourceFlush: name = "RESOURCE_FLUSH"; break;
+        case protocol::GpuCommand::transferToHost2d: name = "TRANSFER_TO_HOST_2D"; break;
+        case protocol::GpuCommand::resourceAttachBacking: name = "RESOURCE_ATTACH_BACKING"; break;
+        case protocol::GpuCommand::resourceDetachBacking: name = "RESOURCE_DETACH_BACKING"; break;
+        case protocol::GpuCommand::getCapsetInfo: name = "GET_CAPSET_INFO"; break;
+        case protocol::GpuCommand::getCapset: name = "GET_CAPSET"; break;
+        case protocol::GpuCommand::getEdid: name = "GET_EDID"; break;
+        case protocol::GpuCommand::resourceCreateBlob: name = "RESOURCE_CREATE_BLOB"; break;
+        case protocol::GpuCommand::setScanoutBlob: name = "SET_SCANOUT_BLOB"; break;
+        case protocol::GpuCommand::contextCreate: name = "CTX_CREATE"; break;
+        case protocol::GpuCommand::contextDestroy: name = "CTX_DESTROY"; break;
+        case protocol::GpuCommand::contextAttachResource: name = "CTX_ATTACH_RESOURCE"; break;
+        case protocol::GpuCommand::contextDetachResource: name = "CTX_DETACH_RESOURCE"; break;
+        case protocol::GpuCommand::resourceCreate3d: name = "RESOURCE_CREATE_3D"; break;
+        case protocol::GpuCommand::transferToHost3d: name = "TRANSFER_TO_HOST_3D"; break;
+        case protocol::GpuCommand::transferFromHost3d: name = "TRANSFER_FROM_HOST_3D"; break;
+        case protocol::GpuCommand::submit3d: name = "SUBMIT_3D"; break;
+        case protocol::GpuCommand::resourceMapBlob: name = "RESOURCE_MAP_BLOB"; break;
+        case protocol::GpuCommand::resourceUnmapBlob: name = "RESOURCE_UNMAP_BLOB"; break;
+        case protocol::GpuCommand::updateCursor: name = "UPDATE_CURSOR"; break;
+        case protocol::GpuCommand::moveCursor: name = "MOVE_CURSOR"; break;
+        case protocol::GpuCommand::umlGetMemory: name = "UML_GET_MEMORY"; break;
+        }
+        char text[320];
+        int length = name != nullptr
+            ? std::snprintf(text, sizeof(text), "%s", name)
+            : std::snprintf(text, sizeof(text), "0x%04x", header.type);
+        length += std::snprintf(
+            text + length,
+            sizeof(text) - static_cast<std::size_t>(length),
+            "%s ctx=%u%s",
+            index == protocol::gpuCursorQueue ? " cursorq" : "",
+            header.contextId,
+            (header.flags & protocol::gpuFlagFence) != 0 ? " fence" : "");
+        if (header.type ==
+                static_cast<std::uint32_t>(protocol::GpuCommand::submit3d) &&
+            request.size() >= sizeof(protocol::GpuSubmit3d)) {
+            const auto submit =
+                loadUnaligned<protocol::GpuSubmit3d>(request.data());
+            length += std::snprintf(
+                text + length,
+                sizeof(text) - static_cast<std::size_t>(length),
+                " size=%u",
+                submit.size);
+            if (submit.size >= sizeof(std::uint32_t) &&
+                request.size() >=
+                    sizeof(protocol::GpuSubmit3d) + sizeof(std::uint32_t)) {
+                const auto word = loadUnaligned<std::uint32_t>(
+                    request.data() + sizeof(protocol::GpuSubmit3d));
+                length += std::snprintf(
+                    text + length,
+                    sizeof(text) - static_cast<std::size_t>(length),
+                    " first=cmd%u/len%u",
+                    word & 0xffU,
+                    word >> 16U);
+                /* The commands the buffer holds, walked by their lengths:
+                 * each command once in the order it first appears, with its
+                 * count. A buffer that does not walk to its end says so. */
+                std::array<std::pair<std::uint32_t, std::size_t>, 12> kinds {};
+                std::size_t kindCount = 0;
+                bool tooMany = false;
+                bool walked = true;
+                /* The walk is bounded by the bytes that arrived: a size that
+                 * lies about them, or is not whole words, does not walk. */
+                const auto arrived =
+                    request.size() - sizeof(protocol::GpuSubmit3d);
+                const bool framed = submit.size <= arrived &&
+                    submit.size % sizeof(std::uint32_t) == 0;
+                const std::size_t words =
+                    framed ? submit.size / sizeof(std::uint32_t) : 0;
+                const auto* commands =
+                    request.data() + sizeof(protocol::GpuSubmit3d);
+                for (std::size_t at = 0, steps = 0; at < words; ++steps) {
+                    const auto header = loadUnaligned<std::uint32_t>(
+                        commands + at * sizeof(std::uint32_t));
+                    const auto commandLength = header >> 16U;
+                    if (at + 1U + commandLength > words || steps > (1U << 20U)) {
+                        walked = false;
+                        break;
+                    }
+                    const auto command = header & 0xffU;
+                    auto found = std::find_if(
+                        kinds.begin(),
+                        kinds.begin() + static_cast<std::ptrdiff_t>(kindCount),
+                        [&](const auto& kind) { return kind.first == command; });
+                    if (found != kinds.begin() + static_cast<std::ptrdiff_t>(kindCount)) {
+                        ++found->second;
+                    } else if (kindCount < kinds.size()) {
+                        kinds[kindCount++] = {command, 1U};
+                    } else {
+                        tooMany = true;
+                    }
+                    at += 1U + commandLength;
+                }
+                length += std::snprintf(
+                    text + length,
+                    sizeof(text) - static_cast<std::size_t>(length),
+                    " cmds=");
+                for (std::size_t kind = 0; kind < kindCount; ++kind) {
+                    const char* const separator = kind == 0 ? "" : ",";
+                    if (kinds[kind].second > 1) {
+                        length += std::snprintf(
+                            text + length,
+                            sizeof(text) - static_cast<std::size_t>(length),
+                            "%s%ux%zu",
+                            separator,
+                            kinds[kind].first,
+                            kinds[kind].second);
+                    } else {
+                        length += std::snprintf(
+                            text + length,
+                            sizeof(text) - static_cast<std::size_t>(length),
+                            "%s%u",
+                            separator,
+                            kinds[kind].first);
+                    }
+                    if (length >= static_cast<int>(sizeof(text)) - 24)
+                        break;
+                }
+                (void)std::snprintf(
+                    text + length,
+                    sizeof(text) - static_cast<std::size_t>(length),
+                    "%s%s",
+                    tooMany ? ",..." : "",
+                    !framed ? " (does not walk)"
+                            : walked ? "" : " (not walked to the end)");
+            }
+        }
+        return text;
+    }
+
     void reset() noexcept override
     {
         cancelFenceTimer(eventQueue_.get());
         pollDeadline_.disarmed();
         fences_.clear();
         gpu_.reset();
+        heldFirstParked_.clear();
         configChangePending_ = false;
         memoryChangePending_ = false;
     }
@@ -792,6 +1032,9 @@ private:
     bool displayLocked_ {};
     bool deliveredDisplay_ {};
     bool deliveredMemory_ {};
+    /* The first request a held gate left in its ring, until the gate's
+     * opening reports it. */
+    std::string heldFirstParked_;
     std::atomic_bool memoryTickArmed_ {};
     bool idleTrimTimerArmed_ {};
     UniqueDescriptor eventQueue_;

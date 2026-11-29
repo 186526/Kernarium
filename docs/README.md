@@ -13,6 +13,7 @@ investigation date.
 | Platform hardware video encoder: discovery, cache, sessions, recovery | [`../darwin/platform/README.md`](../darwin/platform/README.md) |
 | Platform camera interface: discovery, sessions, controls, stills, the synthetic camera | [`../darwin/platform/README.md`](../darwin/platform/README.md) |
 | Virtio camera device: live and blocked sessions, frames, stills, metadata, calibration | [`../darwin/device/camera/README.md`](../darwin/device/camera/README.md) |
+| Virtio GPU device: what it answers while the request gate is held | [`../darwin/device/gpu/README.md`](../darwin/device/gpu/README.md) |
 | Virtio vsock: the host end of the guest's vsock device, for a service such as adbd | [`../darwin/device/vsock/README.md`](../darwin/device/vsock/README.md) |
 | Virtio GNSS: the guest's `/dev/gnssN`, its wire contract and the NMEA epoch | [`../darwin/device/gnss/README.md`](../darwin/device/gnss/README.md) |
 | Virtio input: the touchscreen, the hardware keyboard, mouse and pointer, their connected state | [`../darwin/device/input/README.md`](../darwin/device/input/README.md) and [`../kernel/common/input/README.md`](../kernel/common/input/README.md) |

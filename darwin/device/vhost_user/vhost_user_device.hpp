@@ -103,6 +103,14 @@ public:
         std::uint64_t requestId,
         std::span<const std::uint8_t> request,
         std::size_t responseCapacity) = 0;
+    /* Whether a buffer with no readable bytes is a request to the gate. A
+     * device whose queues hold buffers it only fills (events) leaves them out
+     * of it, as without a gate; one whose guest sends such a buffer only by
+     * mistake has it held, answered or discarded like any other request. */
+    [[nodiscard]] virtual bool gatesRequestsWithoutReadableBytes() const noexcept
+    {
+        return false;
+    }
     /* The answer to a request that is not run because the guest that sent
      * it is ending and its gate has been told to discard (request_gate.hpp).
      * The guest's own shutdown waits for these completions, so the answer is
@@ -112,6 +120,52 @@ public:
      * Empty for a request whose queue returns no response. The device is not
      * called otherwise; this reads the request and changes nothing. */
     [[nodiscard]] virtual std::vector<std::uint8_t> discardedResponse(
+        std::uint32_t /* queueIndex */,
+        std::span<const std::uint8_t> /* request */) const
+    {
+        return {};
+    }
+    /* What a device does with a request while the gate is held
+     * (request_gate.hpp), when it can answer without the host's GPU: the
+     * request is `answered`, and the response is what it completes with (empty
+     * for a request that has none), or it stays where it is, in the ring, until
+     * the gate opens. Called on the server's thread for a request on an enabled
+     * queue, in the order the guest sent them, and never for one behind a
+     * request that stayed: a device's answers keep the guest's order. */
+    struct HeldAnswer final {
+        bool answered {};
+        std::vector<std::uint8_t> response;
+    };
+    [[nodiscard]] virtual HeldAnswer answerWhileHeld(
+        std::uint32_t /* queueIndex */,
+        std::span<const std::uint8_t> /* request */,
+        std::size_t /* responseCapacity */)
+    {
+        return {};
+    }
+    /* Whether the device holds work it answered while the gate was held and has
+     * yet to do. The server has it run before any request it takes once the
+     * gate is open, one call of runHeldWork() in each entry of the gate, so
+     * that a gate that closes again between two stops after the one: the work
+     * that is left waits for the next opening. It is dropped, never run, when
+     * the gate discards or the device resets; a device that owes the guest an
+     * answer for it completes that without the host's GPU, since the gate
+     * leaves its event source masked until the guest has gone. */
+    [[nodiscard]] virtual bool hasHeldWork() const noexcept { return false; }
+    virtual void runHeldWork() {}
+    virtual void dropHeldWork() noexcept {}
+    /* What the device did while the gate was held, for the one line the server
+     * prints when the gate opens, and the figures start again; empty when it
+     * did nothing. `waiting` is how many requests the hold left in the rings. */
+    [[nodiscard]] virtual std::string takeHeldReport(std::size_t /* waiting */)
+    {
+        return {};
+    }
+    /* A short description of a request for the debug log of the requests a
+     * closed gate held back (`UML_GPU_HELD_REQUEST_LOG`, vhost_user_server.cpp):
+     * its kind and what tells it from another of that kind. Reads the request
+     * and changes nothing; empty when the device has nothing to say. */
+    [[nodiscard]] virtual std::string describeRequest(
         std::uint32_t /* queueIndex */,
         std::span<const std::uint8_t> /* request */) const
     {

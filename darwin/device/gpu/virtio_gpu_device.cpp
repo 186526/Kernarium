@@ -63,6 +63,64 @@ namespace {
         headerPaddingIsZero(header);
 }
 
+/* The Virgl commands a held gate's spool may keep (processHeld), by number in
+ * virglrenderer's virgl_protocol.h: those that set state, create or destroy
+ * objects, draw, clear, copy or blit on the host, all of which take what they
+ * need from the command buffer, and answer the guest nothing. Left out are
+ * GET_QUERY_RESULT (21) and GET_QUERY_RESULT_QBO (42), which return host data,
+ * RESOURCE_INLINE_WRITE (9), which writes into the guest's pages when its
+ * resource is a buffer made of them (guestPageBuffer), TRANSFER3D (43) and
+ * COPY_TRANSFER3D (45), which read or write the guest's memory, SET_TWEAKS
+ * (46), PIPE_RESOURCE_CREATE (48) and everything numbered above, which make
+ * resources the device does not know of or reach hardware the host's renderer
+ * owns. END_TRANSFERS (44) is a no-op, which Mesa pads the transfer part of
+ * every submission with. */
+constexpr std::uint64_t spoolableCommandMask =
+    (((std::uint64_t {1} << 42U) - 1U) &
+     ~((std::uint64_t {1} << 9U) | (std::uint64_t {1} << 21U))) |
+    (std::uint64_t {1} << 44U) | (std::uint64_t {1} << 47U);
+
+/* A buffer the renderer keeps in the guest's own pages: a PIPE_BUFFER whose
+ * bind is VIRGL_BIND_CUSTOM (the renderer copies it from the pages when they
+ * are attached, into them when they are detached) or VIRGL_BIND_STAGING (its
+ * only storage). Creating, backing, unbacking and ending one touch pages the
+ * guest may have reused by the time a kept command runs, so they stay in the
+ * ring. */
+constexpr std::uint32_t pipeBufferTarget = 0;
+constexpr std::uint32_t virglBindCustom = std::uint32_t {1} << 17U;
+constexpr std::uint32_t virglBindStaging = std::uint32_t {1} << 19U;
+
+[[nodiscard]] constexpr bool guestPageBuffer(
+    std::uint32_t target, std::uint32_t bind) noexcept
+{
+    return target == pipeBufferTarget &&
+        (bind & (virglBindCustom | virglBindStaging)) != 0;
+}
+
+/* Whether every command in a submission's buffer, walked by the lengths in
+ * their headers (command in the low byte, length in words above bit 16), may
+ * be kept, and the buffer ends with a command. */
+[[nodiscard]] bool spoolableCommandBuffer(
+    std::span<const std::uint8_t> commands) noexcept
+{
+    const std::size_t words = commands.size() / sizeof(std::uint32_t);
+    for (std::size_t at = 0; at < words;) {
+        std::uint32_t header = 0;
+        std::memcpy(
+            &header, commands.data() + at * sizeof(std::uint32_t),
+            sizeof(header));
+        const std::uint32_t command = header & 0xffU;
+        const std::size_t length = header >> 16U;
+        if (command >= 64U ||
+            ((spoolableCommandMask >> command) & 1U) == 0 ||
+            length > words - at - 1U) {
+            return false;
+        }
+        at += 1U + length;
+    }
+    return true;
+}
+
 /* The software renderer of the iOS Simulator has no Vulkan driver, so the
  * device offers no Venus capset there and refuses a guest that asks for one. */
 #if UML_GPU_DEVICE_TESTING
@@ -82,9 +140,13 @@ namespace {
 #if UML_GPU_DEVICE_TESTING
 #define UML_GPU_DEVICE_MEMORY dependencies_.deviceMemory()
 #define UML_GPU_RECLAIM_MEMORY dependencies_.reclaimCachedMemory()
+#define UML_GPU_HELD_SPOOL_ENTRIES dependencies_.heldSpoolEntries()
+#define UML_GPU_HELD_SPOOL_BYTES dependencies_.heldSpoolBytes()
 #else
 #define UML_GPU_DEVICE_MEMORY VirglRenderer::deviceMemory()
 #define UML_GPU_RECLAIM_MEMORY VirglRenderer::reclaimCachedMemory()
+#define UML_GPU_HELD_SPOOL_ENTRIES heldSpoolMaximumEntries
+#define UML_GPU_HELD_SPOOL_BYTES heldSpoolMaximumBytes
 #endif
 
 /* The memory report's wire is the kernel's header; the host's own names for
@@ -925,6 +987,9 @@ void VirtioGpuDevice::reset() noexcept
     /* No wake may reach the transport once the guest is gone, and the
      * ledger's clear below is no change anyone is told of. */
     UML_GPU_LEDGER.setObserver({});
+    discardSpool();
+    heldFigures_ = {};
+    capsetCache_.clear();
     memoryPressure_.unsubscribe();
     UML_GPU_DISPLAY.setGuestReclaims(false);
     memoryGeneration_ = 0;
@@ -1129,7 +1194,13 @@ std::variant<VirglRenderer::Capset, protocol::GpuResponse>
 VirtioGpuDevice::rendererCapset(std::uint32_t capsetId) const
 {
     try {
-        return UML_GPU_RENDERER.capset(capsetId);
+        if (const auto cached = capsetCache_.find(capsetId);
+            cached != capsetCache_.end()) {
+            return cached->second;
+        }
+        auto fetched = UML_GPU_RENDERER.capset(capsetId);
+        capsetCache_.insert_or_assign(capsetId, fetched);
+        return fetched;
     } catch (const std::bad_alloc&) {
         return protocol::GpuResponse::errorOutOfMemory;
     } catch (const std::exception&) {
@@ -1286,6 +1357,384 @@ bool VirtioGpuDevice::canProcessWhileFencesPending(
     default:
         return false;
     }
+}
+
+VirtioGpuDevice::ResourceView VirtioGpuDevice::resourceInView(
+    std::uint32_t id) const
+{
+    if (const auto kept = heldResources_.find(id); kept != heldResources_.end()) {
+        if (!kept->second)
+            return {};
+        return {.kind = ResourceView::Kind::virgl, .backed = *kept->second};
+    }
+    if (const auto virgl = virglResources_.find(id);
+        virgl != virglResources_.end()) {
+        return {
+            .kind = ResourceView::Kind::virgl,
+            .backed = !virgl->second.vectors.empty(),
+            .guestPages = virgl->second.guestPages,
+        };
+    }
+    if (const auto blob = blobResources_.find(id); blob != blobResources_.end()) {
+        return {
+            .kind = ResourceView::Kind::blob,
+            .venus = blob->second.venus,
+            .unmapped = blob->second.mappingState ==
+                BlobResource::MappingState::unmapped,
+        };
+    }
+    if (resources_.contains(id))
+        return {.kind = ResourceView::Kind::twoDimensional};
+    return {};
+}
+
+bool VirtioGpuDevice::contextInView(std::uint32_t id) const
+{
+    if (const auto kept = heldContexts_.find(id); kept != heldContexts_.end())
+        return kept->second;
+    return contexts_.contains(id);
+}
+
+bool VirtioGpuDevice::capsetReadyWithoutRenderer(
+    std::span<const std::uint8_t> request,
+    const protocol::GpuControlHeader& header) const
+{
+    std::optional<std::uint32_t> capsetId;
+    if (header.type ==
+        static_cast<std::uint32_t>(protocol::GpuCommand::getCapsetInfo)) {
+        const auto* query = readStructure<protocol::GpuGetCapsetInfo>(request);
+        if (query == nullptr)
+            return true;
+        if (query->capsetIndex == protocol::virglCapsetIndex)
+            capsetId = protocol::virglCapsetId;
+        else if (query->capsetIndex == protocol::virgl2CapsetIndex)
+            capsetId = protocol::virgl2CapsetId;
+        else if (UML_GPU_VENUS_OFFERED &&
+                 query->capsetIndex == protocol::venusCapsetIndex)
+            capsetId = protocol::venusCapsetId;
+    } else {
+        const auto* query = readStructure<protocol::GpuGetCapset>(request);
+        if (query == nullptr)
+            return true;
+        if (query->capsetId == protocol::virglCapsetId ||
+            query->capsetId == protocol::virgl2CapsetId ||
+            (UML_GPU_VENUS_OFFERED &&
+             query->capsetId == protocol::venusCapsetId)) {
+            capsetId = query->capsetId;
+        }
+    }
+    /* A set the device does not offer is refused without asking the renderer. */
+    return !capsetId || capsetCache_.contains(*capsetId);
+}
+
+std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
+    std::span<const std::uint8_t> request,
+    const protocol::GpuControlHeader& header) const
+{
+    using Type = HeldEffect::Type;
+    switch (static_cast<protocol::GpuCommand>(header.type)) {
+    case protocol::GpuCommand::contextCreate: {
+        const auto* create = readStructure<protocol::GpuContextCreate>(request);
+        if (create == nullptr)
+            return std::nullopt;
+        const auto capset = create->contextInit & protocol::contextInitCapsetMask;
+        /* Venus contexts stay in the ring, and so does what this refuses. */
+        if (create->header.contextId == protocol::invalidContextId ||
+            create->nameLength > protocol::maximumContextDebugNameLength ||
+            (capset != 0 && capset != protocol::virglCapsetId &&
+             capset != protocol::virgl2CapsetId) ||
+            (create->contextInit & ~protocol::contextInitCapsetMask) != 0 ||
+            contextInView(create->header.contextId)) {
+            return std::nullopt;
+        }
+        return HeldEffect {Type::contextMade, create->header.contextId};
+    }
+
+    case protocol::GpuCommand::contextDestroy:
+        if (header.contextId == protocol::invalidContextId ||
+            !contextInView(header.contextId) ||
+            venusContexts_.contains(header.contextId)) {
+            return std::nullopt;
+        }
+        return HeldEffect {Type::contextEnded, header.contextId};
+
+    case protocol::GpuCommand::contextAttachResource:
+    case protocol::GpuCommand::contextDetachResource: {
+        const auto* attachment =
+            readStructure<protocol::GpuContextResource>(request);
+        if (attachment == nullptr || venusContexts_.contains(header.contextId))
+            return std::nullopt;
+        const auto resource = resourceInView(attachment->resourceId);
+        if (resource.kind == ResourceView::Kind::blob && resource.venus)
+            return std::nullopt;
+        if (static_cast<protocol::GpuCommand>(header.type) ==
+                protocol::GpuCommand::contextAttachResource &&
+            (!contextInView(header.contextId) ||
+             (resource.kind != ResourceView::Kind::virgl &&
+              resource.kind != ResourceView::Kind::blob))) {
+            return std::nullopt;
+        }
+        return HeldEffect {};
+    }
+
+    case protocol::GpuCommand::submit3d: {
+        const auto* submit = readStructure<protocol::GpuSubmit3d>(request);
+        if (submit == nullptr ||
+            submit->size > protocol::maximumGpuSubmitSize ||
+            submit->size % protocol::gpuCommandWordSize != 0 ||
+            submit->size != request.size() - sizeof(*submit) ||
+            venusContexts_.contains(header.contextId) ||
+            !contextInView(header.contextId) ||
+            !spoolableCommandBuffer(
+                request.subspan(sizeof(*submit), submit->size))) {
+            return std::nullopt;
+        }
+        return HeldEffect {};
+    }
+
+    case protocol::GpuCommand::resourceCreate3d: {
+        const auto* create = readStructure<protocol::GpuResourceCreate3d>(request);
+        if (create == nullptr ||
+            create->resourceId == protocol::invalidResourceId ||
+            create->width == 0 || create->height == 0 ||
+            create->depth == 0 || create->arraySize == 0 ||
+            guestPageBuffer(create->target, create->bind) ||
+            resourceInView(create->resourceId).kind !=
+                ResourceView::Kind::none) {
+            return std::nullopt;
+        }
+        return HeldEffect {Type::resourceMade, create->resourceId};
+    }
+
+    case protocol::GpuCommand::resourceUnref: {
+        const auto* reference =
+            readStructure<protocol::GpuResourceReference>(request);
+        if (reference == nullptr)
+            return std::nullopt;
+        /* A blob that is mapped, or being mapped, stays: ending it waits for
+         * the guest's mapping to go. A 2D resource does too, since it may be
+         * the scanout. */
+        const auto resource = resourceInView(reference->resourceId);
+        if ((resource.kind == ResourceView::Kind::virgl &&
+             !resource.guestPages) ||
+            (resource.kind == ResourceView::Kind::blob && !resource.venus &&
+             resource.unmapped)) {
+            return HeldEffect {Type::resourceEnded, reference->resourceId};
+        }
+        return std::nullopt;
+    }
+
+    case protocol::GpuCommand::resourceAttachBacking: {
+        const auto* attach = readStructure<protocol::GpuAttachBacking>(request);
+        if (attach == nullptr || attach->entryCount == 0 ||
+            attach->entryCount > protocol::maximumResourceBackingEntries) {
+            return std::nullopt;
+        }
+        const auto resource = resourceInView(attach->resourceId);
+        std::vector<iovec> vectors;
+        if (resource.kind != ResourceView::Kind::virgl || resource.backed ||
+            resource.guestPages ||
+            !parseBacking(request, sizeof(*attach), attach->entryCount, vectors)) {
+            return std::nullopt;
+        }
+        return HeldEffect {Type::resourceBacked, attach->resourceId};
+    }
+
+    case protocol::GpuCommand::resourceDetachBacking: {
+        const auto* reference =
+            readStructure<protocol::GpuResourceReference>(request);
+        if (reference == nullptr)
+            return std::nullopt;
+        const auto resource = resourceInView(reference->resourceId);
+        if (resource.kind != ResourceView::Kind::virgl || resource.guestPages)
+            return std::nullopt;
+        return HeldEffect {Type::resourceUnbacked, reference->resourceId};
+    }
+
+    default:
+        return std::nullopt;
+    }
+}
+
+VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
+    std::span<const std::uint8_t> request,
+    bool cursorQueue,
+    bool fencesOwed,
+    std::size_t responseCapacity)
+{
+    /* The device has no cursor plane: its commands are consumed. */
+    if (cursorQueue)
+        return {.answered = true};
+    /* The caller's own refusals, which it makes before it runs a request. */
+    if (responseCapacity < sizeof(protocol::GpuControlHeader))
+        return {.answered = true};
+    const auto* headerPointer = readStructure<protocol::GpuControlHeader>(request);
+    if (headerPointer == nullptr) {
+        return {
+            .answered = true,
+            .response = response(
+                protocol::GpuControlHeader {},
+                protocol::GpuResponse::errorInvalidParameter),
+        };
+    }
+    const protocol::GpuControlHeader header = *headerPointer;
+    const bool fenced = (header.flags & protocol::gpuFlagFence) != 0;
+
+    switch (static_cast<protocol::GpuCommand>(header.type)) {
+    case protocol::GpuCommand::getCapsetInfo:
+    case protocol::GpuCommand::getCapset:
+        if (!capsetReadyWithoutRenderer(request, header))
+            return {};
+        [[fallthrough]];
+    case protocol::GpuCommand::getDisplayInfo:
+    case protocol::GpuCommand::getEdid:
+    case protocol::GpuCommand::umlGetMemory: {
+        /* An answer that carries a fence retires it, so it waits for the
+         * fences owed before it, as every fence does. */
+        if (fenced && fencesOwed)
+            return {};
+        auto result = processWithDeferredFence(
+            request, false, 0, responseCapacity);
+        ++heldFigures_.answered;
+        return {.answered = true, .response = std::move(result.response)};
+    }
+    default:
+        break;
+    }
+
+    if (fencesOwed || spool_.size() >= UML_GPU_HELD_SPOOL_ENTRIES ||
+        request.size() > UML_GPU_HELD_SPOOL_BYTES - spoolBytes_) {
+        if (!fencesOwed)
+            heldFigures_.boundReached = true;
+        return {};
+    }
+    const auto effect = heldEffect(request, header);
+    if (!effect)
+        return {};
+    /* The view of the numbers the kept commands made and ended is released
+     * when the spool is empty, which a gate that closes again before then
+     * never lets it be: it is bounded as the spool is, and a command that
+     * would add a number past the bound stays in its ring. */
+    if (effect->type != HeldEffect::Type::none) {
+        const bool context = effect->type == HeldEffect::Type::contextMade ||
+            effect->type == HeldEffect::Type::contextEnded;
+        const bool known = context ? heldContexts_.contains(effect->id)
+                                   : heldResources_.contains(effect->id);
+        if (!known &&
+            heldContexts_.size() + heldResources_.size() >=
+                UML_GPU_HELD_SPOOL_ENTRIES) {
+            heldFigures_.boundReached = true;
+            return {};
+        }
+    }
+    try {
+        spool_.emplace_back(request.begin(), request.end());
+        try {
+            switch (effect->type) {
+            case HeldEffect::Type::none:
+                break;
+            case HeldEffect::Type::contextMade:
+                heldContexts_.insert_or_assign(effect->id, true);
+                break;
+            case HeldEffect::Type::contextEnded:
+                heldContexts_.insert_or_assign(effect->id, false);
+                break;
+            case HeldEffect::Type::resourceMade:
+            case HeldEffect::Type::resourceUnbacked:
+                heldResources_.insert_or_assign(effect->id, false);
+                break;
+            case HeldEffect::Type::resourceBacked:
+                heldResources_.insert_or_assign(effect->id, true);
+                break;
+            case HeldEffect::Type::resourceEnded:
+                heldResources_.insert_or_assign(effect->id, std::nullopt);
+                break;
+            }
+        } catch (...) {
+            spool_.pop_back();
+            throw;
+        }
+    } catch (const std::bad_alloc&) {
+        return {};
+    }
+    spoolBytes_ += request.size();
+    ++heldFigures_.spooled;
+    heldFigures_.peakEntries =
+        std::max(heldFigures_.peakEntries, spool_.size());
+    heldFigures_.peakBytes = std::max(heldFigures_.peakBytes, spoolBytes_);
+    return {
+        .answered = true,
+        .response = response(header, protocol::GpuResponse::okNoData),
+    };
+}
+
+std::optional<std::uint32_t> VirtioGpuDevice::replayOneSpooled() noexcept
+{
+    if (spool_.empty())
+        return std::nullopt;
+    auto bytes = std::move(spool_.front());
+    spool_.pop_front();
+    spoolBytes_ -= bytes.size();
+    /* The guest's answer, and the fence it carried, went when the command was
+     * kept. */
+    protocol::GpuControlHeader header {};
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    header.flags &=
+        ~(protocol::gpuFlagFence | protocol::gpuFlagInfoRingIndex);
+    header.fenceId = 0;
+    header.ringIndex = 0;
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    std::uint32_t outcome = static_cast<std::uint32_t>(
+        protocol::GpuResponse::errorUnspecified);
+    std::optional<std::uint32_t> destroyedContextId;
+    try {
+        const auto reply = processInternal(
+            bytes, false, 0, nullptr, &destroyedContextId);
+        if (reply.size() >= sizeof(header)) {
+            protocol::GpuControlHeader answer {};
+            std::memcpy(&answer, reply.data(), sizeof(answer));
+            outcome = answer.type;
+        }
+    } catch (...) {
+    }
+    if (outcome != static_cast<std::uint32_t>(protocol::GpuResponse::okNoData)) {
+        if (replayFailures_++ == 0) {
+            firstReplayFailureCommand_ = header.type;
+            firstReplayFailureResponse_ = outcome;
+        }
+    }
+    if (!spool_.empty())
+        return destroyedContextId;
+    heldContexts_.clear();
+    heldResources_.clear();
+    if (replayFailures_ != 0) {
+        /* One line for the whole replay, whatever failed in it. */
+        std::fprintf(
+            stderr,
+            "Virtio-GPU held replay: %zu command(s) failed, the first "
+            "command 0x%04x with response 0x%04x\n",
+            replayFailures_,
+            firstReplayFailureCommand_,
+            firstReplayFailureResponse_);
+        replayFailures_ = 0;
+    }
+    return destroyedContextId;
+}
+
+void VirtioGpuDevice::discardSpool() noexcept
+{
+    spool_.clear();
+    spoolBytes_ = 0;
+    heldContexts_.clear();
+    heldResources_.clear();
+    replayFailures_ = 0;
+}
+
+VirtioGpuDevice::HeldFigures VirtioGpuDevice::takeHeldFigures() noexcept
+{
+    const auto figures = heldFigures_;
+    heldFigures_ = {};
+    return figures;
 }
 
 int VirtioGpuDevice::pollContextFences(
@@ -1653,6 +2102,8 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     .target = create->target,
                     .width = create->width,
                     .height = create->height,
+                    .guestPages =
+                        guestPageBuffer(create->target, create->bind),
                 });
         } catch (const std::bad_alloc&) {
             UML_GPU_LEDGER.resourceReleased(create->resourceId);

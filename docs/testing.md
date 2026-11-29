@@ -194,7 +194,11 @@ request's acknowledgement and the end of the main socket during it, in time the
 test moves, and
 `gpu-device-suspend-held-fence` the Virtio-GPU device's fenced command across
 one, on a renderer the test controls; `gpu-device-fence-poll` when that device
-polls the fences it holds. A driver path that only a
+polls the fences it holds; `gpu-device-held-gate` what the device answers while the
+request gate is closed, that its own timers wait for the gate, and the log of
+what waited (`UML_GPU_HELD_REQUEST_LOG`); `gpu-device-held-spool` the commands
+it keeps and runs at the opening, the ones that wait, and the spool's order,
+bounds and discard, each counting what the renderer was asked meanwhile. A driver path that only a
 misbehaving device reaches, such as a device that was reset during a suspend
 (`guest-video-camera-reset`) or is late to stop a stream
 (`guest-video-camera-slow-clear`, `guest-video-camera-slow-stop`), is reached by

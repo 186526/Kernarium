@@ -137,6 +137,14 @@ public:
      * any thread. Nothing while no renderer with a budget exists. */
     static std::uint64_t reclaimCachedMemory() noexcept;
 
+    /* While the application holds the guest's GPU requests (the gate of
+     * request_gate.hpp is closed) the host's GPU is not to be used, and a
+     * reclaim, which frees driver allocations and so touches it, does nothing:
+     * it returns 0. Setting it waits for a reclaim that is inside; any thread. */
+    static void setBackgroundHeld(bool held) noexcept;
+    /* Whether it is set. */
+    [[nodiscard]] static bool backgroundHeld() noexcept;
+
     VirglRenderer(const VirglRenderer&) = delete;
     VirglRenderer& operator=(const VirglRenderer&) = delete;
 

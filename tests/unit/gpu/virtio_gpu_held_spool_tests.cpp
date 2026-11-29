@@ -1,0 +1,765 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// What the device keeps while the request gate is closed and runs when it
+// opens (VirtioGpuDevice::processHeld): the production device behind the
+// production transport, on a renderer that counts what it is asked, with the
+// gate the runtime closes while the application is in the background and the
+// guest keeps running (Andarium's Keep media playing).
+//
+// A command that needs nothing of the host's GPU is answered at once and
+// kept, in order, with the fence it carried answered and not run; it runs
+// when the gate opens. A command that needs the host's GPU or its data stays
+// in its ring, and so do the ones behind it. Nothing reaches the renderer
+// while the gate is closed: every row counts what it was asked.
+//
+// Each row names the mutant that turns it red, which the row's author ran.
+#include "held_gate_support.hpp"
+
+#include "virtio_gpu_device.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <string>
+#include <thread>
+
+namespace uml::gpu::testing {
+namespace {
+
+using Events = std::vector<std::string>;
+
+const HeldSetup creationsSucceed {
+    .renderer = [](FenceHoldingRenderer& renderer) { renderer.setCreationsSucceed(true); },
+    .beforeHold = {},
+};
+
+/* A buffer of the commands that change state, create and destroy objects and
+ * draw, the way a guest's flush of its command stream sends them: a context
+ * made current (SET_SUB_CTX), an object created, a framebuffer set, a clear, a
+ * draw and an object destroyed. */
+[[nodiscard]] std::vector<std::uint8_t> mixedSubmit(std::uint64_t fence)
+{
+    return submitOf(heldContextId, fence, {
+        virglCommand(28, 1), 1U,
+        virglCommand(1, 0),
+        virglCommand(5, 0),
+        virglCommand(7, 0),
+        virglCommand(8, 0),
+        virglCommand(3, 0),
+    });
+}
+
+bool noGuestReads(std::uint64_t, std::span<std::uint8_t>)
+{
+    return false;
+}
+
+std::span<std::uint8_t> noGuestMappings(std::uint64_t, std::size_t)
+{
+    return {};
+}
+
+/* Whether any renderer event names the id. */
+[[nodiscard]] bool mentions(const Events& events, const std::string& id)
+{
+    for (const auto& event : events) {
+        if (event.size() > id.size() && event.compare(event.size() - id.size() - 1, 1, " ") == 0 &&
+            event.compare(event.size() - id.size(), id.size(), id) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* A request that needs nothing of the host's GPU, and that the device
+ * answers while the gate is closed: the display, the memory report and a
+ * cursor command. The cursor command is consumed.
+ * Mutant: the device answers none of them while held. */
+void queriesAreAnsweredFromTheDevicesOwnFigures()
+{
+    HeldSetup setup;
+    setup.renderer = [](FenceHoldingRenderer& renderer) { renderer.offerDeviceMemory(true); };
+    withClosedGate([](Held& held) {
+        const auto info = send(held, displayInfoQuery(), sizeof(protocol::GpuDisplayInfo));
+        const auto memory = send(held, memoryQuery(), sizeof(virtio_gpu_uml_memory));
+        requireAnsweredWithoutTheGpu(held, 2, "a query was not answered while the gate was closed");
+        require(held.guest.responseType(info) == GpuResponse::okDisplayInfo);
+        require(held.guest.responseType(memory) == GpuResponse::okUmlMemory);
+        held.guest.postCursor(cursorCommand());
+        held.guest.kickCursor();
+        awaitCondition([&] { return held.guest.cursorUsed() == 1; });
+        require(held.calls() == 0, "a cursor command reached the renderer");
+    }, setup);
+}
+
+/* A query for a capability set that the guest has fetched already is
+ * answered from the device's copy, with nothing asked of the renderer, and so
+ * is one of a kind the device does not offer, which it refuses; a set it has
+ * not fetched stays in its ring, with the requests behind it, and runs when
+ * the gate opens.
+ * Mutant: the capability sets are not kept (the device asks the renderer
+ * each time, so the cached query waits as the uncached one does). */
+void aCachedCapsetIsAnsweredAndAnUncachedOneWaits()
+{
+    HeldSetup setup;
+    setup.beforeHold = [](OpenGate& open) {
+        constexpr std::size_t room = sizeof(protocol::GpuCapsetInfo);
+        const auto fetched = sendOpen(open, capsetInfoQuery(protocol::virglCapsetIndex), room);
+        require(open.guest.responseType(fetched) == GpuResponse::okCapsetInfo);
+    };
+    withClosedGate([](Held& held) {
+        constexpr std::size_t room = sizeof(protocol::GpuCapsetInfo);
+        const auto cached = send(held, capsetInfoQuery(protocol::virglCapsetIndex), room);
+        const auto refused = send(held, capsetQuery(99));
+        requireAnsweredWithoutTheGpu(held, 2,
+            "a capability set that was fetched was not answered while the gate was closed");
+        require(held.guest.responseType(cached) == GpuResponse::okCapsetInfo);
+        require(held.guest.responseType(refused) == GpuResponse::errorInvalidParameter);
+        const auto uncached = send(held, capsetInfoQuery(protocol::virgl2CapsetIndex), room);
+        const auto behind = send(held, capsetInfoQuery(protocol::virglCapsetIndex), room);
+        held.guest.kickControl();
+        settle(held.socket);
+        require(held.answered() == 2 && held.calls() == 0,
+                "an unfetched capability set was answered, or the renderer asked, while the gate was closed");
+        releaseAndRequireAnswersInOrder(held, {cached, refused, uncached, behind});
+        require((held.events() == Events {"capset " + std::to_string(protocol::virgl2CapsetId)}),
+                "the renderer was asked for something other than the unfetched set, once");
+        require(held.guest.responseType(uncached) == GpuResponse::okCapsetInfo);
+    }, setup);
+}
+
+/* A submission of mixed commands, with a fence, is answered with the fence,
+ * kept, and run when the gate opens without it.
+ * Mutant: the submission's commands are not checked, so any is kept (the
+ * rows below that name a command are red); or none is kept (this row is). */
+void aMixedFencedSubmissionIsKeptAndAnswered()
+{
+    withClosedGate([](Held& held) {
+        const auto submit = send(held, mixedSubmit(heldFenceId));
+        requireAnsweredWithoutTheGpu(held, 1, "a mixed submission was not answered while held");
+        const auto answer = held.guest.responseTo(submit);
+        require(answer.type == static_cast<std::uint32_t>(GpuResponse::okNoData) &&
+                    (answer.flags & protocol::gpuFlagFence) != 0 && answer.fenceId == heldFenceId &&
+                    answer.contextId == heldContextId,
+                "the answer is not the submission's, with its fence");
+        held.gate.release();
+        awaitCondition([&] { return held.renderer.submissions() == 1; });
+        settle(held.socket);
+        require(held.answered() == 1 && held.renderer.fencesCreated() == 0);
+    });
+}
+
+/* The creation and the end of a resource and of a context, in the order a
+ * guest's teardown and next start send them, are answered at once and judged
+ * against what the commands before them will have made: a resource's end then
+ * its creation under the same number, and a context's end then its creation,
+ * are as valid as they will be when they run. They run in the order sent.
+ * Mutant: the device judges each command against its own tables, which the
+ * commands kept before it have not changed yet (the creation of the number
+ * that is still in use waits, and the row is red). */
+void aNumberReusedWhileHeldIsAnsweredAsItWillBe()
+{
+    HeldSetup setup = creationsSucceed;
+    setup.beforeHold = [](OpenGate& open) {
+        (void)sendOpen(open, resourceCreate3d(heldContextId, 11));
+    };
+    withClosedGate([](Held& held) {
+        const auto unref = send(held, resourceUnref(11));
+        const auto create = send(held, resourceCreate3d(heldContextId, 11));
+        const auto destroy = send(held, contextDestroy(heldContextId));
+        const auto make = send(held, contextCreate(heldContextId));
+        const auto submit = send(held, fencedEmptySubmit(heldContextId, heldFenceId));
+        requireAnsweredWithoutTheGpu(held, 5, "a command was not answered while the gate was closed");
+        requireAnswersInOrder(held, {unref, create, destroy, make, submit});
+        for (const auto number : {unref, create, destroy, make, submit})
+            require(held.guest.responseType(number) == GpuResponse::okNoData);
+        held.gate.release();
+        awaitCondition([&] { return held.renderer.submissions() == 1; });
+        settle(held.socket);
+        require((held.events() == Events {
+                    "unref 11", "createResource3d 11", "destroyContext 3", "createContext 3", "submit 3"}),
+                "the commands did not run in the order they were sent");
+        require(held.answered() == 5);
+    }, setup);
+}
+
+/* A creation of a number that is in use, which the device would refuse, waits
+ * and is refused when it runs; so does a context made twice.
+ * Mutant: the device judges each command by what it can parse and not by the
+ * numbers in use. */
+void aCreationOfANumberInUseWaitsToBeRefused()
+{
+    HeldSetup setup = creationsSucceed;
+    setup.beforeHold = [](OpenGate& open) {
+        (void)sendOpen(open, resourceCreate3d(heldContextId, 11));
+    };
+    withClosedGate([](Held& held) {
+        const auto create = send(held, resourceCreate3d(heldContextId, 11));
+        const auto make = send(held, contextCreate(heldContextId));
+        requireNoAnswer(held, "a creation of a number in use was answered while held");
+        releaseAndRequireAnswersInOrder(held, {create, make});
+        require(held.guest.responseType(create) == GpuResponse::errorInvalidParameter,
+                "the device did not refuse the number in use once the gate opened");
+        require(held.guest.responseType(make) == GpuResponse::errorInvalidParameter);
+    }, setup);
+}
+
+/* A resource's backing is attached and detached in order while the gate is
+ * closed, judged against the commands before it: attaching one that is
+ * attached waits to be refused.
+ * Mutant: the view of the backing is not kept. */
+void aBackingIsAttachedAndDetachedInOrder()
+{
+    HeldSetup setup = creationsSucceed;
+    setup.beforeHold = [](OpenGate& open) {
+        (void)sendOpen(open, resourceCreate3d(heldContextId, 11));
+    };
+    withClosedGate([](Held& held) {
+        const auto attach = send(held, resourceAttachBacking(11));
+        const auto detach = send(held, resourceDetachBacking(11));
+        const auto again = send(held, resourceAttachBacking(11));
+        requireAnsweredWithoutTheGpu(held, 3, "a backing command was not answered while held");
+        const auto twice = send(held, resourceAttachBacking(11));
+        held.guest.kickControl();
+        settle(held.socket);
+        require(held.answered() == 3 && held.calls() == 0,
+                "a second attachment was answered while held");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 4; });
+        require(held.guest.responseType(twice) == GpuResponse::errorInvalidParameter);
+        require((held.events() == Events {"attachBacking 11", "detachBacking 11", "attachBacking 11"}),
+                "the backing did not follow the order it was sent in");
+        (void)attach;
+        (void)detach;
+        (void)again;
+    }, setup);
+}
+
+/* The end of a host-visible blob that is not mapped is kept like the end of
+ * a resource; the end of a Venus context's blob waits.
+ * Mutant: every blob's end is kept, or none is. */
+void aBlobsEndIsKeptUnlessItIsVenus()
+{
+    HeldSetup setup = creationsSucceed;
+    setup.beforeHold = [](OpenGate& open) {
+        (void)sendOpen(open, contextCreate(5, protocol::venusCapsetId));
+        (void)sendOpen(open, resourceCreateBlob(heldContextId, 22));
+        (void)sendOpen(open, resourceCreateBlob(5, 23));
+    };
+    withClosedGate([](Held& held) {
+        const auto plain = send(held, resourceUnref(22));
+        requireAnsweredWithoutTheGpu(held, 1, "the end of a blob was not answered while held");
+        const auto venus = send(held, resourceUnref(23));
+        held.guest.kickControl();
+        settle(held.socket);
+        require(held.answered() == 1 && held.calls() == 0,
+                "the end of a Venus blob was answered while held");
+        (void)plain;
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 2; });
+        require(held.guest.responseType(venus) == GpuResponse::okNoData);
+        require((held.events() == Events {"unref 22", "unref 23"}));
+    }, setup);
+}
+
+/* A request the device cannot answer without the host stays in its ring,
+ * with a request behind it that the device could have kept, and both run, in
+ * order, when the gate opens. */
+void requireItWaits(
+    const char* what,
+    const std::vector<std::uint8_t>& request,
+    const HeldSetup& setup = {},
+    std::size_t room = sizeof(protocol::GpuControlHeader))
+{
+    withClosedGate([&](Held& held) {
+        const auto waiting = send(held, request, room);
+        const auto behind = send(held, fencedEmptySubmit(heldContextId, heldFenceId));
+        requireNoAnswer(held, what);
+        releaseAndRequireAnswersInOrder(held, {waiting, behind});
+    }, setup);
+}
+
+/* The commands of a submission that return host data, move data between the
+ * host and the guest's memory, or make something the device has no record of
+ * keep the submission in its ring, as does one that does not walk to its end
+ * or holds a command no one knows.
+ * Mutant: the command check keeps every submission whose first command is
+ * known, or follows the design's first list of numbers (21, 43, 44, 45, 47),
+ * or keeps RESOURCE_INLINE_WRITE (9). */
+void aSubmissionOfCommandsThatNeedTheHostWaits()
+{
+    constexpr std::uint32_t inlineWrite = 9;
+    constexpr std::uint32_t getQueryResult = 21;
+    constexpr std::uint32_t getQueryResultQbo = 42;
+    constexpr std::uint32_t transfer3d = 43;
+    constexpr std::uint32_t copyTransfer3d = 45;
+    constexpr std::uint32_t pipeResourceCreate = 48;
+    for (const auto command : {inlineWrite, getQueryResult, getQueryResultQbo, transfer3d, copyTransfer3d, pipeResourceCreate, 63U}) {
+        const auto what = "a submission of command " + std::to_string(command) +
+            " was answered while the gate was closed";
+        /* A draw first, so that the command is not the first one. */
+        requireItWaits(what.c_str(), submitOf(heldContextId, heldFenceId, {
+            virglCommand(8, 0), virglCommand(command, 0)}));
+    }
+    requireItWaits("a submission that does not end with a command was answered while held",
+        submitOf(heldContextId, heldFenceId, {virglCommand(8, 7)}));
+}
+
+/* The padding that a guest's flush puts before its commands, an END_TRANSFERS
+ * command of 1,023 words ahead of a SET_SUB_CTX, is not a transfer: a
+ * submission that is only that is kept.
+ * Mutant: END_TRANSFERS is among the commands that wait. */
+void thePaddingOfAFlushIsKept()
+{
+    withClosedGate([](Held& held) {
+        /* The padding is shorter here than in a real flush, which the test's
+         * page cannot hold: the same command, the same walk. */
+        std::vector<std::uint32_t> words(8, 0);
+        words[0] = virglCommand(44, 5);
+        words[6] = virglCommand(28, 1);
+        words[7] = 1;
+        const auto submit = send(held, submitOf(heldContextId, heldFenceId, words));
+        requireAnsweredWithoutTheGpu(held, 1, "the padding of a flush was not answered while held");
+        require(held.guest.responseTo(submit).fenceId == heldFenceId);
+    });
+}
+
+/* Transfers between a resource and the guest's memory, the mapping of a blob
+ * and everything of a Venus context wait: the host's data is not there to be
+ * moved, and the guest's memory is the guest's to reuse once it is answered.
+ * Mutant: the device keeps every command whose context is not Venus. */
+void whatNeedsTheHostWaits()
+{
+    requireItWaits("a transfer to the host was answered while held",
+        transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+    requireItWaits("a transfer from the host was answered while held",
+        transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
+    requireItWaits("the mapping of a blob was answered while held", resourceMapBlob(22), creationsSucceed);
+    requireItWaits("the creation of a Venus context was answered while held",
+        contextCreate(5, protocol::venusCapsetId));
+    HeldSetup venus;
+    venus.beforeHold = [](OpenGate& open) {
+        (void)sendOpen(open, contextCreate(5, protocol::venusCapsetId));
+    };
+    requireItWaits("a submission to a Venus context was answered while held",
+        fencedEmptySubmit(5, heldFenceId), venus);
+    requireItWaits("the end of a Venus context was answered while held", contextDestroy(5), venus);
+}
+
+/* A command that needs the display, the scanout or the 2D path waits too,
+ * and so does a capability set the guest has not fetched. */
+void theDisplayAndTheScanoutWait()
+{
+    protocol::GpuResourceFlush flush {};
+    flush.header.type = static_cast<std::uint32_t>(GpuCommand::resourceFlush);
+    flush.rectangle = {.x = 0, .y = 0, .width = 1, .height = 1};
+    flush.resourceId = 11;
+    const auto flushBytes = bytesOf(flush);
+    requireItWaits("a flush was answered while held", {flushBytes.begin(), flushBytes.end()});
+    protocol::GpuSetScanout scanout {};
+    scanout.header.type = static_cast<std::uint32_t>(GpuCommand::setScanout);
+    scanout.scanoutId = protocol::primaryScanoutId;
+    scanout.resourceId = 11;
+    scanout.rectangle = {.x = 0, .y = 0, .width = 8, .height = 8};
+    const auto scanoutBytes = bytesOf(scanout);
+    requireItWaits("a scanout was answered while held", {scanoutBytes.begin(), scanoutBytes.end()});
+}
+
+/* While a fence is owed to the guest, nothing is kept: its fences retire in
+ * order, and a fence answered ahead of it would retire it as well. A query
+ * with no fence is still answered.
+ * Mutant: the device ignores the fences it owes. */
+void nothingIsKeptWhileAFenceIsOwed()
+{
+    withOpenGate([](OpenGate& open) {
+        const auto draw = open.guest.post(fencedDraw(heldContextId, heldFenceId));
+        open.guest.kickControl();
+        awaitCondition([&] { return open.renderer.submissions() == 1; });
+        settle(open.socket);
+        require(open.gate.hold(std::chrono::milliseconds {500}));
+        open.guest.takeCalls();
+        const auto calls = open.renderer.rendererCalls();
+        const auto info = open.guest.post(displayInfoQuery(), sizeof(protocol::GpuDisplayInfo));
+        const auto sync = open.guest.post(fencedEmptySubmit(heldContextId, heldFenceId + 1));
+        const auto unref = open.guest.post(resourceUnref(9));
+        open.guest.kickControl();
+        awaitCondition([&] { return open.guest.controlUsed() == 2; });
+        settle(open.socket);
+        require(open.guest.controlUsed() == 2 && open.renderer.rendererCalls() == calls,
+                "a request with a fence was answered, or the renderer asked, while a fence was owed");
+        require(open.guest.responseType(info) == GpuResponse::okDisplayInfo);
+        open.renderer.retireFences();
+        open.gate.release();
+        awaitCondition([&] { return open.guest.controlUsed() == 5; });
+        (void)draw;
+        (void)sync;
+        (void)unref;
+    });
+}
+
+/* The spool's bounds: a command that would pass either bound waits in its
+ * ring, with the ones behind it, and everything runs in order when the gate
+ * opens. The line of the gate's opening says how much was kept, that the
+ * bound was reached, and what waited first.
+ * Mutant: the entries are not counted. */
+void theSpoolsEntriesAreBounded()
+{
+    HeldSetup setup;
+    setup.renderer = [](FenceHoldingRenderer& renderer) { renderer.setHeldSpoolBounds(3, 1U << 20U); };
+    const auto text = captureStdout([&] {
+        withClosedGate([](Held& held) {
+            std::vector<std::size_t> numbers;
+            for (std::uint64_t fence = 1; fence <= 5; ++fence)
+                numbers.push_back(send(held, fencedEmptySubmit(heldContextId, heldFenceId + fence)));
+            held.guest.kickControl();
+            awaitCondition([&] { return held.answered() == 3; });
+            settle(held.socket);
+            require(held.answered() == 3 && held.calls() == 0,
+                    "the spool kept more than its bound, or asked the renderer");
+            releaseAndRequireAnswersInOrder(held, numbers);
+            /* The two that waited run as the guest sent them, with their fences. */
+            require((held.events() == Events {
+                        "submit 3", "submit 3", "submit 3", "submit 3", "fence 3", "submit 3", "fence 3"}),
+                    "the commands did not run in the order they were sent");
+        }, setup);
+    });
+    const auto bytes = 3U * fencedEmptySubmit(heldContextId, heldFenceId).size();
+    require(text.find("held requests: waited=2 answered=0 spooled=3 peak_entries=3 peak_bytes=" +
+                      std::to_string(bytes) +
+                      " bound_reached=1 first_parked=SUBMIT_3D ctx=3 fence size=0") != std::string::npos,
+            "the line of what the hold did is not as expected: " + text);
+}
+
+void theSpoolsBytesAreBounded()
+{
+    HeldSetup setup;
+    const auto size = fencedEmptySubmit(heldContextId, heldFenceId).size();
+    setup.renderer = [size](FenceHoldingRenderer& renderer) {
+        renderer.setHeldSpoolBounds(100, 3U * size + 1U);
+    };
+    withClosedGate([](Held& held) {
+        std::vector<std::size_t> numbers;
+        for (std::uint64_t fence = 1; fence <= 4; ++fence)
+            numbers.push_back(send(held, fencedEmptySubmit(heldContextId, heldFenceId + fence)));
+        held.guest.kickControl();
+        awaitCondition([&] { return held.answered() == 3; });
+        settle(held.socket);
+        require(held.answered() == 3 && held.calls() == 0,
+                "the spool kept more than its bytes' bound, or asked the renderer");
+        releaseAndRequireAnswersInOrder(held, numbers);
+    }, setup);
+}
+
+/* A buffer the renderer keeps in the guest's own pages (a PIPE_BUFFER with the
+ * CUSTOM or the STAGING bind) reads and writes those pages when it is created,
+ * backed, unbacked and ended, and so does an inline write into it, and the
+ * guest may have reused the pages by the time a kept command runs: all of
+ * these wait in their ring, with the request behind them. A buffer of any
+ * other bind, and a texture that carries the same bit, are kept as before.
+ * Mutant: the buffers are not told apart (they are kept like any resource). */
+void aBufferInTheGuestsPagesWaits()
+{
+    for (const auto bind : {virglBindCustom, virglBindStaging}) {
+        requireItWaits("the creation of a buffer in the guest's pages was answered while held",
+            resourceCreate3d(heldContextId, 30, pipeBuffer, bind), creationsSucceed);
+    }
+    HeldSetup made = creationsSucceed;
+    made.beforeHold = [](OpenGate& open) {
+        (void)sendOpen(open, resourceCreate3d(heldContextId, 30, pipeBuffer, virglBindCustom));
+        (void)sendOpen(open, resourceCreate3d(heldContextId, 31, pipeBuffer, virglBindStaging));
+    };
+    for (const std::uint32_t id : {30U, 31U}) {
+        requireItWaits("the backing of a buffer in the guest's pages was attached while held",
+            resourceAttachBacking(id), made);
+        requireItWaits("the backing of a buffer in the guest's pages was detached while held",
+            resourceDetachBacking(id), made);
+        requireItWaits("a buffer in the guest's pages was ended while held", resourceUnref(id), made);
+    }
+    requireItWaits("an inline write was answered while held",
+        submitOf(heldContextId, heldFenceId, {virglCommand(8, 0), virglCommand(9, 0)}));
+
+    withClosedGate([](Held& held) {
+        (void)send(held, resourceCreate3d(heldContextId, 40, pipeBuffer, 1U << 4U));
+        (void)send(held, resourceCreate3d(heldContextId, 41, pipeTexture2d, virglBindCustom));
+        (void)send(held, resourceAttachBacking(40));
+        (void)send(held, resourceDetachBacking(40));
+        (void)send(held, resourceUnref(40));
+        requireAnsweredWithoutTheGpu(held, 5,
+            "a buffer that is not in the guest's pages, or a texture, was not kept while held");
+    }, creationsSucceed);
+}
+
+/* The numbers the kept commands made and ended are remembered until the spool
+ * is empty, and a gate that closes again before then, over and over, does not
+ * let it be: what is remembered is bounded as the spool is, and a command
+ * that would add a number past the bound waits in its ring. Here the spool has
+ * a command in it throughout, as each hold keeps one more and each release
+ * runs one, and the bound is eight.
+ * Mutant: the numbers are not counted. */
+void theViewOfKeptNumbersIsBoundedAcrossReHolds()
+{
+    FenceHoldingRenderer renderer;
+    renderer.setCreationsSucceed(true);
+    renderer.setHeldSpoolBounds(8, 1U << 20U);
+    VirtioGpuDevice device {renderer, noGuestReads, noGuestMappings};
+    const auto context = contextCreate(heldContextId);
+    require(!device.process(context, false).empty());
+    constexpr auto room = sizeof(protocol::GpuControlHeader);
+    const auto keep = [&](const std::vector<std::uint8_t>& request) {
+        return device.processHeld(request, false, false, room).answered;
+    };
+    std::size_t kept = 0;
+    require(keep(fencedEmptySubmit(heldContextId, heldFenceId)));
+    std::size_t spooled = 1;
+    for (std::uint32_t id = 1; id <= 40; ++id) {
+        if (keep(resourceCreate3d(heldContextId, id))) {
+            ++kept;
+            ++spooled;
+        }
+        /* The release runs one command, and the gate closes again. */
+        if (spooled > 1) {
+            (void)device.replayOneSpooled();
+            --spooled;
+        }
+    }
+    require(kept == 8, "the numbers of the kept commands were not bounded: " + std::to_string(kept));
+    require(device.takeHeldFigures().boundReached, "the bound was not reported");
+    while (device.hasSpooledWork())
+        (void)device.replayOneSpooled();
+    require(keep(resourceCreate3d(heldContextId, 100)),
+            "the view of the kept numbers was not released once the spool had run");
+}
+
+/* The replay of a context's end reports it: the transport forgets what it
+ * learned of the context's fences, as it does for the end a guest sends
+ * through an open gate, so that a context that is given the same number does
+ * not inherit its history.
+ * Mutant: the replay reports no context. */
+void aReplayedContextEndIsReported()
+{
+    FenceHoldingRenderer renderer;
+    renderer.setCreationsSucceed(true);
+    VirtioGpuDevice device {renderer, noGuestReads, noGuestMappings};
+    require(!device.process(contextCreate(heldContextId), false).empty());
+    constexpr auto room = sizeof(protocol::GpuControlHeader);
+    require(device.processHeld(contextDestroy(heldContextId), false, false, room).answered);
+    require(device.processHeld(contextCreate(heldContextId), false, false, room).answered);
+    const auto ended = device.replayOneSpooled();
+    require(ended.has_value() && *ended == heldContextId,
+            "the replay of a context's end did not report the context");
+    require(!device.replayOneSpooled().has_value(),
+            "the replay of a context's creation reported a context that ended");
+}
+
+/* The spool runs in the order it was kept and carries no fence: the renderer
+ * is asked for each command once and for no fence, and no command is
+ * answered twice.
+ * Mutant: the replay leaves the fence flag on (the renderer is asked for a
+ * fence for each command that carried one), or runs the newest first. */
+void theSpoolRunsInOrderWithoutItsFences()
+{
+    HeldSetup setup = creationsSucceed;
+    withClosedGate([](Held& held) {
+        std::vector<std::size_t> numbers;
+        numbers.push_back(send(held, resourceCreate3d(heldContextId, 11)));
+        numbers.push_back(send(held, contextAttachResource(heldContextId, 11)));
+        numbers.push_back(send(held, fencedDraw(heldContextId, heldFenceId)));
+        numbers.push_back(send(held, mixedSubmit(heldFenceId + 1)));
+        numbers.push_back(send(held, fencedEmptySubmit(heldContextId, heldFenceId + 2)));
+        numbers.push_back(send(held, resourceUnref(11)));
+        requireAnsweredWithoutTheGpu(held, 6, "a command was not answered while the gate was closed");
+        requireAnswersInOrder(held, numbers);
+        held.gate.release();
+        awaitCondition([&] { return held.events().size() == 6; });
+        settle(held.socket);
+        require((held.events() == Events {
+                    "createResource3d 11", "attachResource 3 11", "submit 3", "submit 3", "submit 3", "unref 11"}),
+                "the spool did not run in the order it was kept, or asked for a fence");
+        require(held.renderer.fencesCreated() == 0 && held.answered() == 6);
+    }, setup);
+}
+
+/* A gate that closes again while the spool runs stops after the command that
+ * is running: the rest stays, and runs when the gate opens next, before any
+ * request.
+ * Mutant: the spool runs whole inside one entry of the gate. */
+void aGateThatClosesAgainStopsTheReplay()
+{
+    HeldSetup setup;
+    setup.renderer = [](FenceHoldingRenderer& renderer) {
+        renderer.setSubmitDelay(std::chrono::milliseconds {300});
+    };
+    withClosedGate([](Held& held) {
+        for (std::uint64_t fence = 1; fence <= 3; ++fence)
+            (void)send(held, fencedEmptySubmit(heldContextId, heldFenceId + fence));
+        requireAnsweredWithoutTheGpu(held, 3, "a command was not answered while the gate was closed");
+        held.gate.release();
+        awaitCondition([&] { return !held.renderer.submitTimes().empty(); });
+        /* Closes once the command that runs has ended. */
+        require(held.gate.hold(std::chrono::milliseconds {2000}), "the running command did not end");
+        std::this_thread::sleep_for(std::chrono::milliseconds {500});
+        require(held.renderer.submissions() == 1,
+                "the replay went on after the gate closed again");
+        held.gate.release();
+        awaitCondition([&] { return held.renderer.submissions() == 3; });
+        settle(held.socket);
+        require(held.answered() == 3, "a command was answered again when it ran");
+    }, setup);
+}
+
+/* A gate that discards, because the guest is ending, drops the spool: nothing
+ * of it reaches the renderer, even once the gate is open again. The
+ * requests that waited are completed without running.
+ * Mutant: the discard leaves the spool, which runs at the next opening. */
+void aDiscardDropsTheSpool()
+{
+    withClosedGate([](Held& held) {
+        (void)send(held, resourceCreate3d(heldContextId, 11));
+        (void)send(held, fencedDraw(heldContextId, heldFenceId));
+        requireAnsweredWithoutTheGpu(held, 2, "a command was not answered while the gate was closed");
+        (void)send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+        (void)send(held, fencedEmptySubmit(heldContextId, heldFenceId + 1));
+        held.guest.kickControl();
+        settle(held.socket);
+        require(held.gate.discard());
+        awaitCondition([&] { return held.answered() == 4; });
+        require(held.calls() == 0, "the discard reached the renderer");
+        held.gate.release();
+        settle(held.socket);
+        std::this_thread::sleep_for(std::chrono::milliseconds {400});
+        require(held.events().empty() && held.calls() == 0,
+                "the spool ran after the discard, when the gate opened");
+    }, creationsSucceed);
+}
+
+/* The end of the connection while the gate is closed resets the device, and
+ * the spool goes with it: what it made, which the renderer never heard of, is
+ * neither made nor undone on the renderer.
+ * Mutant: the reset runs the spool. */
+void aResetDropsTheSpool()
+{
+    FenceHoldingRenderer renderer;
+    renderer.setCreationsSucceed(true);
+    auto server = makeGpuVhostUserServerOnDependencies(std::make_shared<PlainDisplay>(), renderer);
+    const auto gate = std::make_shared<RequestGate>();
+    server->setRequestGate(gate);
+    withServerConnection(*server, [&](int socket) {
+        GpuGuest guest(socket, true);
+        (void)guest.post(contextCreate(heldContextId));
+        guest.kickControl();
+        awaitCondition([&] { return guest.controlUsed() == 1; });
+        require(gate->hold(std::chrono::milliseconds {500}), "the gate did not close");
+        const auto calls = renderer.rendererCalls();
+        (void)guest.post(contextCreate(5));
+        (void)guest.post(resourceCreate3d(5, 11));
+        guest.kickControl();
+        awaitCondition([&] { return guest.controlUsed() == 3; });
+        settle(socket);
+        require(renderer.rendererCalls() == calls, "a command reached the renderer while held");
+        /* The connection ends with the gate still closed. */
+    });
+    gate->release();
+    const auto events = renderer.events();
+    require(!mentions(events, "5") && !mentions(events, "11"),
+            "the renderer heard of what the spool kept, which the reset dropped");
+    require(renderer.contextsDestroyed() == 1, "the reset did not end the context that was made");
+}
+
+/* A short hold, as Picture in Picture's, in which the guest sends a few
+ * commands that the device keeps: they run when the gate opens, and a second
+ * hold keeps and runs as cleanly, with the figures of each in the line of its
+ * opening.
+ * Mutant: the view of the kept commands is not released when the spool has
+ * run (the creation of a number the first hold ended waits in the second). */
+void aShortHoldReplaysCleanly()
+{
+    std::string errors;
+    const auto text = captureStdout([&] {
+        errors = captureOutput(STDERR_FILENO, [] {
+            withClosedGate([](Held& held) {
+                (void)send(held, fencedDraw(heldContextId, heldFenceId));
+                /* The renderer refuses it when it runs, which the guest was
+                 * not told. */
+                (void)send(held, resourceCreate3d(heldContextId, 12));
+                (void)send(held, fencedEmptySubmit(heldContextId, heldFenceId + 1));
+                requireAnsweredWithoutTheGpu(held, 3, "a command was not answered while the gate was closed");
+                held.gate.release();
+                awaitCondition([&] { return held.events().size() == 3; });
+                settle(held.socket);
+                require((held.events() == Events {"submit 3", "createResource3d 12", "submit 3"}),
+                        "the replay did not run every command, in order, past the one that failed");
+                require(held.gate.hold(std::chrono::milliseconds {500}));
+                const auto before = held.guest.controlUsed();
+                held.guest.takeCalls();
+                /* The number the refused creation named is free, as the device
+                 * has it, and the view of what was kept is gone. */
+                (void)send(held, resourceCreate3d(heldContextId, 12));
+                held.guest.kickControl();
+                awaitCondition([&] { return held.guest.controlUsed() == before + 1; });
+                held.gate.release();
+                awaitCondition([&] { return held.events().size() == 4; });
+                settle(held.socket);
+                require(held.guest.controlUsed() == before + 1, "a command was answered when it ran");
+            });
+        });
+    });
+    const auto first = text.find("held requests: waited=0 answered=0 spooled=3 peak_entries=3");
+    require(first != std::string::npos, "the first hold's line is missing: " + text);
+    require(text.find("held requests: waited=0 answered=0 spooled=1 peak_entries=1", first) != std::string::npos,
+            "the second hold's line is missing, or carries the first's figures: " + text);
+    /* One line for each replay, whatever failed in it. */
+    const auto failure = errors.find("Virtio-GPU held replay: 1 command(s) failed, the first command 0x0204");
+    require(failure != std::string::npos, "the failed command was not logged: " + errors);
+    require(errors.find("Virtio-GPU held replay", failure + 1) != std::string::npos &&
+                errors.find("Virtio-GPU held replay", errors.find("Virtio-GPU held replay", failure + 1) + 1) ==
+                    std::string::npos,
+            "the failures were not logged once for each replay: " + errors);
+}
+
+} // namespace
+} // namespace uml::gpu::testing
+
+int main(int argc, char** argv)
+{
+    using namespace uml::gpu::testing;
+    /* Read once, when the first gate opens: set before any row runs. */
+    ::setenv("UML_GPU_HELD_REQUEST_LOG", "1", 1);
+    struct Case {
+        std::string name;
+        std::function<void()> run;
+    };
+    const std::vector<Case> cases {
+        {"queries", queriesAreAnsweredFromTheDevicesOwnFigures},
+        {"cached-capset", aCachedCapsetIsAnsweredAndAnUncachedOneWaits},
+        {"mixed-submission", aMixedFencedSubmissionIsKeptAndAnswered},
+        {"number-reuse", aNumberReusedWhileHeldIsAnsweredAsItWillBe},
+        {"number-in-use", aCreationOfANumberInUseWaitsToBeRefused},
+        {"backing", aBackingIsAttachedAndDetachedInOrder},
+        {"blob-end", aBlobsEndIsKeptUnlessItIsVenus},
+        {"commands-that-need-the-host", aSubmissionOfCommandsThatNeedTheHostWaits},
+        {"flush-padding", thePaddingOfAFlushIsKept},
+        {"needs-the-host", whatNeedsTheHostWaits},
+        {"display-and-scanout", theDisplayAndTheScanoutWait},
+        {"fence-owed", nothingIsKeptWhileAFenceIsOwed},
+        {"bound-entries", theSpoolsEntriesAreBounded},
+        {"bound-bytes", theSpoolsBytesAreBounded},
+        {"replay-order", theSpoolRunsInOrderWithoutItsFences},
+        {"guest-page-buffers", aBufferInTheGuestsPagesWaits},
+        {"bound-view", theViewOfKeptNumbersIsBoundedAcrossReHolds},
+        {"replay-context-end", aReplayedContextEndIsReported},
+        {"re-hold", aGateThatClosesAgainStopsTheReplay},
+        {"discard", aDiscardDropsTheSpool},
+        {"reset", aResetDropsTheSpool},
+        {"short-hold", aShortHoldReplaysCleanly},
+    };
+    try {
+        for (const auto& test : cases) {
+            if (argc > 1 && std::string {argv[1]} != test.name)
+                continue;
+            test.run();
+        }
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+    std::puts("gpu held spool ok");
+    return 0;
+}

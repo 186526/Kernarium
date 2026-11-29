@@ -22,8 +22,9 @@ namespace uml::gpu {
  * enabled state does meanwhile, and runs in arrival order once the gate
  * opens. A guest that suspends and resumes while the gate is closed finds
  * every request it queued still waiting. Only the device calls the server
- * makes for a request are gated: a deferred request completing, a device's
- * event source and the control channel carry on.
+ * makes for a request, and for the device's own event source (its timers), are
+ * gated: the server leaves that source unread, a deferred request completing
+ * and the control channel carry on.
  *
  * The gate also knows how busy the guest's requests are: a request that runs,
  * one the device deferred behind a renderer fence and has not answered (`owed`,
@@ -41,6 +42,12 @@ namespace uml::gpu {
  * is open runs everything it sent. The next guest finds a plain closed gate
  * again (returnToHold()).
  *
+ * A call of the device's own work, a timer of the idle trim or the memory
+ * report, enters as `Activity::timer`: the hold waits for it to end as for a
+ * request, but it is not the guest's activity, so it does not restart the quiet
+ * time, which a timer that fires every so often would otherwise push to the
+ * limit.
+ *
  * The server runs one thread; hold(), release(), discard() and
  * returnToHold() are for any other. */
 class RequestGate final {
@@ -52,6 +59,13 @@ public:
     };
 
     using Clock = std::chrono::steady_clock;
+
+    /* What an entry is: the guest's request, which the quiet time counts, or
+     * the device's own timer work, which it does not. */
+    enum class Activity : std::uint8_t {
+        request,
+        timer,
+    };
 
     /* How a call of holdWhenQuiet() found the guest. */
     enum class Quiet : std::uint8_t {
@@ -240,7 +254,8 @@ public:
         Entry(const Entry&) = delete;
         Entry& operator=(const Entry&) = delete;
         Entry(Entry&& other) noexcept
-            : gate_(std::exchange(other.gate_, nullptr))
+            : gate_(std::exchange(other.gate_, nullptr)),
+              activity_(other.activity_)
         {
         }
         Entry& operator=(Entry&& other) noexcept
@@ -248,6 +263,7 @@ public:
             if (this != &other) {
                 leave();
                 gate_ = std::exchange(other.gate_, nullptr);
+                activity_ = other.activity_;
             }
             return *this;
         }
@@ -260,27 +276,32 @@ public:
 
     private:
         friend class RequestGate;
-        explicit Entry(RequestGate& gate) noexcept : gate_(&gate) {}
+        Entry(RequestGate& gate, Activity activity) noexcept
+            : gate_(&gate), activity_(activity)
+        {
+        }
 
         void leave() noexcept
         {
             if (gate_ != nullptr)
-                gate_->leave();
+                gate_->leave(activity_);
             gate_ = nullptr;
         }
 
         RequestGate* gate_ {};
+        Activity activity_ {Activity::request};
     };
 
     /* For the server. */
-    [[nodiscard]] Entry enter() noexcept
+    [[nodiscard]] Entry enter(Activity activity = Activity::request) noexcept
     {
         std::lock_guard lock(mutex_);
         if (state_.load(std::memory_order_acquire) != State::open)
             return {};
         ++active_;
-        lastEvent_ = Clock::now();
-        return Entry {*this};
+        if (activity == Activity::request)
+            lastEvent_ = Clock::now();
+        return Entry {*this, activity};
     }
 
     /* For the server: how many requests the device deferred behind a renderer
@@ -312,12 +333,13 @@ public:
     void acknowledgeWake() const noexcept { (void)wake_.drain(); }
 
 private:
-    void leave() noexcept
+    void leave(Activity activity) noexcept
     {
         {
             std::lock_guard lock(mutex_);
             --active_;
-            lastEvent_ = Clock::now();
+            if (activity == Activity::request)
+                lastEvent_ = Clock::now();
         }
         idle_.notify_all();
     }
