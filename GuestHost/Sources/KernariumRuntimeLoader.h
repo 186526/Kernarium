@@ -110,6 +110,11 @@ int kernarium_runtime_loader_read_guest_memory(
  * background policy; see kernarium_runtime_set_background_throttle_function.
  * Returns the number of threads changed, or -1 when no runtime is loaded. */
 int kernarium_runtime_loader_set_background_throttle(int enabled);
+/* Raises the guest's vCPU threads to the user-initiated quality of service
+ * (nonzero) or gives them back what they had (zero); see
+ * kernarium_runtime_set_background_qos_function. Returns the number of threads
+ * raised (or of raises ended), or -1 when no runtime is loaded. */
+int kernarium_runtime_loader_set_background_qos(int raised);
 /* Mirrors the guest's display to `sink`, or stops the mirror for a null sink;
  * see kernarium_runtime_set_frame_sink_function. Returns the runtime's answer,
  * or -1 when no runtime is loaded. */

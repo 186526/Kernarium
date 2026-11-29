@@ -71,6 +71,7 @@ add_library(KernariumRuntime SHARED
     KernariumKeyWake.hpp
     KernariumMemoryPressure.hpp
     KernariumRestartLoop.hpp
+    KernariumVcpuQos.hpp
     KernariumRuntime.h
     KernariumRuntime.mm)
 uml_declare_architecture_target(KernariumRuntime app)

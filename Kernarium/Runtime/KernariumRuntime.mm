@@ -23,6 +23,7 @@
 #include "KernariumRestartLoop.hpp"
 #include "KernariumSettle.hpp"
 #include "KernariumStatistics.hpp"
+#include "KernariumVcpuQos.hpp"
 #if KERNARIUM_AUTOMATION_HARNESS
 #include "KernariumHarness.hpp"
 #endif
@@ -238,6 +239,11 @@ kernarium::console::InputRegistry& consoleInputs =
  * run loop reads between boots: a stop, a quiesce, the GPU hold. Process
  * lifetime, like the callers that reach it. */
 kernarium::restart::Lifecycle& lifecycle = *new kernarium::restart::Lifecycle;
+/* The raise of the vCPU carriers' quality of service the application last
+ * asked for, and the overrides that carry it out. Process lifetime, like the
+ * callers that reach it; a guest's end and a restart end the overrides, whose
+ * threads are gone. */
+kernarium::vcpu::QosRaise& vcpuQosRaise = *new kernarium::vcpu::QosRaise;
 /* The GPU hold the application last asked for (the lifecycle knows whether it
  * is asked for), applied to the guest's GPU service while a guest runs. A hold
  * asked for before the guest's GPU exists takes effect when it does. */
@@ -943,6 +949,17 @@ public:
     ActiveEmulatorRegistration(const ActiveEmulatorRegistration&) = delete;
     ActiveEmulatorRegistration& operator=(
         const ActiveEmulatorRegistration&) = delete;
+};
+
+/* Ends the raise of the carriers' quality of service when a run ends, in
+ * whatever way: only a restart passes through stopBoot, and a guest that
+ * powers off or stops leaves no one else to end the overrides it was given. */
+class VcpuQosReleaseAtEnd final {
+public:
+    VcpuQosReleaseAtEnd() = default;
+    VcpuQosReleaseAtEnd(const VcpuQosReleaseAtEnd&) = delete;
+    VcpuQosReleaseAtEnd& operator=(const VcpuQosReleaseAtEnd&) = delete;
+    ~VcpuQosReleaseAtEnd() { (void)vcpuQosRaise.set(false); }
 };
 
 class ActiveInputRegistration final {
@@ -1811,6 +1828,9 @@ public:
     void stopBoot() noexcept override
     {
         boot_.reset();
+        /* The old guest's carriers are gone with it, and the new guest's have
+         * no raise until the application asks again. */
+        (void)vcpuQosRaise.set(false);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* No camera is open any more; the device is gone, so nothing
          * reports after this. */
@@ -2889,6 +2909,7 @@ int runtimeRun(
                  * next guest's GPU, and a stop reaches the loop. */
                 ActiveEmulatorRegistration registration {emulator.get()};
                 ActiveGpuRegistration gpuRegistration {gpuService};
+                const VcpuQosReleaseAtEnd qosRelease;
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
                 const ActiveHardwareInputRun hardwareInputRequests;
 #endif
@@ -3347,40 +3368,23 @@ int runtimeReadGuestMemory(kernarium_runtime_guest_memory* memory)
 
 int runtimeSetBackgroundThrottle(int enabled)
 {
-    thread_act_array_t threads = nullptr;
-    mach_msg_type_number_t count = 0;
-    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS)
-        return -1;
-    int changed = 0;
-    for (mach_msg_type_number_t index = 0; index < count; ++index) {
-        thread_extended_info_data_t info {};
-        mach_msg_type_number_t infoCount = THREAD_EXTENDED_INFO_COUNT;
-        if (thread_info(
-                threads[index],
-                THREAD_EXTENDED_INFO,
-                reinterpret_cast<thread_info_t>(&info),
-                &infoCount) == KERN_SUCCESS &&
-            std::strncmp(info.pth_name, "uml-vcpu-", 9) == 0) {
-            thread_background_policy_data_t policy {
-                .priority = enabled != 0 ?
-                    THREAD_BACKGROUND_POLICY_DARWIN_BG :
-                    0,
-            };
-            if (thread_policy_set(
-                    threads[index],
-                    THREAD_BACKGROUND_POLICY,
-                    reinterpret_cast<thread_policy_t>(&policy),
-                    THREAD_BACKGROUND_POLICY_COUNT) == KERN_SUCCESS) {
-                ++changed;
-            }
-        }
-        (void)mach_port_deallocate(mach_task_self(), threads[index]);
-    }
-    (void)vm_deallocate(
-        mach_task_self(),
-        reinterpret_cast<vm_address_t>(threads),
-        count * sizeof(thread_act_t));
-    return changed;
+    return kernarium::vcpu::forEachCarrier([enabled](thread_act_t thread) {
+        thread_background_policy_data_t policy {
+            .priority = enabled != 0 ?
+                THREAD_BACKGROUND_POLICY_DARWIN_BG :
+                0,
+        };
+        return thread_policy_set(
+                   thread,
+                   THREAD_BACKGROUND_POLICY,
+                   reinterpret_cast<thread_policy_t>(&policy),
+                   THREAD_BACKGROUND_POLICY_COUNT) == KERN_SUCCESS;
+    });
+}
+
+int runtimeSetBackgroundQos(int raised)
+{
+    return vcpuQosRaise.set(raised != 0);
 }
 
 int runtimeSetFrameSink(
@@ -3788,6 +3792,7 @@ const kernarium_runtime_api runtimeApi {
     .jit_matches_prepared = runtimeJitMatchesPrepared,
     .hold_gpu_when_idle = runtimeHoldGpuWhenIdle,
     .set_android_display_edges = runtimeSetAndroidDisplayEdges,
+    .set_background_qos = runtimeSetBackgroundQos,
 };
 
 } // namespace

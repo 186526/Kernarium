@@ -812,7 +812,9 @@ address space holds, so this is a fallback.
   local media and its sound reaches the host's output (`MediaRule`), the guest
   keeps running with its screen off (the power key, the GPU held, the page
   cache trimmed, and the vCPUs at the system's background priority while no
-  sound reaches the output: the sound path has about 20 ms of slack), its
+  sound reaches the output: the sound path has about 20 ms of slack; while it
+  does, the vCPUs run at the user-initiated quality of service, which is the
+  lift of the throttle and ends with it), its
   storage is
   written back every minute and at a memory warning, and iOS shows the Now
   Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
@@ -2188,6 +2190,9 @@ otherwise decide. `ANDARIUM_SCREEN_AREA` (`safeArea`, `bottom` or `whole`), or
 `-screenArea` as the preview reads it, states Home's "Screen area" for the run;
 the stored choice stays, and a launch of any harness starts on the default and
 keeps nothing.
+`ANDARIUM_BACKGROUND_QOS` (`user-initiated`, the default, or `default`) states
+whether the vCPUs run at the user-initiated quality of service while a sound is
+lifted behind the screen; `default` leaves them as the system has them.
 `ANDARIUM_HAPTICS=0` plays none of the guest's haptics on the device for that
 launch, as with the Haptics switch off, and leaves the stored switch alone; any
 other value states nothing. A launch that states only it is still the person's

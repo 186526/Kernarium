@@ -99,6 +99,22 @@ nonisolated enum TranslatedLibrariesLaunch {
     }
 }
 
+/// A harness launch's choice of the vCPU threads' quality of service while a
+/// sound plays behind the screen (`ANDARIUM_BACKGROUND_QOS`): `user-initiated`
+/// raises them for as long as the throttle is lifted for the sound, and
+/// `default` leaves them as they are, as the application did before the raise.
+/// Anything else is no setting, and the raise stands. It is how a device run
+/// compares the two, since the runner passes only `KERNARIUM_` and
+/// `ANDARIUM_` names; it keeps nothing, and a launch that states only it is
+/// still the person's own.
+nonisolated enum BackgroundQoSLaunch {
+    static let environmentName = "ANDARIUM_BACKGROUND_QOS"
+
+    static func raises(in environment: [String: String]) -> Bool {
+        environment[environmentName] != "default"
+    }
+}
+
 /// A harness launch's silent phone (`ANDARIUM_HAPTICS=0`): for that launch the
 /// device plays none of the guest's haptics, as it does while the person's
 /// Haptics switch is off, and the stored switch stays as it is. Anything else

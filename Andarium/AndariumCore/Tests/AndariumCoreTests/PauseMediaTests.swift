@@ -10,6 +10,9 @@ import Testing
 @MainActor
 private final class Log {
     var calls: [String] = []
+    /// The throttle and the vCPU raise in the order they were asked, with the
+    /// quiesce that must come after the end of both.
+    var lift: [String] = []
 }
 
 @MainActor
@@ -32,6 +35,7 @@ private final class PauseFake: PauseEffects {
     }
     func quiesceGuest(reason: String, until deadline: DispatchTime?) {
         log.calls.append("quiesce(\(reason),\(deadline == nil ? "nowait" : "wait"))")
+        log.lift.append("quiesce")
         quiesceDeadlines.append(deadline)
     }
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
@@ -83,7 +87,11 @@ private final class MediaFake: MediaBackgroundEffects {
         return display == false
     }
     func setPageCacheTrimming(_ enabled: Bool) { log.calls.append("trim(\(enabled))") }
-    func setBackgroundThrottle(_ enabled: Bool) { log.calls.append("throttle(\(enabled))") }
+    func setBackgroundThrottle(_ enabled: Bool) {
+        log.calls.append("throttle(\(enabled))")
+        log.lift.append("throttle(\(enabled))")
+    }
+    func setBackgroundBoost(_ raised: Bool) { log.lift.append("boost(\(raised))") }
     func setMicrophoneClosed(_ closed: Bool) { log.calls.append(closed ? "mic(closed)" : "mic(open)") }
     func setAudioBackground(_ mode: AudioBackground) {
         log.calls.append("audio(\(["front", "paused", "media"][mode.rawValue]))")
@@ -226,7 +234,11 @@ private struct Rig {
         controller.audioEvent(.outputStarted)
     }
 
-    func clearCalls() { log.calls.removeAll() }
+    var lift: [String] { log.lift }
+    func clearCalls() {
+        log.calls.removeAll()
+        log.lift.removeAll()
+    }
 
     /// Android's output goes to standby: the stream stops and is released, and
     /// the sound window that leaves runs out, so that nothing sounds.
@@ -3137,5 +3149,90 @@ struct PauseMediaPlayLiftTests {
         #expect(rig.calls == ["dispatch(play)"])
         rig.timers.advance(by: 30)
         #expect(rig.calls == ["dispatch(play)"])
+    }
+}
+
+// MARK: The raise of the vCPUs' quality of service
+
+/// The vCPUs run at the user-initiated quality of service exactly while the
+/// throttle is lifted for a guest that runs unseen: it is asked after the
+/// throttle's end and before the throttle's start, and ends before the guest is
+/// quiesced, returned to the foreground or ended.
+@MainActor
+struct PauseMediaBoostTests {
+    @Test func soundAtTheEdgeRaisesTheVcpusAndTheReturnGivesThemBack() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        #expect(rig.lift == ["boost(true)"])
+        #expect(rig.controller.isBoosted && !rig.controller.isThrottled)
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.lift == ["boost(false)"])
+        #expect(!rig.controller.isBoosted)
+    }
+
+    @Test func silenceEndsTheRaiseBeforeTheThrottleAndSoundBringsBackTheRaiseAfterTheThrottlesEnd() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.silence)
+        #expect(rig.lift == ["boost(false)", "throttle(true)"])
+        #expect(rig.controller.isThrottled && !rig.controller.isBoosted)
+        rig.controller.audioEvent(.sound)
+        #expect(rig.lift == ["boost(false)", "throttle(true)", "throttle(false)", "boost(true)"])
+        #expect(!rig.controller.isThrottled && rig.controller.isBoosted)
+    }
+
+    @Test func aThrottledGuestIsNeverRaised() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.standby()
+        rig.clearCalls()
+        rig.timers.advance(by: 0.5)
+        #expect(rig.controller.isThrottled && !rig.controller.isBoosted)
+        #expect(rig.lift.isEmpty)
+        // A guest that never played behind the edge is throttled and not raised.
+        let silent = try Rig()
+        silent.controller.didEnterBackground()
+        #expect(!silent.lift.contains("boost(true)"))
+    }
+
+    @Test func theRaiseEndsBeforeTheQuiesce() throws {
+        // Sound stops: the grace throttles, and the quiesce follows it; the raise
+        // has long ended. Every other way to a quiesce is held to the same by the
+        // model (`MediaModelTests`, I2).
+        let quiesced = try Rig()
+        quiesced.leaveWhilePlaying()
+        quiesced.standby()
+        quiesced.clearCalls()
+        quiesced.timers.advance(by: 10.1)
+        let order = quiesced.lift
+        let quiesce = try #require(order.firstIndex(of: "quiesce"))
+        #expect(!order[..<quiesce].contains("boost(true)"))
+        #expect(!quiesced.controller.isBoosted)
+    }
+
+    @Test func aGuestThatEndsOrRestartsLeavesNothingRaised() throws {
+        let ended = try Rig()
+        ended.leaveWhilePlaying()
+        ended.clearCalls()
+        ended.controller.guestDidEnd()
+        #expect(ended.lift == ["boost(false)"])
+        #expect(!ended.controller.isBoosted)
+        // The new kernel's vCPUs have no raise: the old one ends before the
+        // throttle that the restart applies again.
+        let restarted = try Rig()
+        restarted.leaveWhilePlaying()
+        restarted.clearCalls()
+        restarted.controller.guestDidRestart()
+        #expect(restarted.lift == ["boost(false)", "throttle(true)"])
+        #expect(!restarted.controller.isBoosted)
+    }
+
+    @Test func aGuestInTheForegroundIsNeverRaised() throws {
+        let rig = try Rig()
+        rig.play()
+        #expect(rig.lift.isEmpty)
+        #expect(!rig.controller.isBoosted)
     }
 }
