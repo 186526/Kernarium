@@ -3617,6 +3617,12 @@ int runtimeSetAudioBackground(int mode)
     return 0;
 }
 
+int runtimeSetAudioMediaPaused(int paused)
+{
+    audioBackground()->setMediaPaused(paused != 0);
+    return 0;
+}
+
 int runtimeSetAndroidDisplayEdges(const char* value)
 {
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
@@ -3841,6 +3847,7 @@ const kernarium_runtime_api runtimeApi {
     .hold_gpu_when_idle = runtimeHoldGpuWhenIdle,
     .set_android_display_edges = runtimeSetAndroidDisplayEdges,
     .set_background_qos = runtimeSetBackgroundQos,
+    .set_audio_media_paused = runtimeSetAudioMediaPaused,
 };
 
 } // namespace

@@ -509,6 +509,95 @@ struct MediaStateTests {
         #expect(state.positionSeconds(at: 910) == 20)
     }
 
+    @Test func aReadingOfTheFrameTheHostHoldsDoesNotStepThePositionBack() {
+        // The tool writes a frame when the session says something new, and not
+        // while it plays smoothly, so every read in between returns the same
+        // frame with the position it had when it was written.
+        let frame = musicSession(
+            actions: [.seekTo], positionMs: 71_000, updatedMs: 0, durationMs: 231_000, source: .bridge, frame: 1)
+        var state = MediaState()
+        playing(&state, frame, at: 20)
+        #expect(state.positionSeconds(at: 22) == 73)
+        // The channel reads again after a command and every ten seconds.
+        state.update(session: frame, at: 22)
+        #expect(state.positionSeconds(at: 22) == 73)
+        #expect(state.positionSeconds(at: 25) == 76)
+        state.update(session: frame, at: 30)
+        #expect(state.positionSeconds(at: 30) == 81)
+        state.update(session: frame, at: 40)
+        #expect(state.positionSeconds(at: 40) == 91)
+    }
+
+    @Test func aReadingOfTheSameFrameRenewsTheReadingsLifetime() {
+        let frame = musicSession(positionMs: 71_000, durationMs: 231_000, source: .bridge, frame: 1)
+        var state = MediaState()
+        playing(&state, frame, at: 20)
+        #expect(state.readingExpiresAt == 20 + MediaState.readingLifetime)
+        state.update(session: frame, at: 55)
+        #expect(state.readingExpiresAt == 55 + MediaState.readingLifetime)
+        #expect(state.readingIsCurrent(at: 90) && state.positionSeconds(at: 90) == 141)
+    }
+
+    @Test func aNewFrameAnchorsThePositionAgain() {
+        var state = MediaState()
+        playing(&state, musicSession(positionMs: 71_000, durationMs: 231_000, source: .bridge, frame: 1), at: 20)
+        // A seek, a new track, a restart at 0:00: the tool wrote a new frame.
+        state.update(session: musicSession(positionMs: 150_000, durationMs: 231_000, source: .bridge, frame: 2), at: 25)
+        #expect(state.positionSeconds(at: 25) == 150)
+        state.update(session: musicSession(positionMs: 0, durationMs: 231_000, source: .bridge, frame: 3), at: 30)
+        #expect(state.positionSeconds(at: 30) == 0 && state.positionSeconds(at: 31) == 1)
+        // A frame that only repeats the position the host already carries is
+        // still the tool's word, and anchors.
+        state.update(session: musicSession(positionMs: 4_000, durationMs: 231_000, source: .bridge, frame: 4), at: 33)
+        #expect(state.positionSeconds(at: 33) == 4)
+    }
+
+    @Test func aFrameOfAnotherStreamAnchorsEvenWithTheSameToolSerial() {
+        // The host's tokens go on across streams: the second stream's first
+        // frame is not the first stream's last, whatever serial each carried.
+        var first = MediaBridgeModel()
+        _ = first.receive(bridgeNow(serial: 1, positionMs: 71_000), at: 20)
+        var state = MediaState()
+        guard case .session(let held?) = first.reading.outcome else { Issue.record("no session"); return }
+        playing(&state, held, at: 20)
+        var second = MediaBridgeModel(tokensAfter: first.lastToken, framesAfter: first.lastFrame)
+        _ = second.receive(bridgeNow(serial: 1, positionMs: 5_000), at: 40)
+        guard case .session(let next?) = second.reading.outcome else { Issue.record("no session"); return }
+        state.update(session: next, at: 40)
+        #expect(state.positionSeconds(at: 40) == 5)
+    }
+
+    @Test func theNowPlayingPositionNeverStepsBackOnARead() {
+        // The recording: 1:13 shown, then 1:11 after the channel read the
+        // bridge's held frame again, and 1:11 once more on the ten-second read.
+        var model = MediaBridgeModel()
+        _ = model.receive(bridgeNow(serial: 1, positionMs: 71_000), at: 20)
+        var state = MediaState()
+        var publication = NowPlayingPublication()
+        var shown: [Double] = []
+        func read(at now: Double) {
+            guard case .session(let session?) = model.reading.outcome else { Issue.record("no session"); return }
+            state.update(session: session, at: now)
+            if now == 20 { state.apply(.outputStarted, at: now) }
+            if let plan = NowPlayingPlan.make(state: state, mode: .media, now: now),
+               publication.shouldPublish(plan, now: now), let elapsed = plan.elapsedSeconds {
+                shown.append(elapsed)
+            }
+        }
+        for now in [20.0, 22.0, 23.0, 30.0, 40.0, 50.0] { read(at: now) }
+        #expect(shown == [71], "only the first plan is published: \(shown)")
+        #expect(state.positionSeconds(at: 52) == 103)
+    }
+
+    private func bridgeNow(serial: UInt32, positionMs: Int64) -> MediaBridgeEvent {
+        .now(MediaBridgeNow(
+            serial: serial,
+            session: MediaBridgeNow.Playing(
+                package: "com.example.music", state: AndroidPlayback.playing, positionMs: positionMs, speed: 1,
+                actions: MediaActions([.play, .pause, .playPause, .seekTo]).rawValue, usage: 1, contentType: 2,
+                playbackType: 1, title: "Song", artist: "Artist", album: "Album", durationMs: 231_000, artworkID: 0)))
+    }
+
     @Test func thePositionStandsStillWhenNothingPlays() {
         let session = musicSession(
             actions: [.seekTo], positionMs: 60_000, updatedMs: 0, durationMs: 3_600_000, source: .bridge)

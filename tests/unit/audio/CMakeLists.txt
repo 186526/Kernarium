@@ -21,6 +21,14 @@ target_include_directories(uml_audio_underrun_tests PRIVATE
 uml_add_unit_test(NAME audio-underrun COMMAND uml_audio_underrun_tests
     LABELS audio)
 
+# So is when the output rests its engine for a paused media session, and the
+# hub's word about the session.
+add_executable(uml_audio_output_rest_tests output_rest_tests.cpp)
+target_include_directories(uml_audio_output_rest_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/darwin/device/audio)
+uml_add_unit_test(NAME audio-output-rest COMMAND uml_audio_output_rest_tests
+    LABELS audio)
+
 # So is when the Apple output replaces its engine and how long it waits for a
 # route that is not there.
 add_executable(uml_audio_output_recovery_tests output_recovery_tests.cpp)

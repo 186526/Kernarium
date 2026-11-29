@@ -75,8 +75,9 @@ inline constexpr std::uint64_t silenceFrames = 60ULL * 48000ULL;
  *
  * Everything the application and the runtime tell the output is a level, one
  * word each, that the output reads on its own thread at every turn: the mode
- * (the latest call wins, and how many calls were made), and the hold (the
- * generation of the host's latest hold and whether it is on). The output
+ * (the latest call wins, and how many calls were made), whether the kept media
+ * session is paused, and the hold (the generation of the host's latest hold
+ * and whether it is on). The output
  * answers a hold with an acknowledgment of its generation, and `busy` says
  * that the device's thread is inside a call that the host's hold must not stop.
  *
@@ -156,6 +157,21 @@ public:
     {
         const auto word = hold_.load(std::memory_order_acquire);
         return {word >> 1U, (word & 1U) != 0};
+    }
+
+    /* Whether the application says the media session it keeps for the guest
+     * is paused: a level, set by the application and read by the output at
+     * every turn, which acts on it only in the media mode (OutputRest). The
+     * output is woken when it changes. */
+    void setMediaPaused(bool paused) noexcept
+    {
+        if (mediaPaused_.exchange(paused, std::memory_order_acq_rel) != paused)
+            wake();
+    }
+
+    [[nodiscard]] bool mediaPaused() const noexcept
+    {
+        return mediaPaused_.load(std::memory_order_acquire);
     }
 
     /* The host's hold begins: the guest is confirmed asleep, and from here to
@@ -331,6 +347,7 @@ private:
     // The hold's generation shifted left once, with whether it is on.
     std::atomic<std::uint64_t> hold_ {};
     std::atomic<std::uint64_t> holdAck_ {};
+    std::atomic<bool> mediaPaused_ {};
     std::atomic<int> busy_ {};
     std::atomic<bool> attached_ {};
     std::mutex observerLock_;
