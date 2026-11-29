@@ -38,6 +38,21 @@ struct ConsoleScannerTests {
         #expect(scanner.bootCompletedCount == 2)
     }
 
+    @Test func initsPowerctlReportIsAndroidBeginningToGoDown() {
+        var scanner = ConsoleScanner()
+        _ = scanner.feed("[   22.9] init: processing action (sys.boot_completed=1) from (/x:1)\n")
+        #expect(scanner.shutdownStartedCount == 0)
+        // Split anywhere, as the console arrives.
+        _ = scanner.feed("[  127.889770][   T84] init: Received sys.power")
+        #expect(scanner.shutdownStartedCount == 0)
+        _ = scanner.feed("ctl='shutdown,' from pid: 571 (system_server)\n[  127.890463][    T1] init: Got shutdown_command\n")
+        #expect(scanner.shutdownStartedCount == 1)
+        // A restart says the same, and a service's own words do not.
+        _ = scanner.feed("[   99.1][   T84] init: Received sys.powerctl='reboot,' from pid: 571 (system_server)\n")
+        _ = scanner.feed("[    5.0] libbinder.AidlLazyServiceRegistrar: Shutdown prevented by forcePersist override flag.\n")
+        #expect(scanner.shutdownStartedCount == 2)
+    }
+
     @Test func apexdsReportThatTheSystemBootedCompletesTheBootToo() {
         let apex = "[   22.8] apexd: markBootCompleted() received by ApexService\n"
         let initLine = "[   22.9] init: processing action (sys.boot_completed=1) from (/x:1)\n"

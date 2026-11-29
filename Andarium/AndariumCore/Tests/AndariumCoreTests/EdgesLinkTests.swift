@@ -72,6 +72,96 @@ final class LinkRig {
 }
 
 struct EdgesLinkTests {
+    // MARK: Android going down
+
+    @Test func anExchangeThatRunsIntoAndroidGoingDownRaisesNothingAndKeepsWhatIsHeld() throws {
+        let rig = LinkRig()
+        let first = try #require(rig.up())
+        rig.finish(first, LinkRig.answer(first))
+        // A return during the power-off: its exchange is in flight when Android begins to go down.
+        let second = try #require(rig.trigger(LinkRig.housing))
+        rig.link.androidGoingDown()
+        #expect(rig.link.sending == nil)
+        let done = rig.finish(second, .unreachable)
+        #expect(done.failure == nil && done.next == nil)
+        #expect(rig.link.outcome == .told && rig.link.held == LinkRig.housing)
+        #expect(EdgesAreaRule.notice(
+            option: .whole, helper: true, outcome: rig.link.outcome, area: .whole, dismissed: false) == nil)
+        // Nothing more is asked of the boot that goes down.
+        #expect(rig.trigger(LinkRig.housing) == nil && rig.link.sending == nil)
+    }
+
+    @Test func aFailureBeforeAndroidGoesDownStillShowsAndTheNextBootAsksAgain() throws {
+        let rig = LinkRig()
+        let first = try #require(rig.up())
+        rig.finish(first, .unreachable)
+        rig.link.androidGoingDown()
+        #expect(rig.link.outcome == .failed, "a fallback of the running boot stays announced")
+        rig.link.guestStarted()
+        #expect(!rig.link.goingDown && rig.up() != nil)
+    }
+
+    @Test func aRestartInPlaceThatAnExchangeRanIntoIsToldTheShapeHeld() throws {
+        let rig = LinkRig()
+        let first = try #require(rig.up())
+        rig.finish(first, LinkRig.answer(first))
+        let second = try #require(rig.trigger(LinkRig.housing))
+        rig.link.androidGoingDown()
+        rig.finish(second, .unreachable)
+        // The restart's boot begins with what the application hands on (`EdgesRuntime.heldChanged`): the shape held.
+        let held = try #require(rig.link.held)
+        rig.link.startTold(held)
+        #expect(rig.link.outcome == .boot && rig.link.held == LinkRig.housing)
+        #expect(!rig.link.goingDown && rig.link.letGo == nil && rig.link.sending == nil)
+        #expect(rig.up() != nil, "the restart's boot is asked once Android is up")
+    }
+
+    @Test func nothingIsSentOnceAndroidIsGoingDownWhateverTheTrigger() throws {
+        let rig = LinkRig()
+        let first = try #require(rig.up())
+        rig.finish(first, LinkRig.answer(first))
+        rig.link.androidGoingDown()
+        let before = rig.link
+        #expect(rig.trigger(LinkRig.housing) == nil && rig.trigger(LinkRig.corners) == nil && rig.trigger(nil) == nil)
+        #expect(rig.link == before, "a trigger that sends nothing changes nothing, a held shape the need covers included")
+        rig.link.androidGoingDown()
+        #expect(rig.link == before, "Android going down is heard once")
+    }
+
+    @Test func anExchangeLetGoStillBoundsWhatCoversTheNeedSoLettingItGoRaisesNothing() throws {
+        let rig = LinkRig()
+        let first = try #require(rig.up(LinkRig.housing))
+        rig.finish(first, LinkRig.answer(first), need: LinkRig.housing)
+        // A return checks the smaller corners while the scene already needs the housing's shape again, which the
+        // check in flight does not cover: Whole screen is not up, though the shape held covers it.
+        let check = try #require(rig.trigger(LinkRig.corners))
+        #expect(rig.link.held == LinkRig.housing && !rig.link.covered(LinkRig.housing))
+        rig.link.androidGoingDown()
+        #expect(rig.link.sending == nil && rig.link.letGo == LinkRig.corners)
+        #expect(!rig.link.covered(LinkRig.housing), "Android may hold either shape: the guest is not given more")
+        #expect(rig.link.covered(LinkRig.corners))
+        // Its reply changes nothing, and the next boot knows nothing of it.
+        let before = rig.link
+        rig.finish(check, LinkRig.answer(check), need: LinkRig.housing)
+        #expect(rig.link == before)
+        rig.link.guestStarted()
+        #expect(rig.link.letGo == nil && rig.link.covered(LinkRig.housing) == false)
+    }
+
+    @Test func aBootAndroidCompletesAgainAfterItBeganToGoDownIsAskedAgain() throws {
+        // Only a restart of Android's userspace that the guest survives completes a boot twice: what Android held
+        // is unknown, and nothing stays held back from the boot that goes on.
+        let rig = LinkRig()
+        let first = try #require(rig.up())
+        rig.finish(first, LinkRig.answer(first))
+        rig.link.androidGoingDown()
+        #expect(rig.trigger(LinkRig.housing) == nil)
+        let again = try #require(rig.up())
+        #expect(!rig.link.goingDown && rig.link.letGo == nil && rig.link.held == nil && rig.link.sending == again)
+        let done = rig.finish(again, LinkRig.answer(again))
+        #expect(done.failure == nil && rig.link.outcome == .told && rig.link.held == LinkRig.housing)
+    }
+
     // MARK: Events
 
     @Test func nothingIsSentBeforeAndroidIsUp() {

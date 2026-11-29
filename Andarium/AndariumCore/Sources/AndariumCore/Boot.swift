@@ -48,6 +48,10 @@ public struct ConsoleScanner: Sendable {
     /// guest asks for itself (`adb reboot recovery`, the menu of the recovery
     /// image's own) is known only by this line.
     public private(set) var recoveryStartedCount = 0
+    /// How many times Android has begun to power off or restart: init's report
+    /// that it received `sys.powerctl`, which comes before it stops the
+    /// system's services (adbd among them) and the kernel goes down.
+    public private(set) var shutdownStartedCount = 0
 
     public init() {}
 
@@ -61,6 +65,7 @@ public struct ConsoleScanner: Sendable {
                     if let milestone = Self.milestone(in: pending) { found.append(milestone) }
                     noteCompletion(in: pending)
                     if pending.contains(Self.recoveryLine) { recoveryStartedCount += 1 }
+                    if pending.contains(Self.shutdownLine) { shutdownStartedCount += 1 }
                 }
                 pending.removeAll(keepingCapacity: true)
                 discarding = false
@@ -114,6 +119,7 @@ public struct ConsoleScanner: Sendable {
     static let bootCompletedLine = "processing action (sys.boot_completed=1)"
     static let apexCompletedLine = "apexd: markBootCompleted() received by ApexService"
     static let recoveryLine = "init: starting service 'recovery'"
+    static let shutdownLine = "init: Received sys.powerctl="
 
     static func milestone(in line: String) -> BootMilestone? {
         if line.contains(bootCompletedLine) || line.contains(apexCompletedLine) { return .ready }
