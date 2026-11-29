@@ -162,6 +162,32 @@ struct EdgesLinkTests {
         #expect(done.failure == nil && rig.link.outcome == .told && rig.link.held == LinkRig.housing)
     }
 
+    @Test func aBootAndroidCompletesAgainStartsCleanAsANewBootDoes() throws {
+        let rig = LinkRig()
+        let first = try #require(rig.up())
+        rig.finish(first, .unreachable)
+        let letGo = try #require(rig.trigger(LinkRig.housing))
+        rig.link.androidGoingDown()
+        #expect(rig.link.outcome == .failed, "the boot that went down announced its failure")
+        let boot = rig.link.boot
+        // The readings disagree when it completes again: nothing can be stated yet.
+        #expect(rig.up(nil) == nil)
+        #expect(rig.link.boot == boot &+ 1, "another boot: what the old one sent is not this one's")
+        #expect(rig.link.up && !rig.link.goingDown && rig.link.outcome == .none && rig.link.held == nil)
+        #expect(rig.link.sending == nil && !rig.link.again && rig.link.letGo == nil)
+        #expect(EdgesAreaRule.notice(
+            option: .whole, helper: true, outcome: rig.link.outcome, area: .whole, dismissed: false) == nil)
+        // Its first request is the boot's first: the count starts again.
+        let next = try #require(rig.trigger(LinkRig.housing))
+        #expect(next.boot == rig.link.boot && next.request.generation == 1 && next.request.id != first.request.id)
+        // What the exchange let go brings back is another boot's.
+        let before = rig.link
+        rig.finish(letGo, LinkRig.answer(letGo))
+        #expect(rig.link == before)
+        let done = rig.finish(next, .unreachable)
+        #expect(done.failure == .unreachable && rig.link.outcome == .failed, "a new failure is the new boot's")
+    }
+
     // MARK: Events
 
     @Test func nothingIsSentBeforeAndroidIsUp() {

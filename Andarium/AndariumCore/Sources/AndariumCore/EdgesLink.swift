@@ -24,7 +24,7 @@ import Foundation
 ///   first, so a failure then is no screen-shape failure. Nothing more is sent in the boot, a reply to an exchange
 ///   in flight changes nothing, and what the boot came to and what Android holds stand: the area, the notice and
 ///   the shape a restart in place tells its boot are those of the boot as it ran. A failure recorded before keeps
-///   its notice, and the next boot starts clean.
+///   its notice. The next boot starts clean, and so does one that Android completes again (`androidIsUp`).
 /// - **What Android holds** (`held`) is what its last answer confirmed, and is forgotten by a failure, by a
 ///   trigger whose need it or the exchange in flight does not cover, by a change of the scene that it does not cover
 ///   (`sceneNeeds`, once Android is up), and by a start, unless the start tells Android the shape at its boot
@@ -168,12 +168,9 @@ public struct EdgesLink: Equatable, Sendable {
     public mutating func androidIsUp(_ need: EdgesPayload?, makeID: () -> String = EdgesRequest.randomID) -> Ticket? {
         guard !up || goingDown else { return nil }
         // Android completes again after it began to go down, which only a restart of its userspace that the guest
-        // survives does: what it held is unknown, and the boot is asked again.
-        if goingDown {
-            goingDown = false
-            letGo = nil
-            held = nil
-        }
+        // survives does: it is a new boot, which nothing of the one before survives (`guestStarted`), and what
+        // Android held is unknown.
+        if goingDown { guestStarted() }
         up = true
         return request(need, makeID: makeID)
     }

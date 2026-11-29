@@ -247,7 +247,8 @@ reads and runs them:
   nothing more is sent in that boot, a reply to the exchange in
   flight changes nothing, what the boot came to and what Android holds stand,
   and the display's rotation is not set either; a request init refuses is no
-  such record. A start of a release that names
+  such record. A boot that Android completes again after it starts clean, as a
+  new boot does. A start of a release that names
   `edges` among its boot options tells Android the shape at its boot
   (`androidboot.kernarium.edges=`,
   `EdgesBootValue`, for the guest display's own size): the link then holds the

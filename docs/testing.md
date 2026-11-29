@@ -1003,9 +1003,9 @@ value for another display size, and none while a resize is under way; a
 power-off that overtakes an exchange: no notice, no rotation alert, the restart
 told the shape held), the one follow-up, a restart during an exchange and a
 boot begun in the turn of another, Android going down (the exchange in flight
-let go, nothing sent after it, a failure before it kept, the next boot clean),
-a return to the foreground (also while the readings disagree, or queued behind
-an exchange), a
+let go, nothing sent after it, a failure before it kept, the next boot clean,
+a boot that completes again clean, a request init refuses), a return to the
+foreground (also while the readings disagree, or queued behind an exchange), a
 burst of changes and a change undone inside the settle (also a change of the
 gesture deferral before the first screen's settle ends), a fold during an
 exchange (its answer, or its refusal for the display folded away, inside the

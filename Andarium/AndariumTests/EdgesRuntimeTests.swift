@@ -623,6 +623,55 @@ struct EdgesRuntimeTests {
         runtime.end()
     }
 
+    @Test func aBootAndroidCompletesAgainWhileTheReadingsDisagreeIsToldTheShapeWhenTheSceneSettlesBackOnIt() async throws {
+        // What the boot before sent is no record of what this one was told: the shape that settles back is the
+        // first it is asked.
+        let guest = FakeShell()
+        let island = ScreenFixtures.island()
+        let model = model(screen: island)
+        let runtime = runtime(for: model, guest: guest, settle: .milliseconds(40))
+        runtime.begin()
+        var handed: [EdgesPayload?] = []
+        runtime.heldChanged = { handed.append($0) }
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let shape = try #require(model.edgesNeed).payload
+        runtime.androidGoingDown()
+        // Android's boot completes again while the readings of the same display disagree: nothing can be stated.
+        var unsettled = island
+        unsettled.cornersWindow = nil
+        model.screen = unsettled
+        #expect(model.edgesNeed == nil)
+        runtime.androidIsUp()
+        await settled(model, guest)
+        #expect(guest.requests.count == 1 && model.edgesLink.held == nil)
+        #expect(handed == [shape, nil], "what Android held is no longer handed on for a restart: \(handed)")
+        model.screen = island
+        #expect(await until { guest.requests.count == 2 }, "the shape of the boot before is not this boot's record")
+        #expect(await until { model.edgesLink.outcome == .told })
+        #expect(guest.requests[1].payload == shape && model.edgesLink.covered(shape))
+        runtime.end()
+    }
+
+    @Test func aBootAndroidCompletesAgainShowsItsFailureAfterTheDismissalOfTheOneBefore() async throws {
+        // The person's dismissal was for the boot that went down (`EdgesRuntime.begin`): the boot that completes again
+        // has its own notice.
+        let guest = FakeShell()
+        guest.behaviour = .notWritten
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        runtime.androidIsUp()
+        #expect(await until { model.edgesNoticeShowing })
+        model.dismissEdgesNotice()
+        #expect(!model.edgesNoticeShowing)
+        runtime.androidGoingDown()
+        runtime.androidIsUp()
+        #expect(await until { guest.requests.count == 2 && model.edgesLink.outcome == .failed })
+        #expect(model.edgesNoticeShowing, "the new failure is announced")
+        runtime.end()
+    }
+
     // MARK: Without an answer, without a helper, after the run
 
     @Test func aFailureKeepsTheSafeAreaAndShowsTheNoticeOncePerBoot() async throws {

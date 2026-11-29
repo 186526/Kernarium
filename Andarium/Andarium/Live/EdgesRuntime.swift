@@ -21,7 +21,8 @@ import Observation
 /// - What Android is taken to hold is handed on whenever it changes (`heldChanged`), so that a restart in place
 ///   begins with it told.
 /// - Once Android has begun to power off or restart (`androidGoingDown`), nothing more is sent in the boot, and the
-///   reply to the exchange that runs changes nothing.
+///   reply to the exchange that runs changes nothing. A boot that Android completes again after that, which only a
+///   restart of its userspace that the guest survives is, starts clean as a new boot does.
 /// - A release whose image carries no helper (`SystemInfo.displayEdges`) is asked nothing.
 @MainActor
 final class EdgesRuntime {
@@ -91,9 +92,16 @@ final class EdgesRuntime {
         observe()
     }
 
-    /// Android finished booting: state what the scene needs.
+    /// Android finished booting: state what the scene needs. One that completes again after it began to go down is a
+    /// new boot of Android's userspace in the guest that survived: what the boot before sent and the person's
+    /// dismissal of its notice are not this boot's, as for a start (`begin`), and what Android held is handed on as it
+    /// changes.
     func androidIsUp() {
         guard running, let model, model.displayEdges >= 1 else { return }
+        if link.goingDown {
+            lastTold = nil
+            model.edgesNoticeDismissed = false
+        }
         run(link.androidIsUp(model.edgesNeed?.payload, makeID: makeID))
     }
 
@@ -114,9 +122,10 @@ final class EdgesRuntime {
         run(ticket)
     }
 
-    /// Android has begun to power off or restart (the console's `sys.powerctl`): the exchange that runs is let go and
-    /// nothing more is sent until the next boot begins, so that the guest going away is no failure (`EdgesLink`). The
-    /// scene is still watched and settled, which states nothing.
+    /// Android has begun to power off or restart (init's record on the console that it accepted the request): the
+    /// exchange that runs is let go and nothing more is sent until the guest starts again (`begin`) or Android
+    /// completes its boot again (`androidIsUp`), so that the guest going away is no failure (`EdgesLink`). The scene is
+    /// still watched and settled, which states nothing.
     func androidGoingDown() {
         guard running, !link.goingDown else { return }
         if link.sending != nil { log("EDGES: Android is going down; the exchange in flight is let go") }
