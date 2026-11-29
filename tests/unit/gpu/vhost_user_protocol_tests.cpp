@@ -1963,6 +1963,144 @@ void aRingParksNoMoreThanItsSize()
     });
 }
 
+/* A device that parks every request it is offered while held, each of them a
+ * large one. */
+class LargeRequestDevice final : public FixtureDevice {
+public:
+    static constexpr std::size_t requestSize = 640U * 1024U;
+
+    LargeRequestDevice() : FixtureDevice("large request fixture", 1) {}
+
+    [[nodiscard]] bool keepsRequestsOnDisabledRing() const noexcept override
+    {
+        return true;
+    }
+    [[nodiscard]] bool parksRequestsWhileHeld() const noexcept override
+    {
+        return true;
+    }
+    [[nodiscard]] bool keepsDeferredRequestsWhileDisabled() const noexcept override
+    {
+        return true;
+    }
+    [[nodiscard]] HeldAnswer answerWhileHeld(
+        std::uint32_t,
+        std::span<const std::uint8_t> request,
+        std::size_t,
+        const HeldAhead&) override
+    {
+        require(request.size() == requestSize);
+        std::lock_guard lock(mutex_);
+        ++offers_;
+        return {};
+    }
+    [[nodiscard]] uml::virtio::VhostUserQueueResult processQueue(
+        std::uint32_t,
+        std::uint64_t,
+        std::span<const std::uint8_t> request,
+        std::size_t responseCapacity) override
+    {
+        require(request.size() == requestSize);
+        require(responseCapacity == 0);
+        std::lock_guard lock(mutex_);
+        ++runs_;
+        return {.action = uml::virtio::VhostUserQueueAction::complete};
+    }
+    [[nodiscard]] std::size_t offers() const
+    {
+        std::lock_guard lock(mutex_);
+        return offers_;
+    }
+    [[nodiscard]] std::size_t runs() const
+    {
+        std::lock_guard lock(mutex_);
+        return runs_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::size_t offers_ {};
+    std::size_t runs_ {};
+};
+
+/* A connection parks requests while held up to a bound on the bytes it keeps,
+ * whatever their number: eight requests of 640 KiB make 5 MiB, so that the
+ * seventh and the eighth stay in the ring (4 MiB holds six), and all eight are
+ * answered once when the gate opens.
+ * Mutant: the bytes a connection keeps parked are not bounded. */
+void aRingParksNoMoreBytesThanItsBound()
+{
+    auto device = std::make_unique<LargeRequestDevice>();
+    auto* recorder = device.get();
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    SplitRing ring;
+    const ScratchBacking large {memoryBackingName, 1U << 20U};
+    void* const mapped = ::mmap(
+        nullptr, 1U << 20U, PROT_READ | PROT_WRITE, MAP_SHARED, large.descriptor(), 0);
+    require(mapped != MAP_FAILED, "mmap");
+    std::memset(mapped, 0x5c, 1U << 20U);
+    require(::munmap(mapped, 1U << 20U) == 0);
+    constexpr std::uint64_t largeGuestBase = 0x10'0000;
+    /* Each request is one readable descriptor over the same large region. */
+    std::array<protocol::VirtqueueDescriptor, 8> descriptors {};
+    for (auto& descriptor : descriptors) {
+        descriptor = {
+            .address = largeGuestBase,
+            .length = LargeRequestDevice::requestSize,
+            .flags = 0,
+            .next = 0,
+        };
+    }
+    const std::array<std::uint16_t, 8> heads {0, 1, 2, 3, 4, 5, 6, 7};
+    ring.writeDescriptors(descriptors);
+    ring.writeHeads(heads);
+    require(gate->hold(std::chrono::milliseconds {100}));
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        const std::array regions {
+            protocol::MemoryRegion {
+                .guestAddress = SplitRing::guestBase,
+                .size = SplitRing::size,
+                .userAddress = SplitRing::userBase,
+                .mmapOffset = 0,
+            },
+            protocol::MemoryRegion {
+                .guestAddress = largeGuestBase,
+                .size = 1U << 20U,
+                .userAddress = 0x2000'0000,
+                .mmapOffset = 0,
+            },
+        };
+        const std::array memoryDescriptors {ring.descriptor(), large.descriptor()};
+        sendRequestAndReadAcknowledgement(
+            socket,
+            protocol::VhostRequest::setMemTable,
+            memoryTablePayload(regions),
+            memoryDescriptors);
+        const auto channels = startQueue(socket, ring);
+        ring.setAvailableIndex(8);
+        writeKick(channels.kick);
+        awaitCondition([&] { return recorder->offers() >= 7; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {200});
+        require(recorder->offers() == 7,
+                "the parked list took more than its bound of bytes, or less");
+        require(ring.usedIndex() == 0 && recorder->runs() == 0);
+
+        gate->release();
+        awaitCondition([&] { return ring.usedIndex() == 8; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {200});
+        require(ring.usedIndex() == 8 && recorder->runs() == 8,
+                "a request was answered twice or not at all");
+        for (std::size_t entry = 0; entry < 8; ++entry) {
+            require(ring.usedElement(entry).id == entry &&
+                ring.usedElement(entry).length == 0);
+        }
+    });
+}
+
 /* The gate closes while the first request of a pass is inside the device, and
  * the second request of the same pass is offered to it while held: the device
  * has been told of the closing by then, so that what it owes the guest is
@@ -1998,6 +2136,113 @@ void aClosingInTheMiddleOfAPassIsToldBeforeTheNextRequestIsOffered()
         require(recorder->holdsBegun() == 1);
         gate->release();
         awaitCondition([&] { return requests.ring().usedIndex() == 2; });
+    });
+}
+
+/* The front-end replaces the guest's memory (SET_MEM_TABLE) with requests
+ * parked: they refer to the memory that goes, so they are neither completed nor
+ * run when the gate opens.
+ * Mutant: the parked list outlives the memory it was read from. */
+void aNewMemoryTableEndsTheParkedList()
+{
+    withAParkedList([](int socket, const auto& channels, const OrderedRequestRing& requests,
+                       OrderedRequestDevice& recorder, RequestGate& gate) {
+        configureMemory(socket, requests.ring().descriptor());
+        gate.release();
+        pollfd call {.fd = channels.call.readEnd.get(), .events = POLLIN};
+        require(::poll(&call, 1, 300) == 0 && requests.ring().usedIndex() == 1 &&
+                    recorder.calls().empty(),
+                "a request parked under the old memory was completed or run");
+        /* A ring started again reads the four requests from its start, and each
+         * runs once: nothing parked under the old memory runs before them. */
+        const auto restarted = startQueue(socket, requests.ring());
+        (void)restarted;
+        awaitCondition([&] { return requests.ring().usedIndex() == 5; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {200});
+        require(requests.ring().usedIndex() == 5 &&
+                    std::ranges::equal(recorder.calls(), std::array<std::uint8_t, 4> {1, 2, 3, 4}),
+                "a request parked under the old memory ran again");
+    });
+}
+
+/* A front-end that goes away with requests parked takes them with it: the next
+ * connection starts with no parked list, and what it sends runs once, in the
+ * order it came, with nothing of the first connection's.
+ * Mutant: the parked list outlives the connection. */
+void aSecondConnectionHasNoParkedListBehindIt()
+{
+    auto device = std::make_unique<OrderedRequestDevice>(true, false);
+    auto* recorder = device.get();
+    device->answerWhileHeld(2, true);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    require(gate->hold(std::chrono::milliseconds {100}));
+    {
+        const OrderedRequestRing first {4};
+        withServerConnection(server, [&](int socket) {
+            negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+            configureMemory(socket, first.ring().descriptor());
+            const auto channels = startQueue(socket, first.ring());
+            writeKick(channels.kick);
+            awaitCall(channels.call.readEnd.get());
+            require(first.ring().usedIndex() == 1 && recorder->calls().empty());
+        });
+    }
+    gate->release();
+    const OrderedRequestRing second {2};
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, second.ring().descriptor());
+        const auto channels = startQueue(socket, second.ring());
+        writeKick(channels.kick);
+        awaitCondition([&] { return second.ring().usedIndex() == 2; });
+        second.requireAnswered(2);
+        require(std::ranges::equal(recorder->calls(), std::array<std::uint8_t, 2> {1, 2}),
+                "the first connection's parked requests ran on the second");
+    });
+}
+
+/* The gate closes and turns to discarding before the server has told the
+ * device of the closing: the device is still told, once, since a guest that
+ * ends is owed what it was owed when the gate closed, and the request that was
+ * waiting is completed as discarded.
+ * Mutant: the server tells the device of a closing only while the gate is
+ * not discarding. */
+void aHoldThatBecomesADiscardIsStillToldToTheDevice()
+{
+    auto device = std::make_unique<OrderedRequestDevice>(true, false);
+    auto* recorder = device.get();
+    device->wantsNotice(true);
+    device->answerWhileHeld(0, true);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    OrderedRequestRing requests {0};
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        recorder->blockNextRequest();
+        requests.append(0);
+        requests.append(1);
+        writeKick(channels.kick);
+        recorder->awaitBlocked();
+        /* The first request is inside the device when the gate closes and
+         * turns to discarding. */
+        require(!gate->hold(std::chrono::milliseconds {50}));
+        require(gate->discard());
+        recorder->unblock();
+        awaitCondition([&] { return requests.ring().usedIndex() == 2; });
+        awaitCondition([&] { return recorder->holdsBegun() == 1; });
+        require(requests.ring().usedElement(0).id == 0 &&
+                    requests.ring().memory()[OrderedRequestRing::responseOffset] == 0xa1U,
+                "the request inside the device was not answered as it ran");
+        require(requests.ring().memory()[OrderedRequestRing::responseOffset + 1U] == 0xd2U,
+                "the request behind the first was not completed as discarded");
+        require(recorder->holdsBegun() == 1, "the closing was told more than once");
+        gate->release();
     });
 }
 
@@ -3251,7 +3496,11 @@ void runVhostUserProtocolTests()
     aGateWakesTheServerAtAClosingOnlyWhenAsked();
     aDeviceIsToldOfEachClosingOnlyWhenItAsks();
     aRingParksNoMoreThanItsSize();
+    aRingParksNoMoreBytesThanItsBound();
     aClosingInTheMiddleOfAPassIsToldBeforeTheNextRequestIsOffered();
+    aNewMemoryTableEndsTheParkedList();
+    aSecondConnectionHasNoParkedListBehindIt();
+    aHoldThatBecomesADiscardIsStillToldToTheDevice();
     answeredKickRunsAfterItsReply();
     unansweredKickWaitsForTheQueue();
     kickWithoutAcknowledgementRunsTheQueue();
