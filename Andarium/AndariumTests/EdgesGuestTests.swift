@@ -68,6 +68,9 @@ struct EdgesGuestTests {
         /// How many samples were of a boot that was told the shape, and the digest of what it told.
         var told = 0
         var toldDigest: String?
+        /// The first sample found a release that takes the shape at boot, a scene that needs one on a display the
+        /// guest does not share with a fold, so that its boot had to be told.
+        var eligible: Bool?
     }
 
     @Test(.timeLimit(.minutes(25)))
@@ -80,12 +83,28 @@ struct EdgesGuestTests {
         let sample: @MainActor (AppModel) -> Void = { [self] model in
             samples.count += 1
             if model.displayEdges >= 1 {
+                if samples.eligible == nil {
+                    samples.eligible = model.releaseTakesEdgesAtBoot && model.fold == nil && model.screen?.fillsScreen == true
+                        && model.areaInForce != .safeArea && model.edgesNeed?.layout != nil
+                        && model.edgesNeed?.payload.body != nil
+                }
                 if model.edgesLink.outcome == .boot {
-                    // A boot that was told the shape has its area from the first frame.
+                    // A boot that was told the shape has its area from the first frame: the layout's rectangle under
+                    // Whole screen, and Extend to bottom's under that option.
                     samples.told += 1
                     if samples.toldDigest == nil { samples.toldDigest = model.edgesLink.held?.digest }
-                    if model.areaInForce == .whole, model.edgesNeed?.layout != nil,
-                       rectangle(of: model) == safeRectangle(of: model) {
+                    if model.fold == nil, let screen = model.screen, screen.fillsScreen {
+                        let expected: CGRect? = switch model.areaInForce {
+                        case .whole: model.edgesNeed?.layout?.guest
+                        case .bottom: GuestEdges.bottomArea(for: screen, bottomDeferred: model.sessionDefersBottomEdge)
+                        case .safeArea: nil
+                        }
+                        if let expected, model.guestAreaKind != .safe, rectangle(of: model) != expected {
+                            samples.wrong.append(
+                                "a boot that was told the shape has \(String(describing: rectangle(of: model))), not \(expected)")
+                        }
+                    } else if model.areaInForce == .whole, model.edgesNeed?.layout != nil,
+                              rectangle(of: model) == safeRectangle(of: model) {
                         samples.wrong.append("a boot that was told the shape has the safe area, not its own")
                     }
                     return
@@ -134,6 +153,9 @@ struct EdgesGuestTests {
             #expect(answer.state == .applied || answer.state == .off)
             let digest: EdgesAnswer.Digest = held == .off ? .off : .value(held.digest)
             #expect(answer.digest == digest, "the answer's digest is not the request's")
+            // A release that takes the shape at boot, on a scene that needs one, was told it: a boot that was not
+            // is the start that lost its shape before the guest ran.
+            #expect(samples.eligible != true || samples.told >= 1, "an eligible boot was never told the shape")
             // A boot that was told the shape reports that it applied it: the digest of what it was told.
             if let toldDigest = samples.toldDigest {
                 let boot = try await operations.shell("getprop sys.kernarium.edges.boot", limit: .seconds(15))
