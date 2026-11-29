@@ -136,6 +136,9 @@ template <bool Aot>
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     indirect_link_diagnostics_.unsafe_target_refusals +=
         pending_source.has_value();
+    if (v2_)
+      ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step
+                      : cache_validation_diagnostics_.v2_handoffs_trap);
 #endif
     return run_floating_exception_mode(cpu, memory, executed);
   }
@@ -209,6 +212,11 @@ template <bool Aot>
                                         fetched))
         return run_v2_block(cpu, *unit, one_block, executed);
     }
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    else if (v2_) {
+      ++cache_validation_diagnostics_.v2_handoffs_sme;
+    }
+#endif
     compile_arena_.reset();
     JitCompiler compiler{
         this, &Implementation::resolve_block_link, false,

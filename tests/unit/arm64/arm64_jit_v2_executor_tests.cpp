@@ -16,6 +16,7 @@
 #include "memory/static_guest_memory.hpp"
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -97,7 +98,8 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 	require(run.event == Event::continued && run.executed == 2);
 	require(cpu.pc == program.base() + 8 && cpu.registers[0] == 3);
 	auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_units == 1 && diagnostics.v2_handoffs == 0);
+	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
+	require(diagnostics.v2_handoffs_zero_length == 0);
 	require(diagnostics.v2_guest_instructions == 2);
 	require(diagnostics.dispatches == 1);
 
@@ -107,7 +109,8 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 	require(run.event == Event::system_call && run.executed == 1);
 	require(cpu.pc == program.base() + 12);
 	diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_units == 1 && diagnostics.v2_handoffs == 1);
+	require(diagnostics.v2_units == 1 && diagnostics.v2_dispatches == 1);
+	require(diagnostics.v2_handoffs_zero_length == 1);
 	require(diagnostics.dispatches == 2);
 	/* One translation for each backend's block. */
 	require(diagnostics.translations == 2);
@@ -120,30 +123,72 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 	require(run.event == Event::system_call && cpu.registers[0] == 3);
 	diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.translations == 2 && diagnostics.v2_units == 1);
-	require(diagnostics.v2_handoffs == 1);
+	/* The v2 unit entered again from the cache: a dispatch, no unit. */
+	require(diagnostics.v2_dispatches == 2);
+	require(diagnostics.v2_handoffs_zero_length == 1);
 	require(diagnostics.dispatches == 4);
 }
 
-/* The executor with the legacy backend, the default, compiles nothing with
- * v2, and the variable selects v2 only for an executor made after it is set. */
-void the_default_backend_is_the_legacy_backend()
+/* Which backend an executor translates with is what it runs: the legacy
+ * block is the three words, whose SVC ends the run, and a v2 unit is the two
+ * adds. The default is the legacy backend and compiles nothing with v2; the
+ * variable selects v2 only for an executor made while it is set. */
+[[nodiscard]] JitBackend backend_that_ran(JitExecutor &executor,
+					  unsigned long generation,
+					  std::uint64_t base)
 {
-	Program program{7102, 0xa1'0000, {add_x0_one, add_x0_one, svc}};
-	require(::unsetenv("DARWIN_UML_A64_JIT_BACKEND") == 0);
-	JitExecutor executor{JitExecutorOptions{},
-			     JitExecutorDiagnosticsOptions{}};
-	require(executor.backend() == JitBackend::legacy);
+	Program program{generation, base, {add_x0_one, add_x0_one, svc}};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.pc = program.base();
 	const auto run = run_once(executor, memory, program.generation(), cpu);
-	/* The legacy block is the three words, whose SVC ends the run. */
-	require(run.event == Event::system_call && run.executed == 3);
-	require(cpu.registers[0] == 2);
 	const auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_units == 0 && diagnostics.v2_handoffs == 0 &&
-		diagnostics.v2_words == 0);
-	require(diagnostics.translations == 1);
+	if (run.event == Event::system_call) {
+		require(run.executed == 3 && cpu.registers[0] == 2);
+		require(diagnostics.v2_units == 0 && diagnostics.v2_dispatches == 0 &&
+			diagnostics.v2_handoffs_zero_length == 0 &&
+			diagnostics.v2_words == 0);
+		require(diagnostics.translations == 1);
+		return JitBackend::legacy;
+	}
+	require(run.event == Event::continued && run.executed == 2);
+	require(cpu.registers[0] == 2 && diagnostics.v2_units == 1 &&
+		diagnostics.v2_dispatches == 1);
+	return JitBackend::v2;
+}
+
+void the_default_backend_is_the_legacy_backend()
+{
+	constexpr const char *variable = "DARWIN_UML_A64_JIT_BACKEND";
+	require(::unsetenv(variable) == 0);
+	{
+		JitExecutor executor{JitExecutorOptions{},
+				     JitExecutorDiagnosticsOptions{}};
+		require(backend_that_ran(executor, 7102, 0xa1'0000) ==
+			JitBackend::legacy);
+	}
+	{
+		JitExecutor executor{JitExecutorOptions{.jit_backend = JitBackend::v2},
+				     JitExecutorDiagnosticsOptions{}};
+		require(backend_that_ran(executor, 7107, 0xa6'0000) ==
+			JitBackend::v2);
+	}
+	{
+		JitExecutor executor{
+			JitExecutorOptions{.jit_backend = JitBackend::legacy},
+			JitExecutorDiagnosticsOptions{}};
+		require(backend_that_ran(executor, 7108, 0xa7'0000) ==
+			JitBackend::legacy);
+	}
+	/* A configuration made under the variable carries it into the executor. */
+	require(::setenv(variable, "v2", 1) == 0);
+	{
+		JitExecutor executor{JitExecutorOptions{},
+				     JitExecutorDiagnosticsOptions{}};
+		require(backend_that_ran(executor, 7109, 0xa8'0000) ==
+			JitBackend::v2);
+	}
+	require(::unsetenv(variable) == 0);
 }
 
 /* A v2 unit is unlinked: a branch to itself returns to the dispatcher after
@@ -187,7 +232,8 @@ void a_unit_of_64_instructions_runs_whole()
 	run = run_once(executor, memory, program.generation(), cpu);
 	require(run.event == Event::system_call && run.executed == 1);
 	const auto diagnostics = executor.cache_validation_diagnostics();
-	require(diagnostics.v2_units == 2 && diagnostics.v2_handoffs == 1);
+	require(diagnostics.v2_units == 2 && diagnostics.v2_dispatches == 2);
+	require(diagnostics.v2_handoffs_zero_length == 1);
 	require(diagnostics.v2_guest_instructions == 100);
 	/* The code each guest instruction took, a count and no claim: it stays
 	 * a small multiple of one on a straight run of ALU words. */

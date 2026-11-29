@@ -251,11 +251,6 @@ bool JitExecutor::aot_selected() const noexcept {
   return implementation_ != nullptr && implementation_->aot_selected();
 }
 
-::uml::cpu::JitBackend JitExecutor::backend() const noexcept {
-  return implementation_ == nullptr ? ::uml::cpu::JitBackend::legacy
-                                    : implementation_->backend();
-}
-
 bool JitExecutor::preempted() const noexcept {
   return implementation_ != nullptr && implementation_->preempted();
 }

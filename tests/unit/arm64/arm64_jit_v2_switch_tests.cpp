@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * The internal switch between the two A64 JIT backends: DARWIN_UML_A64_JIT_BACKEND
- * names `v2` or `legacy`, the default and every other word is `legacy`, and an
- * executor takes its backend from the options it is made with.
+ * names `v2` or `legacy`, the default and every other word is `legacy`, and a
+ * configuration carries the choice. The executor's side of it, which backend
+ * compiles what it is given, is asserted by what the executor runs
+ * (arm64_jit_v2_executor_tests.cpp).
  */
 #include "jit_test_support.hpp"
-#include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/engine.hpp"
 
 #include <cstdlib>
@@ -16,8 +17,6 @@ using namespace uml::emulator::tests;
 namespace {
 
 using uml::cpu::JitBackend;
-using uml::cpu::arm64::JitExecutor;
-using uml::cpu::arm64::JitExecutorOptions;
 
 constexpr const char *variable = "DARWIN_UML_A64_JIT_BACKEND";
 
@@ -45,31 +44,6 @@ void the_environment_selects_a_configurations_backend()
 	require(::unsetenv(variable) == 0);
 }
 
-void an_executor_keeps_the_backend_of_its_options()
-{
-	require(::unsetenv(variable) == 0);
-	{
-		JitExecutor executor;
-		require(executor.backend() == JitBackend::legacy);
-	}
-	{
-		JitExecutor executor{JitExecutorOptions{.jit_backend = JitBackend::v2}};
-		require(executor.backend() == JitBackend::v2);
-	}
-	{
-		JitExecutor executor{
-			JitExecutorOptions{.jit_backend = JitBackend::legacy}};
-		require(executor.backend() == JitBackend::legacy);
-	}
-	/* A configuration made under the variable carries it into the executor. */
-	require(::setenv(variable, "v2", 1) == 0);
-	{
-		JitExecutor executor{JitExecutorOptions{}};
-		require(executor.backend() == JitBackend::v2);
-	}
-	require(::unsetenv(variable) == 0);
-}
-
 } // namespace
 
 int main()
@@ -77,6 +51,5 @@ int main()
 	require(jit_available() == 1);
 	the_words_name_their_backend();
 	the_environment_selects_a_configurations_backend();
-	an_executor_keeps_the_backend_of_its_options();
 	return 0;
 }

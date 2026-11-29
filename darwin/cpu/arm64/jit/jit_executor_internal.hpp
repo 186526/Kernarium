@@ -74,9 +74,6 @@ public:
   /* Whether the ahead-of-time component was on when this executor was made:
    * fixed for its life, false in a build without the component. */
   [[nodiscard]] bool aot_selected() const noexcept { return aot_selected_; }
-  [[nodiscard]] ::uml::cpu::JitBackend backend() const noexcept {
-    return v2_ ? ::uml::cpu::JitBackend::v2 : ::uml::cpu::JitBackend::legacy;
-  }
   /* As run_block, for the translation the AArch32 key in cpu.pc names
    * (jit_executor_a32.cpp). */
   [[nodiscard]] Event run_a32_block(CpuState &cpu, StaticGuestMemory &memory,

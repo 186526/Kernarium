@@ -74,12 +74,21 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t dispatches{};
 	std::uint64_t reserved_dispatches{};
 	/* The v2 backend (JitBackend::v2): units compiled, the guest
-	 * instructions and the code words they hold, and the translations whose
-	 * first word v2 does not lower, which the legacy backend compiled. */
+	 * instructions and the code words they hold, and the units entered (a
+	 * cache hit enters one too). What goes to the legacy backend instead is
+	 * counted by reason: a missed PC whose first word v2 does not lower
+	 * (zero length), a unit that was refused or could not be placed, a miss
+	 * under an SME mode, and the dispatches that a single step or an enabled
+	 * floating-point trap takes before any lookup. */
 	std::uint64_t v2_units{};
 	std::uint64_t v2_guest_instructions{};
 	std::uint64_t v2_words{};
-	std::uint64_t v2_handoffs{};
+	std::uint64_t v2_dispatches{};
+	std::uint64_t v2_handoffs_zero_length{};
+	std::uint64_t v2_handoffs_refused{};
+	std::uint64_t v2_handoffs_sme{};
+	std::uint64_t v2_handoffs_step{};
+	std::uint64_t v2_handoffs_trap{};
 };
 
 struct JitIndirectLinkDiagnostics final {
@@ -123,9 +132,6 @@ public:
 	 * (DARWIN_UML_AOT): fixed for its life, false in a build without the
 	 * component. */
 	[[nodiscard]] bool aot_selected() const noexcept;
-	/* The A64 backend this executor translates with, fixed by its options
-	 * (cpu/engine.hpp) when it was made. */
-	[[nodiscard]] ::uml::cpu::JitBackend backend() const noexcept;
 	/* As run_block, for the AArch32 translation (A32 or T32) that the key in
 	 * cpu.pc names (aarch32/guest_key.hpp). */
 	[[nodiscard]] ::uml::cpu::EngineEvent run_a32_block(

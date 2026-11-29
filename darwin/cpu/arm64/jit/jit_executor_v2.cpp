@@ -33,14 +33,18 @@ static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
   const auto length = v2::unit_length(fetched);
   if (length == 0) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    ++cache_validation_diagnostics_.v2_handoffs;
+    ++cache_validation_diagnostics_.v2_handoffs_zero_length;
 #endif
     return nullptr;
   }
   v2::UnitBuilder unit{pc, length};
   v2::lower_unit(unit, fetched.first(length));
-  if (!unit.ok())
+  if (!unit.ok()) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
     return nullptr;
+  }
   auto installed = v2::install(arena_, unit.words(), unit.fixups());
   if (installed.status == v2::InstallStatus::arena_full) {
     /* The cache's recycling, as a full arena takes the legacy backend's. */
@@ -51,8 +55,12 @@ static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
     arena_.reset();
     installed = v2::install(arena_, unit.words(), unit.fixups());
   }
-  if (installed.status != v2::InstallStatus::installed)
+  if (installed.status != v2::InstallStatus::installed) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_handoffs_refused;
+#endif
     return nullptr;
+  }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   ++cache_validation_diagnostics_.v2_units;
   cache_validation_diagnostics_.v2_guest_instructions += length;
@@ -73,6 +81,7 @@ static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   sample_dispatch();
   count_dispatch();
+  ++cache_validation_diagnostics_.v2_dispatches;
 #endif
   /* The AOT step never chains and runs only what the unit holds. */
   const auto result = v2::enter(
