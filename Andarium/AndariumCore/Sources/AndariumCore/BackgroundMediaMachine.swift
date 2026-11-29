@@ -1820,9 +1820,11 @@ struct BackgroundMediaMachine {
             let offered = env.mode.passesMediaThrough && effectiveRun.allowsMedia
                 && NowPlayingPlan.op(for: command, state: media, now: now) != nil
             if endedByPerson(session, asked, owed, offered: offered) {
-                // The Pause cancelled the wake's Play: a Toggle before the
-                // guest says anything finds it paused, and asks for the Play.
-                if offered, asked == .pause, case .backgroundWaking(.resuming, _, _, _) = run {
+                // The Pause or the Stop cancelled the wake's Play: a Toggle
+                // before the guest says anything finds it not playing, and
+                // asks for the Play.
+                if offered, asked == .pause || asked == .stop,
+                   case .backgroundWaking(.resuming, _, _, _) = run {
                     media.commandSent(.pause, at: now)
                 }
                 return

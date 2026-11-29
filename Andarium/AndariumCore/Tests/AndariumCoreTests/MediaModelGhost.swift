@@ -403,8 +403,10 @@ extension Sim {
                 ghost.sentTransport = (true, now, ghost.frame?.playing, ghost.frame?.package, false)
             }
         }
-        if event == .cmdPause || (event == .cmdToggle && before.ghost.togglePlays(at: before.now)),
-           before.env.mode.passesMediaThrough, ghost.frame?.offersPause == true,
+        if event == .cmdPause || event == .cmdStop
+            || (event == .cmdToggle && before.ghost.togglePlays(at: before.now)),
+           before.env.mode.passesMediaThrough,
+           event == .cmdStop ? ghost.frame?.offersStop == true : ghost.frame?.offersPause == true,
            case .backgroundWaking(.resuming, _, _, _) = before.machine.run,
            case .backgroundWaking(.resuming, _, _, _) = machine.run {
             ghost.sentTransport = (false, now, ghost.frame?.playing, ghost.frame?.package, false)

@@ -1516,6 +1516,15 @@ struct PauseMediaToggleIntentTests {
         #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
     }
 
+    @Test func aStopThatCancelsTheWakesPlayCountsAsAskedForTheNextToggle() throws {
+        let rig = try Rig()
+        wakeByAToggle(rig, actions: [.play, .pause, .stop, .skipToNext])
+        rig.controller.remoteCommand(.stop)
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+    }
+
     @Test func aSecondToggleOfASessionThatOffersNoPauseLeavesTheWakesPlayAlone() throws {
         let rig = try Rig()
         wakeByAToggle(rig, actions: [.play, .skipToNext])
