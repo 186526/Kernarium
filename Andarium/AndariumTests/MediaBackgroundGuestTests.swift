@@ -15,6 +15,12 @@ import UIKit
 ///         xcodebuild test -scheme Andarium -destination 'platform=iOS Simulator,id=<simulator>' \
 ///         -only-testing:AndariumTests/MediaBackgroundGuestTests
 ///
+/// The class touches a guest only when the run names an isolated test
+/// instance (`ANDARIUM_GUEST_INSTANCE`, as the launch parses it): its cases
+/// set the guest's background choice, start it, and write Android's set-up
+/// flags, which no person's own guest may ever receive. Without one, a case
+/// does nothing and says so.
+///
 /// The two modes are not available unless the launch says so
 /// (`ANDARIUM_BACKGROUND_MODES=on`), so each case that keeps a guest running
 /// turns them on in its model, and the run is best given the setting as well
@@ -41,26 +47,36 @@ import UIKit
 @Suite(.serialized)
 @MainActor
 struct MediaBackgroundGuestTests {
-    private static var enabled: Bool {
-        ProcessInfo.processInfo.environment["ANDARIUM_MEDIA_BACKGROUND_TESTS"] == "1"
+    /// Whether the run names an isolated test instance, parsed as the launch
+    /// parses it: a malformed name is none.
+    private static var isolatedInstance: Bool {
+        AppEntry.fromArguments().overrides.instance != nil
     }
 
-    private static var bridgeEnabled: Bool {
-        ProcessInfo.processInfo.environment["ANDARIUM_MEDIA_BRIDGE_TESTS"] == "1"
+    /// Whether a case behind `switchName` may touch a guest: its switch is on
+    /// and the run names an isolated instance. A run that asks for a case but
+    /// names no instance says that nothing ran.
+    private static func optedIn(_ switchName: String) -> Bool {
+        guard ProcessInfo.processInfo.environment[switchName] == "1" else { return false }
+        guard isolatedInstance else {
+            print("MEDIA_BG: \(switchName)=1 without an isolated test instance (ANDARIUM_GUEST_INSTANCE): no guest was touched")
+            return false
+        }
+        return true
     }
+
+    private static var enabled: Bool { optedIn("ANDARIUM_MEDIA_BACKGROUND_TESTS") }
+
+    private static var bridgeEnabled: Bool { optedIn("ANDARIUM_MEDIA_BRIDGE_TESTS") }
 
     /// The case of the held GPU (`aHeldGPUDoesNotStallAndroidsUIWhileMediaKeepsPlaying`)
     /// has its own switch, since it stays a minute and a half in the
     /// background; the opt-in above does not run it.
-    private static var gpuHoldEnabled: Bool {
-        ProcessInfo.processInfo.environment["ANDARIUM_GPU_HOLD_TESTS"] == "1"
-    }
+    private static var gpuHoldEnabled: Bool { optedIn("ANDARIUM_GPU_HOLD_TESTS") }
 
     /// The long stay of the same case (`aLongStayWithTheGPUHeldLeavesAndroidsUIAlone`)
     /// has its own: it takes a quarter of an hour or more.
-    private static var longStayEnabled: Bool {
-        ProcessInfo.processInfo.environment["ANDARIUM_MEDIA_LONG_STAY"] == "1"
-    }
+    private static var longStayEnabled: Bool { optedIn("ANDARIUM_MEDIA_LONG_STAY") }
 
     /// How long the long stay lasts, in seconds (900 to 1,200, 1,020 by
     /// default).
