@@ -146,11 +146,11 @@ final class EdgesRuntime {
         guard running else { return }
         changes += 1
         observe()
-        // An exchange in flight is looked at three times. The observation reports a change before the model has it,
-        // so a look now sees the scene as it was, which an earlier change of the same turn has already moved: a
-        // change and its undo in one turn leave no other trace. The look in the next turn sees the change, and an
-        // answer can resume before it, so the answer is looked at too, just before it is judged (`run`).
-        if link.sending != nil {
+        // An exchange in flight, and a shape held, are looked at three times. The observation reports a change before
+        // the model has it, so a look now sees the scene as it was, which an earlier change of the same turn has
+        // already moved: a change and its undo in one turn leave no other trace. The look in the next turn sees the
+        // change, and an answer can resume before it, so the answer is looked at too, just before it is judged (`run`).
+        if link.sending != nil || link.held != nil {
             overtakeExchange()
             scheduleLook { [weak self] in self?.overtakeExchange() }
         }
@@ -169,12 +169,20 @@ final class EdgesRuntime {
         }
     }
 
-    /// An exchange in flight was sent for the scene as it was. Where the scene needs another shape, or the window is
-    /// another, it is overtaken at once, as a trigger does, so that its answer, which can come before the settle
-    /// ends, raises nothing and is no failure of the scene that replaced it. The settle that follows states the
-    /// new shape.
+    /// A look at the scene. A shape Android is taken to hold that the scene no longer needs, or needs no longer for the
+    /// display it is on, is forgotten at once, with nothing in flight too, so that a change and its undo inside the
+    /// settle do not raise the area over a shape Android may have lost, and the settle that follows states the shape
+    /// again (`lastTold` is no record of what was sent for it). An exchange in flight was sent for the scene as it
+    /// was: where the scene needs another shape, or the window is another, it is overtaken at once, as a trigger
+    /// does, so that its answer, which can come before the settle ends, raises nothing and is no failure of the scene
+    /// that replaced it. The settle that follows states the new shape.
     private func overtakeExchange() {
-        guard running, let flight = link.sending, let model, model.displayEdges >= 1 else { return }
+        guard running, let model, model.displayEdges >= 1 else { return }
+        if link.sceneNeeds(model.needForArea?.payload) {
+            lastTold = nil
+            publish()
+        }
+        guard let flight = link.sending else { return }
         if model.edgesNeed?.payload != flight.request.payload || model.screen?.window.size != lastTold?.window {
             trigger(model.edgesNeed?.payload)
         }
