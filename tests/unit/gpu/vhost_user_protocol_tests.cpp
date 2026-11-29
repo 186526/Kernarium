@@ -1740,8 +1740,8 @@ void aDiscardingGateAnswersGpuRequestsWithTheirFences()
     constexpr std::size_t stride = 0x40;
     constexpr std::uint32_t both =
         protocol::gpuFlagFence | protocol::gpuFlagInfoRingIndex;
-    /* Two requests wait, one arrives afterwards, and a fourth, the display
-     * query, runs; the queue holds four chains. */
+    /* Two requests wait, one arrives afterwards, and a fourth, a flush of a
+     * resource that does not exist, runs; the queue holds four chains. */
     const std::array<DiscardedControlRequest, 3> discarded {{
         {protocol::GpuCommand::submit3d, both, 0x1000'0000'0000'0001ULL, 7, 2},
         {protocol::GpuCommand::getDisplayInfo, 0, 0, 0, 0},
@@ -1821,20 +1821,22 @@ void aDiscardingGateAnswersGpuRequestsWithTheirFences()
         require(ring.usedIndex() == 3);
         requireAnswered(2);
 
-        /* The next guest finds a plain closed gate, and a request the device
-         * can run waits for the gate to open and then runs. */
+        /* The next guest finds a plain closed gate, and a request the host
+         * must run (a flush) waits for the gate to open and then runs. */
         gate->returnToHold();
         const std::uint16_t index = published;
         const std::uint16_t first = static_cast<std::uint16_t>(2U * index);
         const auto chain = requestChain(
-            requestsOffset + index * stride, header,
-            responsesOffset + index * stride,
-            sizeof(protocol::GpuDisplayInfo), first);
+            requestsOffset + index * stride,
+            sizeof(protocol::GpuResourceFlush),
+            responsesOffset + index * stride, header, first);
         descriptors[first] = chain[0];
         descriptors[first + 1U] = chain[1];
-        protocol::GpuControlHeader wire {};
-        wire.type =
-            static_cast<std::uint32_t>(protocol::GpuCommand::getDisplayInfo);
+        protocol::GpuResourceFlush wire {};
+        wire.header.type =
+            static_cast<std::uint32_t>(protocol::GpuCommand::resourceFlush);
+        wire.rectangle = {.x = 0, .y = 0, .width = 1, .height = 1};
+        wire.resourceId = 0x99;
         std::memcpy(memory.data() + requestsOffset + index * stride,
             &wire, sizeof(wire));
         ring.writeDescriptors(descriptors);
@@ -1849,25 +1851,26 @@ void aDiscardingGateAnswersGpuRequestsWithTheirFences()
         gate->release();
         awaitCall(channels.call.readEnd.get());
         require(ring.usedIndex() == 4);
-        require(ring.usedElement(3).length == sizeof(protocol::GpuDisplayInfo));
+        require(ring.usedElement(3).length == header);
         protocol::GpuControlHeader answer {};
         std::memcpy(&answer, memory.data() + responsesOffset + index * stride,
             sizeof(answer));
         require(answer.type == static_cast<std::uint32_t>(
-            protocol::GpuResponse::okDisplayInfo));
+            protocol::GpuResponse::errorInvalidResource));
     });
 }
 
 /* The cursor queue has no response: its commands are consumed and completed
- * empty. */
-void aDiscardingGateCompletesCursorCommandsEmpty()
+ * empty, whether the gate is held (the device has no cursor plane, so they
+ * need nothing from the host) or discarding. */
+void aClosedGateCompletesCursorCommandsEmpty()
 {
     constexpr std::uint32_t header = sizeof(protocol::GpuControlHeader);
     constexpr std::size_t requestsOffset = 0x300;
     const SplitRing ring;
     const auto memory = ring.memory();
-    std::array<protocol::VirtqueueDescriptor, 3> descriptors {};
-    for (std::uint16_t index = 0; index < descriptors.size(); ++index) {
+    std::array<protocol::VirtqueueDescriptor, 4> descriptors {};
+    const auto writeCommand = [&](std::uint16_t index) {
         descriptors[index] = {
             .address = SplitRing::guestBase + requestsOffset + index * 0x40U,
             .length = header,
@@ -1880,9 +1883,13 @@ void aDiscardingGateCompletesCursorCommandsEmpty()
                        : protocol::GpuCommand::updateCursor);
         std::memcpy(memory.data() + requestsOffset + index * 0x40U,
             &wire, sizeof(wire));
-    }
-    const std::array<std::uint16_t, 3> heads {0, 1, 2};
-    ring.publish(descriptors, heads);
+    };
+    for (std::uint16_t index = 0; index < 3; ++index)
+        writeCommand(index);
+    const std::array<std::uint16_t, 4> heads {0, 1, 2, 3};
+    ring.writeDescriptors(descriptors);
+    ring.writeHeads(std::span<const std::uint16_t> {heads}.first(3), 0);
+    ring.setAvailableIndex(3);
 
     const auto gate = std::make_shared<RequestGate>();
     const auto ownedServer =
@@ -1896,17 +1903,23 @@ void aDiscardingGateCompletesCursorCommandsEmpty()
         const auto channels =
             startQueue(socket, ring, protocol::gpuCursorQueue);
         writeKick(channels.kick);
-        pollfd call {.fd = channels.call.readEnd.get(), .events = POLLIN};
-        require(::poll(&call, 1, 200) == 0);
-        require(ring.usedIndex() == 0);
-
-        require(gate->discard());
         awaitCall(channels.call.readEnd.get());
-        require(ring.usedIndex() == heads.size());
-        for (std::size_t index = 0; index < heads.size(); ++index) {
+        require(ring.usedIndex() == 3);
+        for (std::size_t index = 0; index < 3; ++index) {
             require(ring.usedElement(index).id == heads[index]);
             require(ring.usedElement(index).length == 0);
         }
+
+        require(gate->discard());
+        writeCommand(3);
+        ring.writeDescriptors(descriptors);
+        ring.writeHeads(std::span<const std::uint16_t> {heads}.subspan(3, 1), 3);
+        ring.setAvailableIndex(4);
+        writeKick(channels.kick);
+        awaitCall(channels.call.readEnd.get());
+        require(ring.usedIndex() == 4);
+        require(ring.usedElement(3).id == heads[3]);
+        require(ring.usedElement(3).length == 0);
     });
 }
 
@@ -2680,7 +2693,7 @@ void runVhostUserProtocolTests()
     aDiscardingGateCompletesRequestsWithoutRunningThem();
     aDiscardingGateLeavesADisabledRingAlone();
     aDiscardingGateAnswersGpuRequestsWithTheirFences();
-    aDiscardingGateCompletesCursorCommandsEmpty();
+    aClosedGateCompletesCursorCommandsEmpty();
     heldRequestsRunInOrderAfterRelease();
     answeredKickRunsAfterItsReply();
     unansweredKickWaitsForTheQueue();

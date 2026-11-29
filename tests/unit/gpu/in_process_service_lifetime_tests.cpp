@@ -164,10 +164,10 @@ void guestTransportEndpointBlocks()
 void heldRequestRunsAfterRelease(InProcessGpuService& service, int socket)
 {
     const SplitRing ring;
-    publishDisplayInfoRequest(ring);
+    publishHeldRequest(ring);
     constexpr std::uint8_t sentinel = 0x5a;
     std::memset(ring.memory().data() + displayInfoResponseOffset, sentinel,
-        sizeof(protocol::GpuDisplayInfo));
+        sizeof(protocol::GpuControlHeader));
     const auto responseType = [&] {
         protocol::GpuControlHeader response {};
         std::memcpy(
@@ -190,7 +190,7 @@ void heldRequestRunsAfterRelease(InProcessGpuService& service, int socket)
     awaitCall(channels.call.readEnd.get());
     require(ring.usedIndex() == 1);
     require(responseType() == static_cast<std::uint32_t>(
-        protocol::GpuResponse::okDisplayInfo));
+        protocol::GpuResponse::errorInvalidResource));
 }
 
 /* The application holds the GPU's requests before it enters the background,
