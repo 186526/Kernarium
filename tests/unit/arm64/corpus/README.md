@@ -305,6 +305,20 @@ base register tagged. The `arm64-tlb` unit test and the `guest_tagged_*_loop.S`
 probes ([performance tools](../../../perf/README.md#focused-assembly-probes))
 own which TLB key an engine fills.
 
+## Polymorphic indirect-branch cases
+
+A RET with eight targets, a BLR through a table of four functions and a BR
+through the same table leave the few targets an engine caches per site, and
+the target the guest branched to must still be the one that runs.
+[`indirect-polymorphic-corpus.py`](../../../../tools/arm64-tests/indirect-polymorphic-corpus.py)
+authors the `arm64-indirect-polymorphic` record: loops of several rounds, so
+that a target the first round trained is branched to again after the others
+displaced it, each with and without top-byte ignore. The table's functions
+compute x0 = 8 * x0 + n, so the order they run in shows in x0. The
+expectation is the architecture's, and
+`arm64-instruction-corpus-indirect-polymorphic` re-derives it with an
+interpreter of its own. Faulting targets are the next section's.
+
 ## Indirect-branch target cases
 
 BR, BLR, RET and the fused epilogue (LDP X29, X30, [SP], #16 ; RET) take their

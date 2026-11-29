@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <vector>
 
 using uml::testing::a64::indirect_branch;
 
@@ -480,11 +481,23 @@ void pic_success_path_has_scheduled_remaining_budget() {
   const auto undo = require_unique_instruction(
       resident, 0xffff'ffffU, 0x9100'0694U,
       "PIC path does not have exactly one cold budget undo");
-  const auto miss_jump = require_unique_instruction(
-      resident, 0x7c00'0000U, 0x1400'0000U,
-      "PIC miss does not have one branch to the shared undo");
-  require(require_branch_target(resident, miss_jump,
-                                "PIC miss undo branch is invalid") == undo,
+  /* Two unconditional branches: the miss to the shared undo, and the hit of
+   * the executor's target table back to the matched path, which the lookup
+   * placed after the BR rejoins. */
+  std::vector<std::size_t> jumps;
+  for (std::size_t index = 0; index < resident.size(); ++index)
+    if ((resident[index] & 0x7c00'0000U) == 0x1400'0000U)
+      jumps.push_back(index);
+  require(jumps.size() == 2, "PIC does not have its miss and table-hit jumps");
+  const auto matched = require_unique_instruction(
+      resident, 0xffff'ffffU, 0xa940'b589U, // ldp x9, x13, [x12, #8]
+      "PIC path does not have one matched-record load");
+  const auto first_target = require_branch_target(
+      resident, jumps[0], "PIC jump is invalid");
+  const auto second_target = require_branch_target(
+      resident, jumps[1], "PIC jump is invalid");
+  require((first_target == undo && second_target == matched) ||
+              (first_target == matched && second_target == undo),
           "PIC miss does not rejoin at the shared cold undo");
   const auto fallback_target = require_branch_target(
       resident, selector_fallback, "PIC fallback target is invalid");

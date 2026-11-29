@@ -152,14 +152,18 @@ void monomorphic_and_bimorphic_sites_chain() {
   require(run.executed == 3);
   require(cpu.registers[0] == 22);
 
+  /* The cells dropped the first target, but the executor's table, which
+   * every miss trained, has it: the site finds it there and the chain goes
+   * on, with no miss. */
   cpu.pc = base;
   cpu.registers[5] = first;
+  cpu.registers[0] = 0;
   run = run_block(executor, memory, generation, cpu);
-  require(run.event == ::uml::cpu::EngineEvent::continued);
-  require(run.executed == 1);
-  require(cpu.pc == first);
+  require(run.event == ::uml::cpu::EngineEvent::system_call);
+  require(run.executed == 3);
+  require(cpu.registers[0] == 11);
   const auto diagnostics = executor.indirect_link_diagnostics();
-  require(diagnostics.misses == 4);
+  require(diagnostics.misses == 3);
   require(diagnostics.trains == 3);
   executor.end_execution();
 }

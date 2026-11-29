@@ -55,13 +55,19 @@ JitExecutor::Implementation::indirect_link_for(std::uint64_t source_pc) {
 
 void JitExecutor::Implementation::train_indirect(std::uint64_t source_key,
                     const CompiledBlock &target) {
-  if (a32_targets_ != nullptr && aarch32::key_is_aarch32(target.key) &&
-      target.link != nullptr && target.link_epoch == link_epoch_ &&
-      target.link_target_safe) {
+  if (indirect_targets_ != nullptr && target.link != nullptr &&
+      target.link_epoch == link_epoch_ && target.link_target_safe) {
     const auto target_pc = translation_key_pc(target.key);
-    a32_targets_[jit_indirect_target_index(target_pc)] = {
-        .guest_pc = target_pc | jit_indirect_target_tag(link_epoch_),
-        .link = target.link};
+    if (aarch32::key_is_aarch32(target.key)) {
+      indirect_targets_[jit_indirect_target_index(target_pc)] = {
+          .guest_pc = target_pc | jit_indirect_target_tag(link_epoch_),
+          .link = target.link};
+    } else if (jit_a64_target_key_valid(target.key)) {
+      /* The record carries the epoch the lookup compares, so the entry is
+       * the target's only while the record stays active in this context. */
+      indirect_targets_[jit_a64_target_index(target_pc, source_key)] = {
+          .guest_pc = jit_a64_target_key(target.key), .link = target.link};
+    }
   }
   /* consume_pending_indirect() matched the target with the key of the
    * site's own mode, so the site never links to code of another mode. */

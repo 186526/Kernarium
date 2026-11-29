@@ -1622,6 +1622,8 @@ def metadata(corpus: Corpus, pack: bytes) -> dict[str, bytes]:
            if "tbi_memory" in corpus.meta else {}),
         **({"control_target": corpus.meta["control_target"]}
            if "control_target" in corpus.meta else {}),
+        **({"indirect_polymorphic": corpus.meta["indirect_polymorphic"]}
+           if "indirect_polymorphic" in corpus.meta else {}),
         **({"exclusive_mismatch": corpus.meta["exclusive_mismatch"]}
            if "exclusive_mismatch" in corpus.meta else {}),
         **({"exclusive_lifetime": corpus.meta["exclusive_lifetime"]}
@@ -1830,6 +1832,13 @@ def check(options: argparse.Namespace) -> int:
             (REPOSITORY / target["script"]).read_bytes()) != target["sha256"]:
         stale.append(target["script"] + " (not the indirect-branch target "
                      "records' script)")
+    # And the polymorphic indirect-branch records.
+    polymorphic = corpus.meta.get("indirect_polymorphic")
+    if polymorphic is not None and sha256(
+            (REPOSITORY / polymorphic["script"]).read_bytes()) != \
+            polymorphic["sha256"]:
+        stale.append(polymorphic["script"] + " (not the polymorphic "
+                     "indirect-branch records' script)")
     # And the compare-retry exclusive records.
     mismatch = corpus.meta.get("exclusive_mismatch")
     if mismatch is not None and sha256(
