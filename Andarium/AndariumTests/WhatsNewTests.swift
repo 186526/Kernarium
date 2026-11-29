@@ -126,7 +126,7 @@ struct WhatsNewTests {
         // nine points under a title with no sentence of their own. The two
         // background modes (Keep media playing and Picture in Picture) are
         // not offered in this version, so no entry names them.
-        let nineteen = try #require(releases.first?.entries)
+        let nineteen = try #require(releases.first { $0.build == 19 }?.entries)
         #expect(nineteen.map(\.id) == Self.buildNineteenIDs)
         #expect(nineteen.map(\.title) == [
             "Screen area", "Bluetooth LE", "JIT", "Send feedback", "Fixes and improvements",
@@ -135,8 +135,10 @@ struct WhatsNewTests {
             "rectangle.inset.filled", "dot.radiowaves.left.and.right", "bolt.fill", "envelope.fill",
             "wrench.and.screwdriver.fill",
         ])
-        // Nothing in the notes of any build names the modes.
-        let words = releases.flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
+        // Nothing in the notes shipped through build 19 names the modes; a
+        // later build that offers them says so in its own notes.
+        let shipped = releases.filter { $0.build <= 19 }
+        let words = shipped.flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
         for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Control Center"] {
             let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
             #expect(!named, Comment(rawValue: word))
