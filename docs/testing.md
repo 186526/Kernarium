@@ -23,6 +23,9 @@ Rules every test follows:
   tooling test's bound is sized from its duration at gate concurrency on a
   loaded host, not alone. A wait inside a test for something the test started
   is bounded below the test's own bound and is never retried or unbounded.
+- A test removes what it makes under the per-user temporary directory on every
+  path: a Swift package test keeps it in a `ScratchDirectory` (or removes it in
+  a `defer`), a Java tooling test removes it in a `finally`.
 - CTest ends a timed-out test with SIGINT, then SIGKILL. A Python test keeps
   its scratch in a `with` block or a `tempfile.TemporaryDirectory`, because
   `unittest` runs no cleanup callback after `KeyboardInterrupt`.
