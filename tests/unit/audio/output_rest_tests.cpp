@@ -10,8 +10,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <iterator>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -706,6 +708,52 @@ void aRestartIsReportedOnceAndEndsWithTheStream()
     require(!watch.failed(at(2400)) && !watch.consumed(at(2400)), "once");
 }
 
+/* A rest in force that ends without its own restart says so once, with the
+ * path that ended it as the cause (the sink prints it); a rest that was not in
+ * force, or that ended with its restart, says nothing. */
+void aRestInForceThatEndsWithoutItsRestartIsToldOnce()
+{
+    using uml::audio::RestEnd;
+    using uml::audio::restEndCause;
+    Sink sink;
+    require(!sink.rest.forget(), "no rest was in force before one began");
+    for (int index = 0; index < 8; ++index)
+        (void)sink.give(true, silence);
+    require(sink.rest.resting(), "at rest");
+    require(sink.rest.forget(), "a rest in force is told");
+    require(!sink.rest.resting() && sink.resumed == 0,
+        "and ends without the engine");
+    require(!sink.rest.forget(), "once: the next path finds none in force");
+
+    // A rest that ended with its restart is not one in force.
+    Sink restarted;
+    for (int index = 0; index < 8; ++index)
+        (void)restarted.give(true, silence);
+    require(restarted.give(true, sound) == Verdict::resumed, "restarted");
+    require(!restarted.rest.forget(),
+        "a rest that ended with its restart says nothing");
+
+    // The cause is the calling path, one for each.
+    const std::pair<RestEnd, std::string_view> causes[] = {
+        {RestEnd::interruption, "interruption"},
+        {RestEnd::route, "route"},
+        {RestEnd::session, "session"},
+        {RestEnd::guestStop, "guest stop"},
+        {RestEnd::guestStart, "guest start"},
+        {RestEnd::release, "release"},
+        {RestEnd::configure, "configure"},
+        {RestEnd::silence, "silence"},
+        {RestEnd::reset, "reset"},
+    };
+    for (const auto& [cause, name] : causes)
+        require(name == restEndCause(cause), "the cause names its path");
+    for (std::size_t first = 0; first < std::size(causes); ++first)
+        for (std::size_t second = first + 1; second < std::size(causes);
+             ++second)
+            require(causes[first].second != causes[second].second,
+                "no two paths share a cause");
+}
+
 /* The flap suppression is for the interruption lines: a mute within the
  * interval of a recovery says nothing, and the restart from a rest is not a
  * recovery, so it does not hide the lines of an interruption that follows. */
@@ -759,6 +807,7 @@ int main()
     aClickEveryTwoHundredMillisecondsRestsOnce();
     theOutputsLatencyIsAddedToTheBound();
     aRestartIsReportedOnceAndEndsWithTheStream();
+    aRestInForceThatEndsWithoutItsRestartIsToldOnce();
     aRestartFromTheRestDoesNotArmTheFlapSuppression();
     return 0;
 }

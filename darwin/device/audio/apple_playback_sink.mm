@@ -607,7 +607,7 @@ public:
             // was to end included.
             endDeferral_.forget();
             disarmEndTimer();
-            forgetRest();
+            forgetRest(RestEnd::configure);
             streamEnded();
 #if TARGET_OS_IPHONE
             endStreamMute();
@@ -721,7 +721,7 @@ public:
         state_->underruns.forget();
         // A start that finds the output at rest (the plan's restart) ends it
         // here: the engine starts below.
-        handBackRest();
+        handBackRest(RestEnd::guestStart);
         // A release that waited for this start finds the engine running and
         // the session claimed: both are the stream's again as they stand.
         const bool kept = endDeferral_.started();
@@ -820,7 +820,7 @@ public:
             [player_ pause];
         } @catch (NSException*) {
         }
-        handBackRest();
+        handBackRest(RestEnd::guestStop);
         // A restart from the rest ends with the stream: a recovery that
         // follows is not it.
         restartWatch_.retire();
@@ -849,7 +849,7 @@ public:
         } @catch (NSException*) {
         }
         abortPending();
-        forgetRest();
+        forgetRest(RestEnd::release);
         // The engine's pause and the session's return wait for a start that
         // may follow at once (ReleaseDeferral), unless something ends the
         // stream for good. The player has stopped and the periods are back
@@ -887,7 +887,7 @@ public:
         // it is gone before the sink is.
         endDeferral_.forget();
         cancelEndTimer();
-        forgetRest();
+        forgetRest(RestEnd::reset);
         cancelRestTimer();
         claim_.release();
 #if TARGET_OS_IPHONE
@@ -1231,14 +1231,17 @@ private:
 
     // The system took the session while the stream runs, or the output has no
     // route: mute, or restart a mute the stream was stopped in. `line` is
-    // what a mute that is not a flap says.
+    // what a mute that is not a flap says, and `cause` what a rest in force
+    // says when the mute ends it.
     void enterMute(const char* line =
-                       "Audio muted: another app holds the audio session\n")
+                       "Audio muted: another app holds the audio session\n",
+        RestEnd cause = RestEnd::interruption)
     {
         const auto now = Clock::now();
         if (!muted_) {
             // The periods the output rested with are the mute clock's now.
-            rest_.forget();
+            if (rest_.forget())
+                sayRestEnded(cause);
             disarmRestTimer();
             muted_ = true;
             muteStarted_ = now;
@@ -2005,7 +2008,8 @@ private:
             ? "Audio muted: the output route is not available\n"
             : "Audio muted: the audio session would not activate\n";
         if (!muted_) {
-            enterMute(line);
+            enterMute(line,
+                cause == WaitCause::route ? RestEnd::route : RestEnd::session);
         } else if (!said && muteLogged_) {
             // Already muted, by an interruption that has just ended or by the
             // other cause.
@@ -2473,10 +2477,18 @@ private:
         }
     }
 
-    // The stream or the output ends: no rest, and no restart to report.
-    void forgetRest() noexcept
+    // A rest in force that ends without its own restart says why, once.
+    void sayRestEnded(RestEnd cause) noexcept
     {
-        rest_.forget();
+        std::fprintf(stderr, "Audio rest ended without a restart: %s\n",
+            restEndCause(cause));
+    }
+
+    // The stream or the output ends: no rest, and no restart to report.
+    void forgetRest(RestEnd cause) noexcept
+    {
+        if (rest_.forget())
+            sayRestEnded(cause);
         disarmRestTimer();
         restartWatch_.retire();
     }
@@ -2484,13 +2496,11 @@ private:
     /* A rest that ends without the engine (a stop, or a start that follows
      * the plan's restart): the periods the clock held go back to the player,
      * which holds them. */
-    void handBackRest() noexcept
+    void handBackRest(RestEnd cause) noexcept
     {
-        if (!rest_.resting()) {
-            rest_.forget();
+        if (!rest_.forget())
             return;
-        }
-        rest_.forget();
+        sayRestEnded(cause);
         disarmRestTimer();
         @try {
             scheduleQueued();
@@ -2586,7 +2596,7 @@ private:
         // The engine pauses here, so no release is left waiting to pause it.
         endDeferral_.forget();
         disarmEndTimer();
-        forgetRest();
+        forgetRest(RestEnd::silence);
         state_->epoch.fetch_add(1, std::memory_order_acq_rel);
         @try {
             [player_ stop];

@@ -182,11 +182,14 @@ public:
     }
 
     /* The stream ends, restarts by itself, or the guest is gone: no rest, and
-     * the engine is not touched. */
-    void forget() noexcept
+     * the engine is not touched. Says whether a rest was in force, which is
+     * what the sink reports (RestEnd). */
+    bool forget() noexcept
     {
+        const bool was = resting_;
         resting_ = false;
         silentFrames_ = 0;
+        return was;
     }
 
 private:
@@ -229,6 +232,45 @@ private:
     // parameters): the next waits for `silenceAfterRestart`.
     bool restarted_ {};
 };
+
+/* Why a rest in force ended without its own restart: the path that forgot
+ * it. The sink says it once, whatever came before. */
+enum class RestEnd : std::uint8_t {
+    interruption,
+    route,
+    session,
+    guestStop,
+    guestStart,
+    release,
+    configure,
+    silence,
+    reset,
+};
+
+[[nodiscard]] constexpr const char* restEndCause(RestEnd cause) noexcept
+{
+    switch (cause) {
+    case RestEnd::interruption:
+        return "interruption";
+    case RestEnd::route:
+        return "route";
+    case RestEnd::session:
+        return "session";
+    case RestEnd::guestStop:
+        return "guest stop";
+    case RestEnd::guestStart:
+        return "guest start";
+    case RestEnd::release:
+        return "release";
+    case RestEnd::configure:
+        return "configure";
+    case RestEnd::silence:
+        return "silence";
+    case RestEnd::reset:
+        return "reset";
+    }
+    return "unknown";
+}
 
 /* The interruption lines' flap suppression: a mute that begins within
  * `interval` of the output's recovery from an interruption says nothing, so
