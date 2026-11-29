@@ -280,7 +280,18 @@ extension AppModel {
         case .startAndroid:
             // This request began the boot; Start's own boot is no request's.
             androidApps.bootStartedBy = androidApps.open.pending?.request
-            startAndroidForRequest()
+            guard edgesBootAwaitsScene(for: .normal) else {
+                startAndroidForRequest()
+                break
+            }
+            // A request at launch comes before the scene's first layout: the start waits for the reading the
+            // boot's shape is made from (`awaitSceneReading`). One wait serves every request that comes while
+            // it runs, and starts for the one that is pending at its end.
+            if androidApps.sceneWait == nil {
+                androidApps.sceneWait = Task { [weak self] in
+                    await self?.startAndroidAfterSceneReading()
+                }
+            }
         case let .open(request):
             beginOpeningAndroidApp(request)
         case let .alert(refusal, label):
@@ -293,6 +304,38 @@ extension AppModel {
             }
         }
         androidApps.scheduleExpiry { }
+    }
+
+    /// The start a request began, once the scene has been read or the wait for it is over. What the launch checks
+    /// before an automated start is checked again (an alert that came up meanwhile is not started over), and the
+    /// request is decided again in the situation of that moment, as it is before a launch: a request that ended or was
+    /// replaced starts nothing, one that another start (the person's Start) took with it opens when Android is up, and
+    /// one the situation now holds or refuses goes where the planner puts it (waiting at Home, or its alert). The
+    /// guest's display is not mounted before the start, so the wait is no part of the display's own wait for its
+    /// first layout (`LiveRuntime.begin`).
+    private func startAndroidAfterSceneReading() async {
+        await awaitSceneReading(for: .normal)
+        androidApps.sceneWait = nil
+        guard let pending = androidApps.open.pending, pending.stage == .starting else {
+            androidApps.bootStartedBy = nil
+            return
+        }
+        guard alert == nil else {
+            androidApps.bootStartedBy = nil
+            androidApps.open.drop()
+            return
+        }
+        switch AppOpenPlanner.decide(androidAppOpenSituation) {
+        case .startAndroid:
+            startAndroidForRequest()
+        case .alreadyStarting, .openNow:
+            break
+        case .hold, .refuse:
+            androidApps.bootStartedBy = nil
+            let effect = androidApps.open.request(
+                pending.request.component, label: pending.request.label, in: androidAppOpenSituation, now: Date())
+            performAndroidAppEffect(effect)
+        }
     }
 
     /// Starts Android as the Start button does. A start that is refused after

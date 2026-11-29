@@ -167,6 +167,116 @@ struct EdgesLinkTests {
         #expect(again.request.generation == 1 && again.boot == boot + 1)
     }
 
+    // MARK: A boot that was told the shape
+
+    @Test func aStartThatTellsTheShapeHoldsItFromTheFirstFrameAndAskedNothing() {
+        let rig = LinkRig()
+        let boot = rig.link.boot
+        rig.link.startTold(LinkRig.housing)
+        #expect(rig.link.boot == boot + 1, "it is a start")
+        #expect(rig.link.outcome == .boot && rig.link.held == LinkRig.housing)
+        #expect(!rig.link.up && rig.link.sending == nil && !rig.link.again)
+        #expect(rig.link.covered(LinkRig.housing) && rig.link.covered(.off) && !rig.link.covered(LinkRig.wideBand))
+        // A shape that tells nothing is no start of this kind.
+        rig.link.startTold(.off)
+        #expect(rig.link.outcome == .none && rig.link.held == nil)
+        // A start that tells nothing forgets what an earlier one held.
+        rig.link.startTold(LinkRig.housing)
+        rig.link.guestStarted()
+        #expect(rig.link.outcome == .none && rig.link.held == nil)
+    }
+
+    @Test func nothingIsSentBeforeAndroidIsUpEvenWhenTheBootWasTold() {
+        let rig = LinkRig()
+        rig.link.startTold(LinkRig.housing)
+        #expect(rig.trigger(LinkRig.housing) == nil && rig.trigger(LinkRig.corners) == nil && rig.trigger(nil) == nil)
+        #expect(rig.link.sending == nil && !rig.link.again)
+    }
+
+    @Test func aNeedTheToldShapeDoesNotCoverMakesTheLinkForgetItBeforeAndroidIsUp() {
+        let rig = LinkRig()
+        rig.link.startTold(LinkRig.housing)
+        // What is held covers what it covers: a trigger for it, for nothing yet or for an off need keeps it.
+        _ = rig.trigger(LinkRig.housing)
+        _ = rig.trigger(nil)
+        _ = rig.trigger(.off)
+        #expect(rig.link.held == LinkRig.housing && rig.link.outcome == .boot)
+        // Another shape (a fold, a wider band): Android is about to be told that one, and the told one says
+        // nothing of it. The outcome stays: nothing failed.
+        _ = rig.trigger(LinkRig.wideBand)
+        #expect(rig.link.held == nil && rig.link.outcome == .boot && !rig.link.covered(LinkRig.wideBand))
+        #expect(!rig.link.up && rig.link.sending == nil)
+    }
+
+    @Test func aStartThatToldNothingKeepsStrictBootBeforeAndroidIsUp() {
+        // The forgetting before Android is up is for a boot that was told: a boot that was not holds nothing.
+        let rig = LinkRig()
+        rig.link.guestStarted()
+        _ = rig.trigger(LinkRig.housing)
+        #expect(rig.link.outcome == .none && rig.link.held == nil)
+    }
+
+    @Test func theFirstExchangeOfABootThatWasToldIsAnAnswerLikeAnyOtherAndItsSuccessIsTold() throws {
+        let rig = LinkRig()
+        rig.link.startTold(LinkRig.housing)
+        let ticket = try #require(rig.up(LinkRig.housing))
+        #expect(rig.link.outcome == .boot && rig.link.held == LinkRig.housing, "the exchange in flight changes nothing")
+        #expect(rig.link.covered(LinkRig.housing), "told, and in flight with the same shape")
+        let done = rig.finish(ticket, LinkRig.answer(ticket))
+        #expect(done == EdgesLink.Finish(next: nil, failure: nil))
+        #expect(rig.link.outcome == .told && rig.link.held == LinkRig.housing)
+    }
+
+    @Test func theFirstExchangeOfABootThatWasToldStatesTheNeedAndAnAnswerForADifferentShapeHoldsThatOne() throws {
+        let rig = LinkRig()
+        rig.link.startTold(LinkRig.housing)
+        // The need after boot is another shape (the scene changed under the boot): the told one is forgotten at
+        // once, the exchange states the need, and its answer is the shape held.
+        let ticket = try #require(rig.up(LinkRig.wideBand))
+        #expect(rig.link.held == nil && rig.link.outcome == .boot && ticket.request.payload == LinkRig.wideBand)
+        rig.finish(ticket, LinkRig.answer(ticket), need: LinkRig.wideBand)
+        #expect(rig.link.outcome == .told && rig.link.held == LinkRig.wideBand)
+        // A need that the told shape covers is stated as it is, and the told shape stays held until it is answered.
+        let covered = LinkRig()
+        covered.link.startTold(LinkRig.housing)
+        let second = try #require(covered.up(LinkRig.corners))
+        #expect(covered.link.held == LinkRig.housing && second.request.payload == LinkRig.corners)
+    }
+
+    @Test func aFailedFirstExchangeOfABootThatWasToldIsAnnouncedAndForgetsWhatWasTold() throws {
+        for reply in 0..<3 {
+            let rig = LinkRig()
+            rig.link.startTold(LinkRig.housing)
+            let ticket = try #require(rig.up(LinkRig.housing))
+            switch reply {
+            case 0: rig.finish(ticket, .unreachable)
+            case 1: rig.finish(ticket, LinkRig.timeout(ticket, pending: true))
+            default: rig.finish(ticket, LinkRig.answer(ticket, .refused(.busy)))
+            }
+            #expect(rig.link.outcome == .failed && rig.link.held == nil, "reply \(reply)")
+        }
+    }
+
+    @Test func aTriggerOvertakingTheFirstExchangeOfABootThatWasToldRaisesNothingAndKeepsTheBootOutcome() throws {
+        let rig = LinkRig()
+        rig.link.startTold(LinkRig.housing)
+        let ticket = try #require(rig.up(LinkRig.housing))
+        // A change that the told shape still covers keeps it; a trigger during the exchange asks for one follow-up.
+        #expect(rig.trigger(LinkRig.housing) == nil && rig.link.again)
+        let done = rig.finish(ticket, LinkRig.answer(ticket))
+        #expect(done.next != nil)
+        #expect(rig.link.outcome == .boot, "an overtaken success never raises")
+    }
+
+    @Test func aLateReplyOfTheBootBeforeAToldStartIsIgnored() throws {
+        let rig = LinkRig()
+        let first = try #require(rig.up())
+        rig.link.startTold(LinkRig.housing)
+        let before = rig.link
+        let result = rig.finish(first, LinkRig.answer(first))
+        #expect(result == EdgesLink.Finish(next: nil, failure: nil) && rig.link == before)
+    }
+
     @Test func theGenerationWrapsAfterNinetyNineThousandNineHundredNinetyNineRequests() throws {
         let rig = LinkRig()
         var ticket = try #require(rig.up())

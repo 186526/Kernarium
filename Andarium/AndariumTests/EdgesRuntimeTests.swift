@@ -254,6 +254,132 @@ struct EdgesRuntimeTests {
         #expect(model.guestArea == nil && !model.edgesNoticeShowing)
     }
 
+    // MARK: A boot that was told the shape
+
+    @Test func aBootThatWasToldHasItsAreaFromTheFirstFrameAndTheFirstExchangeIsItsCheck() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island())
+        let runtime = runtime(for: model, guest: guest)
+        var lines: [String] = []
+        runtime.log = { lines.append($0) }
+        let need = try #require(model.edgesNeed)
+        runtime.begin(told: need.payload)
+        #expect(model.edgesLink.outcome == .boot && model.edgesLink.held == need.payload)
+        #expect(model.guestArea == CGRect(x: 0, y: 0, width: 402, height: 874), "the whole screen from the first frame")
+        #expect(guest.commands.isEmpty, "nothing is asked before Android is up")
+        #expect(lines.count == 1 && lines[0].hasPrefix("Android is told the screen's shape at boot"), "\(lines)")
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let request = try #require(guest.requests.first)
+        #expect(request.mode == .apply && request.payload == need.payload, "the check states the shape")
+        #expect(model.guestArea == CGRect(x: 0, y: 0, width: 402, height: 874) && !model.edgesNoticeShowing)
+        await settled(model, guest)
+        #expect(guest.requests.count == 1)
+        runtime.end()
+    }
+
+    @Test func aReadingThatComesDuringTheKernelsStartIsStatedByTheExchangeAfterBoot() async throws {
+        // A start that was not told (the wait for the reading ran out): the scene is read while the kernel starts.
+        let guest = FakeShell()
+        let model = model(screen: nil, area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin()
+        #expect(model.edgesLink.outcome == .none && model.edgesNeed == nil)
+        model.fold = ScreenFixtures.island().fold
+        model.screen = ScreenFixtures.island()
+        await settled(model, guest)
+        #expect(guest.commands.isEmpty, "nothing is asked before Android is up")
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        #expect(guest.requests.first?.payload == model.edgesNeed?.payload && guest.requests.count == 1)
+        #expect(model.guestAreaKind == .whole && !model.edgesNoticeShowing)
+        runtime.end()
+    }
+
+    @Test func aBootThatWasToldTheSafeAreaOptionTakesNothingBeyondIt() async throws {
+        let guest = FakeShell()
+        let model = model(screen: ScreenFixtures.island(), area: .safeArea)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin(told: EdgesPayload.off)
+        #expect(model.edgesLink.outcome == .none && model.guestArea == nil, "a start that tells nothing is no told boot")
+        runtime.end()
+    }
+
+    @Test func aChangeOfTheSceneBeforeAndroidIsUpForgetsWhatWasToldAndTheExchangeStatesTheNewShape() async throws {
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 24), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        let first = try #require(model.edgesNeed)
+        runtime.begin(told: first.payload)
+        #expect(model.guestAreaKind == .whole)
+        // A bigger strip: the shape that was told does not cover it.
+        model.screen = island(strip: 34)
+        #expect(await until { model.edgesLink.held == nil }, "the shape the boot was told no longer covers the scene")
+        #expect(model.edgesLink.outcome == .boot && guest.commands.isEmpty)
+        #expect(model.guestAreaKind == .bottom, "the camera is kept clear until Android is told the new shape")
+        #expect(!model.edgesNoticeShowing, "nothing failed")
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        let second = try #require(model.edgesNeed)
+        #expect(second.payload != first.payload && guest.requests.map(\.payload) == [second.payload])
+        #expect(model.guestAreaKind == .whole)
+        runtime.end()
+    }
+
+    @Test func aSmallerNeedBeforeAndroidIsUpKeepsWhatWasToldAndTheExchangeStatesTheNeed() async throws {
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 34), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        let first = try #require(model.edgesNeed)
+        runtime.begin(told: first.payload)
+        model.screen = island(strip: 24)
+        await settled(model, guest)
+        #expect(model.edgesLink.held == first.payload && model.guestAreaKind == .whole, "what was told covers the smaller shape")
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        #expect(guest.requests.map(\.payload) == [try #require(model.edgesNeed).payload])
+        runtime.end()
+    }
+
+    @Test func aFailedFirstExchangeOfABootThatWasToldTakesTheAreaBackAndSaysSo() async throws {
+        let guest = FakeShell()
+        guest.behaviour = .notWritten
+        let model = model(screen: ScreenFixtures.island(), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        runtime.begin(told: try #require(model.edgesNeed).payload)
+        #expect(model.guestAreaKind == .whole && !model.edgesNoticeShowing)
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .failed })
+        #expect(model.guestAreaKind == .safe && model.edgesNoticeShowing)
+        runtime.end()
+    }
+
+    @Test func whatAndroidIsTakenToHoldIsHandedOnForTheNextBoot() async throws {
+        let guest = FakeShell()
+        let model = model(screen: island(strip: 24), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        var handed: [EdgesPayload?] = []
+        runtime.heldChanged = { handed.append($0) }
+        let first = try #require(model.edgesNeed)
+        runtime.begin(told: first.payload)
+        #expect(handed.isEmpty, "the boot's own start is the launch's to tell")
+        runtime.androidIsUp()
+        #expect(await until { model.edgesLink.outcome == .told })
+        await settled(model, guest)
+        #expect(handed.isEmpty, "the answer confirmed what the boot was told")
+        // A bigger shape: the old one is forgotten while the new one is told, then the answer holds the new one.
+        model.screen = island(strip: 34)
+        #expect(await until { guest.requests.count == 2 && model.edgesLink.sending == nil })
+        let second = try #require(model.edgesNeed)
+        #expect(handed.count == 2 && handed[0] == nil && handed[1] == second.payload, "forgotten, then the new shape: \(handed)")
+        // A smaller one that the held shape covers: it stays held until the answer moves it to the shape confirmed.
+        model.screen = island(strip: 24)
+        #expect(await until { guest.requests.count == 3 && model.edgesLink.sending == nil })
+        #expect(handed.count == 3 && handed[2] == first.payload, "\(handed)")
+        runtime.end()
+        #expect(handed.count == 4 && handed[3] == nil, "the end of the run forgets it: \(handed)")
+    }
+
     // MARK: A display that is not offered the Screen area
 
     /// What a person or Android can observe of a run: the option in force, how much the guest takes, what the
@@ -995,23 +1121,29 @@ struct EdgesRuntimeTests {
         runtime.end()
     }
 
-    /// The answer resumes before the look that the fold queued: the gate is opened and the phone folds in one
-    /// turn, so the answer is the first to run.
+    /// The answer resumes before the look that the fold queued: the look is held (`EdgesRuntime.scheduleLook`) until
+    /// the answer has been judged, so the answer is the first to run in every run, not by the order of the turns.
     @Test func anAnswerThatResumesBeforeTheLookAtAFoldIsJudgedAfterTheFold() async throws {
         let guest = FakeShell()
         let gate = Gate()
         guest.behaviour = .parked(gate)
         let model = model(screen: ScreenFixtures.cover(), area: .whole)
         let (runtime, timers) = runtimeWithHeldSettle(for: model, guest: guest)
+        var queued: [@MainActor () -> Void] = []
+        runtime.scheduleLook = { queued.append($0) }
         runtime.begin()
         runtime.androidIsUp()
         #expect(await until { guest.requests.count == 1 })
         gate.open()
         fold(model, open: true)
+        #expect(!queued.isEmpty, "the fold queued its look for a turn of its own")
         #expect(await until { guest.answered == 1 && model.edgesLink.sending == nil })
+        // The look of the fold's own turn has not run: the answer was judged by the look just before it.
         #expect(model.edgesLink.outcome == .none && model.edgesLink.held == nil, "the cover's answer is not the inner display's")
         #expect(model.guestAreaKind == .safe, "it does not grow the inner display's guest")
         #expect(guest.requests.count == 1 && timers.pending.count == 1, "the settle states the shape")
+        for look in queued { look() }
+        #expect(guest.requests.count == 1 && timers.pending.count == 1, "the look that came after the answer changes nothing")
         timers.end()
         #expect(await until { guest.requests.count == 2 })
         await settled(model, guest)
@@ -1021,12 +1153,15 @@ struct EdgesRuntimeTests {
         runtime.end()
     }
 
+    /// As above, for a refusal: the look of the fold's own turn is held until the answer has been judged.
     @Test func aRefusalThatResumesBeforeTheLookAtAFoldIsNoFailureOfTheNewDisplay() async throws {
         let guest = FakeShell()
         let gate = Gate()
         guest.behaviour = .parkedRefusal(gate)
         let model = model(screen: ScreenFixtures.cover(), area: .whole)
         let (runtime, timers) = runtimeWithHeldSettle(for: model, guest: guest)
+        var queued: [@MainActor () -> Void] = []
+        runtime.scheduleLook = { queued.append($0) }
         runtime.begin()
         runtime.androidIsUp()
         #expect(await until { guest.requests.count == 1 })
@@ -1035,6 +1170,7 @@ struct EdgesRuntimeTests {
         #expect(await until { guest.answered == 1 && model.edgesLink.sending == nil })
         #expect(model.edgesLink.outcome != .failed && !model.edgesNoticeShowing, "no notice on the inner display for the cover's refusal")
         #expect(guest.requests.count == 1 && timers.pending.count == 1, "the settle states the shape")
+        for look in queued { look() }
         timers.end()
         #expect(await until { guest.requests.count == 2 })
         await settled(model, guest)

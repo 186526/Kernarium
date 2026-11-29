@@ -955,7 +955,9 @@ settle apart from the change, the runtime's looks at an exchange in flight (at
 the change, in the next turn and before its answer is judged, each a step of
 its own that a change or its undo can come between), a trigger, an answer that
 is late, repeated, of another id or boot, lost or refused without the shape's
-digest, a restart, the person dismissing the notice) through the real
+digest, a restart, a first boot that was told the shape, the full size also
+one that Android did not apply and a restart into either, the person
+dismissing the notice) through the real
 `EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
 safe area only while Android holds what covers the need (after an outside loss
 of what it holds, the Whole screen that stood at the next trigger may stand
@@ -971,8 +973,18 @@ the column), and the closed and the open keys' places against the display's
 edges, the camera and the rounded corners. `EdgesRuntimeTests` (hosted) run
 `EdgesRuntime` over a guest shell that answers as the helper does: the first
 exchange and what the layout does at each point (the statistics' place
-included), the one follow-up, a restart
-during an exchange and a boot begun in the turn of another, a return to the
+included), a boot that was told the shape (its area from the first frame, a
+fold or a failed check before and after it, what is handed on for the next
+boot, a reading that comes during the kernel's start), `EdgesBootStartTests`
+what a start tells and when it tells none (a window tells none), how a start at
+launch waits for the scene's first reading (`AndroidAppsModelTests` for the
+requests that arrive during the wait), and, on the real runtime with a held
+run, the file a told boot leaves until Android's completion (a crash, a stop or
+a power-off before it, an erase, a restart in place, which boot owns it across
+a Recovery, a rescue, an untold boot and a start that failed, the next boot's
+value for another display size, and none while a resize is under way), the one
+follow-up, a restart during an exchange and a boot begun in the turn of
+another, a return to the
 foreground (also while the readings disagree, or queued behind an exchange), a
 burst of changes and a change undone inside the settle (also a change of the
 gesture deferral before the first screen's settle ends), a fold during an

@@ -491,11 +491,117 @@ final class AppModel {
     }
 
     /// A run begins: nothing of an earlier one stands, and the person's dismissal
-    /// of the notice was for that run.
-    func edgesRunBegan() {
+    /// of the notice was for that run. `told` is the shape the start tells Android at
+    /// its boot (`edgesToldAtBoot`): the link holds it from the start, so the guest
+    /// takes the area it gives from its first frame (`EdgesAreaRule`).
+    func edgesRunBegan(told: EdgesPayload? = nil) {
         edgesLink = EdgesLink()
         lastSettledNeed = nil
         edgesNoticeDismissed = false
+        if let told { edgesLink.startTold(told) }
+    }
+
+    // MARK: The screen's shape at boot
+
+    /// Whether the installed release takes the screen's shape at boot: its manifest
+    /// names `edges` among the boot options (`ReleaseBootOptions.edges`), so that the
+    /// framework reads the kernel argument that carries it. A release that does not
+    /// is told nothing at boot, and the exchange after boot is its only way.
+    var releaseTakesEdgesAtBoot = false
+    /// The boot under way was told Android's shape (`edgesToldAtBoot`, and the runtime's launch and restarts, which
+    /// say what they told). It is the one the guest's first layout and the runtime's boot request are both made from,
+    /// so it is decided as the start is accepted.
+    var edgesBootToldAtStart = false
+    /// A boot that told Android its shape has not reached Android's completion: the file is there from just before the
+    /// guest runs until the boot completes, or the guest is erased. The next start that would tell a shape finds it
+    /// and tells none, once, so that a value the guest cannot boot with does not keep it from booting, whatever ended
+    /// the boot (a crash that needed a relaunch, the person's stop, a power-off). Nil where nothing keeps it.
+    var edgesBootMarker: PauseMarker?
+
+    /// The shape a start in `mode` tells Android at its boot, nil where it tells
+    /// none: a release that does not take it, a recovery start, a release with no
+    /// helper, a scene that needs nothing told or whose readings disagree, a window,
+    /// and the start after a boot that did not reach Android's completion
+    /// (`edgesBootMarker`). The value is
+    /// `EdgesBootValue`, made at the launch from this shape and the guest display's
+    /// size, which the guest's framework applies only where it is its display's own.
+    func edgesToldAtBoot(for mode: StartMode) -> EdgesPayload? {
+        guard releaseTakesEdgesAtBoot, mode == .normal, displayEdges >= 1, let need = edgesNeed,
+              need.layout != nil, need.payload.body != nil
+        else { return nil }
+        // A window keeps the safe rectangle the system draws, and takes its corners after boot.
+        if let screen, !screen.fillsScreen { return nil }
+        if edgesBootMarker?.consume() == true {
+            print("Andarium: the last start told Android the screen's shape at boot and ended before Android was up: this start tells none")
+            return nil
+        }
+        return need.payload
+    }
+
+    /// The guest was erased: nothing of the boots before it stands.
+    func edgesGuestErased() {
+        edgesBootToldAtStart = false
+        edgesBootMarker?.disarm()
+    }
+
+    /// How long a start that no person asked for waits for the scene's first reading before it starts as it is
+    /// (`awaitSceneReading`).
+    var sceneReadingBound = Duration.milliseconds(500)
+
+    /// Whether a start in `mode` would tell Android nothing at boot only because the scene has not been read yet: the
+    /// release takes the shape, the host is offered one, and the readings that need is made from are not here.
+    func edgesBootAwaitsScene(for mode: StartMode) -> Bool {
+        guard releaseTakesEdgesAtBoot, mode == .normal, displayEdges >= 1, screenArea != .safeArea, edgesNeed == nil
+        else { return false }
+        guard let screen else { return true }
+        return GuestEdges.isOffered(screen)
+    }
+
+    /// A start at launch (the automated one, a request to open an Android app) comes before the scene's first layout,
+    /// which brings the reading the shape is made from. It waits for the reading, within `sceneReadingBound`: with it
+    /// the start tells Android the shape at its boot, and without it the start is today's (nothing is told, the
+    /// exchange after boot is the only way) and nothing records a shape as told. A person's tap on Home is after the
+    /// first layout, and a release, a host or a mode that is told nothing waits for nothing.
+    func awaitSceneReading(for mode: StartMode) async {
+        guard edgesBootAwaitsScene(for: mode) else { return }
+        let began = ContinuousClock.now
+        while edgesBootAwaitsScene(for: mode), !Task.isCancelled {
+            let waited = ContinuousClock.now - began
+            if waited >= sceneReadingBound {
+                print("Andarium: the scene was not read within \(Self.milliseconds(waited)) ms: this start tells Android nothing at boot")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard !Task.isCancelled else { return }
+        print("Andarium: the scene was read \(Self.milliseconds(ContinuousClock.now - began)) ms into the start")
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
+    }
+
+    /// Starts as `start(_:)` does, once the scene has been read or the wait for it is over. What the launch checked
+    /// before the wait is checked again: an alert that came up meanwhile is not started over.
+    func startAfterSceneReading(_ mode: StartMode) async {
+        await awaitSceneReading(for: mode)
+        guard alert == nil else { return }
+        start(mode)
+    }
+
+    /// What this launch tells Android of the screen's shape at boot, for a guest display of
+    /// `width` by `height` pixels: the shape the start decided, where the scene still needs
+    /// it and lays the guest out at that size, with the text of the kernel argument. Nil
+    /// otherwise: a launch whose display is another size than the layout's, or whose scene
+    /// changed since the start, tells nothing, and the guest starts as it does without it.
+    func edgesBootTelling(width: Int, height: Int) -> (payload: EdgesPayload, value: String)? {
+        guard edgesLink.outcome == .boot, let held = edgesLink.held, let need = edgesNeed, need.payload == held,
+              let layout = need.layout,
+              let expected = GuestDisplayLayout(scale: resolution, points: layout.guest.size, nativeScale: screenNativeScale),
+              expected.width == width, expected.height == height,
+              let value = EdgesBootValue.value(for: held, width: width, height: height)
+        else { return nil }
+        return (held, value)
     }
 
     /// The Simulator preview plays a failure: it has no helper to fail.
@@ -1638,6 +1744,7 @@ final class AppModel {
     func erase() {
         guard let driver, guest != nil else {
             lifecycle.erase()
+            edgesGuestErased()
             smsSender.forget()
             textMessageNotice.reset()
             plan = .firstStart
@@ -1654,6 +1761,7 @@ final class AppModel {
             self.persistTask?.cancel()
             try await driver.erase(progress: progress)
             self.lifecycle.erase()
+            self.edgesGuestErased()
             self.smsSender.forget()
             self.textMessageNotice.reset()
             self.forgetSnapshots()
@@ -2477,6 +2585,12 @@ final class AppModel {
                 // ends after about a minute. The start joins this request
                 // (`startOnJit`).
                 askDebugger(for: JitShape(memoryMiB: begun.memoryMiB, processorCount: begun.cores))
+                // What Android is told of the screen's shape at this boot is decided here, before the
+                // guest's view lays out: the guest then takes the area the shape gives it from its first
+                // frame, and the launch makes the kernel argument from it (`edgesBootTelling`).
+                let told = edgesToldAtBoot(for: mode)
+                edgesBootToldAtStart = told != nil
+                edgesRunBegan(told: told)
                 driver.begin(guest: begun, mode: mode, kind: kind)
             }
         case .lowSpace: startBlocked = true
@@ -2551,6 +2665,14 @@ final class AppModel {
         cameraNoticeExpiry = nil
         cameraNotice.runEnded()
         endLocationRun()
+        // The boot that was told Android's shape is over: nothing it told stands. It counts as not completed for the
+        // next start (`edgesBootMarker`), unless the host would not give the guest its memory: the guest never ran
+        // it. A start that failed before the guest ran armed nothing, and leaves what an earlier boot owes alone.
+        if edgesBootToldAtStart {
+            edgesBootToldAtStart = false
+            edgesLink = EdgesLink()
+            if end.memoryRefusedMiB != nil { edgesBootMarker?.disarm() }
+        }
         runEnd = end
         runUptimeSeconds = uptimeSeconds
         rootAppInstalling = false

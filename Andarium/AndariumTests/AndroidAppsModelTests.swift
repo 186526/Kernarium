@@ -406,6 +406,116 @@ final class AndroidAppsModelTests {
         #expect(rig.state.open.pending?.stage == .starting)
     }
 
+    /// A guest at Home of a release that takes the shape at boot, on a display the scene has not been read for.
+    private func rigBeforeTheSceneIsRead() throws -> Rig {
+        let rig = try rig(phase: .home)
+        rig.model.system = SystemInfo(
+            version: "17", release: "r31", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
+            displayEdges: 1, appVersion: "1")
+        rig.model.releaseTakesEdgesAtBoot = true
+        rig.model.screenNativeScale = 1
+        rig.model.launchScale = .factor(2)
+        rig.model.screenArea = .whole
+        #expect(rig.model.screen == nil)
+        return rig
+    }
+
+    /// The scene's first layout: the reading the shape is made from.
+    private func sceneIsRead(_ model: AppModel) {
+        let reading = ScreenFixtures.island()
+        model.fold = reading.fold
+        model.screen = reading
+    }
+
+    @Test func aRequestAtLaunchWaitsForTheScenesReadingAndStartsToldTheShape() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(rig.driver.begun.isEmpty, "the start waits for the first reading")
+        #expect(!rig.model.phase.showsGuestDisplay, "no display is mounted before the start, so none waits for a layout")
+        sceneIsRead(rig.model)
+        #expect(await eventually { rig.driver.begun.count == 1 })
+        #expect(rig.model.phase.showsGuestDisplay)
+        #expect(rig.model.edgesLink.outcome == .boot, "told at its boot")
+        rig.stop()
+    }
+
+    @Test func aSecondRequestDuringTheWaitIsNotLostAndTheBootStartsOnce() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        rig.model.requestAndroidApp(inkleaf.component)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(rig.driver.begun.isEmpty)
+        #expect(rig.state.open.pending?.request.component == inkleaf.component, "the later request replaces the first")
+        sceneIsRead(rig.model)
+        #expect(await eventually { rig.driver.begun.count == 1 })
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(rig.driver.begun.count == 1, "one boot for both requests")
+        #expect(rig.state.open.pending?.request.component == inkleaf.component)
+        #expect(rig.state.open.pending?.stage == .starting, "the request that is left opens when Android is up")
+        #expect(rig.state.sceneWait == nil)
+        rig.stop()
+    }
+
+    @Test func aPersonsStartDuringTheWaitTakesTheBootAndTheRequestStaysForIt() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        try await Task.sleep(for: .milliseconds(30))
+        rig.model.start(.normal)
+        #expect(rig.driver.begun.count == 1, "the person's Start does not wait")
+        sceneIsRead(rig.model)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(rig.driver.begun.count == 1, "the request's wait does not start a second boot")
+        #expect(rig.state.open.pending?.request.component == comet.component)
+        #expect(rig.state.open.pending?.stage == .starting, "the request opens when Android is up")
+        #expect(rig.state.sceneWait == nil)
+        rig.stop()
+    }
+
+    @Test func aRequestThatEndsDuringTheWaitStartsNothing() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        try await Task.sleep(for: .milliseconds(30))
+        rig.state.open.drop()
+        sceneIsRead(rig.model)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(rig.driver.begun.isEmpty, "a request that is over has no boot to begin")
+        #expect(rig.state.bootStartedBy == nil)
+        #expect(rig.state.sceneWait == nil)
+        rig.stop()
+    }
+
+    @Test func aRequestWhoseSituationBecameAHoldDuringTheWaitWaitsAtHomeWithoutAStart() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        try await Task.sleep(for: .milliseconds(30))
+        rig.state.restoring = true
+        sceneIsRead(rig.model)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(rig.driver.begun.isEmpty)
+        guard case .waiting(.snapshot, _)? = rig.state.open.pending?.stage else {
+            Issue.record("the request should wait for the restore, as one made during it does: \(String(describing: rig.state.open.pending))")
+            return
+        }
+        #expect(rig.state.open.pending?.request.component == comet.component)
+        // The restore ends: the request is decided again and starts Android.
+        rig.model.androidAppsRestoreFinished()
+        #expect(await eventually { rig.driver.begun.count == 1 })
+        rig.stop()
+    }
+
+    @Test func aRequestThatAnAlertCameUpOverDuringTheWaitStartsNothing() async throws {
+        let rig = try rigBeforeTheSceneIsRead()
+        rig.model.requestAndroidApp(comet.component)
+        try await Task.sleep(for: .milliseconds(30))
+        rig.model.alert = AppAlert(title: "An alert", message: "Something needs the person.")
+        sceneIsRead(rig.model)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(rig.driver.begun.isEmpty, "the automated start does not start behind an alert, nor does a request")
+        #expect(rig.state.open.pending == nil && rig.state.bootStartedBy == nil)
+        rig.stop()
+    }
+
     @Test func aRequestWaitsAtHomeForAnUnfinishedUpdateAndStartsWithTheAnswer() async throws {
         let rig = try rig(phase: .home, plan: .unfinishedUpdate(to: "r2", canRetry: true, canRestore: true))
         rig.model.requestAndroidApp(comet.component)
