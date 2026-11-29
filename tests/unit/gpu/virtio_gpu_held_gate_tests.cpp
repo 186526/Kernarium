@@ -423,6 +423,32 @@ void theFencePollWaitsForTheGate()
     });
 }
 
+/* The gate closes while a pass of the server is inside the first of two fenced
+ * submissions the guest sent together: the fence the guest is owed for the
+ * first is answered by the closing, before the second, which the held gate
+ * answers with its own, so that the guest's fences retire in the order it sent
+ * them.
+ * Mutant: the server tells the device of the closing only when a pass starts,
+ * so that the second answer goes out first. */
+void aClosingInTheMiddleOfABatchAnswersTheFencesInOrder()
+{
+    withOpenGate([](OpenGate& open) {
+        open.renderer.setSubmitDelay(std::chrono::milliseconds {200});
+        const auto first = open.guest.post(fencedDraw(heldContextId, heldFenceId));
+        const auto second = open.guest.post(fencedEmptySubmit(heldContextId, heldFenceId + 1));
+        open.guest.kickControl();
+        awaitCondition([&] { return !open.renderer.submitTimes().empty(); });
+        require(open.gate.hold(std::chrono::milliseconds {1000}), "the gate did not close");
+        awaitCondition([&] { return open.guest.controlUsed() == 3; });
+        require(open.guest.controlUsedHead(1) == 2U * first &&
+                    open.guest.controlUsedHead(2) == 2U * second,
+                "a later fence was answered before an earlier one");
+        open.gate.release();
+        settle(open.socket);
+        require(open.guest.controlUsed() == 3, "a request was answered twice");
+    });
+}
+
 /* The evaluation of the memory report, which reads the host's memory figures
  * and frees what its drivers cache, is held too: a guest that subscribed to
  * the report is not evaluated while the gate is closed, and is once it opens.
@@ -623,6 +649,7 @@ int main(int argc, char** argv)
         {"end-with-parked", aGuestThatEndsWithRequestsParkedIsAnsweredOnce},
         {"idle-trim-waits", theIdleTrimWaitsForTheGate},
         {"fence-poll-waits", theFencePollWaitsForTheGate},
+        {"closing-mid-batch", aClosingInTheMiddleOfABatchAnswersTheFencesInOrder},
         {"memory-evaluation-waits", theMemoryEvaluationWaitsForTheGate},
         {"timer-does-not-postpone-hold", aDevicesTimerDoesNotPostponeAQuietHold},
         {"guest-ends-while-held", aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu},

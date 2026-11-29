@@ -2163,6 +2163,10 @@ void VhostUserServer::processQueue(std::uint32_t index)
              * it, unless the device parks requests: then the request is taken
              * out of the ring and kept in order, and the ones behind it are
              * offered to the device in their turn. */
+            /* The gate may have closed while this pass ran an earlier request
+             * (a gate that waits for a busy guest does that): what the device
+             * owes the guest is settled before it is offered anything held. */
+            noticeHold();
             auto request = readRequest(segments, requestSize);
             const bool parks = device_->parksRequestsWhileHeld();
             auto answer = device_->answerWhileHeld(

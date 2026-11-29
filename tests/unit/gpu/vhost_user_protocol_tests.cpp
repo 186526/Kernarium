@@ -1963,6 +1963,44 @@ void aRingParksNoMoreThanItsSize()
     });
 }
 
+/* The gate closes while the first request of a pass is inside the device, and
+ * the second request of the same pass is offered to it while held: the device
+ * has been told of the closing by then, so that what it owes the guest is
+ * settled before it answers anything held.
+ * Mutant: the server tells the device of a closing only when a pass starts or
+ * the gate wakes it. */
+void aClosingInTheMiddleOfAPassIsToldBeforeTheNextRequestIsOffered()
+{
+    auto device = std::make_unique<OrderedRequestDevice>(true, false);
+    auto* recorder = device.get();
+    device->wantsNotice(true);
+    device->answerWhileHeld(0, true);
+    const auto gate = std::make_shared<RequestGate>();
+    VhostUserServer server {std::move(device)};
+    server.setRequestGate(gate);
+    OrderedRequestRing requests {0};
+
+    withServerConnection(server, [&](int socket) {
+        negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
+        configureMemory(socket, requests.ring().descriptor());
+        const auto channels = startQueue(socket, requests.ring());
+        recorder->blockNextRequest();
+        requests.append(0);
+        requests.append(1);
+        writeKick(channels.kick);
+        recorder->awaitBlocked();
+        /* The first request is inside the device: the gate closes behind it. */
+        require(!gate->hold(std::chrono::milliseconds {50}));
+        recorder->unblock();
+        awaitCondition([&] { return recorder->noticesAtOffers().size() == 1; });
+        require(recorder->noticesAtOffers().front() == 1,
+                "a request was offered while held before the device was told of the closing");
+        require(recorder->holdsBegun() == 1);
+        gate->release();
+        awaitCondition([&] { return requests.ring().usedIndex() == 2; });
+    });
+}
+
 /* The guest's suspend disables its rings. A request held meanwhile is not
  * answered empty by a pass over the disabled ring, and enabling the ring
  * again does not run it while the gate is closed: it runs, in order, when the
@@ -3213,6 +3251,7 @@ void runVhostUserProtocolTests()
     aGateWakesTheServerAtAClosingOnlyWhenAsked();
     aDeviceIsToldOfEachClosingOnlyWhenItAsks();
     aRingParksNoMoreThanItsSize();
+    aClosingInTheMiddleOfAPassIsToldBeforeTheNextRequestIsOffered();
     answeredKickRunsAfterItsReply();
     unansweredKickWaitsForTheQueue();
     kickWithoutAcknowledgementRunsTheQueue();
