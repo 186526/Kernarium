@@ -5,8 +5,22 @@ namespace uml::cpu::arm64::jit::v2 {
 
 UnitBuilder::UnitBuilder(std::uint64_t pc, std::size_t length,
 			 bool tbi) noexcept
-	: pc_{pc}, length_{length}, tbi_{tbi}
 {
+	reset(pc, length, tbi);
+}
+
+void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
+			bool tbi) noexcept
+{
+	count_ = 0;
+	fixups_.clear();
+	pending_count_ = 0;
+	site_count_ = 0;
+	store_mask_ = 0;
+	pc_ = pc;
+	length_ = length;
+	tbi_ = tbi;
+	failed_ = false;
 	if (length == 0 || length > maximum_unit_instructions) {
 		failed_ = true;
 		return;

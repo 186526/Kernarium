@@ -5,6 +5,7 @@
 #include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/v2/v2_abi.hpp"
 #include "cpu/arm64/jit/v2/v2_fixups.hpp"
+#include "cpu/arm64/jit/v2/v2_unit.hpp"
 #include "memory/tlb.hpp"
 
 #include <cstddef>
@@ -134,13 +135,15 @@ static_assert(offsetof(ContextEntries, terminal) == UML_V2_CTX_TERMINAL);
 inline constexpr std::size_t default_site_capacity = std::size_t{1} << 16;
 
 /* An executor's state that its units reach through the frame: the entries
- * the thunk calls, and the sites of the arena's stubs. */
+ * the thunk calls, and the sites of the arena's stubs. It also holds the
+ * builder that the executor's compiles lower a unit into. */
 struct RuntimeContext final {
 	explicit RuntimeContext(
 		std::size_t site_capacity = default_site_capacity) noexcept;
 
 	ContextEntries entries;
 	SiteTable sites;
+	UnitBuilder unit;
 };
 
 static_assert(offsetof(RuntimeContext, entries) == 0);

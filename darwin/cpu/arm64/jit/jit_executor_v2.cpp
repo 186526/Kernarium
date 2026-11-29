@@ -91,7 +91,9 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     return nullptr;
   }
   const bool tbi = (translation_key_mode(key) & translation_mode_tbi) != 0U;
-  v2::UnitBuilder unit{pc, length, tbi};
+  /* The executor's own builder: its 12 KiB are not on this frame. */
+  auto &unit = v2_context_->unit;
+  unit.reset(pc, length, tbi);
   v2::lower_unit(unit, fetched.first(length));
   /* The room for the unit's stubs' records is made before the unit is placed,
    * so that a placed unit always has them. */

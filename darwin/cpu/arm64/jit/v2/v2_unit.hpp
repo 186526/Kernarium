@@ -183,6 +183,12 @@ public:
 	 * data addresses that ignore their top byte or not (`tbi`). */
 	UnitBuilder(std::uint64_t pc, std::size_t length,
 		    bool tbi = false) noexcept;
+	/* A builder that holds no unit, and is not ok() until reset(): the one
+	 * an executor keeps, so that its 12 KiB are off the stack of a compile. */
+	UnitBuilder() noexcept = default;
+	/* Begins a new unit as the constructor does, dropping the last one. */
+	void reset(std::uint64_t pc, std::size_t length,
+		   bool tbi = false) noexcept;
 
 	/* False once a lowering overflowed the words or the fixups: the unit is
 	 * then not to be installed. */
@@ -264,7 +270,7 @@ private:
 	std::uint64_t store_mask_{};
 	std::size_t length_{};
 	bool tbi_{};
-	bool failed_{};
+	bool failed_{true};
 };
 
 } // namespace uml::cpu::arm64::jit::v2
