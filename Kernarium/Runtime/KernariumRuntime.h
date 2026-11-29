@@ -647,9 +647,11 @@ typedef int (*kernarium_runtime_set_background_throttle_function)(int enabled);
  * holds. The application never asks for it while it holds the threads down
  * with set_background_throttle. The raise applies to the vCPU threads that
  * exist when it is called and leaves the host's other threads alone; a raise
- * already standing is renewed for the threads of now. It ends by itself with
- * the guest's run and at a restart, whose threads are new. Returns the number
- * of threads raised (or of raises ended, for zero), or a negative value if the
+ * already standing is renewed for the threads of now. It ends by itself
+ * before the threads can retire (when the guest reports its shutdown and when
+ * the application's stop is requested), and a raise asked for after that, until
+ * the next boot begins, raises nothing and answers zero. Returns the number of
+ * threads raised (or of raises ended, for zero), or a negative value if the
  * threads could not be listed. */
 typedef int (*kernarium_runtime_set_background_qos_function)(int raised);
 /* Turns the guest's periodic page-cache trimming on (nonzero) or off, as

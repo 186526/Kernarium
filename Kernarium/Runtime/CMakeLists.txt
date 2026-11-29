@@ -127,6 +127,7 @@ target_link_libraries(KernariumRuntime PRIVATE
     UML::VideoDevice
     UML::BatteryDevice
     UML::GpuDevice
+    UML::DeviceGuestEnd
     UML::ConsoleDevice
     UML::VsockDevice
     UML::GnssDevice

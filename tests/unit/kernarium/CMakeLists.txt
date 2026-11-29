@@ -40,6 +40,7 @@ add_executable(uml_kernarium_vcpu_qos_tests vcpu_qos_tests.cpp)
 target_include_directories(uml_kernarium_vcpu_qos_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/Kernarium/Runtime
     ${PROJECT_SOURCE_DIR}/darwin)
+target_link_libraries(uml_kernarium_vcpu_qos_tests PRIVATE UML::DeviceGuestEnd)
 uml_add_unit_test(NAME kernarium-vcpu-qos
     COMMAND uml_kernarium_vcpu_qos_tests
     LABELS kernarium)

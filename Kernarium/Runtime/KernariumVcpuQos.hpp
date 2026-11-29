@@ -59,9 +59,18 @@ template <typename Change>
  * so ending it gives the thread back exactly what it had.
  *
  * It holds every override it started, in this object and nowhere else, so that
- * nothing outlives a call that ends them: `set(false)` ends them all, those of
- * threads that have gone included, and a `set(true)` that finds some ends them
- * first and raises the threads that exist now. Calls may come from any thread. */
+ * nothing outlives a call that ends them: `set(false)` ends them all, and a
+ * `set(true)` that finds some ends them first and raises the threads that exist
+ * now. Calls may come from any thread.
+ *
+ * An override belongs to a thread that lives: a start reaches a thread through
+ * its `pthread_t`, which is dead storage once the guest's shutdown has joined
+ * the thread, and an end that comes after the thread's exit leaves a dead
+ * Mach name behind. So the runtime closes the raise (`close()`) before the
+ * carriers can be retired, on every path a guest ends by (the guest's own
+ * report of its shutdown, and the application's stop), and opens it again
+ * (`open()`) when the next boot begins, before that boot has a carrier. While
+ * it is closed, a `set(true)` raises nothing. */
 class QosRaise final {
 public:
     QosRaise() = default;
@@ -71,7 +80,8 @@ public:
 
     /* Raises the carriers that exist now (true), or ends every raise (false).
      * Returns the number of threads raised, or of overrides ended; a negative
-     * value if the threads could not be listed (nothing is raised then). */
+     * value if the threads could not be listed (nothing is raised then). A
+     * raise asked for while the object is closed raises nothing. */
     int set(bool raised)
     {
         std::lock_guard lock(mutex_);
@@ -80,6 +90,8 @@ public:
             ::uml::platform::noteBackgroundRaise(false);
             return ended;
         }
+        if (closed_)
+            return 0;
         const int started = forEachCarrier([this](thread_act_t thread) {
             const pthread_t carrier = pthread_from_mach_thread_np(thread);
             if (carrier == nullptr)
@@ -101,6 +113,28 @@ public:
         return started;
     }
 
+    /* Ends every raise and refuses the next until `open()`. Returns the number
+     * of overrides ended. A start that is under way finishes first, so that when
+     * this returns no override stands and none can start: the threads may be
+     * retired from then on. It takes the lock a start holds, which is held only
+     * across calls that wait for nothing, so it may be called where the guest's
+     * shutdown waits for it (`device/guest_end/guest_end.hpp`). */
+    int close()
+    {
+        std::lock_guard lock(mutex_);
+        closed_ = true;
+        const int ended = endAll();
+        ::uml::platform::noteBackgroundRaise(false);
+        return ended;
+    }
+
+    /* Allows a raise again: a boot begins, with no carrier yet. */
+    void open()
+    {
+        std::lock_guard lock(mutex_);
+        closed_ = false;
+    }
+
     /* How many overrides stand now. */
     [[nodiscard]] std::size_t raised() const
     {
@@ -120,6 +154,15 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<pthread_override_t> overrides_;
+    bool closed_ = false;
 };
+
+/* The callback of the guest's own report that it is ending
+ * (`uml::device::GuestEndRegistration`), whose context is the `QosRaise`: the
+ * raise closes while the carriers live. */
+inline void closeAtGuestEnd(void* context) noexcept
+{
+    (void)static_cast<QosRaise*>(context)->close();
+}
 
 } // namespace kernarium::vcpu

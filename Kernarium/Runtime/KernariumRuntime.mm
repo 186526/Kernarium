@@ -24,6 +24,7 @@
 #include "KernariumSettle.hpp"
 #include "KernariumStatistics.hpp"
 #include "KernariumVcpuQos.hpp"
+#include "guest_end.hpp"
 #if KERNARIUM_AUTOMATION_HARNESS
 #include "KernariumHarness.hpp"
 #endif
@@ -245,6 +246,9 @@ kernarium::restart::Lifecycle& lifecycle = *new kernarium::restart::Lifecycle;
  * callers that reach it; a guest's end and a restart end the overrides, whose
  * threads are gone. */
 kernarium::vcpu::QosRaise& vcpuQosRaise = *new kernarium::vcpu::QosRaise;
+/* The run holds a callback that closes the raise when the guest reports its
+ * shutdown (`VcpuQosForRun`); a boot opens the raise only while it does. */
+std::atomic_bool vcpuQosGuestEndHooked;
 /* The GPU hold the application last asked for (the lifecycle knows whether it
  * is asked for), applied to the guest's GPU service while a guest runs. A hold
  * asked for before the guest's GPU exists takes effect when it does. */
@@ -952,15 +956,45 @@ public:
         const ActiveEmulatorRegistration&) = delete;
 };
 
-/* Ends the raise of the carriers' quality of service when a run ends, in
- * whatever way: only a restart passes through stopBoot, and a guest that
- * powers off or stops leaves no one else to end the overrides it was given. */
-class VcpuQosReleaseAtEnd final {
+/* Closes the raise of the carriers' quality of service before they can be
+ * retired, on every path a guest ends by, and ends what the application held
+ * on them when the run ends.
+ *
+ * A guest that powers off, halts or restarts says so (`darwin_uml_guest_shutdown`)
+ * before it shuts any driver down, and the carriers are joined well after that,
+ * at the end of the kernel's `main`: the callback below runs between the two.
+ * The application's stop (`runtimeRequestStop`) closes the raise itself before
+ * it asks the guest to stop. A kernel that panics ends the process, and one that
+ * ends with no report and no stop request has no hook before its carriers go
+ * (nothing is raised for a boot that never ran, and the end below ends the
+ * rest): a hook there is the kernel's to add. If the registry has no free slot
+ * the raise stays closed for the run. Each boot opens it again
+ * (`RestartableGuest::startBoot`) before it has a carrier. */
+class VcpuQosForRun final {
 public:
-    VcpuQosReleaseAtEnd() = default;
-    VcpuQosReleaseAtEnd(const VcpuQosReleaseAtEnd&) = delete;
-    VcpuQosReleaseAtEnd& operator=(const VcpuQosReleaseAtEnd&) = delete;
-    ~VcpuQosReleaseAtEnd() { (void)vcpuQosRaise.set(false); }
+    VcpuQosForRun()
+    {
+        try {
+            registration_.emplace(&kernarium::vcpu::closeAtGuestEnd, &vcpuQosRaise);
+            vcpuQosGuestEndHooked.store(true, std::memory_order_release);
+        } catch (...) {
+            vcpuQosGuestEndHooked.store(false, std::memory_order_release);
+            (void)vcpuQosRaise.close();
+            std::fputs("Kernarium: no guest-end hook for the vCPU priority raise; it stays off\n", stderr);
+        }
+    }
+    VcpuQosForRun(const VcpuQosForRun&) = delete;
+    VcpuQosForRun& operator=(const VcpuQosForRun&) = delete;
+    ~VcpuQosForRun()
+    {
+        /* Unregistering waits for a callback that is running. */
+        registration_.reset();
+        vcpuQosGuestEndHooked.store(false, std::memory_order_release);
+        (void)vcpuQosRaise.close();
+    }
+
+private:
+    std::optional<uml::device::GuestEndRegistration> registration_;
 };
 
 class ActiveInputRegistration final {
@@ -1733,6 +1767,9 @@ public:
     {
         boot_.reset();
         bootIndex.store(restarts, std::memory_order_release);
+        /* The boot has no carrier yet: a raise may begin for it. */
+        if (vcpuQosGuestEndHooked.load(std::memory_order_acquire))
+            vcpuQosRaise.open();
         /* What the session record says of this boot: an Android guest's
          * console reports when the boot finished, and the record counts the
          * restarts before it. */
@@ -1830,7 +1867,8 @@ public:
     {
         boot_.reset();
         /* The old guest's carriers are gone with it, and the new guest's have
-         * no raise until the application asks again. */
+         * no raise until the application asks again; the raise was closed
+         * before they went, and this ends what stands. */
         (void)vcpuQosRaise.set(false);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* No camera is open any more; the device is gone, so nothing
@@ -2910,7 +2948,7 @@ int runtimeRun(
                  * next guest's GPU, and a stop reaches the loop. */
                 ActiveEmulatorRegistration registration {emulator.get()};
                 ActiveGpuRegistration gpuRegistration {gpuService};
-                const VcpuQosReleaseAtEnd qosRelease;
+                const VcpuQosForRun qosForRun;
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
                 const ActiveHardwareInputRun hardwareInputRequests;
 #endif
@@ -2955,6 +2993,9 @@ void runtimeRequestStop(void)
     /* The handle drops a stop made while it is idle, which is what the gap
      * between two boots is, so the loop keeps the request itself and looks at
      * it before every run. */
+    /* The carriers retire once the guest has stopped: the raise ends first,
+     * while they live, and no later one starts. */
+    (void)vcpuQosRaise.close();
     lifecycle.requestStop();
     std::lock_guard lock(activeEmulatorMutex);
     if (activeEmulator != nullptr)

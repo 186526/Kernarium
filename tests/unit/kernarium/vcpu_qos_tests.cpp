@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "KernariumVcpuQos.hpp"
+#include "guest_end.hpp"
 #include "platform/background_figures.hpp"
 #include "require.hpp"
 
@@ -41,6 +42,10 @@ public:
             {
                 std::lock_guard lock(mutex_);
                 mach_ = pthread_mach_thread_np(pthread_self());
+                /* A send right of the task's own to the thread's port: the name
+                 * stays, as a dead name, when the thread has gone, which is
+                 * what the count of rights looks at. */
+                right_ = mach_thread_self();
                 ready_ = true;
             }
             changed_.notify_all();
@@ -66,6 +71,16 @@ public:
         changed_.notify_all();
         if (thread_.joinable())
             thread_.join();
+    }
+
+    /* The thread's port name, which the task holds a send right to until
+     * `releaseRight()`. */
+    [[nodiscard]] mach_port_t port() const { return right_; }
+    void releaseRight()
+    {
+        if (right_ != MACH_PORT_NULL)
+            (void)mach_port_deallocate(mach_task_self(), right_);
+        right_ = MACH_PORT_NULL;
     }
 
     /* The base priority the system gives the thread now. */
@@ -97,7 +112,22 @@ private:
     bool ready_ = false;
     bool released_ = false;
     mach_port_t mach_ = MACH_PORT_NULL;
+    mach_port_t right_ = MACH_PORT_NULL;
 };
+
+struct Rights {
+    mach_port_urefs_t send = 0;
+    mach_port_urefs_t dead = 0;
+};
+
+/* How many send and dead-name references the task holds on `port`. */
+Rights rightsOn(mach_port_t port)
+{
+    Rights rights;
+    (void)mach_port_get_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, &rights.send);
+    (void)mach_port_get_refs(mach_task_self(), port, MACH_PORT_RIGHT_DEAD_NAME, &rights.dead);
+    return rights;
+}
 
 /* An override shows in a thread's priority only where the application's own
  * role leaves the thread below it: this process takes the role of an
@@ -257,6 +287,147 @@ void theTimeOfTheRaiseIsCounted()
     platform::forgetBackgroundFigures();
 }
 
+/* A close ends every override while the threads live and refuses the next
+ * until the raise is opened again. */
+void aClosedRaiseRaisesNothingUntilItIsOpened()
+{
+    const BackgroundRole role;
+    auto workers = carriers(2);
+    const int before = workers[0]->priority();
+    kernarium::vcpu::QosRaise raise;
+    require(raise.set(true) == 2, "the raise did not take the two carriers");
+    require(raise.close() == 2, "the close did not end the two overrides");
+    require(raise.raised() == 0, "an override stood after the close");
+    for (const auto& worker : workers)
+        require(worker->priority() == before, "a carrier kept its raise after the close");
+    require(raise.set(true) == 0, "a closed raise raised a carrier");
+    require(raise.raised() == 0, "a closed raise holds an override");
+    require(raise.set(false) == 0, "the end of a closed raise ended something");
+    raise.open();
+    require(raise.set(true) == 2, "the reopened raise did not take the carriers");
+    for (const auto& worker : workers)
+        require(worker->priority() > before, "a carrier was not raised by the reopened raise");
+    require(raise.close() == 2, "the second close did not end the two overrides");
+}
+
+/* A start that races the retirement of the carriers: the close comes first,
+ * as the runtime's hooks make it, and nothing is raised after it, however the
+ * calls interleave. Neither the carriers that go nor the threads that come
+ * after them under the same names (the next boot's) are touched once it has
+ * returned. */
+void aStartRacingARetirementNeverReachesAThreadThatIsNotALiveCarrier()
+{
+    const BackgroundRole role;
+    constexpr int cycles = 150;
+    for (int cycle = 0; cycle < cycles; ++cycle) {
+        kernarium::vcpu::QosRaise raise;
+        auto old = carriers(3);
+        const int before = old[0]->priority();
+        std::atomic<bool> closed {false};
+        std::atomic<bool> stop {false};
+        std::atomic<int> late {0};
+        std::thread raiser([&] {
+            while (!stop.load()) {
+                const bool after = closed.load();
+                if (raise.set(true) != 0 && after)
+                    late.fetch_add(1);
+                std::this_thread::yield();
+            }
+        });
+        for (int spin = 0; spin < cycle % 9; ++spin)
+            std::this_thread::yield();
+        (void)raise.close();
+        closed.store(true);
+        require(raise.raised() == 0, "an override stood after the close");
+        for (const auto& worker : old)
+            require(worker->priority() == before, "a carrier kept its raise after the close");
+        /* The retirement, and the next boot's carriers under the same names. */
+        old.clear();
+        auto next = carriers(3);
+        std::this_thread::yield();
+        for (const auto& worker : next)
+            require(worker->priority() == before, "a thread that was not a carrier of the closed raise was raised");
+        stop.store(true);
+        raiser.join();
+        require(late.load() == 0, "a raise began after the close had returned");
+        require(raise.raised() == 0, "an override was left standing");
+        raise.open();
+        require(raise.set(true) == 3, "the reopened raise did not take the next boot's carriers");
+        for (const auto& worker : next)
+            require(worker->priority() > before, "a carrier of the next boot was not raised");
+        require(raise.close() == 3, "the close did not end the next boot's overrides");
+    }
+}
+
+/* The rights the task holds on a carrier's port, which the system's own
+ * reference of an override adds to: the end gives them back while the carrier
+ * lives, and a carrier retired after it leaves no dead name beyond the one the
+ * task's own right made for a thread nobody raised. */
+void anEndLeavesNoMachRightBehind()
+{
+    const BackgroundRole role;
+    auto raised = std::make_unique<Worker>("uml-vcpu-0-carrier");
+    auto control = std::make_unique<Worker>("uml-audio");
+    const Rights start = rightsOn(raised->port());
+    const Rights controlStart = rightsOn(control->port());
+    kernarium::vcpu::QosRaise raise;
+    require(raise.set(true) == 1, "the raise did not take the carrier");
+    const Rights standing = rightsOn(raised->port());
+    require(raise.close() == 1, "the close did not end the override");
+    const Rights ended = rightsOn(raised->port());
+    require(ended.send == start.send && ended.dead == start.dead,
+        "the close left a right on the carrier's port: " + std::to_string(ended.send) + "/" +
+            std::to_string(ended.dead) + " against " + std::to_string(start.send) + "/" +
+            std::to_string(start.dead));
+    std::fprintf(stderr, "rights on the carrier: start %u/%u, raised %u/%u, ended %u/%u\n",
+        start.send, start.dead, standing.send, standing.dead, ended.send, ended.dead);
+    /* The retirement, after the end: the thread's rights turn into one dead
+     * name, and the raised carrier holds no more of them than a thread that
+     * nobody raised. The system takes a moment after the join to do it. */
+    raised->finish();
+    control->finish();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    Rights goneRaised = rightsOn(raised->port());
+    Rights goneControl = rightsOn(control->port());
+    while ((goneRaised.send != 0 || goneControl.send != 0) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        goneRaised = rightsOn(raised->port());
+        goneControl = rightsOn(control->port());
+    }
+    std::fprintf(stderr, "after the retirement: carrier %u/%u (was %u/%u), control %u/%u (was %u/%u)\n",
+        goneRaised.send, goneRaised.dead, start.send, start.dead, goneControl.send, goneControl.dead,
+        controlStart.send, controlStart.dead);
+    require(goneRaised.send == 0 && goneControl.send == 0, "a retired thread's port did not die");
+    require(goneRaised.dead == goneControl.dead,
+        "a carrier retired after the close holds a right that a thread nobody raised does not");
+    raised->releaseRight();
+    control->releaseRight();
+}
+
+/* The guest's own report that it is ending closes the raise: the runtime
+ * registers `closeAtGuestEnd` for the run. */
+void theGuestsOwnReportClosesTheRaiseBeforeItsThreadsGo()
+{
+    const BackgroundRole role;
+    auto workers = carriers(2);
+    const int before = workers[0]->priority();
+    kernarium::vcpu::QosRaise raise;
+    require(raise.set(true) == 2, "the raise did not take the two carriers");
+    {
+        uml::device::GuestEndRegistration registration {&kernarium::vcpu::closeAtGuestEnd, &raise};
+        uml::device::notify_guest_end();
+        require(raise.raised() == 0, "the report left an override standing");
+        for (const auto& worker : workers)
+            require(worker->priority() == before, "a carrier kept its raise after the report");
+        require(raise.set(true) == 0, "a raise began after the guest said it was ending");
+    }
+    raise.open();
+    require(raise.set(true) == 2, "the opened raise did not take the carriers");
+    uml::device::notify_guest_end();
+    require(raise.raised() == 2, "a report reached a registration that had gone");
+    require(raise.close() == 2, "the close did not end the two overrides");
+}
+
 /* No carrier, no raise: the call says zero and holds nothing. */
 void noCarriersNoRaise()
 {
@@ -301,6 +472,10 @@ int main()
     theCarriersAreRaisedAndOnlyThey();
     aRaiseStandingIsRenewedNotDoubled();
     aGuestThatRestartedLeavesNothingHeld();
+    aClosedRaiseRaisesNothingUntilItIsOpened();
+    aStartRacingARetirementNeverReachesAThreadThatIsNotALiveCarrier();
+    anEndLeavesNoMachRightBehind();
+    theGuestsOwnReportClosesTheRaiseBeforeItsThreadsGo();
     noCarriersNoRaise();
     theTimeOfTheRaiseIsCounted();
     callsFromSeveralThreadsDoNotLeak();
