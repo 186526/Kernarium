@@ -311,10 +311,11 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 	const auto miss_branch =
 		static_cast<std::uint16_t>(emit_probe(unit, write, span, whole));
 
-	/* After a refill the unit goes on at the label. A pair has no register
-	 * offset form, so it takes the host address into scratch0 first; the
-	 * stored value of a single access that is frame-resident is loaded at
-	 * the label too, which reads the frame and nothing else. */
+	/* After a refill the unit goes on at this label, with scratch0 the address
+	 * and scratch2 the host's less the guest's. A pair has no register-offset
+	 * form, so it first makes scratch0 the host address. A stored register
+	 * that lives in the frame is loaded after the label: it reads the frame
+	 * and nothing a refill could have changed. */
 	const auto resume = static_cast<std::uint16_t>(unit.here());
 	if (form.pair) {
 		unit.emit(encode::add_shifted(t0, t0, t2, 0));
@@ -343,10 +344,6 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 		unit.emit(register_access(form.access,
 					  data_source(unit, form.rt, t1)));
 	}
-	/* A stored register that lives in the frame is loaded after the label
-	 * but before the access word: the access word was emitted last, so the
-	 * load sits in front of it. */
-
 	/* Writeback runs once, after the access: the label is before it. A load
 	 * into its own base keeps the loaded value. */
 	if (form.mode == Mode::pre_index || form.mode == Mode::post_index) {
