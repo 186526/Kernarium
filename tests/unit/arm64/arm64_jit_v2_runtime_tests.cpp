@@ -1122,8 +1122,13 @@ void report_row(int)
 	std::raise(SIGABRT);
 }
 
+/* The one row to run (a substring of its name), when the test is given one. */
+const char *only_row = nullptr;
+
 void row(const char *name, void (*body)())
 {
+	if (only_row != nullptr && std::strstr(name, only_row) == nullptr)
+		return;
 	current_row = name;
 	body();
 }
@@ -1132,8 +1137,10 @@ void row(const char *name, void (*body)())
 
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+	if (argc > 1)
+		only_row = argv[1];
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
 	ROW(the_exit_table_gives_each_exit_its_resume_and_refund);
