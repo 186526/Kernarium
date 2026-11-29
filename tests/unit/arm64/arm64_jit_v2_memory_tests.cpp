@@ -665,6 +665,27 @@ void a_misaligned_sp_is_the_alignment_fault_before_any_access()
 	require(result.v2.event == Event::system_call);
 }
 
+/* With top-byte-ignore on and a tagged, misaligned SP, STP X0, X1, [SP] is the
+ * alignment fault, as the first instruction of the run: it reports the SP as
+ * the guest holds it, tag included, and retires nothing. */
+void a_tagged_misaligned_sp_reports_itself_with_nothing_retired()
+{
+	const std::vector<std::uint32_t> words{
+		0xa90007e0,  // stp x0, x1, [sp]
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.tbi_enabled = true;
+	cpu.sp = tag | (data_base + 0x808);
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::memory_fault);
+	require(result.v2.executed == 0 && result.v2.cpu.pc == code_base);
+	require(result.v2.fault_alignment && result.v2.fault_access == Access::write);
+	require(result.v2.fault_address == cpu.sp);
+	require(result.v2.cpu.sp == cpu.sp);
+	require(result.v2.v2_counts.units == 1);
+}
+
 /* A guest with FPCR.FZ and a flag in FPSR keeps both across a refill, and the
  * floating-point words around it run as they do on the legacy backend. */
 void the_fp_environment_survives_a_refill()
@@ -825,6 +846,7 @@ int main(int argc, char **argv)
 	ROW(a_simd_structure_load_across_the_page_end_is_the_legacy_backends);
 	ROW(top_byte_ignore_applies_to_every_base);
 	ROW(a_misaligned_sp_is_the_alignment_fault_before_any_access);
+	ROW(a_tagged_misaligned_sp_reports_itself_with_nothing_retired);
 	ROW(the_fp_environment_survives_a_refill);
 	ROW(a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it);
 	ROW(a_unit_with_stores_is_tracked_while_a_reservation_is_held);
