@@ -116,6 +116,9 @@ public:
 	 * (DARWIN_UML_AOT): fixed for its life, false in a build without the
 	 * component. */
 	[[nodiscard]] bool aot_selected() const noexcept;
+	/* The A64 backend this executor translates with, fixed by its options
+	 * (cpu/engine.hpp) when it was made. */
+	[[nodiscard]] ::uml::cpu::JitBackend backend() const noexcept;
 	/* As run_block, for the AArch32 translation (A32 or T32) that the key in
 	 * cpu.pc names (aarch32/guest_key.hpp). */
 	[[nodiscard]] ::uml::cpu::EngineEvent run_a32_block(

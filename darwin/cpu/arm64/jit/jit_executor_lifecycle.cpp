@@ -61,6 +61,7 @@ JitExecutor::Implementation::Implementation(
       tracked_store_arena_{geometry_.tracked_store_arena_bytes},
       single_instruction_arena_{single_instruction_arena_size},
       compile_arena_{compile_arena_bytes},
+      v2_{options.jit_backend == ::uml::cpu::JitBackend::v2},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       reuse_validated_stale_blocks_{
           diagnostics.reuse_validated_stale_blocks},
@@ -244,6 +245,11 @@ Event JitExecutor::run_aot_block(CpuState &cpu, StaticGuestMemory &memory,
 
 bool JitExecutor::aot_selected() const noexcept {
   return implementation_ != nullptr && implementation_->aot_selected();
+}
+
+::uml::cpu::JitBackend JitExecutor::backend() const noexcept {
+  return implementation_ == nullptr ? ::uml::cpu::JitBackend::legacy
+                                    : implementation_->backend();
 }
 
 bool JitExecutor::preempted() const noexcept {
