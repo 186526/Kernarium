@@ -391,9 +391,10 @@ struct PauseKeptWindowTests {
         #expect(rig.media.mediaPausedWords.isEmpty)
     }
 
-    /// A paused session's kept card in the window is told, after the guest's
-    /// own answer.
-    @Test func aPausedCardKeptInTheWindowIsToldAfterTheGuestsAnswer() throws {
+    /// A Picture in Picture window passes the output through exactly as it
+    /// did before the rest existed: the guest's own answer that it paused
+    /// tells the output nothing there.
+    @Test func aPausedSessionInTheWindowIsToldNothing() throws {
         let rig = try Rig.pictureInPicture()
         rig.play()
         rig.controller.didEnterBackground()
@@ -401,7 +402,9 @@ struct PauseKeptWindowTests {
         rig.controller.remoteCommand(.pause)
         #expect(rig.media.mediaPausedWords.isEmpty)
         rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
-        #expect(rig.media.mediaPausedWords == [true])
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 30)
+        #expect(rig.media.mediaPausedWords.isEmpty)
     }
 
     @Test func aCommandReachesAndroidWhileTheWindowIsKept() throws {

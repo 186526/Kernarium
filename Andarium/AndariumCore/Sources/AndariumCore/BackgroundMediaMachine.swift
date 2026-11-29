@@ -464,8 +464,9 @@ struct BackgroundMediaMachine {
         /// lets the pauser go on.
         case wakeForSpaceRetry(generation: Int)
         case setTrim(Bool), setThrottle(Bool), setMicClosed(Bool), setAudio(AudioBackground)
-        /// The kept card says paused (`mediaPaused`): the output rests its
-        /// engine while the guest is silent.
+        /// The guest's session says it is not playing in the Keep media
+        /// playing mode (`mediaPaused`): the output rests its engine while
+        /// the guest is silent.
         case setMediaPaused(Bool)
         case dispatch(AndroidMediaOp, package: String)
         /// Closes the Picture in Picture window if one is up.
@@ -497,8 +498,8 @@ struct BackgroundMediaMachine {
     private(set) var screenTurnedOff = false
     private(set) var microphoneClosed = false
     private(set) var audio = AudioBackground.front
-    /// What the output was last told of the kept card: it says paused while
-    /// the output is in the media mode (`syncMediaPaused`).
+    /// What the output was last told of the guest's session: it says paused
+    /// while the output is in the media mode (`syncMediaPaused`).
     private(set) var mediaPaused = false
     private(set) var armedTimers: [TimerKind: Int] = [:]
     private(set) var assertions: Set<AssertionKind> = []
@@ -583,6 +584,12 @@ struct BackgroundMediaMachine {
         case .noGuest, .terminated: false
         default: true
         }
+    }
+
+    /// The application will exit: nothing it says after this is for the
+    /// output to act on.
+    var isTerminated: Bool {
+        if case .terminated = run { true } else { false }
     }
 
     var isSpacePaused: Bool {
@@ -763,11 +770,16 @@ struct BackgroundMediaMachine {
     // MARK: Helpers
 
     /// The output rests its engine for a card that says paused, and for none
-    /// else: the card's own answer (a tap changes nothing until the guest
-    /// says so), only in the media mode, so that a quiesce, a reset, a return
-    /// to the front and the end of the session all clear it.
+    /// else: the guest's own session says it does not play (a tap changes
+    /// nothing until the guest says so, and a session that says it plays
+    /// while its sound is silent is not one that paused), only in the Keep
+    /// media playing mode (a Picture in Picture window passes the output
+    /// through untouched), and not for a run that is ending. So a quiesce, a
+    /// reset, a return to the front and the end of the session all clear it.
     private mutating func syncMediaPaused() {
-        let paused = audio == .media && NowPlayingPlan.showsPaused(state: media, mode: env.mode, now: now)
+        let paused = audio == .media && env.mode == .media && !isTerminated
+            && media.session?.isPlaying == false
+            && NowPlayingPlan.showsPaused(state: media, mode: env.mode, now: now)
         guard mediaPaused != paused else { return }
         mediaPaused = paused
         out.append(.setMediaPaused(paused))
@@ -1807,7 +1819,14 @@ struct BackgroundMediaMachine {
             }
             let offered = env.mode.passesMediaThrough && effectiveRun.allowsMedia
                 && NowPlayingPlan.op(for: command, state: media, now: now) != nil
-            if endedByPerson(session, asked, owed, offered: offered) { return }
+            if endedByPerson(session, asked, owed, offered: offered) {
+                // The Pause cancelled the wake's Play: a Toggle before the
+                // guest says anything finds it paused, and asks for the Play.
+                if offered, asked == .pause, case .backgroundWaking(.resuming, _, _, _) = run {
+                    media.commandSent(.pause, at: now)
+                }
+                return
+            }
         } else if command == .togglePlayPause && !plays {
             // A toggle of what plays asks for a pause that the session does
             // not offer: it cancels what waited for the media to play, and
@@ -1832,6 +1851,9 @@ struct BackgroundMediaMachine {
         case .backgroundWaking(.resuming(let startedEarly, var queue, var autoPlay, var cancelled), let origin, let wake, let resuming):
             // A wake that was ended takes nothing more, but a Play brings it back.
             if cancelled, !plays { return }
+            // A Toggle of what plays, with no Pause to ask for, leaves the Play
+            // that waits as it is: the wake sends it once.
+            if command == .togglePlayPause, !plays { return }
             if plays {
                 // What the person asks last stands: the Pause or Stop before
                 // it is not owed, and the Play that an interruption's end had
@@ -1841,6 +1863,9 @@ struct BackgroundMediaMachine {
             }
             if queue.count + (autoPlay == nil ? 0 : 1) < Self.queuedCommandLimit {
                 queue.append(PendingCommand(command: asked, package: session.package))
+                // A Toggle that comes before the wake sends it finds it
+                // playing, and asks for the Pause.
+                if asked == .play { media.commandSent(.play, at: now) }
             }
             run = .backgroundWaking(
                 stage: .resuming(startedEarly: startedEarly, queue: queue, autoPlay: autoPlay, cancelled: cancelled),
@@ -1850,6 +1875,9 @@ struct BackgroundMediaMachine {
         case .backgroundPaused(.none, let resuming, nil) where resuming == 0:
             startBackgroundWake(
                 origin: .user, queue: [PendingCommand(command: asked, package: session.package)], autoPlay: nil)
+            // A Toggle that comes before the wake sends the Play finds it
+            // playing, and asks for the Pause.
+            if asked == .play, case .backgroundWaking = run { media.commandSent(.play, at: now) }
         default:
             break
         }

@@ -412,6 +412,8 @@ public struct MediaState: Equatable, Sendable {
         public var plays: Bool
         public var at: Double
         var session: MediaSession?
+        /// The session has said it moved to the state the host asked for.
+        var answered = false
     }
 
     public private(set) var session: MediaSession?
@@ -539,11 +541,25 @@ public struct MediaState: Equatable, Sendable {
         let old = session
         session = newSession
         readAt = now
-        // A session that says something other than what the host asked of it
-        // has answered: another session, or the other state.
-        if let sent = transport, newSession != sent.session,
-           newSession?.package != sent.session?.package || newSession?.isPlaying != sent.plays {
-            transport = nil
+        // What the host asked stands until another session is selected or the
+        // session contradicts it. A frame that carries news of the state the
+        // host saw when it asked (a title, a position, artwork, the session
+        // that has not obeyed yet) is no answer: a Toggle after it still
+        // resolves against the Pause or the Play. The first frame in the state
+        // asked for is the answer; one that leaves it afterwards, or leaves a
+        // state that was already the one asked for, contradicts the host.
+        if var sent = transport, newSession != sent.session {
+            if let new = newSession, new.package == sent.session?.package {
+                let seen = sent.session?.isPlaying
+                if new.isPlaying == sent.plays {
+                    sent.answered = sent.answered || seen != sent.plays
+                    transport = sent
+                } else if sent.answered || seen == sent.plays {
+                    transport = nil
+                }
+            } else {
+                transport = nil
+            }
         }
         // Selecting another session ends what the first one kept: its card
         // does not come back when it is selected again.

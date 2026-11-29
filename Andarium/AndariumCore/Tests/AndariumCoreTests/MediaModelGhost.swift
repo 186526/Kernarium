@@ -109,10 +109,12 @@ struct Ghost {
     /// A Play that an interruption's end sent behind the edge, and when: the
     /// session is about to play until the output answers or `playWait` ends.
     var playSent: (package: String, at: Double)?
-    /// The last Play or Pause the machine sent, until a frame answers it (a
-    /// frame of another session, or of the other state) or `commandBound`
-    /// passes: a Toggle meanwhile asks for the opposite of it.
-    var sentTransport: (plays: Bool, at: Double)?
+    /// The last Play or Pause the machine sent or kept waiting in a wake, with
+    /// the state of the session it saw then (`seen`, of `package`), until a
+    /// frame of another session, or one that leaves the state it asked for or
+    /// contradicts it (`answered`: the session already moved to it) or
+    /// `commandBound` passes: a Toggle meanwhile asks for the opposite of it.
+    var sentTransport: (plays: Bool, at: Double, seen: Bool?, package: String?, answered: Bool)?
 
     static let duration = 3_600_000.0
     static let soundWindow = 3.0
@@ -221,6 +223,12 @@ extension Sim {
     /// no state of the machine is read.
     static func audible(_ sim: Sim) -> Bool {
         sim.ghost.live && !sim.world.guestSuspended
+    }
+
+    /// How many Plays wait in a wake's queue.
+    static func waitingPlays(_ run: M.RunState) -> Int {
+        guard case .backgroundWaking(.resuming(_, let queue, _, _), _, _, _) = run else { return 0 }
+        return queue.filter { $0.command == .play }.count
     }
 
     /// Updates the history the oracles read, by rules of its own, and settles
@@ -381,7 +389,25 @@ extension Sim {
         }
         // What the machine sent says what the session will do next.
         for case .dispatch(let op, _) in effects {
-            if op == .play { ghost.sentTransport = (true, now) } else if op == .pause { ghost.sentTransport = (false, now) }
+            if op == .play {
+                ghost.sentTransport = (true, now, ghost.frame?.playing, ghost.frame?.package, false)
+            } else if op == .pause {
+                ghost.sentTransport = (false, now, ghost.frame?.playing, ghost.frame?.package, false)
+            }
+        }
+        // A Play that waits in the wake is what the session will do next, and
+        // a Pause that cancelled it is what it will do instead.
+        if event == .cmdPlay || event == .cmdToggle {
+            let sentNow = effects.contains { if case .dispatch(.play, _) = $0 { true } else { false } }
+            if !sentNow, Self.waitingPlays(machine.run) > Self.waitingPlays(before.machine.run) {
+                ghost.sentTransport = (true, now, ghost.frame?.playing, ghost.frame?.package, false)
+            }
+        }
+        if event == .cmdPause || (event == .cmdToggle && before.ghost.togglePlays(at: before.now)),
+           before.env.mode.passesMediaThrough, ghost.frame?.offersPause == true,
+           case .backgroundWaking(.resuming, _, _, _) = before.machine.run,
+           case .backgroundWaking(.resuming, _, _, _) = machine.run {
+            ghost.sentTransport = (false, now, ghost.frame?.playing, ghost.frame?.package, false)
         }
         // Who ends an interruption's claim: the person's command, the route,
         // and (in the frames) another session or a playback that begins afresh.
@@ -574,10 +600,19 @@ extension Sim {
             ghost.askedEnd = nil
         }
         ghost.frame = new
-        // A frame that says another session or the other state has answered
-        // the Play or the Pause that was sent.
-        if let sent = ghost.sentTransport, old?.package != new.package || new.playing != sent.plays {
-            ghost.sentTransport = nil
+        // A frame of another session, or one that contradicts the Play or the
+        // Pause that was sent once the session moved to it (or when the session
+        // already was in that state), has answered it: a frame that carries
+        // news of the state the host saw is no answer.
+        if var sent = ghost.sentTransport {
+            if new.package != sent.package {
+                ghost.sentTransport = nil
+            } else if new.playing == sent.plays {
+                sent.answered = sent.answered || sent.seen != sent.plays
+                ghost.sentTransport = sent
+            } else if sent.answered || sent.seen == sent.plays {
+                ghost.sentTransport = nil
+            }
         }
         if session.positionMs < 0 {
             ghost.anchorMs = nil

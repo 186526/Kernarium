@@ -77,8 +77,8 @@ struct NowPlayingPlanTests {
 
     // MARK: Whether the card says paused
 
-    /// `showsPaused` is the card's own verdict, which the output's rest follows:
-    /// a card that shows and says paused, and none else.
+    /// `showsPaused` is the card's own verdict: a card that shows and says
+    /// paused, and none else.
     @Test func theCardSaysPausedExactlyWhenItShowsAndIsNotPlaying() throws {
         var paused = MediaState()
         paused.update(session: musicSession(), at: 100)

@@ -273,8 +273,10 @@ public struct NowPlayingPlan: Equatable, Sendable {
         return session
     }
 
-    /// Whether a card shows and says paused: what the output's rest follows,
-    /// so that iOS's card and its output stop together.
+    /// Whether a card shows and says paused. The output's rest follows it
+    /// only where the guest's own session also says it does not play (the
+    /// machine's `syncMediaPaused`): a card that says paused for a long
+    /// silence is no word of the guest's.
     public static func showsPaused(state: MediaState, mode: BackgroundMode, now: Double) -> Bool {
         cardSession(state: state, mode: mode, now: now) != nil && !state.isPlayingNow(at: now)
     }

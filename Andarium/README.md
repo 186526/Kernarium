@@ -859,12 +859,14 @@ channel reads at most once
   comes first. Writes to iOS's Now Playing display are a second apart at least
   (`NowPlayingCenter`): a change inside the interval waits and the state that is
   true at its end is the one written, except that a change between playing and
-  paused waits a quarter of a second at most. While the kept card says paused,
-  in the media mode, the output is told so (`set_audio_media_paused`, from the
-  machine after the guest's own answer) and rests its engine for the guest's
-  silence. A Toggle follows the Play or Pause
-  the host last sent until the guest answers or 2 s pass, so two taps in a row ask
-  for the opposite things. A card looks again when it may change with
+  paused waits a quarter of a second at most. While the guest's own session
+  says it does not play, in the Keep media playing mode (never in a Picture in
+  Picture window, and not for a run that ends), the output is told so
+  (`set_audio_media_paused`, from the machine after the guest's own answer) and
+  rests its engine for the guest's silence. A Toggle follows the Play or Pause
+  the host last sent, or kept waiting for a wake, until the guest answers with
+  another session or contradicts it, or 2 s pass, so two taps in a row ask for
+  the opposite things. A card looks again when it may change with
   no input: the sound window of a stream that stopped ends, and a paused card ages
   out (`NowPlayingPlan.look`). The Android app's label and icon come from the
   host's cache through a lookup that runs off the main actor
