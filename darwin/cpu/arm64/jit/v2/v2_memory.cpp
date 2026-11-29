@@ -2,6 +2,9 @@
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "memory/tlb.hpp"
+
+#include <cstddef>
 
 namespace uml::cpu::arm64::jit::v2 {
 
@@ -15,6 +18,27 @@ constexpr unsigned t2 = scratch2;
 
 /* A guest page, as the TLB keys it. */
 constexpr std::uint64_t page_bytes = 4096;
+
+/* The probe's constants are the TLB's layout (memory/tlb.hpp): the key is the
+ * address shifted by the page shift, the slot is its low `tlb_index_bits`
+ * bits and 32 bytes wide, the read key and delta are the entry's first two
+ * words and the write key and delta its next two. */
+constexpr unsigned page_shift = 12;
+constexpr unsigned slot_bits = 14;
+constexpr unsigned slot_shift = 5;
+constexpr unsigned write_half = 16;
+using Tlb = ::uml::memory::Tlb;
+using TlbEntry = ::uml::memory::TlbEntry;
+static_assert(page_bytes == std::uint64_t{1} << page_shift);
+static_assert(slot_bits == ::uml::memory::tlb_index_bits);
+static_assert(sizeof(TlbEntry) == std::size_t{1} << slot_shift);
+static_assert(offsetof(Tlb, entries) == 0);
+static_assert(offsetof(TlbEntry, read_page) == 0);
+static_assert(offsetof(TlbEntry, read_data_minus_address) == 8);
+static_assert(offsetof(TlbEntry, write_page) == write_half);
+static_assert(offsetof(TlbEntry, write_data_minus_address) == write_half + 8);
+/* An empty way holds a key that no address reaches (address 0 is page 0). */
+static_assert(::uml::memory::tlb_empty_key == ~std::uint64_t{0});
 
 /* One access takes at most this many fixups: the two branches that leave for
  * its stub (SP's alignment, the probe) and the stub's own branch. */
@@ -113,10 +137,10 @@ void emit_address(UnitBuilder &unit, unsigned base,
 		unit.emit(encode::add_immediate(t1, t0, span - 1U));
 		last = t1;
 	}
-	unit.emit(encode::ubfx(t2, last, 12, 14));
-	unit.emit(encode::add_shifted(t2, host_tlb, t2, 5));
-	unit.emit(encode::load_pair(t1, t2, t2, write ? 16 : 0));
-	unit.emit(encode::eor_shifted_right(t1, t1, t0, 12));
+	unit.emit(encode::ubfx(t2, last, page_shift, slot_bits));
+	unit.emit(encode::add_shifted(t2, host_tlb, t2, slot_shift));
+	unit.emit(encode::load_pair(t1, t2, t2, write ? write_half : 0));
+	unit.emit(encode::eor_shifted_right(t1, t1, t0, page_shift));
 	return unit.emit_forward(encode::compare_nonzero(t1),
 				 FixupKind::condition19);
 }
