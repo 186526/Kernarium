@@ -138,6 +138,11 @@ void the_exit_table_gives_each_exit_its_resume_and_refund()
 		require(v2::exit_refund(ExitKind::illegal, length, index) ==
 			length - 1 - index);
 		require(v2::exit_resume_pc(ExitKind::illegal, unit_pc, index, 0) == pc);
+		require(v2::exit_row(ExitKind::semantic).event == Event::continued);
+		require(v2::exit_row(ExitKind::code_changed).event ==
+			Event::continued);
+		require(v2::exit_row(ExitKind::deferred_exclusive).event ==
+			Event::continued);
 		require(v2::exit_refund(ExitKind::semantic, length, index) ==
 			length - 1 - index);
 		require(v2::exit_resume_pc(ExitKind::semantic, unit_pc, index, 0) ==
@@ -226,30 +231,59 @@ void a_unit_reads_and_writes_the_registers_of_the_map()
 	}
 }
 
+/* Where an exit resumes the guest, as the design's table states it. */
+enum class Resumes : std::uint8_t { target, the_word, the_next_word };
+
 /* Each kind of exit of the table, at the middle and the ends of a unit of
- * five: its event, its resume PC and the instructions it retires. */
+ * five: its event, its resume PC and the instructions it retires, as the
+ * design states them here (the table's own rows are not asked). */
 void each_exit_reports_what_its_row_says()
 {
+	struct Row final {
+		ExitKind kind;
+		Event event;
+		Resumes resumes;
+		bool retires_its_word;
+	};
+	const std::array rows{
+		Row{ExitKind::conditional, Event::continued, Resumes::target, true},
+		Row{ExitKind::end, Event::continued, Resumes::target, true},
+		Row{ExitKind::system_call, Event::system_call,
+		    Resumes::the_next_word, true},
+		Row{ExitKind::breakpoint, Event::breakpoint, Resumes::the_word, true},
+		Row{ExitKind::illegal, Event::illegal_instruction,
+		    Resumes::the_word, true},
+		Row{ExitKind::fault, Event::memory_fault, Resumes::the_word, false},
+		/* A semantic operation that completed, and an ISB that found the
+		 * code changed: the next word, the dispatcher decides. */
+		Row{ExitKind::semantic, Event::continued, Resumes::the_next_word,
+		    true},
+		Row{ExitKind::code_changed, Event::continued,
+		    Resumes::the_next_word, true},
+		/* An exclusive left to the dispatcher: the word itself, not run. */
+		Row{ExitKind::deferred_exclusive, Event::continued,
+		    Resumes::the_word, false},
+	};
 	Fixture fixture;
 	constexpr std::uint32_t length = 5;
 	constexpr std::uint64_t target = 0x4f10'0000;
-	const std::array kinds{ExitKind::conditional, ExitKind::end,
-			       ExitKind::system_call, ExitKind::breakpoint,
-			       ExitKind::illegal, ExitKind::fault};
-	for (const auto kind : kinds) {
+	for (const auto &row : rows) {
 		for (std::uint32_t index = 0; index < length; ++index) {
 			UnitBuilder unit{unit_pc, length};
 			for (std::uint32_t before = 0; before < index; ++before)
 				unit.emit(add_x0_one);
-			unit.exit(kind, index, target);
+			unit.exit(row.kind, index, target);
 			const auto *code = fixture.install(unit);
 			CpuState cpu{};
 			const auto outcome = fixture.run(code, cpu);
-			const auto row = v2::exit_row(kind);
+			const std::uint64_t word = unit_pc + 4U * index;
 			require(outcome.event == row.event);
 			require(cpu.pc ==
-				v2::exit_resume_pc(kind, unit_pc, index, target));
-			require(outcome.retired == index + (row.counted ? 1U : 0U));
+				(row.resumes == Resumes::target ? target
+				 : row.resumes == Resumes::the_word ? word
+								    : word + 4));
+			require(outcome.retired ==
+				index + (row.retires_its_word ? 1U : 0U));
 			require(cpu.registers[0] == index);
 		}
 	}
