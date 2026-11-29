@@ -895,12 +895,14 @@ void report_row(int)
 
 /* The one row to run (a substring of its name), when the test is given one. */
 const char *only_row = nullptr;
+std::size_t rows_run = 0;
 
 void row(const char *name, void (*body)())
 {
 	if (only_row != nullptr && std::strstr(name, only_row) == nullptr)
 		return;
 	current_row = name;
+	++rows_run;
 	body();
 }
 
@@ -931,5 +933,9 @@ int main(int argc, char **argv)
 	ROW(a_unit_with_stores_is_tracked_while_a_reservation_is_held);
 	ROW(an_sp_access_that_leaves_its_block_at_a_page_end_faults);
 	ROW(a_store_to_a_page_cached_for_reads_only_faults);
+	if (rows_run == 0) {
+		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
+		return 1;
+	}
 	return 0;
 }

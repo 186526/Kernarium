@@ -1170,12 +1170,14 @@ void report_row(int)
 
 /* The one row to run (a substring of its name), when the test is given one. */
 const char *only_row = nullptr;
+std::size_t rows_run = 0;
 
 void row(const char *name, void (*body)())
 {
 	if (only_row != nullptr && std::strstr(name, only_row) == nullptr)
 		return;
 	current_row = name;
+	++rows_run;
 	body();
 }
 
@@ -1206,5 +1208,9 @@ int main(int argc, char **argv)
 	ROW(top_byte_ignore_probes_the_untagged_address);
 	ROW(a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached);
 	ROW(a_step_through_a_memory_unit_retires_what_it_runs);
+	if (rows_run == 0) {
+		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
+		return 1;
+	}
 	return 0;
 }
