@@ -1907,7 +1907,7 @@ void VhostUserServer::processQueue(std::uint32_t index)
          * ending, consumes them instead, from an enabled ring: the guest's
          * shutdown waits for the ring to drain, and a disabled ring is one it
          * no longer waits on. */
-        const auto gateState = requestSize != 0 && requestGate_
+        const auto gateState = requestGate_
             ? requestGate_->state()
             : RequestGate::State::open;
         /* A gate that opened while this pass answered requests puts what the
@@ -1994,10 +1994,15 @@ void VhostUserServer::processQueue(std::uint32_t index)
         /* The device call and the shared-memory map or unmap it can raise are
          * the work a closed gate waits out. */
         RequestGate::Entry gateEntry;
-        if (requestGate_ && requestSize != 0) {
+        if (requestGate_) {
             gateEntry = requestGate_->enter();
-            if (!gateEntry)
-                break;
+            if (!gateEntry) {
+                /* The gate closed since it was read, which sent the first
+                 * request it kept here. This one is met again under the
+                 * state the gate has now: what a held gate answers, it
+                 * answers, and what it does not stays in the ring. */
+                continue;
+            }
         }
 
         /* Answers that were ready before this request began go out before
@@ -2660,10 +2665,11 @@ void VhostUserServer::serveConnection(
              * the poll of the host's fences) and its completions touch the
              * host's GPU, which the application may not use meanwhile. The
              * event source stays readable and is taken up after the release.
-             * A discarding gate lets it run: the guest is ending. */
+             * A discarding gate keeps it masked as well: the guest is ending,
+             * but the application is no nearer the host's GPU, and what the
+             * guest is owed is answered without it. */
             descriptors[deviceEventIndex] = {
-                .fd = requestGate_ &&
-                        requestGate_->state() == RequestGate::State::held
+                .fd = requestGate_ && requestGate_->held()
                     ? -1
                     : device_->eventDescriptor(),
                 .events = POLLIN,
@@ -2718,27 +2724,26 @@ void VhostUserServer::serveConnection(
             const auto deviceEvents = descriptors[deviceEventIndex].revents;
             if ((deviceEvents & POLLNVAL) != 0)
                 throw std::runtime_error("invalid virtio device event descriptor");
-            if (deviceEvents != 0) {
-                /* The device's work is a call like a request's: it runs
-                 * inside the gate's entry, and a gate that closed since the
-                 * poll leaves it for the release. */
-                RequestGate::Entry eventEntry;
-                bool mayRun = true;
+            if (deviceEvents != 0 && !(requestGate_ && requestGate_->held())) {
+                /* The device's own work, its timers and its fences, is a call
+                 * like a request's: it runs inside the gate's entry, and a
+                 * gate that closed since the poll leaves it for the release.
+                 * The entry covers that work alone, and it is not the
+                 * guest's activity, so a timer that fires often does not keep
+                 * a hold waiting for the guest to be quiet. What the work
+                 * completed is published, and what is waiting is taken up,
+                 * outside it, each request under an entry of its own. */
+                bool ran = true;
                 if (requestGate_) {
-                    switch (requestGate_->state()) {
-                    case RequestGate::State::open:
-                        eventEntry = requestGate_->enter();
-                        mayRun = static_cast<bool>(eventEntry);
-                        break;
-                    case RequestGate::State::held:
-                        mayRun = false;
-                        break;
-                    case RequestGate::State::discarding:
-                        break;
-                    }
-                }
-                if (mayRun) {
+                    auto eventEntry =
+                        requestGate_->enter(RequestGate::Activity::timer);
+                    ran = static_cast<bool>(eventEntry);
+                    if (ran)
+                        device_->drainEventSource();
+                } else {
                     device_->drainEventSource();
+                }
+                if (ran) {
                     signalPendingConfigChange();
                     drainQueueCompletions();
                     for (std::uint32_t index = 0; index < queues_.size(); ++index)
@@ -2776,6 +2781,14 @@ void VhostUserServer::serveConnection(
                     }
                     if (waiting != 0 && heldRequestLogEnabled())
                         logWaitingRequests();
+                }
+                if (gateState == RequestGate::State::discarding) {
+                    /* What the guest is owed behind a fence completes
+                     * without the host, and is published before the requests
+                     * that wait are consumed: the device's event source stays
+                     * masked while the gate is not open. */
+                    device_->dropHeldWork();
+                    drainQueueCompletions();
                 }
                 for (std::uint32_t index = 0; index < queues_.size(); ++index)
                     processQueue(index);

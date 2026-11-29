@@ -140,7 +140,9 @@ public:
      * gate is open, one call of runHeldWork() in each entry of the gate, so
      * that a gate that closes again between two stops after the one: the work
      * that is left waits for the next opening. It is dropped, never run, when
-     * the gate discards or the device resets. */
+     * the gate discards or the device resets; a device that owes the guest an
+     * answer for it completes that without the host's GPU, since the gate
+     * leaves its event source masked until the guest has gone. */
     [[nodiscard]] virtual bool hasHeldWork() const noexcept { return false; }
     virtual void runHeldWork() {}
     virtual void dropHeldWork() noexcept {}

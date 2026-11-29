@@ -115,6 +115,26 @@ void DeferredFences::forgetContext(std::uint32_t contextId)
     }
 }
 
+std::size_t DeferredFences::completeAll()
+{
+    std::size_t completed = 0;
+    while (!pending_.empty()) {
+        complete(0);
+        ++completed;
+    }
+    ringEscapes_.clear();
+    orderingRelaxed_ = false;
+    busyPolls_ = 0;
+    if (completed != 0) {
+        std::fprintf(
+            stderr,
+            "GPU guest ended with %zu fences pending and the host's GPU "
+            "kept from it: completing them without the renderer\n",
+            completed);
+    }
+    return completed;
+}
+
 bool DeferredFences::settle(
     std::size_t index,
     int status,

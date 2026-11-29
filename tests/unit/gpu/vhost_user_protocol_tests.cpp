@@ -1700,21 +1700,15 @@ void aDiscardingGateLeavesADisabledRingAlone()
         negotiateProtocolFeatures(socket, protocol::protocolFeatureReplyAck);
         configureMemory(socket, requests.ring().descriptor());
         const auto channels = startQueue(socket, requests.ring(), 0, false);
-        const auto passOverTheRings = [&] {
-            const auto before = recorder->drained();
-            recorder->raise();
-            awaitCondition([&] { return recorder->drained() != before; });
-            require(recorder->drained() == before + 1U);
-        };
-
+        /* The gate's wake and a kick take the server over the rings; the
+         * device's event source stays masked while the gate discards. */
         require(gate->discard());
-        passOverTheRings();
+        writeKick(channels.kick);
         require(nothingRuns(requests, *recorder, channels.call.readEnd.get()));
 
         const protocol::VringState enabled {.index = 0, .value = 1};
         sendRequestAndReadAcknowledgement(
             socket, protocol::VhostRequest::setVringEnable, bytesOf(enabled));
-        passOverTheRings();
         awaitCall(channels.call.readEnd.get());
         requests.requireDiscarded(2);
         require(recorder->calls().empty());

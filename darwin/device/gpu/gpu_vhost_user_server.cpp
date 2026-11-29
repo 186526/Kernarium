@@ -360,7 +360,13 @@ public:
      * command that came from the guest. */
     void runHeldWork() override
     {
-        gpu_.replayOneSpooled();
+        if (const auto destroyed = gpu_.replayOneSpooled()) {
+            /* As for a context the guest destroyed with the gate open. */
+            const bool held = !fences_.empty();
+            fences_.forgetContext(*destroyed);
+            if (held)
+                bringPollForward();
+        }
         if (gpu_.hasSpooledWork())
             return;
         if (fences_.empty() && gpu_.rendererHasPendingWork())
@@ -368,9 +374,19 @@ public:
         armIdleTrimTimer();
     }
 
+    /* The guest is ending while the gate keeps the host's GPU from it: what
+     * was kept never runs, and what the guest is owed behind a fence is
+     * answered without the renderer, so that its shutdown can finish. */
     void dropHeldWork() noexcept override
     {
         gpu_.discardSpool();
+        try {
+            (void)fences_.completeAll();
+        } catch (const std::exception&) {
+            /* A completion that cannot be queued is not answered: the guest
+             * is ending, and what it was owed goes with the device's state. */
+            fences_.clear();
+        }
     }
 
     [[nodiscard]] std::string takeHeldReport(std::size_t waiting) override
@@ -477,7 +493,14 @@ public:
                 std::size_t kindCount = 0;
                 bool tooMany = false;
                 bool walked = true;
-                const auto words = submit.size / sizeof(std::uint32_t);
+                /* The walk is bounded by the bytes that arrived: a size that
+                 * lies about them, or is not whole words, does not walk. */
+                const auto arrived =
+                    request.size() - sizeof(protocol::GpuSubmit3d);
+                const bool framed = submit.size <= arrived &&
+                    submit.size % sizeof(std::uint32_t) == 0;
+                const std::size_t words =
+                    framed ? submit.size / sizeof(std::uint32_t) : 0;
                 const auto* commands =
                     request.data() + sizeof(protocol::GpuSubmit3d);
                 for (std::size_t at = 0, steps = 0; at < words; ++steps) {
@@ -532,7 +555,8 @@ public:
                     sizeof(text) - static_cast<std::size_t>(length),
                     "%s%s",
                     tooMany ? ",..." : "",
-                    walked ? "" : " (not walked to the end)");
+                    !framed ? " (does not walk)"
+                            : walked ? "" : " (not walked to the end)");
             }
         }
         return text;

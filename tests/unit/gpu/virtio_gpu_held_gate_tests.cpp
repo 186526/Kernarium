@@ -206,6 +206,130 @@ void theMemoryEvaluationWaitsForTheGate()
     }, setup);
 }
 
+/* The device's own timer is the device's, not the guest's: a periodic timer
+ * of the idle trim runs in an entry of the gate, which the hold waits for, and
+ * it does not start the quiet time again, so a hold that waits for the guest
+ * to be quiet lands once the guest has been, and not at its limit. The trim
+ * here fires every 100 ms, as the quiet time of 400 ms is longer than it.
+ * Mutant: the timer's entry is the guest's activity (enter() with no
+ * Activity::timer, as every device event was before). */
+void aDevicesTimerDoesNotPostponeAQuietHold()
+{
+    withOpenGate([](OpenGate& open) {
+        open.renderer.setIdleTrimDelay(std::chrono::milliseconds {100});
+        /* The timer is armed by the next command's answer. */
+        (void)sendOpen(open, resourceUnref(9));
+        awaitCondition([&] { return open.renderer.idleTrims() >= 3; });
+        const auto limit = std::chrono::milliseconds {1500};
+        const auto began = RequestGate::Clock::now();
+        const auto result = open.gate.holdWhenQuiet(
+            std::chrono::milliseconds {400}, began + limit, std::chrono::milliseconds {1000});
+        std::printf("quiet hold: outcome=%s waited=%lld ms (quiet 400 ms, limit 1500 ms, trim every ~101 ms)\n",
+                    result.outcome == RequestGate::Quiet::idle ? "idle" : "limit",
+                    static_cast<long long>(result.waited.count()));
+        require(result.outcome == RequestGate::Quiet::idle && result.waited < limit,
+                "a timer of the device postponed the hold to its limit");
+        require(result.waited < std::chrono::milliseconds {700},
+                "the hold waited longer than the guest's quiet time needed");
+    });
+}
+
+/* A guest that ends while the gate is closed turns it to discarding. The
+ * device's event source stays masked, since the application is no nearer the
+ * host's GPU, and what the guest is owed behind a fence is answered without
+ * the renderer, so that its shutdown finishes: the poll of the fence and the
+ * idle trim do not run, and the fence's answer is the one the guest waits for.
+ * Mutant: the event source is read while the gate discards (the renderer is
+ * polled and trimmed), or the owed fence is not completed. */
+void aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu()
+{
+    withOpenGate([](OpenGate& open) {
+        open.renderer.setIdleTrimDelay(std::chrono::milliseconds {300});
+        const auto draw = open.guest.post(fencedDraw(heldContextId, heldFenceId));
+        open.guest.kickControl();
+        awaitCondition([&] { return open.renderer.submissions() == 1; });
+        settle(open.socket);
+        require(open.gate.hold(std::chrono::milliseconds {500}));
+        open.guest.takeCalls();
+        const auto calls = open.renderer.rendererCalls();
+        require(open.guest.controlUsed() == 1, "the draw was answered before its fence retired");
+        require(open.gate.discard());
+        awaitCondition([&] { return open.guest.controlUsed() == 2; });
+        std::this_thread::sleep_for(std::chrono::milliseconds {1200});
+        require(open.renderer.idleTrims() == 0 && open.renderer.rendererCalls() == calls,
+                "the renderer was asked while the gate discarded");
+        const auto answer = open.guest.responseTo(draw);
+        require(answer.type == static_cast<std::uint32_t>(GpuResponse::okNoData) &&
+                    (answer.flags & protocol::gpuFlagFence) != 0 && answer.fenceId == heldFenceId,
+                "the fence the guest was owed was not answered");
+    });
+}
+
+/* A request with no readable bytes is a request like any other to the gate: a
+ * closed gate answers it (a header cannot be read from it) and asks the
+ * renderer nothing, with or without a fence owed, whose poll it would
+ * otherwise run.
+ * Mutant: the server lets a request with no readable bytes past the gate. */
+void aRequestWithNoReadableBytesIsHeldLikeAnyOther()
+{
+    withClosedGate([](Held& held) {
+        const auto empty = send(held, std::span<const std::uint8_t> {});
+        requireAnsweredWithoutTheGpu(held, 1,
+            "a request with no readable bytes was not answered while the gate was closed");
+        require(held.guest.responseType(empty) == GpuResponse::errorInvalidParameter);
+    });
+    withOpenGate([](OpenGate& open) {
+        const auto draw = open.guest.post(fencedDraw(heldContextId, heldFenceId));
+        open.guest.kickControl();
+        awaitCondition([&] { return open.renderer.submissions() == 1; });
+        settle(open.socket);
+        require(open.gate.hold(std::chrono::milliseconds {500}));
+        open.guest.takeCalls();
+        const auto calls = open.renderer.rendererCalls();
+        open.renderer.retireFences();
+        const auto empty = open.guest.post(std::span<const std::uint8_t> {});
+        open.guest.kickControl();
+        awaitCondition([&] { return open.guest.controlUsed() == 2; });
+        settle(open.socket);
+        require(open.guest.controlUsed() == 2 && open.renderer.rendererCalls() == calls,
+                "a request with no readable bytes polled the renderer while the gate was closed");
+        require(open.guest.responseType(empty) == GpuResponse::errorInvalidParameter);
+        open.gate.release();
+        awaitCondition([&] { return open.guest.controlUsed() == 3; });
+        require(open.guest.responseTo(draw).fenceId == heldFenceId);
+    });
+}
+
+/* A submission whose declared size is more than arrived, or is not whole
+ * words, waits, and the log of what waited says it does not walk, without
+ * reading past the bytes that came.
+ * Mutant: the walk is bounded by the declared size (it reads past the
+ * request). */
+void aSubmissionThatLiesAboutItsSizeIsDescribedWithoutWalkingIt()
+{
+    struct Lie {
+        std::uint32_t declared;
+        std::string text;
+    };
+    const std::vector<Lie> lies {
+        {4096, "SUBMIT_3D ctx=3 fence size=4096 first=cmd8/len40 cmds= (does not walk)"},
+        {10, "SUBMIT_3D ctx=3 fence size=10 first=cmd8/len40 cmds= (does not walk)"},
+    };
+    for (const auto& lie : lies) {
+        const auto text = captureStdout([&] {
+            withClosedGate([&](Held& held) {
+                (void)send(held, submitDeclaring(
+                    heldContextId, heldFenceId, {virglCommand(8, 40), 0, 0}, lie.declared));
+                requireNoAnswer(held, "a submission that lies about its size was answered while held");
+                held.gate.release();
+                awaitCondition([&] { return held.answered() == 1; });
+            });
+        });
+        require(text.find("first_parked=" + lie.text) != std::string::npos,
+                "the submission that lies about its size is not described as one that does not walk: " + text);
+    }
+}
+
 /* What the debug log says when the gate opens: the queued commands, in the
  * order they will run, with the fence flag and the first word of a
  * submission, and runs of the same described once; and the line of what the
@@ -265,6 +389,10 @@ int main(int argc, char** argv)
         {"idle-trim-waits", theIdleTrimWaitsForTheGate},
         {"fence-poll-waits", theFencePollWaitsForTheGate},
         {"memory-evaluation-waits", theMemoryEvaluationWaitsForTheGate},
+        {"timer-does-not-postpone-hold", aDevicesTimerDoesNotPostponeAQuietHold},
+        {"guest-ends-while-held", aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu},
+        {"no-readable-bytes", aRequestWithNoReadableBytesIsHeldLikeAnyOther},
+        {"size-lies", aSubmissionThatLiesAboutItsSizeIsDescribedWithoutWalkingIt},
         {"debug-log", theDebugLogNamesTheHeldCommands},
     };
     try {
