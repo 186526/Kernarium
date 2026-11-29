@@ -189,17 +189,29 @@ final class EdgesBootStartTests {
         #expect(FileManager.default.fileExists(atPath: marker.url.path))
     }
 
-    @Test func aGuestThatNeverRanLeavesNoMarkAndAStopOrAPowerOffKeepsIt() throws {
+    @Test func aToldBootsMemoryRefusalClearsItsMarkAndNothingThatDidNotRunTheGuestClearsAnEarlierBootsMark() throws {
         let marker = Self.marker()
         defer { try? FileManager.default.removeItem(at: marker.url.deletingLastPathComponent()) }
         let (model, _) = model(marker: marker)
+        // A start that failed before the guest ran armed nothing, and the refusal of a boot that told nothing
+        // likewise: what an earlier boot owes stays.
+        #expect(marker.arm())
         for end in [RunEnd(result: -1, startFailure: "the files could not be prepared"), RunEnd(result: 0, memoryRefusedMiB: 4096)] {
-            #expect(marker.arm())
             model.runEnded(end, uptimeSeconds: nil)
-            #expect(!FileManager.default.fileExists(atPath: marker.url.path), "\(end): the guest did not run")
+            #expect(FileManager.default.fileExists(atPath: marker.url.path), "\(end): it is not this boot's to clear")
         }
+        marker.disarm()
+        // A told boot's own refusal: the guest never ran it.
+        model.lifecycle.phase = .home
+        model.start(.normal)
+        #expect(model.edgesBootToldAtStart && marker.arm())
+        model.runEnded(RunEnd(result: 0, memoryRefusedMiB: 4096), uptimeSeconds: nil)
+        #expect(!FileManager.default.fileExists(atPath: marker.url.path), "the guest did not run the told boot")
+        // A stop, a power-off and a crash of a told boot leave it.
         for end in [RunEnd(result: 0, stoppedByUser: true), RunEnd(result: 0), RunEnd(result: 1)] {
-            #expect(marker.arm())
+            model.lifecycle.phase = .home
+            model.start(.normal)
+            #expect(model.edgesBootToldAtStart && marker.arm())
             model.runEnded(end, uptimeSeconds: 5)
             #expect(FileManager.default.fileExists(atPath: marker.url.path), "\(end): Android did not complete the boot")
             marker.disarm()
@@ -295,14 +307,17 @@ final class EdgesBootStartTests {
 
     /// The model of `model(...)` on a real runtime over empty storage, whose run is the gate's and whose
     /// preparation of files does nothing.
-    private func runtimeRig(gate: RunGate = RunGate(), screen: ScreenReading? = ScreenFixtures.island()) throws -> RuntimeRig {
+    private func runtimeRig(
+        gate: RunGate = RunGate(), screen: ScreenReading? = ScreenFixtures.island(), area: ScreenArea = .whole,
+        markerURL: URL? = nil
+    ) throws -> RuntimeRig {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let systemDirectory = try #require(Bundle.main.resourceURL).appendingPathComponent(SystemFolder.name)
         let release = try SystemFolder.release(in: systemDirectory)
         let storage = TwoDiskStorage(
             locations: GuestLocations(directory: directory), release: release.identity, releaseDirectory: systemDirectory)
-        let marker = PauseMarker(url: directory.appendingPathComponent("edges-boot.json"))
-        let (model, _) = model(screen: screen, marker: marker)
+        let marker = PauseMarker(url: markerURL ?? directory.appendingPathComponent("edges-boot.json"))
+        let (model, _) = model(area: area, screen: screen, marker: marker)
         model.launchApplied = true
         let runtime = LiveRuntime(
             model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")))
@@ -312,27 +327,32 @@ final class EdgesBootStartTests {
         runtime.guestRunOverride = { gate.run() }
         let values = NextBootValues()
         runtime.nextBootEdgesSink = { values.all.append($0) }
-        let layout = try #require(model.edgesNeed?.layout)
+        // The size the scene's layout gives the guest; a start that is told nothing has any.
+        let points = model.edgesNeed?.layout?.guest.size ?? CGSize(width: 402, height: 778)
         let size = try #require(
-            GuestDisplayLayout(scale: model.resolution, points: layout.guest.size, nativeScale: model.screenNativeScale))
+            GuestDisplayLayout(scale: model.resolution, points: points, nativeScale: model.screenNativeScale))
         return RuntimeRig(model: model, runtime: runtime, directory: directory, marker: marker, gate: gate, values: values, size: size)
     }
 
-    private func layOut(_ rig: RuntimeRig, width: Int, height: Int) {
-        let view = GuestMetalView(frame: .zero, device: nil)
+    private func layOut(
+        _ rig: RuntimeRig, width: Int, height: Int, view: GuestMetalView = GuestMetalView(frame: .zero, device: nil)
+    ) {
         rig.runtime.viewDidLayout(view, GuestDisplayGeometry(pixelSize: CGSize(width: width, height: height), dotsPerInch: 320))
     }
 
     /// The person's start, the display's first layout at the size the start was made for, and the run that begins.
-    private func startAndRun(_ rig: RuntimeRig, width: Int? = nil, height: Int? = nil) async throws {
-        rig.model.start(.normal)
-        layOut(rig, width: width ?? rig.size.width, height: height ?? rig.size.height)
+    private func startAndRun(
+        _ rig: RuntimeRig, mode: StartMode = .normal, width: Int? = nil, height: Int? = nil,
+        view: GuestMetalView = GuestMetalView(frame: .zero, device: nil)
+    ) async throws {
+        rig.model.start(mode)
+        layOut(rig, width: width ?? rig.size.width, height: height ?? rig.size.height, view: view)
         try #require(await eventually(15) { rig.gate.hasBegun }, "the guest's run never began")
     }
 
     private func finish(_ rig: RuntimeRig) async {
         rig.gate.release()
-        _ = await eventually(15) { rig.model.phase != .booting(.normal) && rig.model.phase != .running(.normal) }
+        _ = await eventually(15) { rig.model.phase == .home || rig.model.phase == .failed }
         try? FileManager.default.removeItem(at: rig.directory)
     }
 
@@ -418,6 +438,12 @@ final class EdgesBootStartTests {
         #expect(rig.model.guestAreaKind == .safe && rig.model.guestArea == nil, "Recovery is in the safe area")
         #expect(!rig.model.edgesBootToldAtStart && !armed(rig))
         #expect(rig.values.all.last == .some(nil), "and the boot after it is told none")
+        // The session ended: the restart armed the mark for a boot that was Recovery, and the next start is told.
+        rig.gate.release()
+        #expect(await eventually { rig.model.phase == .home })
+        rig.model.start(.normal)
+        #expect(rig.model.edgesLink.outcome == .boot, "a Recovery that followed a completed session owes nothing")
+        rig.runtime.stopGuest()
         await finish(rig)
     }
 
@@ -443,6 +469,83 @@ final class EdgesBootStartTests {
         layOut(none, width: none.size.width + 120, height: none.size.height)
         #expect(none.values.all.isEmpty, "a release without the option is handed nothing")
         await finish(none)
+    }
+
+    @Test func aCrashedToldBootThenARecoveryFromHomeLeavesTheMarkForTheNextNormalStart() async throws {
+        let crashed = try runtimeRig(gate: RunGate(result: 1, blocks: false))
+        defer { try? FileManager.default.removeItem(at: crashed.directory) }
+        try await startAndRun(crashed)
+        #expect(await eventually { crashed.model.phase == .failed })
+        #expect(armed(crashed))
+        // The relaunch starts Recovery from Home, and the console identifies it.
+        let recovery = try runtimeRig(markerURL: crashed.marker.url)
+        defer { try? FileManager.default.removeItem(at: recovery.directory) }
+        try await startAndRun(recovery, mode: .recovery)
+        recovery.runtime.reached([], bootCompleted: false, recoveryStarted: true)
+        #expect(armed(recovery), "Recovery is not the boot that was owed")
+        recovery.gate.release()
+        #expect(await eventually { recovery.model.phase == .home })
+        recovery.model.start(.normal)
+        #expect(recovery.model.edgesLink.outcome == .none && !armed(recovery), "the next normal start tells none, once")
+        recovery.runtime.stopGuest()
+        #expect(await eventually { recovery.model.phase == .home })
+        recovery.model.start(.normal)
+        #expect(recovery.model.edgesLink.outcome == .boot, "and then it is told")
+        recovery.runtime.stopGuest()
+    }
+
+    @Test func aToldBootThatNeverCompletesAndIsRescuedIntoRecoveryLeavesTheMark() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        try await startAndRun(rig)
+        #expect(armed(rig))
+        // Android's rescue restarts the guest in place, and the restart is Recovery.
+        rig.runtime.guestRestarted(.began(restart: 1))
+        rig.runtime.reached([], bootCompleted: false, recoveryStarted: true)
+        #expect(armed(rig), "the boot that was owed never completed")
+        rig.gate.release()
+        #expect(await eventually { rig.model.phase == .home })
+        rig.model.start(.normal)
+        #expect(rig.model.edgesLink.outcome == .none && !armed(rig), "the next start tells none, once")
+        rig.runtime.stopGuest()
+    }
+
+    @Test func anUntoldBootThatCompletesLeavesWhatAnEarlierBootOwes() async throws {
+        let rig = try runtimeRig(area: .safeArea)
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        #expect(rig.marker.arm())
+        try await startAndRun(rig)
+        #expect(!rig.model.edgesBootToldAtStart)
+        rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        #expect(armed(rig), "this boot was told nothing, so its completion proves nothing about the shape")
+        await finish(rig)
+    }
+
+    @Test func aStartThatTellsNothingAndFailsBeforeTheGuestRunsLeavesWhatAnEarlierBootOwes() async throws {
+        let rig = try runtimeRig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        #expect(rig.marker.arm())
+        rig.runtime.prepareFilesOverride = { _ in throw RigError.prepare }
+        rig.model.start(.recovery)
+        layOut(rig, width: rig.size.width, height: rig.size.height)
+        #expect(await eventually(15) { rig.model.runEnd.startFailure != nil })
+        #expect(armed(rig), "a Recovery start owes and clears nothing of the shape")
+    }
+
+    @Test func aSizeAResizePassesThroughIsNotHandedOnAndTheSizeItEndsAtIs() async throws {
+        let rig = try runtimeRig()
+        let view = GuestMetalView(frame: .zero, device: nil)
+        try await startAndRun(rig, view: view)
+        let held = try #require(rig.model.edgesLink.held)
+        view.beginHostResize()
+        layOut(rig, width: rig.size.width + 120, height: rig.size.height - 200, view: view)
+        layOut(rig, width: rig.size.height, height: rig.size.width, view: view)
+        #expect(rig.values.all.isEmpty, "a restart during the resize gets the size the display settled at, not one passed through")
+        view.finishHostResize()
+        let bounded = GuestInputCoordinateSpace.boundedDisplaySize(CGSize(width: rig.size.height, height: rig.size.width))
+        let expected = EdgesBootValue.value(for: held, width: Int(bounded.width.rounded(.down)), height: Int(bounded.height.rounded(.down)))
+        #expect(rig.values.all == [expected], "the size it ends at is handed on once the resize is over")
+        await finish(rig)
     }
 
     private static func marker() -> PauseMarker {

@@ -251,6 +251,10 @@ final class LiveRuntime: RuntimeDriver {
     private(set) var toldToNextBoot: EdgesPayload?
     /// Hands the runtime the value its next boot carries (API 53); a test replaces it.
     var nextBootEdgesSink: (String?) -> Void = { _ = kernarium_runtime_loader_set_android_display_edges($0) }
+    /// The restart in place that armed `AppModel.edgesBootMarker` came after a boot that had completed, so the mark
+    /// belongs to that restart's boot alone: a Recovery that turns out to be the boot clears it. A mark an earlier
+    /// boot left, which an uncompleted boot's restart arms again, is not cleared by the Recovery that follows.
+    private var edgesMarkerArmedAfterCompletion = false
 
     private var pending: PendingRun? { didSet { publishSnapshotActivity() } }
     /// Which start the preparation in hand belongs to: a start the person
@@ -582,12 +586,18 @@ final class LiveRuntime: RuntimeDriver {
         // Removing the guest screen can lay it out once more. A completed
         // run must not take ownership of that retired view again.
         guard pending != nil || launching else { return }
+        if self.view !== view { view.resizeDidEnd = { [weak self] in self?.handNextBootItsValue() } }
         self.view = view
         self.geometry = geometry
-        // The next boot's value is made from the display's size as well as from the shape Android holds: it follows
-        // a rotation or a resize of the window that leaves the shape as it is.
-        if model?.releaseTakesEdgesAtBoot == true { tellNextBoot(edges.link.held) }
+        // A resize that is under way reports the sizes it passes through; the size it ends at is handed on then.
+        if !view.umlGuestResizeInProgress { handNextBootItsValue() }
         startIfReady()
+    }
+
+    /// The next boot's value is made from the display's size as well as from the shape Android holds: it follows a
+    /// rotation or a resize of the window that leaves the shape as it is.
+    private func handNextBootItsValue() {
+        if model?.releaseTakesEdgesAtBoot == true { tellNextBoot(edges.link.held) }
     }
 
     private func startIfReady() {
@@ -794,6 +804,7 @@ final class LiveRuntime: RuntimeDriver {
         let releasePath = storage.releaseDirectory.path
         let dataGiB = storage.dataGiB(for: run.guest)
         reachedBootCompleted = false
+        edgesMarkerArmedAfterCompletion = false
         normalRun = run.mode == .normal
         // What Android is told of the screen's shape at this boot: the shape the start decided, for the size the
         // guest's display has now, where the scene still needs it. Nothing Android was told in an earlier run
@@ -1327,12 +1338,16 @@ final class LiveRuntime: RuntimeDriver {
             tellNextBoot(nil)
             edges.begin(told: nil)
             model.edgesBootToldAtStart = false
-            model.edgesBootMarker?.disarm()
+            // The mark is cleared only if this restart armed it for the boot that turned out to be Recovery.
+            if edgesMarkerArmedAfterCompletion { model.edgesBootMarker?.disarm() }
+            edgesMarkerArmedAfterCompletion = false
         }
         if bootCompleted {
             reachedBootCompleted = true
-            // Android's completion is the end of what the told boot owed (`AppModel.edgesBootMarker`).
-            model.edgesBootMarker?.disarm()
+            // Android's completion is the end of what a told boot owed (`AppModel.edgesBootMarker`): a boot that
+            // told nothing leaves what an earlier boot owes alone.
+            if model.edgesBootToldAtStart { model.edgesBootMarker?.disarm() }
+            edgesMarkerArmedAfterCompletion = false
             edges.androidIsUp()
             partialSweep?.guestBooted()
             updateThermal()
@@ -1373,11 +1388,13 @@ final class LiveRuntime: RuntimeDriver {
         model.guestRestartsCounted(restartCount)
         // The boot that follows is another one: it ends an update only by
         // reaching sys.boot_completed itself, and its console is read afresh.
+        let previousBootCompleted = reachedBootCompleted
         reachedBootCompleted = false
         // The boot that follows is told what Android held (`tellNextBoot`), so the guest keeps its area across it.
         edges.begin(told: toldToNextBoot)
         model.edgesBootToldAtStart = edges.link.outcome == .boot
         if model.edgesBootToldAtStart { model.edgesBootMarker?.arm() }
+        edgesMarkerArmedAfterCompletion = model.edgesBootToldAtStart && previousBootCompleted
         console?.restarted()
         // No import outlives the restart (the browser stops its transfer
         // below and the guest's adb connections end with it), so the files of
@@ -1409,6 +1426,7 @@ final class LiveRuntime: RuntimeDriver {
     }
 
     private func finished(result: Int32) {
+        edgesMarkerArmedAfterCompletion = false
         partialSweep?.runEnded()
         partialSweep = nil
         edges.end()

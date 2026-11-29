@@ -2666,12 +2666,13 @@ final class AppModel {
         cameraNotice.runEnded()
         endLocationRun()
         // The boot that was told Android's shape is over: nothing it told stands. It counts as not completed for the
-        // next start (`edgesBootMarker`) unless the guest never ran.
+        // next start (`edgesBootMarker`), unless the host would not give the guest its memory: the guest never ran
+        // it. A start that failed before the guest ran armed nothing, and leaves what an earlier boot owes alone.
         if edgesBootToldAtStart {
             edgesBootToldAtStart = false
             edgesLink = EdgesLink()
+            if end.memoryRefusedMiB != nil { edgesBootMarker?.disarm() }
         }
-        if end.startFailure != nil || end.memoryRefusedMiB != nil { edgesBootMarker?.disarm() }
         runEnd = end
         runUptimeSeconds = uptimeSeconds
         rootAppInstalling = false
