@@ -551,6 +551,38 @@ void a_cross_page_stp_that_faults_writes_neither_page()
 	}
 }
 
+/* An access from an aligned SP that is proven to stay in SP's 16-byte block
+ * is probed by its first byte alone; one that leaves the block (at a page end
+ * here, from SP = the last 16 bytes of the page) must not be: it is probed by
+ * its last byte too, and meets the unmapped page. */
+void an_sp_access_that_leaves_its_block_at_a_page_end_faults()
+{
+	struct Row final {
+		std::uint32_t word;
+		Access access;
+	};
+	const std::array rows{
+		Row{0xa9409fe6, Access::read},   // ldp x6, x7, [sp, #8]
+		Row{0xf840c3e8, Access::read},   // ldur x8, [sp, #12]
+		Row{0xa90093e3, Access::write},  // stp x3, x4, [sp, #8]
+	};
+	for (const auto &row : rows) {
+		/* The first two words cache the page for reads and writes. */
+		const std::vector<std::uint32_t> words{
+			0xf90003e3,  // str x3, [sp]
+			0xf94003e5,  // ldr x5, [sp]
+			row.word, svc};
+		auto cpu = initial_state();
+		cpu.sp = unmapped - 16;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::memory_fault);
+		require(result.v2.executed == 2);
+		require(result.v2.fault_address == unmapped);
+		require(result.v2.fault_access == row.access);
+		require(result.v2.v2_counts.refused == 0);
+	}
+}
+
 /* LD1 of four registers is not an integer access: the unit ends before it and
  * the legacy backend runs it. At SP = page + 4080, with the page cached by an
  * earlier access of the unit and the next unmapped, the 64 bytes leave the
@@ -850,5 +882,6 @@ int main(int argc, char **argv)
 	ROW(the_fp_environment_survives_a_refill);
 	ROW(a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it);
 	ROW(a_unit_with_stores_is_tracked_while_a_reservation_is_held);
+	ROW(an_sp_access_that_leaves_its_block_at_a_page_end_faults);
 	return 0;
 }
