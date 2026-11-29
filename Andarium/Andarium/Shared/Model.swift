@@ -1377,7 +1377,10 @@ final class AppModel {
                 if applicationActive, phase == .home { prepareJitIfAttached() } else { refreshJit() }
                 settleStikDebugWait()
                 refreshLocationNotice()
-                if applicationActive { reopenAdbListenerIfLost() }
+                if applicationActive {
+                    reopenAdbListenerIfLost()
+                    androidAppsApplicationBecameActive()
+                }
             }
         }
     }

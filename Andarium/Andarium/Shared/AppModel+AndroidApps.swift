@@ -135,6 +135,13 @@ extension AppModel {
     /// that began the boot needs the list, and the first ask is made at once,
     /// with the request's app still opening. A host with no Home Screen asks
     /// nothing here.
+    ///
+    /// The listing is not made while the application is away (not active): a
+    /// guest that keeps its sound playing behind the screen is not asked
+    /// to start tools and render icons, which its vCPUs, running at the
+    /// system's pace there, would pay the sound for. It stays owed and is made
+    /// when the application is active again (`androidAppsApplicationBecameActive`),
+    /// unless the request that began the boot needs the list.
     func refreshAndroidAppsAtStart(listNeeded: Bool = false) {
         let state = androidApps
         guard hostOffersAddToHomeScreen, !state.listed else { return }
@@ -151,7 +158,9 @@ extension AppModel {
     /// is still wanted, and it clears its handle only if the handle is its own.
     private func startOwedFirstListing() {
         let state = androidApps
-        guard state.firstOwed, !state.listed, state.first == nil, canAskAndroidApps else { return }
+        guard state.firstOwed, !state.listed, state.first == nil, canAskAndroidApps,
+              state.firstNeedsList || applicationActive
+        else { return }
         let run = session
         let token = state.beginFirst()
         let listNeeded = state.firstNeedsList
@@ -177,7 +186,8 @@ extension AppModel {
                 guard let self, self.ownsFirstListing(token, in: run) else { return }
                 if state.listed { break }
                 // Android paused for space: the listing stays owed, and the pause ending makes it.
-                guard self.canAskAndroidApps else { return }
+                // So does an application that is away: its return makes it.
+                guard self.canAskAndroidApps, listNeeded || self.applicationActive else { return }
                 // Except where the app is the reason the list is wanted (`listNeeded`).
                 switch state.open.pending?.stage {
                 case .opening?, .launching?:
@@ -190,7 +200,7 @@ extension AppModel {
                 let storageUp = if let driver = self.driver { await driver.storageReady() == true } else { true }
                 guard self.ownsFirstListing(token, in: run) else { return }
                 if state.listed { break }
-                guard self.canAskAndroidApps else { return }
+                guard self.canAskAndroidApps, listNeeded || self.applicationActive else { return }
                 if storageUp { await self.refreshAndroidApps() }
                 guard self.ownsFirstListing(token, in: run) else { return }
                 if state.listed { break }
@@ -464,6 +474,12 @@ extension AppModel {
         state.opening?.cancel()
         state.opening = nil
         state.scheduleExpiry { }
+    }
+
+    /// The application is active again: a first listing that was owed while it
+    /// was away is made now.
+    func androidAppsApplicationBecameActive() {
+        startOwedFirstListing()
     }
 
     /// What held a request ended: a snapshot operation, or the pause for space.

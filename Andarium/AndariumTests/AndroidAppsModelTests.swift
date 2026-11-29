@@ -1391,6 +1391,36 @@ final class AndroidAppsModelTests {
         #expect(await eventually { rig.state.listed })
     }
 
+    @Test func aBootThatEndsWhileTheApplicationIsAwayOwesTheFirstListingUntilTheReturn() async throws {
+        let rig = try rig(phase: .running(.normal))
+        defer { rig.stop() }
+        rig.model.applicationActive = false
+        rig.model.androidAppsBootFinished(recovery: false)
+        #expect(rig.state.first == nil, "nothing is asked while the application is away")
+        #expect(rig.waits.durations.isEmpty && rig.tool.listingsAsked == 0 && rig.tool.digestsAsked == 0)
+        #expect(rig.state.firstOwed, "the listing stays owed")
+        rig.model.applicationActive = true
+        #expect(await eventually { rig.waits.durations == [rig.state.startDelay] }, "the return starts the wait: \(rig.waits.durations)")
+        rig.waits.releaseAll()
+        #expect(await eventually { rig.state.listed })
+    }
+
+    @Test func aWaitThatEndsWhileTheApplicationIsAwayAsksNothingAndTheReturnWaitsAgain() async throws {
+        let rig = try rig(phase: .running(.normal))
+        defer { rig.stop() }
+        rig.model.androidAppsBootFinished(recovery: false)
+        let first = try #require(rig.state.first)
+        #expect(await eventually { rig.waits.holding == 1 })
+        rig.model.applicationActive = false
+        rig.waits.releaseAll()
+        #expect(await ends(first), "the task ends when the application is away")
+        #expect(rig.tool.digestsAsked == 0 && rig.tool.listingsAsked == 0, "Android is asked nothing in the background")
+        rig.model.applicationActive = true
+        #expect(await eventually { rig.waits.durations == [rig.state.startDelay, rig.state.startDelay] }, "waits: \(rig.waits.durations)")
+        rig.waits.releaseAll()
+        #expect(await eventually { rig.state.listed })
+    }
+
     @Test func aPauseForSpaceDuringTheWaitKeepsTheFirstListingOwed() async throws {
         let rig = try rig(phase: .running(.normal))
         defer { rig.stop() }

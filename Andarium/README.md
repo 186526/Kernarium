@@ -1979,8 +1979,8 @@ is on. `AndariumCore/Adb` speaks the protocol.
   an erase), so the tiles and the chooser answer while Android is off. The
   automatic listing of a run is its first: it is made 60 s after Android
   reports its boot complete, so that nothing starts in the guest while it
-  settles, and again when a pause for space that kept it from being made is
-  over. Earlier asks come from opening the chooser, from an installed app, from
+  settles, and again when a pause for space, or the application's being away,
+  kept it from being made and is over. Earlier asks come from opening the chooser, from an installed app, from
   a launch that found its app missing, and, at once and with its app still
   opening, from the request that began the boot for an app the cached list does
   not name. The row is offered in a normal session until a listing finds that
