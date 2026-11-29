@@ -139,29 +139,6 @@
         }
       }
     },
-    "Android apps can now use Bluetooth LE devices that need no pairing while Andarium is on screen. Turn on Bluetooth LE under Capabilities on Home." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumを画面に表示している間、Androidアプリでペアリング不要のBluetooth LEデバイスを使えるようになりました。“ホーム”の“デバイス機能”で“Bluetooth LE”をオンにしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium显示在屏幕上时，Android应用现在可以使用无需配对的低功耗蓝牙设备。请在“主页”的“设备功能”中打开“低功耗蓝牙”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium顯示在螢幕上時，Android應用程式現在可以使用無需配對的低功耗藍牙裝置。請在「首頁」的「裝置功能」中開啟「低功耗藍牙」。"
-          }
-        }
-      }
-    },
     "Android can now receive a text message that you write. Choose Send text message… in Settings while Android is running, and it arrives as an incoming text." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -296,29 +273,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你在Magisk中允許的應用程式現在可以以Root身分執行。在「首頁」中開啟「Root權限」後，下次啟動時會安裝官方Magisk應用程式。"
-          }
-        }
-      }
-    },
-    "Bluetooth LE" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth LE"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "低功耗蓝牙"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "低功耗藍牙"
           }
         }
       }

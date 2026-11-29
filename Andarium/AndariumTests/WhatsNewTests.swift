@@ -88,7 +88,7 @@ struct WhatsNewTests {
     /// Build 19 as written, and as a build with no receiver for Send feedback
     /// is told it.
     private static let buildNineteenIDs = [
-        "screen-area", "bluetooth-le", "jit", "send-feedback", "build-19-fixes",
+        "screen-area", "jit", "send-feedback", "build-19-fixes",
     ]
     private static let buildNineteenIDsWithoutSendFeedback = buildNineteenIDs.filter { $0 != "send-feedback" }
 
@@ -122,24 +122,23 @@ struct WhatsNewTests {
         #expect(releases.map(\.build) == [19, 16, 12, 11, 9])
         #expect(releases.map(\.version) == ["1.2 (19)", "1.1 (16)", "1.0 (12)", "1.0 (11)", "1.0 (9)"])
         #expect(WhatsNewCatalog.load() == releases)
-        // Build 19 has five entries: four features, and the fixes as
+        // Build 19 has four entries: three features, and the fixes as
         // nine points under a title with no sentence of their own. The two
-        // background modes (Keep media playing and Picture in Picture) are
-        // not offered in this version, so no entry names them.
+        // background modes (Keep media playing and Picture in Picture) and
+        // Bluetooth LE are not offered in this version, so no entry names them.
         let nineteen = try #require(releases.first { $0.build == 19 }?.entries)
         #expect(nineteen.map(\.id) == Self.buildNineteenIDs)
         #expect(nineteen.map(\.title) == [
-            "Screen area", "Bluetooth LE", "JIT", "Send feedback", "Fixes and improvements",
+            "Screen area", "JIT", "Send feedback", "Fixes and improvements",
         ])
         #expect(nineteen.map(\.symbol) == [
-            "rectangle.inset.filled", "dot.radiowaves.left.and.right", "bolt.fill", "envelope.fill",
-            "wrench.and.screwdriver.fill",
+            "rectangle.inset.filled", "bolt.fill", "envelope.fill", "wrench.and.screwdriver.fill",
         ])
         // Nothing in the notes shipped through build 19 names the modes; a
         // later build that offers them says so in its own notes.
         let shipped = releases.filter { $0.build <= 19 }
         let words = shipped.flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
-        for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Control Center"] {
+        for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Control Center", "Bluetooth"] {
             let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
             #expect(!named, Comment(rawValue: word))
         }
@@ -744,7 +743,7 @@ struct WhatsNewTests {
                 == Self.buildSixteenIDs + Self.buildTwelveIDs + Self.buildElevenIDsOnAnIPhone
                     + ["file-browser", "stability-fixes"])
             // Info lists the notes as written.
-            #expect(model.whatsNew.releases.map(\.entries.count) == [5, 9, 2, 9, 3])
+            #expect(model.whatsNew.releases.map(\.entries.count) == [4, 9, 2, 9, 3])
         }
     }
 
