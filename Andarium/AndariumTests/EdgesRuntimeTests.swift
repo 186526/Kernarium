@@ -1023,12 +1023,12 @@ struct EdgesRuntimeTests {
         let coverFold = try #require(ScreenFixtures.cover().fold)
         let waiting = try #require(model.sessionPlan)
         let safe = waiting.guest
-        // Beside the camera's column the keys are the always-open column in it.
-        if case .rail = waiting.keys {} else { Issue.record("before the answer the keys are \(waiting.keys)") }
+        // Beside the camera's column the keys are the closed ones of an edge, their handle alone in it.
+        #expect(waiting.keys == .edge, "before the answer the keys are \(waiting.keys)")
         runtime.begin()
         runtime.androidIsUp()
-        // The cover: the camera's column is told, then the guest takes the whole cover, and the keys leave the
-        // column for the closed keys of an edge.
+        // The cover: the camera's column is told, then the guest takes the whole cover, and the keys stay the
+        // closed keys of the edge, where they were.
         #expect(await until { model.edgesLink.outcome == .told })
         let whole = try #require(SessionPlan(coverFold, area: .whole, housingCovered: true)).guest
         #expect(model.sessionPlan?.guest == whole && whole != safe)
@@ -1049,6 +1049,51 @@ struct EdgesRuntimeTests {
         await settled(model, guest)
         #expect(guest.requests.count == 2 && model.edgesLink.outcome == .told)
         #expect(model.sessionPlan?.guest == inner && !model.edgesNoticeShowing)
+    }
+
+    /// Under Whole screen the cover's keys are the closed ones of its edge from the start of a run, through the
+    /// exchange that is pending (a fold to the inner display and back included) and its answer, at one place. Only
+    /// an exchange that fails gives them their column, until the next one is answered.
+    @Test func theCoversKeysAreTheClosedOnesFromTheStartAndTheColumnComesOnlyAfterAFailedExchange() async throws {
+        let guest = FakeShell()
+        let gate = Gate()
+        guest.behaviour = .parked(gate)
+        let model = model(screen: ScreenFixtures.cover(), area: .whole)
+        let runtime = runtime(for: model, guest: guest)
+        let coverFold = try #require(ScreenFixtures.cover().fold)
+        let innerFold = try #require(ScreenFixtures.inner().fold)
+        let start = try #require(model.sessionPlan)
+        #expect(start.keys == .edge, "before the run the keys are \(start.keys)")
+        runtime.begin()
+        #expect(model.sessionPlan?.keys == .edge, "at the boot the keys are \(String(describing: model.sessionPlan?.keys))")
+        runtime.androidIsUp()
+        #expect(await until { guest.requests.count == 1 })
+        #expect(model.edgesLink.outcome == .none && model.edgesLink.sending != nil, "the exchange is pending")
+        #expect(model.sessionPlan?.keys == .edge && model.sessionPlan?.keysFrame == start.keysFrame, "pending")
+        // A fold to the inner display and back while it is pending.
+        model.fold = innerFold
+        model.screen = ScreenFixtures.inner()
+        #expect(model.sessionPlan?.keys == .edge, "bent open, the keys are \(String(describing: model.sessionPlan?.keys))")
+        model.fold = coverFold
+        model.screen = ScreenFixtures.cover()
+        #expect(model.sessionPlan?.keys == .edge && model.sessionPlan?.keysFrame == start.keysFrame, "folded back")
+        gate.open()
+        await settled(model, guest)
+        #expect(model.edgesLink.outcome == .told)
+        #expect(model.sessionPlan?.keys == .edge && model.sessionPlan?.keysFrame == start.keysFrame, "answered")
+        #expect(model.sessionPlan?.guest == coverFold.window, "answered, the guest has the whole cover")
+        // An exchange that fails: the column, beside the guest, which is kept to the safe area.
+        guest.behaviour = .notWritten
+        runtime.foreground()
+        #expect(await until { model.edgesLink.outcome == .failed })
+        if case .rail = model.sessionPlan?.keys {} else { Issue.record("failed, the keys are \(String(describing: model.sessionPlan?.keys))") }
+        #expect(model.edgesNoticeShowing)
+        // The next exchange, answered: the closed keys again.
+        guest.behaviour = .helper
+        runtime.foreground()
+        #expect(await until { model.edgesLink.outcome == .told })
+        #expect(model.sessionPlan?.keys == .edge && model.sessionPlan?.keysFrame == start.keysFrame, "answered again")
+        runtime.end()
     }
 
     @Test func aDismissedNoticeComesBackWhenAndroidRestartsInPlaceAndTheExchangeFailsAgain() async throws {

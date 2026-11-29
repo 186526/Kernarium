@@ -914,6 +914,143 @@ struct SessionPlanHousingTests {
         }
     }
 
+    // MARK: The keys' form from the start of a run
+
+    /// The plan as the application composes it (`AppModel.sessionPlan`): the area the rule gives for what the boot's
+    /// exchanges have come to, the camera told when the guest takes the whole screen, and the keys on the display's
+    /// edge from the start of a run under Whole screen until an exchange fails.
+    private func composed(
+        _ read: FoldReading, option: ScreenArea = .whole, helper: Bool = true, link: EdgesLink, need: EdgesPayload?
+    ) throws -> SessionPlan {
+        let kind = EdgesAreaRule.area(
+            option: option, helper: helper, bottomIsSafe: false, outcome: link.outcome, covered: link.covered(need))
+        let area: ScreenArea = switch kind {
+        case .safe: .safeArea
+        case .bottom: .bottom
+        case .whole: .whole
+        }
+        return try #require(SessionPlan(
+            read, area: area, housingCovered: kind == .whole,
+            keysOnTheDisplayEdge: EdgesAreaRule.coverKeysOnTheEdge(option: option, helper: helper, outcome: link.outcome)))
+    }
+
+    /// Under Whole screen the cover's keys are the closed ones of its edge from the first frame of a run, before
+    /// Android has answered: the guest is what it was (the safe area, nothing beyond it), the statistics and the
+    /// controls are where they were, and the strip beside the guest holds the keys' handle alone, at the place
+    /// the answer leaves it.
+    @Test func theCoversKeysAreTheClosedOnesFromTheStartOfARunBeforeAndroidAnswers() throws {
+        for pose in [Pose.cover, .coverLeadingStrip] {
+            for statusBarHidden in [true, false] {
+                let read = reading(pose, statusBarHidden: statusBarHidden)
+                let why = "\(pose), status bar hidden \(statusBarHidden)"
+                var link = EdgesLink()
+                link.guestStarted()
+                let start = try composed(read, link: link, need: LinkRig.housing)
+                #expect(start.keys == .edge, "\(why): the keys at the start are \(start.keys)")
+                #expect(start.guest == read.sessionSafeArea, "\(why): the guest takes nothing beyond the safe area yet")
+                let column = try #require(SessionPlan(read, area: .safeArea))
+                #expect(start.controls == column.controls && start.hud == column.hud, "\(why)")
+                let told = try #require(SessionPlan(read, area: .whole, housingCovered: true))
+                #expect(start.keysFrame == told.keysFrame && start.keysClearance == told.keysClearance, "\(why): the same place")
+                #expect(start.keysFrame.minX == read.window.minX && start.keysFrame.maxX == read.window.maxX, "\(why)")
+                // The same handle, the same fractions: nothing moves when the answer comes.
+                #expect(
+                    ClosedKeysPlacement.fractions(inHeight: start.keysFrame.height, clearance: start.keysClearance)
+                        == ClosedKeysPlacement.fractions(inHeight: told.keysFrame.height, clearance: told.keysClearance), "\(why)")
+            }
+        }
+    }
+
+    /// An exchange that fails (a refusal, an answer that does not match, no answer within the limit) gives the
+    /// keys back their column beside the guest, which is Whole screen kept to the safe area; an exchange that is
+    /// answered afterwards takes it away again.
+    @Test func aFailedExchangeShowsTheColumnAndALaterAnswerTheEdgeAgain() throws {
+        let replies: [(String, (EdgesLink.Ticket) -> EdgesLink.Reply)] = [
+            ("unreachable", { _ in .unreachable }),
+            ("refused", { LinkRig.answer($0, .refused(.range)) }),
+            ("no answer", { LinkRig.timeout($0, pending: false) }),
+        ]
+        for pose in [Pose.cover, .coverLeadingStrip] {
+            let read = reading(pose)
+            for (name, reply) in replies {
+                let rig = LinkRig()
+                rig.link.guestStarted()
+                let ticket = try #require(rig.up())
+                #expect(try composed(read, link: rig.link, need: LinkRig.housing).keys == .edge, "\(pose), \(name): pending")
+                rig.finish(ticket, reply(ticket))
+                #expect(rig.link.outcome == .failed, "\(pose), \(name)")
+                let failed = try composed(read, link: rig.link, need: LinkRig.housing)
+                guard case .rail = failed.keys else { Issue.record("\(pose), \(name): failed, the keys are \(failed.keys)"); continue }
+                #expect(failed.guest == read.sessionSafeArea && failed.keysFrame == failed.controls, "\(pose), \(name)")
+                // The next exchange, answered: the closed keys again, and the guest has the whole cover.
+                let next = try #require(rig.trigger(LinkRig.housing))
+                guard case .rail = try composed(read, link: rig.link, need: LinkRig.housing).keys else {
+                    Issue.record("\(pose), \(name): the next exchange is pending, the column stays"); continue
+                }
+                rig.finish(next, LinkRig.answer(next))
+                let answered = try composed(read, link: rig.link, need: LinkRig.housing)
+                #expect(answered.keys == .edge && answered.guest == read.window, "\(pose), \(name): answered")
+            }
+        }
+    }
+
+    /// A boot, a fold and Android's answer do not change the form of the keys while the exchange is pending: from
+    /// a boot told nothing, from a boot told the shape and across a fold that changes what Android is told, the
+    /// keys are the closed ones at one place, until an exchange fails.
+    @Test func aBootAndAFoldDoNotChangeTheFormOrThePlaceOfTheKeysWhileTheExchangeIsPending() throws {
+        let read = reading(.cover)
+        let told = try #require(SessionPlan(read, area: .whole, housingCovered: true))
+        func steady(_ rig: LinkRig, need: EdgesPayload?, _ step: String) throws {
+            let plan = try composed(read, link: rig.link, need: need)
+            #expect(plan.keys == .edge, "\(step): the keys are \(plan.keys)")
+            #expect(plan.keysFrame == told.keysFrame && plan.keysClearance == told.keysClearance, "\(step): the place")
+        }
+        for toldAtBoot in [false, true] {
+            let rig = LinkRig()
+            if toldAtBoot { rig.link.startTold(LinkRig.housing) } else { rig.link.guestStarted() }
+            try steady(rig, need: LinkRig.housing, "boot, told at boot \(toldAtBoot)")
+            let first = try #require(rig.up())
+            try steady(rig, need: LinkRig.housing, "Android up, told at boot \(toldAtBoot)")
+            // A fold during the exchange: a need the exchange in flight does not cover.
+            _ = rig.trigger(LinkRig.wideBand)
+            try steady(rig, need: LinkRig.wideBand, "fold during the first exchange, told at boot \(toldAtBoot)")
+            let follow = try #require(rig.finish(first, LinkRig.answer(first), need: LinkRig.wideBand).next)
+            try steady(rig, need: LinkRig.wideBand, "the follow-up is pending, told at boot \(toldAtBoot)")
+            rig.finish(follow, LinkRig.answer(follow), need: LinkRig.wideBand)
+            #expect(rig.link.outcome == .told)
+            try steady(rig, need: LinkRig.wideBand, "answered, told at boot \(toldAtBoot)")
+            // A fold that Android does not hold a shape for: the exchange for it is pending.
+            let again = try #require(rig.trigger(LinkRig.housing))
+            try steady(rig, need: LinkRig.housing, "fold after the answer, told at boot \(toldAtBoot)")
+            rig.finish(again, .unreachable, need: LinkRig.housing)
+            guard case .rail = try composed(read, link: rig.link, need: LinkRig.housing).keys else {
+                Issue.record("failed after a fold, told at boot \(toldAtBoot): the keys are not the column"); continue
+            }
+        }
+    }
+
+    /// Nothing else changes: under Safe area, Extend to bottom and without the helper the form is the one the guest
+    /// has, as before, and the inner display's is the edge's.
+    @Test func theKeysFromTheStartTouchNoOtherOptionNorDisplay() throws {
+        let read = reading(.cover)
+        var link = EdgesLink()
+        link.guestStarted()
+        for (option, helper) in [(ScreenArea.safeArea, true), (.bottom, true), (.bottom, false), (.whole, false)] {
+            #expect(!EdgesAreaRule.coverKeysOnTheEdge(option: option, helper: helper, outcome: .none), "\(option) \(helper)")
+            let plan = try composed(read, option: option, helper: helper, link: link, need: LinkRig.housing)
+            guard case .rail = plan.keys else { Issue.record("\(option), helper \(helper): the keys are \(plan.keys)"); continue }
+        }
+        for pose in poses.dropFirst(2) {
+            let inner = reading(pose)
+            #expect(
+                SessionPlan(inner, area: .bottom, housingCovered: false, keysOnTheDisplayEdge: true)
+                    == SessionPlan(inner, area: .bottom), "\(pose)")
+        }
+        for area in ScreenArea.allCases {
+            #expect(SessionPlan(plainPhone, area: area, housingCovered: true, keysOnTheDisplayEdge: true) == nil)
+        }
+    }
+
     @Test func theInnerDisplayHasNoHousingAndNeverWaits() throws {
         for pose in poses.dropFirst(2) {
             let read = reading(pose)

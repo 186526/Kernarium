@@ -112,11 +112,13 @@ fold is placed around the hinge (`FoldPose.spreads`): flat, upright or turned,
 every screen is laid out as on an iPad of the same size and shape.
 
 - **Cover.** The guest is an iPhone's width beside the strip the camera keeps,
-  which holds the side keys as an always-open column and the statistics. Where
-  the guest takes the camera's column too (Whole screen, once Android has been
-  told the camera) the keys are the closed, expanding keys of an iPhone on the
-  display's own edge below the camera, and the statistics and notices hang from
-  the safe area's top: no column sits over Android's content.
+  which holds the side keys as an always-open column and the statistics. Under
+  Whole screen the keys are the closed, expanding keys of an iPhone on the
+  display's own edge below the camera from the start of a run, with the strip
+  holding only their handle until the guest takes the camera's column too (once
+  Android has been told the camera), and the statistics and notices hang from
+  the safe area's top: no column sits over Android's content. The column
+  returns only once an exchange with Android has failed, until one is answered.
 - **Inner display, upright.** The guest is one display across both halves, so
   moving the hinge never resizes Android, and the side keys stay on its edge.
   Bent, the statistics and notices hang from the trailing half and Andarium's
@@ -141,10 +143,11 @@ every screen is laid out as on an iPad of the same size and shape.
   in the safe area (`SessionPlan.controls`), and the statistics and the notices
   hang from its top, below the housing under Whole screen
   ([below](#the-screen-area)).
-  The cover's column is beside the guest, in the strip, and gives way to the
-  closed keys whenever the guest takes the strip (Android's answer, a fall
-  back, a change of the area, a fold); the session keeps whether the keys are
-  open through the change.
+  The cover's column is beside the guest, in the strip, under Safe area and
+  Extend to bottom, and under Whole screen only after a failed exchange; the
+  keys are the closed ones through a boot, a fold, Android's answer and a fall
+  back, and the session keeps whether they are open through every change of
+  form.
 - **Other screens.** Bent, Home is one page each side of the fold; flat it is
   Home as on an iPad, one scrolling list with Start at the foot of the screen.
   Flat, Welcome, the boot, the busy, low-space and end cards, and the cards
