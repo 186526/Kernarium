@@ -99,4 +99,12 @@ enum ScreenFixtures {
             device: .phone, window: window, safeArea: CGRect(x: 0, y: 82, width: 669, height: 869),
             corners: .uniform(55), cornersWindow: window.size, model: "iPhone19,4", nativeScale: 3)
     }
+
+    /// The inner display turned as a first hinge report can find it in the middle of a turn: the fold is there, and
+    /// the corner probe has not yet measured the window's new size, so the reading does not agree with itself.
+    static func innerTurnedUnsettled() -> ScreenReading {
+        var reading = innerTurned()
+        reading.cornersWindow = CGSize(width: 951, height: 669)
+        return reading
+    }
 }

@@ -587,15 +587,18 @@ final class AppModel {
     /// which brings the reading the shape is made from. It waits for the reading, within `sceneReadingBound`: with it
     /// the start tells Android the shape at its boot, and without it the start is today's (nothing is told, the
     /// exchange after boot is the only way) and nothing records a shape as told. On a folding iPhone it waits for the
-    /// hinge's first report too, within `hingeReportBound` in all; without it the start is made from the reading it
-    /// has. A person's tap on Home is after the first layout, and a release, a host or a mode that is told nothing
-    /// waits for nothing.
+    /// hinge's first report and for a settled reading with it, within `hingeReportBound` in all; without them the
+    /// start is made from the reading it has. A person's tap on Home is after the first layout, and a release, a
+    /// host or a mode that is told nothing waits for nothing.
     func awaitSceneReading(for mode: StartMode) async {
         guard edgesBootAwaitsScene(for: mode) else { return }
         let began = ContinuousClock.now
+        // One bound serves the whole wait: once it has seen a folding phone without its hinge it stays the hinge's,
+        // so that a hinge that reports late, with a reading that has not settled, is still waited for.
+        var bound = sceneReadingBound
         while edgesBootAwaitsScene(for: mode), !Task.isCancelled {
             let waited = ContinuousClock.now - began
-            let bound = FoldReportWait.waitBound(for: screen, scene: sceneReadingBound, hinge: hingeReportBound)
+            if FoldReportWait.awaitsHinge(screen) { bound = max(bound, hingeReportBound) }
             if waited >= bound {
                 if FoldReportWait.awaitsHinge(screen) {
                     print("Andarium: the hinge did not report within \(Self.milliseconds(waited)) ms: this start is made from the scene as it is")

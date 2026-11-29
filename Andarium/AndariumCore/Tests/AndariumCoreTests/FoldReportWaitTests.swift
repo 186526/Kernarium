@@ -113,17 +113,6 @@ struct FoldReportWaitRuleTests {
         #expect(!FoldReportWait.awaitsHinge(unknown))
     }
 
-    @Test func theBoundIsTheHingesOnlyWhereTheReadingWaitsForIt() {
-        let scene = Duration.milliseconds(500), hinge = Duration.milliseconds(2000)
-        #expect(FoldReportWait.waitBound(for: turnedAtLaunch(), scene: scene, hinge: hinge) == hinge)
-        #expect(FoldReportWait.waitBound(for: coverAfterTheHinge(), scene: scene, hinge: hinge) == scene)
-        #expect(FoldReportWait.waitBound(for: nil, scene: scene, hinge: hinge) == scene)
-        let island = phone("iPhone19,2", size: CGSize(width: 402, height: 874), top: 62, radius: 62)
-        #expect(FoldReportWait.waitBound(for: island, scene: scene, hinge: hinge) == scene, "no longer than today")
-        // A hinge bound below the scene's never shortens the wait the scene's reading has.
-        #expect(FoldReportWait.waitBound(for: turnedAtLaunch(), scene: scene, hinge: .milliseconds(100)) == scene)
-    }
-
     @Test func theDefaultBoundIsLongerThanTheScenesWaitAndShortEnoughToNotBeFeltAsAHang() {
         #expect(FoldReportWait.bound > .milliseconds(500))
         #expect(FoldReportWait.bound <= .seconds(5))

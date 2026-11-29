@@ -1885,6 +1885,9 @@ struct FoldSessionHostingTests {
     @MainActor
     private final class Hinge {
         var reported = false
+        /// The screen reader's reading agrees with itself once the hinge has reported (the corner probe has measured
+        /// the window's size); before, a reading with the fold in it does not.
+        var settled = true
     }
 
     /// The scene as a start at launch finds it on the turned inner display under Whole screen, a release that takes
@@ -1897,7 +1900,8 @@ struct FoldSessionHostingTests {
         let model = rig.model
         rig.controller.foldReader.stub = { hinge.reported ? Pose.turnedFlat.reading : nil }
         rig.controller.screenReader.stub = {
-            hinge.reported ? ScreenFixtures.innerTurned() : ScreenFixtures.innerTurnedBeforeTheHinge()
+            guard hinge.reported else { return ScreenFixtures.innerTurnedBeforeTheHinge() }
+            return hinge.settled ? ScreenFixtures.innerTurned() : ScreenFixtures.innerTurnedUnsettled()
         }
         rig.driver.plan = .normal
         model.refreshPlan()
@@ -1957,6 +1961,37 @@ struct FoldSessionHostingTests {
         }
         let frame = try #require(first, "the guest's display did not appear")
         #expect(near(frame, Pose.turnedFlat.guest(whole: true)), "the guest's first frame is at \(frame)")
+    }
+
+    /// A hinge that reports late, past the scene's bound, with a reading that has not settled yet (the corner probe
+    /// still has the old window's size) is waited for: the start goes on under the hinge's bound and is made from the
+    /// settled reading, so Android is told the shape the display needs.
+    @Test func aHingeThatReportsLateWithAnUnsettledReadingStillBootsToldTheSettledShape() async throws {
+        let hinge = Hinge()
+        let rig = try await launchRig(hinge: hinge, hingeReportBound: .seconds(10))
+        defer { rig.end() }
+        let model = rig.model
+        let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+        let reports = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            hinge.settled = false
+            hinge.reported = true
+            rig.controller.foldReader.hingeDidChange?()
+            try? await Task.sleep(for: .milliseconds(100))
+            hinge.settled = true
+            rig.controller.foldReader.hingeDidChange?()
+        }
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(rig.driver.begun.isEmpty && model.edgesLink.held == nil, "the start waits for the settled reading")
+        await started.value
+        await reports.value
+        #expect(rig.driver.begun.count == 1)
+        let need = try #require(model.edgesNeed, "the reading settled")
+        #expect(model.edgesLink.outcome == .boot && model.edgesLink.held == need.payload, "the shape held is the settled one")
+        let layout = try #require(need.layout)
+        let size = try #require(
+            GuestDisplayLayout(scale: model.resolution, points: layout.guest.size, nativeScale: model.screenNativeScale))
+        #expect(model.edgesBootTelling(width: size.width, height: size.height) != nil, "the boot is told the shape")
     }
 
     /// A hinge that never reports holds a start at launch no longer than the bound: it then begins as it did

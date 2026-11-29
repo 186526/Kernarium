@@ -27,9 +27,11 @@ public enum FoldingModels {
 /// What a start at launch waits for on a folding iPhone before it decides the
 /// shape Android is told at boot: the hinge's first report.
 public enum FoldReportWait {
-    /// How long a start at launch waits for the hinge's first report, in all
-    /// from the beginning of its wait, before it starts with the reading it
-    /// has. The wait for the scene's first reading is shorter and runs first.
+    /// How long a start at launch waits for the hinge's first report and the
+    /// settled reading that comes with it, in all from the beginning of its
+    /// wait, before it starts with the reading it has. The wait for the
+    /// scene's first reading is shorter; a wait that has seen a folding phone
+    /// without its hinge keeps this bound to its end.
     public static let bound = Duration.milliseconds(1500)
 
     /// Whether `reading` is of a phone whose model folds and whose hinge has
@@ -39,11 +41,5 @@ public enum FoldReportWait {
     public static func awaitsHinge(_ reading: ScreenReading?) -> Bool {
         guard let reading, reading.device == .phone, reading.fold == nil else { return false }
         return FoldingModels.folds(model: reading.model)
-    }
-
-    /// The time a start at launch waits for the scene's reading in all: the
-    /// scene's own bound, or the hinge's where the reading waits for it.
-    public static func waitBound(for reading: ScreenReading?, scene: Duration, hinge: Duration) -> Duration {
-        awaitsHinge(reading) ? max(scene, hinge) : scene
     }
 }
