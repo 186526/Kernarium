@@ -17,6 +17,7 @@
 #include "virtio_gpu_device.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <functional>
 #include <string>
@@ -608,6 +609,140 @@ void theSpoolsBytesAreBounded()
     }, setup);
 }
 
+/* The backing the held rows give a resource: the guest's page at the offset
+ * of resourceAttachBacking(), 128 bytes. */
+constexpr std::size_t backingOffset = 0x300;
+constexpr std::size_t backingLength = 0x80;
+
+[[nodiscard]] std::vector<std::uint8_t> backingPattern(std::uint8_t first)
+{
+    std::vector<std::uint8_t> bytes(backingLength);
+    for (std::size_t index = 0; index < bytes.size(); ++index)
+        bytes[index] = static_cast<std::uint8_t>(first + index);
+    return bytes;
+}
+
+/* A resource with its backing made while the gate was open, whose bytes the
+ * guest has written. */
+[[nodiscard]] HeldSetup withABackedResource(std::uint8_t first, std::uint32_t bind = 2)
+{
+    HeldSetup setup = creationsSucceed;
+    setup.beforeHold = [first, bind](OpenGate& open) {
+        (void)sendOpen(open, resourceCreate3d(
+            heldContextId, 11, bind == 2 ? pipeTexture2d : pipeBuffer, bind));
+        (void)sendOpen(open, resourceAttachBacking(11));
+        const auto pattern = backingPattern(first);
+        std::memcpy(open.guest.memory().data() + backingOffset, pattern.data(), pattern.size());
+    };
+    return setup;
+}
+
+/* A transfer to the host is answered while the gate is closed with the bytes it
+ * reads copied from the guest's backing as they were when it arrived, from its
+ * offset on, and it runs on the copy when the gate opens, whatever the guest
+ * has put in its pages meanwhile. A transfer from the host, one of a resource
+ * a kept command made, one whose copy would pass the spool's bytes, one of a
+ * buffer that keeps its storage in the guest's pages, and one of a Venus
+ * context wait.
+ * Mutant: the transfer reads the guest's pages when it runs, or waits, or the
+ * copy is not bounded. */
+void aTransferToTheHostIsKeptWithTheBytesItReads()
+{
+    for (const std::uint64_t offset : {std::uint64_t {0}, std::uint64_t {0x10}}) {
+        withClosedGate([offset](Held& held) {
+            const auto transfer = send(held, transferHost3d(
+                GpuCommand::transferToHost3d, heldContextId, 11, offset));
+            const auto behind = send(held, fencedEmptySubmit(heldContextId, heldFenceId));
+            requireAnsweredWithoutTheGpu(held, 2, "a transfer to the host was not answered while held");
+            requireAnswersInOrder(held, {transfer, behind});
+            /* The guest reuses its pages once the transfer is answered. */
+            const auto reused = backingPattern(0xa0);
+            std::memcpy(held.guest.memory().data() + backingOffset, reused.data(), reused.size());
+            held.renderer.retireFences();
+            held.gate.release();
+            awaitCondition([&] { return !held.renderer.transferredBytes().empty(); });
+            settle(held.socket);
+            const auto sent = held.renderer.transferredBytes();
+            require(sent.size() == 1, "the transfer ran more than once");
+            const auto expected = backingPattern(0x20);
+            require(sent[0].size() == backingLength - offset &&
+                        std::equal(sent[0].begin(), sent[0].end(),
+                            expected.begin() + static_cast<std::ptrdiff_t>(offset)),
+                    "the transfer did not run on the bytes the guest had written when it sent it");
+            require(held.answered() == 2, "a request was answered twice");
+        }, withABackedResource(0x20));
+    }
+
+    requireItWaits("a transfer from the host was answered while held",
+        transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11), withABackedResource(0x20));
+    requireItWaits("a transfer past the end of the backing was answered while held",
+        transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11, backingLength), withABackedResource(0x20));
+    requireItWaits("a transfer of a buffer in the guest's pages was answered while held",
+        transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11), withABackedResource(0x20, virglBindCustom));
+    requireItWaits("a transfer of a resource that does not exist was answered while held",
+        transferHost3d(GpuCommand::transferToHost3d, heldContextId, 12), withABackedResource(0x20));
+
+    /* A resource a kept command ended is gone, though the device still has it. */
+    withClosedGate([](Held& held) {
+        const auto end = send(held, resourceUnref(11));
+        const auto transfer = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+        requireAnsweredWithoutTheGpu(held, 1, "the end of a resource was not answered while held");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 2; });
+        requireAnswersInOrder(held, {end, transfer});
+        require(held.guest.responseType(transfer) == GpuResponse::errorInvalidResource &&
+                    held.renderer.transferredBytes().empty(),
+                "a transfer of a resource a kept command ended was kept");
+    }, withABackedResource(0x20));
+
+    /* A resource made by a kept command has no backing of the device's yet. */
+    withClosedGate([](Held& held) {
+        const auto made = send(held, resourceCreate3d(heldContextId, 12));
+        const auto backed = send(held, resourceAttachBacking(12));
+        const auto transfer = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 12));
+        requireAnsweredWithoutTheGpu(held, 2,
+            "the creation and the backing of a resource were not answered while held");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 3; });
+        requireAnswersInOrder(held, {made, backed, transfer});
+        require(held.renderer.transferredBytes().empty(),
+                "a transfer of a resource made while held ran on a copy of pages it had no backing for");
+    }, withABackedResource(0x20));
+
+    /* A copy that would pass the spool's bytes waits, and is reported. */
+    HeldSetup small = withABackedResource(0x20);
+    const auto before = small.renderer;
+    small.renderer = [before](FenceHoldingRenderer& renderer) {
+        before(renderer);
+        renderer.setHeldSpoolBounds(64, sizeof(protocol::GpuTransferHost3d) + backingLength - 1U);
+    };
+    const auto text = captureStdout([&] {
+        requireItWaits("a transfer whose copy passes the spool's bytes was answered while held",
+            transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11), small);
+    });
+    require(text.find("bound_reached=1") != std::string::npos,
+            "the line of what the hold did does not say the bound was reached: " + text);
+
+    /* The copies count against the spool's bytes: the second of two transfers
+     * that would not fit together waits. */
+    HeldSetup two = withABackedResource(0x20);
+    const auto prepared = two.renderer;
+    two.renderer = [prepared](FenceHoldingRenderer& renderer) {
+        prepared(renderer);
+        renderer.setHeldSpoolBounds(
+            64, sizeof(protocol::GpuTransferHost3d) + backingLength + 100U);
+    };
+    withClosedGate([](Held& held) {
+        const auto first = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+        const auto second = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+        requireAnsweredWithoutTheGpu(held, 1,
+            "the second transfer was answered although the copies would pass the spool's bytes");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 2; });
+        requireAnswersInOrder(held, {first, second});
+    }, two);
+}
+
 /* A command that names a resource whose creation is parked is parked too, and
  * everything runs in the order it came: the device's view of the numbers has
  * not seen the creation, and a kept command is judged by the view, so the
@@ -969,6 +1104,7 @@ int main(int argc, char** argv)
         {"replay-order", theSpoolRunsInOrderWithoutItsFences},
         {"guest-page-buffers", aBufferInTheGuestsPagesWaits},
         {"named-by-parked", aCommandNamingAParkedCreationIsParkedToo},
+        {"transfer-to-host", aTransferToTheHostIsKeptWithTheBytesItReads},
         {"pipe-resource-blob", aPipeResourceAndTheBlobNamingItAreKept},
         {"bound-view", theViewOfKeptNumbersIsBoundedAcrossReHolds},
         {"bound-pipe-view", thePipeResourcesOfKeptCommandsAreBounded},

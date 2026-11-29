@@ -233,11 +233,13 @@ inline constexpr std::uint32_t pipeTexture2d = 2;
 
 /* A transfer between a resource and the guest's memory, either way. */
 [[nodiscard]] inline std::vector<std::uint8_t> transferHost3d(
-    GpuCommand command, std::uint32_t context, std::uint32_t resourceId)
+    GpuCommand command, std::uint32_t context, std::uint32_t resourceId,
+    std::uint64_t offset = 0)
 {
     protocol::GpuTransferHost3d transfer {};
     transfer.header.type = static_cast<std::uint32_t>(command);
     transfer.header.contextId = context;
+    transfer.offset = offset;
     transfer.box.width = 4;
     transfer.box.height = 4;
     transfer.box.depth = 1;

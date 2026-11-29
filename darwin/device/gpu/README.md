@@ -16,14 +16,17 @@ a capability set it has fetched, and a cursor command; and it answers as a
 success, keeps in order and runs when the gate opens, the Virgl submissions
 that only change state, create, draw or copy on the host, and the creation and
 destruction of Virgl contexts, resources, their backing and their attachment,
-and a client's PIPE_RESOURCE_CREATE with the host-memory blob that names it,
+a client's PIPE_RESOURCE_CREATE with the host-memory blob that names it, and
+a transfer to the host of a resource that has its backing (the bytes it reads
+are copied when it arrives, to the spool's 4 MiB, and it runs on the copy),
 with a fence answered when the command is kept and not run. What needs the
 host's GPU or its data waits, parked by the server in the order it came (at most
-4 MiB of requests, and no more than the rings hold): transfers, the commands
-that return host data, resource mapping, the scanout, every Venus command,
-anything that reads or writes the guest's pages when it runs (a buffer the
-renderer keeps in them: its creation, backing and end, and an inline write), and
-a command that would pass the spool's 4 MiB or 2,048 entries. The requests
+4 MiB of requests, and no more than the rings hold): transfers from the host
+and any that would pass the spool, the commands that return host data, resource
+mapping, the scanout, every Venus command, anything that reads or writes the
+guest's pages when it runs (a buffer the renderer keeps in them: its creation,
+backing and end, and an inline write), and a command that would pass the
+spool's 4 MiB or 2,048 entries. The requests
 behind a waiting one are answered all the same, and everything runs in the order
 it came when the gate opens, except that a request with a fence waits behind a
 waiting one that has one, because the guest retires its fences in order. A fence

@@ -362,6 +362,27 @@ public:
         record("transfer " + std::to_string(resourceId));
         return EINVAL;
     }
+    [[nodiscard]] int transferResourceFromBytes(
+        std::uint32_t resourceId,
+        std::uint32_t,
+        std::uint32_t,
+        std::uint32_t,
+        std::uint32_t,
+        const VirglRenderer::Box&,
+        std::span<const std::uint8_t> bytes) noexcept override
+    {
+        touch();
+        record("transferBytes " + std::to_string(resourceId));
+        std::lock_guard lock(transferMutex_);
+        transferred_.emplace_back(bytes.begin(), bytes.end());
+        return 0;
+    }
+    /* The bytes each transfer to the host was given, in order. */
+    [[nodiscard]] std::vector<std::vector<std::uint8_t>> transferredBytes() const
+    {
+        std::lock_guard lock(transferMutex_);
+        return transferred_;
+    }
     [[nodiscard]] int readResourceRectangle(
         std::uint32_t,
         std::span<std::uint8_t>,
@@ -523,6 +544,8 @@ private:
     mutable std::atomic_uint deviceMemoryReads_ {};
     std::atomic_bool creationsSucceed_ {};
     std::atomic_bool offersDeviceMemory_ {};
+    mutable std::mutex transferMutex_;
+    std::vector<std::vector<std::uint8_t>> transferred_;
     std::atomic<std::size_t> heldEntries_ {heldSpoolMaximumEntries};
     std::atomic<std::size_t> heldBytes_ {heldSpoolMaximumBytes};
     mutable std::vector<std::string> events_;
@@ -574,6 +597,9 @@ public:
     }
 
     [[nodiscard]] int socket() const noexcept { return socket_; }
+
+    /* The guest's page, which resources' backing points into. */
+    [[nodiscard]] std::span<std::uint8_t> memory() const { return ring_.memory(); }
 
     /* The guest suspends, or resumes: both rings, in order. */
     void enableRings(bool on) const

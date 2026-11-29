@@ -143,6 +143,14 @@ public:
         std::uint32_t layerStride,
         const VirglRenderer::Box& box,
         std::uint64_t offset) noexcept = 0;
+    [[nodiscard]] virtual int transferResourceFromBytes(
+        std::uint32_t resourceId,
+        std::uint32_t contextId,
+        std::uint32_t level,
+        std::uint32_t stride,
+        std::uint32_t layerStride,
+        const VirglRenderer::Box& box,
+        std::span<const std::uint8_t> bytes) noexcept = 0;
     [[nodiscard]] virtual int readResourceRectangle(
         std::uint32_t resourceId,
         std::span<std::uint8_t> destination,

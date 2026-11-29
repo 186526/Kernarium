@@ -350,6 +350,8 @@ private:
             pipeResourcesMade,
             /* A blob resource made of the pipe resource its blob ID names. */
             blobMade,
+            /* A transfer to the host, with its `payload`. */
+            transferToHost,
         };
 
         Type type {};
@@ -359,14 +361,18 @@ private:
         /* For a submission, the pipe resources its PIPE_RESOURCE_CREATE
          * commands make, each as pipeResourceKey() of its context and ID. */
         std::vector<std::uint64_t> pipeResources {};
+        /* For a transfer to the host, the bytes of the guest's backing that it
+         * reads, from its offset. */
+        std::vector<std::uint8_t> payload {};
     };
     [[nodiscard]] ResourceView resourceInView(std::uint32_t id) const;
     [[nodiscard]] bool contextInView(std::uint32_t id) const;
     /* The effect on the device's view of a command the spool may keep, or
-     * none when the command stays in its ring. Reads and changes nothing. */
+     * none when the command stays in its ring. Changes nothing of the view;
+     * a transfer to the host reads the guest's backing. */
     [[nodiscard]] std::optional<HeldEffect> heldEffect(
         std::span<const std::uint8_t> request,
-        const protocol::GpuControlHeader& header) const;
+        const protocol::GpuControlHeader& header);
     [[nodiscard]] bool capsetReadyWithoutRenderer(
         std::span<const std::uint8_t> request,
         const protocol::GpuControlHeader& header) const;
@@ -416,7 +422,15 @@ private:
      * their bytes, and what they will have made of the contexts and resources
      * by the time they have all run: a context or a resource that exists after
      * them (true) or not, and a resource's backing. Cleared when they have. */
-    std::deque<std::vector<std::uint8_t>> spool_;
+    /* A kept command's bytes, and for a transfer to the host the bytes it
+     * reads from the guest's backing, copied when it arrived. */
+    struct Spooled {
+        std::vector<std::uint8_t> bytes;
+        std::vector<std::uint8_t> payload;
+    };
+    std::deque<Spooled> spool_;
+    /* The bytes of the kept transfer that is running (replayOneSpooled). */
+    const std::vector<std::uint8_t>* replayPayload_ {};
     std::size_t spoolBytes_ {};
     std::uint64_t spoolAdded_ {};
     std::uint64_t spoolRun_ {};
