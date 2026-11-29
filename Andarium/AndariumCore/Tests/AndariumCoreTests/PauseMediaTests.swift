@@ -1426,6 +1426,39 @@ struct PauseMediaRestWordTests {
         #expect(rig.media.mediaPausedWords.isEmpty)
     }
 
+    /// With the background modes not available (`BackgroundModeAvailability.off`)
+    /// the mode in force is Pause for every stored choice: no card is planned
+    /// (and the plan carries the remote commands, so none is enabled), no remote
+    /// command reaches Android, and the output is never told the session is
+    /// paused, exactly as on main.
+    @Test func withTheModesOffThereIsNoCardNoRemoteCommandAndNoLevel() throws {
+        let offer = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .off)
+        for stored in BackgroundMode.allCases {
+            let inForce = offer.effective(stored)
+            let rig = try Rig(mode: inForce)
+            rig.play()
+            rig.controller.didEnterBackground()
+            rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+            rig.timers.advance(by: 30)
+            let state = rig.controller.mediaState
+            #expect(NowPlayingPlan.make(state: state, mode: inForce, now: rig.timers.now) == nil, "\(stored)")
+            #expect(!NowPlayingPlan.showsPaused(state: state, mode: inForce, now: rig.timers.now), "\(stored)")
+            rig.clearCalls()
+            for command in [RemoteCommand.play, .pause, .togglePlayPause, .nextTrack] {
+                rig.controller.remoteCommand(command)
+            }
+            #expect(!rig.calls.contains { $0.hasPrefix("dispatch") }, "\(stored)")
+            #expect(rig.media.mediaPausedWords.isEmpty, "\(stored)")
+        }
+        // The same walk with the modes on tells the output, so that the rows
+        // above prove the switch and not the rig.
+        let on = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .on)
+        let rig = try Rig(mode: on.effective(.media))
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords == [true])
+    }
+
     /// A session that says it plays while its sound is silent (a long quiet
     /// passage, a track gap) is not one that paused: the card may say paused
     /// for it, the output is told nothing and keeps playing its silence.
