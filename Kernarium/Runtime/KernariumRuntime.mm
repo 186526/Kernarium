@@ -3413,7 +3413,9 @@ int runtimeReadGuestMemory(kernarium_runtime_guest_memory* memory)
 
 int runtimeSetBackgroundThrottle(int enabled)
 {
-    const int changed = kernarium::vcpu::forEachCarrier(
+    /* The session record counts the time some thread was held down. */
+    return kernarium::vcpu::applyBackgroundThrottle(
+        enabled != 0,
         [enabled](thread_act_t thread) {
             thread_background_policy_data_t policy {
                 .priority = enabled != 0 ?
@@ -3426,9 +3428,6 @@ int runtimeSetBackgroundThrottle(int enabled)
                        reinterpret_cast<thread_policy_t>(&policy),
                        THREAD_BACKGROUND_POLICY_COUNT) == KERN_SUCCESS;
         });
-    /* The session record counts the time some thread was held down. */
-    uml::platform::noteBackgroundThrottle(enabled != 0 && changed > 0);
-    return changed;
 }
 
 int runtimeSetBackgroundQos(int raised)

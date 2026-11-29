@@ -9,6 +9,7 @@
 
 #include <cstring>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace kernarium::vcpu {
@@ -187,6 +188,24 @@ void openForBoot(QosRaise& raise, StopPending&& stopPending)
         (void)raise.close();
 }
 
+/* The turn of the throttle's note and of the end of a boot's policy: a throttle
+ * that listed the carriers before they were joined notes its result before the
+ * end of the boot's policy, not after it. */
+inline std::mutex backgroundThrottleTurn;
+
+/* Holds down (`enabled`) or releases the carriers that exist now with
+ * `apply(thread)`, which answers whether it changed that thread, and notes for
+ * the session record whether some thread stands held down. Returns how many
+ * threads it changed, or a negative value if the threads could not be listed. */
+template <typename Apply>
+[[nodiscard]] int applyBackgroundThrottle(bool enabled, Apply&& apply)
+{
+    std::lock_guard turn(backgroundThrottleTurn);
+    const int changed = forEachCarrier(std::forward<Apply>(apply));
+    ::uml::platform::noteBackgroundThrottle(enabled && changed > 0);
+    return changed;
+}
+
 /* The guest's carriers are gone, or about to be: what the application held on
  * them ends with them. The raise's overrides end while their threads live when
  * the object was closed before (`QosRaise::close`); this is for what is still
@@ -195,6 +214,7 @@ void openForBoot(QosRaise& raise, StopPending&& stopPending)
 inline void endBackgroundPolicy(QosRaise& raise)
 {
     (void)raise.set(false);
+    std::lock_guard turn(backgroundThrottleTurn);
     ::uml::platform::noteBackgroundThrottle(false);
 }
 

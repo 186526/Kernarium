@@ -530,6 +530,63 @@ void aStopRacingABootsOpenLeavesTheRaiseClosed()
     }
 }
 
+/* A throttle that listed the carriers before they were joined notes its result
+ * before the end of the boot's policy, so the meter does not count a boot that
+ * has no throttled thread. */
+void aThrottleStillUnderWayDoesNotOutliveTheEndOfTheBoot()
+{
+    namespace platform = uml::platform;
+    using namespace std::chrono_literals;
+    platform::forgetBackgroundFigures();
+    Worker carrier {"uml-vcpu-0-carrier"};
+    kernarium::vcpu::QosRaise raise;
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool inside = false;
+    bool release = false;
+    std::thread throttle {[&] {
+        const int result = kernarium::vcpu::applyBackgroundThrottle(true, [&](thread_act_t) {
+            std::unique_lock lock(mutex);
+            inside = true;
+            changed.notify_all();
+            changed.wait(lock, [&] { return release; });
+            return true;
+        });
+        require(result == 1, "the throttle did not take the carrier");
+    }};
+    {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [&] { return inside; });
+    }
+    std::thread end {[&] { kernarium::vcpu::endBackgroundPolicy(raise); }};
+    /* The end comes while the throttle still lists. */
+    std::this_thread::sleep_for(50ms);
+    {
+        std::lock_guard lock(mutex);
+        release = true;
+    }
+    changed.notify_all();
+    throttle.join();
+    end.join();
+    const auto ended = platform::backgroundFigures().throttle_ns;
+    std::this_thread::sleep_for(20ms);
+    require(platform::backgroundFigures().throttle_ns == ended,
+        "a throttle that finished after the end of the boot went on counting for the next");
+    /* A throttle that lists the carriers a boot has counts. */
+    require(kernarium::vcpu::applyBackgroundThrottle(true, [](thread_act_t) { return true; }) == 1,
+        "the throttle did not take the carrier");
+    std::this_thread::sleep_for(20ms);
+    require(platform::backgroundFigures().throttle_ns > ended, "a throttle in force was not counted");
+    kernarium::vcpu::endBackgroundPolicy(raise);
+    /* One that takes nothing counts nothing. */
+    require(kernarium::vcpu::applyBackgroundThrottle(true, [](thread_act_t) { return false; }) == 0,
+        "the throttle changed a thread it was told it could not");
+    const auto none = platform::backgroundFigures().throttle_ns;
+    std::this_thread::sleep_for(20ms);
+    require(platform::backgroundFigures().throttle_ns == none, "a throttle that took no thread was counted");
+    platform::forgetBackgroundFigures();
+}
+
 /* No carrier, no raise: the call says zero and holds nothing. */
 void noCarriersNoRaise()
 {
@@ -581,6 +638,7 @@ int main()
     theThrottleIntervalEndsWithTheCarriers();
     aStopInTheGapBetweenTwoBootsLeavesTheRaiseClosed();
     aStopRacingABootsOpenLeavesTheRaiseClosed();
+    aThrottleStillUnderWayDoesNotOutliveTheEndOfTheBoot();
     noCarriersNoRaise();
     theTimeOfTheRaiseIsCounted();
     callsFromSeveralThreadsDoNotLeak();
