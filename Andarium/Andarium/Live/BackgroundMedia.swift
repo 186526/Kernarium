@@ -180,6 +180,13 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// The runtime's page-cache trimming, which may wait for the guest's
     /// console.
     private let trimming: @Sendable (Bool) -> Int32
+    /// The runtime's raise of the vCPU threads' quality of service, which
+    /// answers the number of threads it changed.
+    private let raising: @Sendable (Bool) -> Int32
+    /// Whether the raise is asked of the runtime at all: a harness launch
+    /// that states `default` (`BackgroundQoSLaunch`) leaves the vCPUs as they
+    /// were before it.
+    private let raisesQoS: Bool
     /// How long after a refusal the trim is asked again, and how often.
     private let retryDelay: DispatchTimeInterval
     private let attempts: Int
@@ -198,6 +205,8 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     init(
         queue: DispatchQueue, bound: GuestGPUHoldBound, owner: GuestRunOwner = GuestRunOwner(),
         trimming: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_page_cache_trimming($0 ? 1 : 0) },
+        raising: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_background_qos($0 ? 1 : 0) },
+        raisesQoS: Bool = BackgroundQoSLaunch.raises(in: ProcessInfo.processInfo.environment),
         gpuHoldWhenIdle: @escaping @Sendable (UInt32, UInt32) -> GuestGPUIdleHold = {
             GuestGPUIdleHold.hold(quietMilliseconds: $0, limitMilliseconds: $1)
         },
@@ -211,6 +220,8 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         self.now = now
         self.owner = owner
         self.trimming = trimming
+        self.raising = raising
+        self.raisesQoS = raisesQoS
         self.retryDelay = retryDelay
         self.attempts = attempts
         self.microphone = microphone
@@ -301,6 +312,12 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     func setBackgroundThrottle(_ enabled: Bool) {
         let changed = kernarium_runtime_loader_set_background_throttle(enabled ? 1 : 0)
         print("Andarium: guest vCPUs \(enabled ? "throttled" : "restored") (\(changed) thread(s))")
+    }
+
+    func setBackgroundBoost(_ raised: Bool) {
+        guard raisesQoS else { return }
+        let changed = raising(raised)
+        print("Andarium: guest vCPUs \(raised ? "raised to user-initiated" : "back to their own") (\(changed) thread(s))")
     }
 
     func setMicrophoneClosed(_ closed: Bool) {

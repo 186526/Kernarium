@@ -822,7 +822,9 @@ address space holds, so this is a fallback.
   local media and its sound reaches the host's output (`MediaRule`), the guest
   keeps running with its screen off (the power key, the GPU held, the page
   cache trimmed, and the vCPUs at the system's background priority while no
-  sound reaches the output: the sound path has about 20 ms of slack), its
+  sound reaches the output: the sound path has about 20 ms of slack; while it
+  does, the vCPUs run at the user-initiated quality of service, which is the
+  lift of the throttle and ends with it), its
   storage is
   written back every minute and at a memory warning, and iOS shows the Now
   Playing card and the remote commands (`NowPlayingCenter`) that reach Android's
@@ -1989,8 +1991,8 @@ is on. `AndariumCore/Adb` speaks the protocol.
   an erase), so the tiles and the chooser answer while Android is off. The
   automatic listing of a run is its first: it is made 60 s after Android
   reports its boot complete, so that nothing starts in the guest while it
-  settles, and again when a pause for space that kept it from being made is
-  over. Earlier asks come from opening the chooser, from an installed app, from
+  settles, and again when a pause for space, or the application's being away,
+  kept it from being made and is over. Earlier asks come from opening the chooser, from an installed app, from
   a launch that found its app missing, and, at once and with its app still
   opening, from the request that began the boot for an app the cached list does
   not name. The row is offered in a normal session until a listing finds that
@@ -2204,6 +2206,9 @@ keeps nothing.
 run (`BackgroundModeAvailability`, read once at the launch); any other value, and
 none, leaves Pause as the only mode. It states nothing else, so a launch that
 states only it is still the person's own, and the Preview takes `-backgroundModes on`.
+`ANDARIUM_BACKGROUND_QOS` (`user-initiated`, the default, or `default`) states
+whether the vCPUs run at the user-initiated quality of service while a sound is
+lifted behind the screen; `default` leaves them as the system has them.
 `ANDARIUM_HAPTICS=0` plays none of the guest's haptics on the device for that
 launch, as with the Haptics switch off, and leaves the stored switch alone; any
 other value states nothing. A launch that states only it is still the person's

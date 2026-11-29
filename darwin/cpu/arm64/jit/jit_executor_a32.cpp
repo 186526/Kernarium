@@ -133,6 +133,9 @@ JitExecutor::Implementation::translate_a32_single(
 [[nodiscard]] Event JitExecutor::Implementation::run_a32_single(
     CpuState &cpu, StaticGuestMemory &memory, std::size_t &executed) {
   executed = 0;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  sample_dispatch();
+#endif
   alignas(8) std::array<std::byte, 4> bytes{};
   const auto key = cpu.pc;
   const auto code = fetch_a32_code(memory, key, bytes);
@@ -301,9 +304,15 @@ JitExecutor::Implementation::translate_a32_single(
   }
   if (pending_source)
     train_indirect(*pending_source, *block);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  sample_dispatch();
+#endif
   std::uint32_t deferred_exclusive = 0;
   const auto execute_native = [&](JitFunction function,
                                   bool tracked_stores) -> Event {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    count_dispatch();
+#endif
     if (tracked_stores)
       tracked_store_ranges_.fill({});
     std::uint8_t link_capabilities =

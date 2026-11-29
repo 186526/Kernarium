@@ -14,6 +14,9 @@ import Testing
 @MainActor
 private final class Log {
     var calls: [String] = []
+    /// The throttle and the vCPU raise in the order they were asked, with the
+    /// quiesce that must come after the end of both.
+    var lift: [String] = []
 }
 
 @MainActor
@@ -36,6 +39,7 @@ private final class KeptPauseFake: PauseEffects {
     }
     func quiesceGuest(reason: String, until deadline: DispatchTime?) {
         log.calls.append("quiesce(\(reason),\(deadline == nil ? "nowait" : "wait"))")
+        log.lift.append("quiesce")
     }
     func resumeGuest(finished: @escaping @MainActor () -> Void) {
         log.calls.append("resume")
@@ -75,7 +79,11 @@ private final class KeptMediaFake: MediaBackgroundEffects {
         return display == false
     }
     func setPageCacheTrimming(_ enabled: Bool) { log.calls.append("trim(\(enabled))") }
-    func setBackgroundThrottle(_ enabled: Bool) { log.calls.append("throttle(\(enabled))") }
+    func setBackgroundThrottle(_ enabled: Bool) {
+        log.calls.append("throttle(\(enabled))")
+        log.lift.append("throttle(\(enabled))")
+    }
+    func setBackgroundBoost(_ raised: Bool) { log.lift.append("boost(\(raised))") }
     func setMicrophoneClosed(_ closed: Bool) { log.calls.append(closed ? "mic(closed)" : "mic(open)") }
     func setAudioBackground(_ mode: AudioBackground) {
         log.calls.append("audio(\(["front", "paused", "media"][mode.rawValue]))")
@@ -184,7 +192,11 @@ private struct Rig {
 
     var calls: [String] { log.calls }
     var markerArmed: Bool { FileManager.default.fileExists(atPath: marker.url.path) }
-    func clearCalls() { log.calls.removeAll() }
+    var lift: [String] { log.lift }
+    func clearCalls() {
+        log.calls.removeAll()
+        log.lift.removeAll()
+    }
 
     /// Android plays something, as it may while the guest is kept.
     func play(_ session: MediaSession = musicSession()) {
@@ -1665,5 +1677,63 @@ struct PauseKeptModeChangeTests {
         rig.clearCalls()
         choose(.pause, in: rig)
         #expect(rig.calls.isEmpty)
+    }
+}
+
+// MARK: The raise of the vCPUs' quality of service in a window
+
+/// A guest kept for its window follows the same rule as a guest kept for its
+/// media: raised exactly while its throttle is lifted for a sound.
+@MainActor
+struct PauseKeptBoostTests {
+    @Test func soundInAWindowRaisesTheVcpusAndSilenceEndsTheRaiseBeforeTheThrottle() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        #expect(rig.controller.isBoosted && !rig.controller.isThrottled)
+        rig.clearCalls()
+        rig.controller.audioEvent(.silence)
+        #expect(rig.lift == ["boost(false)", "throttle(true)"])
+        rig.controller.audioEvent(.sound)
+        #expect(rig.lift == ["boost(false)", "throttle(true)", "throttle(false)", "boost(true)"])
+    }
+
+    /// The trim stands with the measures of a window too, whatever the sound
+    /// does to the throttle; the return asks it off.
+    @Test func theTrimOfAWindowStandsWhateverTheSoundDoes() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        #expect(rig.calls.contains("trim(true)"))
+        rig.clearCalls()
+        rig.controller.audioEvent(.silence)
+        rig.controller.audioEvent(.sound)
+        #expect(!rig.calls.contains { $0.hasPrefix("trim") })
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.calls.filter { $0.hasPrefix("trim") } == ["trim(false)"])
+    }
+
+    @Test func aWindowWaitedForIsNeverRaisedAndTheEndOfAWindowEndsTheRaiseBeforeTheQuiesce() throws {
+        let waiting = try Rig.pictureInPicture()
+        waiting.play()
+        waiting.controller.didEnterBackground()
+        #expect(!waiting.controller.isBoosted)
+        waiting.controller.windowDidStart()
+        #expect(waiting.controller.isBoosted)
+        waiting.clearCalls()
+        waiting.controller.windowDidStop()
+        let quiesce = try #require(waiting.lift.firstIndex(of: "quiesce"))
+        #expect(waiting.lift[..<quiesce].contains("boost(false)"))
+        #expect(!waiting.controller.isBoosted)
+        let returned = try Rig.pictureInPicture()
+        returned.play()
+        returned.controller.didEnterBackground()
+        returned.controller.windowDidStart()
+        returned.clearCalls()
+        returned.controller.willEnterForeground()
+        #expect(returned.lift == ["boost(false)"])
     }
 }
