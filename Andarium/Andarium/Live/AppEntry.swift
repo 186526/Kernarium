@@ -215,6 +215,7 @@ struct AppEntry {
         // A harness launch can keep the device's haptics silent for its run
         // (`HapticsLaunch`); the person's switch stays as stored.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
+        model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
 
         let markerDirectory = launch.instance == nil ? Self.supportDirectory() : locations.directory
         let marker = PauseMarker(url: markerDirectory.appendingPathComponent("pause.json"))
@@ -336,6 +337,7 @@ struct AppEntry {
         // The side keys play their feedback here too: a launch that keeps the
         // phone silent does so on this path as on the ordinary one.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
+        model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
         let probe = InputProbe()
         model.inputProbe = probe
         // A probe that states iOS's thermal state runs the thermal session

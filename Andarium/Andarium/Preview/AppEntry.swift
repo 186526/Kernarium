@@ -89,6 +89,12 @@ struct AppEntry {
     /// The stored "Screen area" this run starts with ("-screenArea safeArea",
     /// "bottom" or "whole"); absent, the default.
     var screenArea: ScreenArea?
+    /// Whether the run makes the two background modes that keep Android
+    /// running behind the screen available ("-backgroundModes on"), as the
+    /// application's launch setting `ANDARIUM_BACKGROUND_MODES=on` does;
+    /// absent, they are off, as in every shipped build, and the screens of the
+    /// Background section are not drawn.
+    var backgroundModes = BackgroundModeAvailability.off
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -117,7 +123,8 @@ struct AppEntry {
             sideKeysIdleOpacity: defaults.string(forKey: "sideKeysIdleOpacity").flatMap { Int($0) },
             sideKeysIdleDelay: defaults.string(forKey: "sideKeysIdleDelay").flatMap { Int($0) },
             displayEdges: defaults.string(forKey: "displayEdges").flatMap { Int($0) },
-            screenArea: defaults.string(forKey: "screenArea").flatMap(ScreenArea.init(rawValue:))
+            screenArea: defaults.string(forKey: "screenArea").flatMap(ScreenArea.init(rawValue:)),
+            backgroundModes: BackgroundModeAvailability(launchValue: defaults.string(forKey: "backgroundModes"))
         )
     }
 
@@ -235,6 +242,7 @@ struct AppEntry {
             createRequirementBytes: PreviewData.createRequirementBytes
         )
         applyDisplay(to: model)
+        model.backgroundModes = backgroundModes
         if let displayEdges { model.system.displayEdges = displayEdges }
         if let screenArea { model.screenArea = screenArea }
         model.sideKeysIdleOpacity = SideKeysPreference.clampedIdleOpacity(Double(sideKeysIdleOpacity ?? 100) / 100)

@@ -15,6 +15,11 @@ import UIKit
 ///         xcodebuild test -scheme Andarium -destination 'platform=iOS Simulator,id=<simulator>' \
 ///         -only-testing:AndariumTests/MediaBackgroundGuestTests
 ///
+/// The two modes are not available unless the launch says so
+/// (`ANDARIUM_BACKGROUND_MODES=on`), so each case that keeps a guest running
+/// turns them on in its model, and the run is best given the setting as well
+/// (`TEST_RUNNER_ANDARIUM_BACKGROUND_MODES=on`).
+///
 /// The image's music player plays a tone the test writes to the guest's
 /// storage. The accepted image carries the media reader tool (every release
 /// from r30 on), so each case states what its model says of the passthrough:
@@ -95,6 +100,7 @@ struct MediaBackgroundGuestTests {
         try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
             offered = model.mediaPassthroughOffered
             model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
             runtime?.makeMediaSource = { DumpMediaSource(shell: AdbGuestShell(operations: $0)) }
@@ -164,6 +170,7 @@ struct MediaBackgroundGuestTests {
         try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
             offered = model.mediaPassthroughOffered
             model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
             runtime?.makeMediaSource = { _ in NoSession() }
@@ -199,6 +206,7 @@ struct MediaBackgroundGuestTests {
             // choice is Media.
             offered = model.mediaPassthroughOffered
             model.mediaPassthroughOffered = false
+            model.backgroundModes = .on
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
         }) { model, operations in
@@ -271,6 +279,7 @@ struct MediaBackgroundGuestTests {
         try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
             offered = model.mediaPassthroughOffered
             model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
             runtime?.makeMediaSource = { DumpMediaSource(shell: AdbGuestShell(operations: $0)) }
@@ -420,6 +429,7 @@ struct MediaBackgroundGuestTests {
             // the other cases do; a release's manifest says it itself.
             offered = model.mediaPassthroughOffered
             model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
             model.guest?.background = .media
             runtime = try #require(model.driver as? LiveRuntime)
             runtime?.makeMediaSource = { operations in
@@ -719,6 +729,7 @@ struct MediaBackgroundGuestTests {
     /// out here too (it does nothing in the foreground).
     private static func restore(_ runtime: LiveRuntime?, offered: Bool) {
         runtime?.model?.mediaPassthroughOffered = offered
+        runtime?.model?.backgroundModes = BackgroundModesLaunch.availability(in: ProcessInfo.processInfo.environment)
         runtime?.makeMediaSource = LiveRuntime.productionMediaSource
         returnToForeground()
     }
