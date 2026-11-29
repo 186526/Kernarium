@@ -874,7 +874,7 @@ void JitCompilerFamilies::emit_linked_exit(std::uint64_t target,
 
 void JitCompilerFamilies::emit_indirect_linked_exit(
     unsigned target_host, bool writes_link, std::uint64_t source_pc,
-    std::size_t count, bool target_table) {
+    std::size_t count, IndirectTargetTable table) {
   auto &emitter = *static_cast<Arm64Emitter *>(family_emitter_);
   /*
    * Preserve the architectural target before BLR can replace a resident X30
@@ -917,6 +917,7 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
   const auto matched = emitter.make_label();
   const auto miss = emitter.make_label();
   const auto fallback = emitter.make_label();
+  const auto lookup = emitter.make_label();
   const auto undo_and_return_to_cpp = emitter.make_label();
   /* The site is in x13 (x11 where the registers stay in the host), the
    * matched record in x12 (x10). */
@@ -941,7 +942,7 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
   load_entry(offsetof(JitIndirectLink, entries) +
              sizeof(JitIndirectLinkEntry));
   emitter.compare_register(8, 9);
-  if (target_table) {
+  if (table == IndirectTargetTable::aarch32) {
     emitter.branch_condition(matched, 0); // EQ
     /* Neither cell holds the target: its entry in the executor's table, if
      * it was trained in this context, names the record x12. x13 stays the
@@ -956,6 +957,10 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
     emitter.load_pair_x(16, record, record, 0);
     emitter.compare_register(9, 16);
     emitter.branch_condition(miss, 1); // NE
+  } else if (table == IndirectTargetTable::a64) {
+    /* A cell hit falls into the matched code below, as it does without a
+     * table; a miss of both cells takes the lookup placed after it. */
+    emitter.branch_condition(lookup, 1); // NE
   } else {
     emitter.branch_condition(miss, 1); // NE
   }
@@ -975,6 +980,39 @@ void JitCompilerFamilies::emit_indirect_linked_exit(
   emitter.branch_condition(fallback, 3); // LO
 
   emitter.branch_register(site_register);
+
+  if (table == IndirectTargetTable::a64) {
+    emitter.bind(lookup);
+    /* Neither cell holds the target. Only a word-aligned address below 2^48
+     * can name a table entry (the key below ORs its marker into the target,
+     * so any other target would alias one that can); the rest go to the
+     * executor, which faults them as before. */
+    emitter.emit(0xf250'451fU); // tst x8, #0xffff000000000003
+    emitter.branch_condition(miss, 1); // NE
+    // eor x12, x8, x8, lsr #14: the index of jit_a64_target_index().
+    emitter.emit(0xca40'0000U | (14U << 10) | (8U << 16) | (8U << 5) | record);
+    emitter.ubfm(record, record, 2, 1U + jit_indirect_target_bits);
+    if (const auto salt = jit_a64_target_salt(source_key); salt != 0U) {
+      emitter.load_constant(16, salt);
+      emitter.emit(0xca00'0000U | (16U << 16) | (record << 5) | record);
+    }
+    emitter.load_x(16, 19, offsetof(JitChainState, indirect_targets));
+    emitter.add_shifted(record, 16, record, 4);
+    /* x9: jit_a64_target_key() of the target, with bit 62 (and bit 61 in a
+     * top-byte-ignore translation) ORed into x8. */
+    emitter.emit(top_byte_ignore_ ? 0xb243'0509U : 0xb242'0109U);
+    emitter.load_pair_x(16, record, record, 0);
+    emitter.compare_register(9, 16);
+    emitter.branch_condition(miss, 1); // NE
+    /* The entry's record names the translation the target had when it was
+     * trained, in whatever context that was. It is the target's here only
+     * if the record was activated in this chain's epoch. */
+    emitter.load_x(9, record, offsetof(JitBlockLink, activation_epoch));
+    emitter.load_x(16, 19, offsetof(JitChainState, indirect_target_tag));
+    emitter.compare_register(9, 16);
+    emitter.branch_condition(miss, 1); // NE
+    emitter.branch(matched);
+  }
 
   emitter.bind(miss);
   emitter.store_x(8, 15, offsetof(CpuState, pc));

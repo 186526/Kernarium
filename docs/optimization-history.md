@@ -716,6 +716,17 @@ GB5 Ray Tracing spent over a third of its vCPU samples in those switches at
 | Keep the FP environment live across helper exits | Rejected before building. The remaining switches are real page crossings, under 1 percent of any workload, against a change to environment code the gadget engine shares. |
 | Share the semantic load/store handlers' transfer block in one helper | Rejected twice. `load_store_unsigned` and `load_store_other` end in the same 30 lines, but a shared helper changed both handlers' lowering and measured slower even against a layout-only pad. A pad reproduces a layout shift, not a change inside the handler. |
 
+## JIT release stores
+
+Locks, reference counts and write barriers store with release ordering, and
+the JIT ended its block at every STLR, STLUR and LDAPUR in a C++ helper (the
+stores under the exclusive-memory mutex): a loop of them cost about 70 to 100
+host cycles a guest instruction against 3 to 7 on the gadget engine.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Run STLR, STLUR and LDAPUR (every size and sign form) as the host's own release and acquire accesses on the translated address, with the block's ordinary store publication and tracking | Accepted. A loop of them costs about 1 to 4 cycles, ahead of the gadget engine, and the block no longer ends at each. The helper's mutex was not what made a release store safe: the published block store fails the reservations of the granule it writes and the exclusive helpers wait it out, as for any store. Only a misaligned address keeps the helper, since the architecture's alignment rule and LSE2's in-block case are decided there. A helper exit is for what the lowering cannot do alone; a store that can borrow an ordinary store's publication keeps its guarantee without one. |
+
 ## JIT top-byte ignore
 
 Android tags heap pointers, so an Android guest always runs with top-byte
@@ -730,6 +741,21 @@ on the gadget engine.
 | Put the setting in the translation key and strip at compile time | Accepted. The setting is constant over a guest entry, so it joins a block's key (bit 61 of an A64 key) and the compiler emits one `ubfx` or nothing; a guest with the setting off also got faster. A link checkpoint storing the key as the next PC must mask the mode bit. |
 | Test the setting inline and strip with one branch or a branchless mask | Rejected. Both removed the exit but cost a guest with the setting off 5 to 12 percent on memory-dense probes: only a decision made at compile time takes the test off every access's path. |
 | What remains of the Android gap | Not chased. The JIT guest's remaining cost is translating cold code once (publishing blocks, finding identical blocks in the shared cache, link and dispatch tables), not memory exits. |
+
+## JIT code changes and chains
+
+A change to guest code, a flush of an unrelated page among them, emptied the
+executor's link context: every chain of the address space came apart and
+re-formed one block per executor call, each with a validation against guest
+memory. A loop of 500 blocks with a flush every other pass ran 75 host
+instructions per guest instruction against 7.4 without the flush, and the
+gadget engine's 50.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| Deactivate only the link records whose guest bytes a changed range covers, and keep the epoch, the sites and the table entries; take the whole context apart when the history cannot name the change | Accepted. The same loop runs 9.9 host instructions per guest instruction with a flush every other pass and 12.2 with one every pass (the gadget engine: 50 and 90); a loop with no flush is unchanged. A record keeps the extent of its translation and the ranges are tested against it, so a block that straddles two pages goes with either. Everything the history cannot name still wipes: a flush of the whole address space, a ring that has moved on, more than 32 changes since the context was last entered. Sites and table entries name records, and a record refuses while it is inactive, so they stay trained; a block's own epoch stamp no longer says its record is active, so activation looks at the record. |
+| Index the active records by page, so a change walks the records of its pages | Not built. In a boot to the launcher on the JIT about two in three code changes were ranged and walked about 700 records for 15 to 20 microseconds, 0.1% of the boot's CPU time, and retired fewer than one record in 5,000 of what they walked; the walk is not what a boot pays. The rest were whole-space changes (a frame Linux wrote that the address space holds): the history cannot name where its translations stand, which only a per-frame record of the holders' addresses could, and that is not a ranged form of this mechanism. |
+| Bump the epoch and carry the surviving records into it | Not built. It resets every site's cells at every change, which the wipe does and which costs a miss per indirect branch; keeping the epoch costs the activation a load of the record. |
 
 ## JIT cold code per process
 
@@ -774,6 +800,24 @@ compute-bound guest's) before and after each change.
 | Share the register write-back and epilogue among a block's exits whose write-backs are identical (one tail a block, each exit branching to it); one exit thunk for the whole arena was not built | Dropped. An AArch32 or T32 block keeps R0-R14 resident, so every exit writes back the same fifteen registers, while an A64 exit writes back what the path to it dirtied and almost none match. Against the epilogue row in same-day Android runs, aligned bytes per guest instruction fell 1.1% for A64, 9.2% for AArch32 and 10.7% for T32, the cache cleared 1.4% less often per million compilations, blocks compiled did not fall (1.1% more), and host instructions per guest instruction rose 7.3% (the ranges do not overlap) with 4.2% more CPU time per instruction: the shared tail is another branch on every exit that returns to the dispatcher, and the A64 blocks that dominate an Android guest have little to share. A thunk for the whole arena would not reach every exit (a branch spans 128 MiB and a one-vCPU arena is larger), would be emitted again after every arena reset, and would need a copy in each of the tracked-store and single-instruction arenas, for a saving the in-block tail has already shown to be small for A64. |
 | Take bytes from the tracked-store arena (8% of an executor's budget, 5.4 MB at four vCPUs) for the code arena | Not built. A scratch count over nine Android runs (boot, Settings, app launches) found the arena a third full on average when the cache cleared (1.7 to 1.9 MB), full to the point of an emptying of its own in 8% to 11% of the cycles between clears (108 to 158 emptyings in 1,300 to 1,560 clears), and its variants 2.6% to 2.9% of all compilations. An arena that fills in one cycle of ten would retranslate more variants, each a compilation, in exactly the cycles that already pay for it, and the bytes it could give up are a few percent of the code arena. |
 | Merge a block's identical literal-pool slots (a constant, address or relocation that two loads share) | Dropped. A block's pool took one slot for every use of a value, and the emitter's finish step now gives slots with the same value, relocation kind and key one slot. Against the epilogue row in same-day Android runs (four an arm), aligned bytes per guest instruction fell 5.6% for A64, 5.0% for AArch32 and 5.5% for T32 and the cache cleared 5.5% less often per million compilations, but blocks compiled per billion guest instructions did not fall (0.7% more) and host instructions per guest instruction rose 4.4% (the spreads overlap). The gain is density alone: the denser cache did not show as fewer compilations, the merge scans every pool in every compilation, and the saved-word arena of the first row ran out for 0.5% of installs instead of 0.15%. |
+
+## JIT indirect-branch targets
+
+A RET with more callers than its site has cells, or a BLR or BR with more
+targets, left the chain at every execution: a site holds two targets, and a
+miss returns to the executor, which trains a cell and re-enters. Loops of
+returns to eight call sites cost about 25 host cycles a guest instruction
+against 6 on the gadget engine, and a call through a table of four to eight
+functions 11 against 7.5.
+
+| Attempt | Disposition and lesson |
+| --- | --- |
+| After a site's two cells, look the target up in the executor's direct-mapped table of trained targets (the AArch32 translations' table, now shared), keyed on the target's PC and the translation's top-byte-ignore bit and checked against the epoch of the chain | Accepted. A return to eight call sites costs about 2.3 cycles a guest instruction, a call through eight functions about 1.5, both ahead of the gadget engine, and the rows that hit the cells (one or two targets, integer and pointer-chasing loops) retire the same host instructions as before. The key is exact, so a target that is not a word-aligned address below 2^48 never reaches an entry and faults as it did; the record the entry names must have been activated in the chain's own epoch, which a code change or another address space breaks. The table is one 64 KiB allocation per executor that the cache budget already charged, now made at the first A64 run. |
+| Index the A64 table by the target alone, as the AArch32 table is | Dropped. The cells are trained by misses, and a lookup that hits hides the miss: when two sites reach one target (every function's RET returns to its callers), the second finds the first one's entry, never misses, never trains its cells and pays the lookup at every branch. A bimorphic call site ran 12% more host instructions than without a table. Each site's entries now sit where its own key sends them (an index xor of a hash of the site), so a site trains the targets it sees; a collision only costs time. A counter of trains per site catches it where the host instruction count of a loop would not. |
+| Place the lookup between the second cell's compare and the matched path | Dropped. A hit of the second cell became a taken branch over the lookup: no instruction more, but a site with exactly two targets ran 13% slower in cycles. The lookup follows the matched path instead and rejoins it with a branch, so a cell hit keeps its straight line. A layout where the hit falls through is part of the change, not a refinement of it. |
+| Keep the epoch in the entry's key, as the AArch32 table does | Dropped. An A64 PC leaves 13 bits above bit 47 below the key's markers, so the tag wraps after 8192 context changes, which a guest that writes code reaches, and a wrapped tag could run another address space's code. The record's own activation epoch is exact and costs two loads and a compare on the lookup path. |
+| Promote a table hit into the site's next cell, as the gadget engine's lookup does | Dropped. A site whose hot target the cold ones displaced from its two cells (one target in six of eight calls, two others once each) ran about 4% faster, and with the hot one in five of eight and three others once each no faster, while a site that cycles more targets than it has cells paid a load and a store pair at every branch for cells that never hit: 7 to 11% slower for returns and 16 to 20% for calls through a table (cycles per guest instruction, alternating runs, medians). A hit that trains nothing is cheaper than one that trains cells the next branch will not use. |
+| A ring of return records, as the gadget engine keeps for returns | Not built. The table alone leaves every polymorphic row ahead of the gadget engine, and a ring would add a push to every call and a pop to every return, which the monomorphic rows (1.2 cycles a guest instruction) would pay for. |
 
 ## AArch32 JIT: floating-point environment
 

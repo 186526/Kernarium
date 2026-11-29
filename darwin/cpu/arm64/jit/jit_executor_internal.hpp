@@ -8,6 +8,7 @@
 #include "jit_executor.hpp"
 #include "jit_publication.hpp"
 #include "jit_runtime_contract.hpp"
+#include "uml_darwin_static_mmu.h"
 
 #include <array>
 #include <cstddef>
@@ -234,11 +235,31 @@ private:
   void discard_links() noexcept;
   void deactivate_links() noexcept;
   void deactivate_indirect_links() noexcept;
+  /* Deactivates the active records of the link context whose translations
+   * were made from guest code that one of `ranges` covers. */
+  void deactivate_links_overlapping(
+      std::span<const darwin_uml_static_code_change> ranges) noexcept;
+  /* Brings the selected link context from the code changes it was current at
+   * (`from`) to `to` by deactivating only the records the changes touch.
+   * False, with nothing changed, when the history cannot say what changed
+   * (a ring that has moved on, more changes than a query takes, a flush of
+   * the whole address space): the caller then deactivates everything. */
+  [[nodiscard]] bool retire_changed_code(unsigned long generation,
+                                         std::uint64_t from,
+                                         std::uint64_t to) noexcept;
   void prepare_links(unsigned long generation, std::uint64_t changes);
   void refresh_cached_link_target(std::uint64_t key);
   [[gnu::noinline]] void refresh_link(CompiledBlock &block);
+  /* Whether the block's record was refreshed in this epoch and has not been
+   * deactivated since: retire_changed_code() keeps the epoch, so the
+   * block's own stamp no longer says it. */
+  [[nodiscard]] bool link_is_current(const CompiledBlock &block) const noexcept {
+    return block.link != nullptr && block.link_epoch == link_epoch_ &&
+           block.link->activation_epoch == link_epoch_;
+  }
   [[gnu::always_inline]] void activate_link(CompiledBlock &block) {
-    if (block.link_epoch != link_epoch_)
+    if (block.link_epoch != link_epoch_ ||
+        (block.link != nullptr && block.link->activation_epoch != link_epoch_))
       refresh_link(block);
   }
 
@@ -309,9 +330,10 @@ private:
   JitBlockLink empty_link_;
   JitBlockLinkTable links_;
   JitIndirectLinkTable indirect_links_;
-  /* The AArch32 translations' second-level table of indirect targets, made
-   * by the first AArch32 block (jit_linking.hpp). */
-  std::unique_ptr<JitIndirectTarget[]> a32_targets_;
+  /* The second-level table of indirect targets, which the AArch32 and the
+   * A64 translations share, made by the executor's first run
+   * (jit_linking.hpp). */
+  std::unique_ptr<JitIndirectTarget[]> indirect_targets_;
   // The inline context directory is included in the fixed executor charge.
   // Records remain bounded by the existing link-table capacities.
   std::array<LinkContext, 64> link_contexts_{};

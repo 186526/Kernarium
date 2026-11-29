@@ -582,7 +582,7 @@ void A32Compiler::exit_indirect(unsigned key_register) {
     return;
   }
   emit_indirect_linked_exit(key_register, false, key_of(cur()), count_ + 1U,
-                            true);
+                            IndirectTargetTable::aarch32);
 }
 
 void A32Compiler::emit_code_change_check() {

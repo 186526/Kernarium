@@ -182,15 +182,6 @@ JitCompiler::Action JitCompiler::emit_instruction(std::uint32_t instruction, std
      * width, ordering, and addressing-mode decode remains at translation
      * time, while the bridge supplies the software-MMU address override.
      */
-    const auto ordered_memory = [&](bool store) {
-      if (store)
-        mark_memory_write();
-      emit_terminal_helper(
-          reinterpret_cast<const void *>(&uml_arm64_jit_execute_memory),
-          instruction, pc, resulting_count);
-      return Action::terminate;
-    };
-
     /*
      * The virtual CPU implements neither FEAT_LRCPC3 nor FEAT_LSCP: LDAP1,
      * STL1, LDAPUR and STLUR to SIMD&FP registers, LDAPR and STLR with
@@ -216,7 +207,15 @@ JitCompiler::Action JitCompiler::emit_instruction(std::uint32_t instruction, std
         return reject();
       if (!host_capabilities().has(ArmFeature::lrcpc2))
         return Action::unsupported;
-      return ordered_memory(operation == 0U);
+      /* The host's own LDAPUR or STLUR on the translated address; what it
+       * cannot do alone (a misaligned address) runs in the semantic helper. */
+      if (operation == 0U)
+        emit_native_ordered_store(instruction, pc,
+                                  ColdPath::Action::memory_slow);
+      else
+        emit_native_ordered_load(instruction, pc,
+                                 ColdPath::Action::memory_slow);
+      return Action::keep_going;
     }
     /*
      * The virtual CPU implements no FEAT_MTE. Resolve the tag-immediate

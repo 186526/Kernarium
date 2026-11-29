@@ -78,6 +78,11 @@ template <bool Aot>
     mapping_changes_ = sequences.mapping_changes;
   }
   prepare_links(generation, sequences.code_changes);
+  /* Translated A64 indirect branches look their targets up here after
+   * their site's cells; the table is the executor's, made once. */
+  if (indirect_targets_ == nullptr) [[unlikely]]
+    indirect_targets_ = std::make_unique<JitIndirectTarget[]>(
+        jit_indirect_target_count);
   /*
    * A PC with a bit that a translation key reserves for its own state is
    * no mapped address; leaving it to the lookup below would run the
@@ -308,6 +313,8 @@ template <bool Aot>
             : std::uint8_t{0};
     JitChainState chain{
         .stores = tracked_stores ? tracked_store_ranges_.data() : nullptr,
+        .indirect_targets = indirect_targets_.get(),
+        .indirect_target_tag = link_epoch_,
     };
     if (block->accesses_fp_state) {
       cpu.access_fp_state();
@@ -747,8 +754,24 @@ void JitExecutor::Implementation::prepare_links(unsigned long generation, std::u
       selected = &context;
   }
   link_context_ = selected;
-  if (selected->epoch == 0 || selected->generation != generation ||
-      selected->code_changes != changes) {
+  if (selected->epoch != 0 && selected->generation == generation &&
+      selected->code_changes != changes &&
+      retire_changed_code(generation, selected->code_changes, changes)) {
+    /* Only the records the changed code touches are inactive now. The
+     * context keeps its epoch, so the other records, and the sites and
+     * table entries that name them, stay as they are: every way a guest
+     * can change code publishes the ranges it changed (a range of length
+     * zero names the whole space), and a record refuses while it is
+     * inactive. */
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.link_ranged_passes;
+#endif
+    selected->code_changes = changes;
+  } else if (selected->epoch == 0 || selected->generation != generation ||
+             selected->code_changes != changes) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    cache_validation_diagnostics_.link_wipes += selected->epoch != 0;
+#endif
     deactivate_indirect_links();
     deactivate_links();
     *selected = {.generation = generation,
