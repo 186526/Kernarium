@@ -61,13 +61,15 @@ constexpr std::uint32_t add_x0_one = 0x9100'0400U;
  * data, and no page after them. */
 class Machine final {
 public:
+	/* `writable` is whether the guest may write the data pages. */
 	Machine(unsigned long generation,
 		const std::vector<std::uint32_t> &words,
-		std::size_t pages = data_pages)
+		std::size_t pages = data_pages, bool writable = true)
 		: generation_{generation}, pages_{pages}, code_{1}, data_{pages},
 		  code_mapping_{generation, code_base, code_, 1},
 		  data_mapping_{generation, data_base, data_, pages,
-				PROT_READ | PROT_WRITE, false}
+				writable ? PROT_READ | PROT_WRITE : PROT_READ, 0,
+				writable}
 	{
 		for (std::size_t index = 0; index < words.size(); ++index)
 			code_.put32(index * 4, words[index]);
@@ -240,11 +242,11 @@ template <typename Prepare>
 [[nodiscard]] Both both(const std::vector<std::uint32_t> &words,
 			arm64::CpuState initial, Prepare &&prepare,
 			std::size_t pages = data_pages, std::size_t arena = 0,
-			std::size_t blocks = 64)
+			std::size_t blocks = 64, bool writable = true)
 {
 	Both pair;
 	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, words, pages};
+		Machine machine{next_generation++, words, pages, writable};
 		prepare(machine);
 		auto executor = make_executor(backend, arena);
 		auto cpu = initial;
@@ -600,6 +602,34 @@ void an_sp_access_that_leaves_its_block_at_a_page_end_faults()
 	}
 }
 
+/* A page cached for reads is not writable by that: the store after the load
+ * probes the write half, misses, and faults at its own PC with the load
+ * retired. With the write grant the same store goes through. */
+void a_store_to_a_page_cached_for_reads_only_faults()
+{
+	const std::vector<std::uint32_t> words{
+		0xf9400025,  // ldr x5, [x1]
+		0xf9000023,  // str x3, [x1]
+		svc,
+	};
+	const auto cpu = initial_state();
+	const auto read_only = both(
+		words, cpu, [](Machine &) {}, data_pages, 0, 64, false);
+	require(read_only.v2.event == Event::memory_fault);
+	require(read_only.v2.executed == 1 && read_only.v2.cpu.pc == code_base + 4);
+	require(read_only.v2.fault_access == Access::write);
+	require(read_only.v2.fault_address == cpu.registers[1]);
+	require(read_only.v2.v2_counts.refused == 0);
+	Machine fresh{next_generation++, words};
+	require(read_only.v2.data == fresh.data());
+	const auto writable = both(words, cpu);
+	require(writable.v2.event == Event::system_call);
+	require(writable.v2.executed == words.size());
+	std::uint64_t stored = 0;
+	std::memcpy(&stored, writable.v2.data.data() + 0x100, sizeof(stored));
+	require(stored == cpu.registers[3]);
+}
+
 /* LD1 of four registers is not an integer access: the unit ends before it and
  * the legacy backend runs it. At SP = page + 4080, with the page cached by an
  * earlier access of the unit and the next unmapped, the 64 bytes leave the
@@ -900,5 +930,6 @@ int main(int argc, char **argv)
 	ROW(a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it);
 	ROW(a_unit_with_stores_is_tracked_while_a_reservation_is_held);
 	ROW(an_sp_access_that_leaves_its_block_at_a_page_end_faults);
+	ROW(a_store_to_a_page_cached_for_reads_only_faults);
 	return 0;
 }
