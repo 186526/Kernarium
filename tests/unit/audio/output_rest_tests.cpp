@@ -706,6 +706,36 @@ void aRestartIsReportedOnceAndEndsWithTheStream()
     require(!watch.failed(at(2400)) && !watch.consumed(at(2400)), "once");
 }
 
+/* The flap suppression is for the interruption lines: a mute within the
+ * interval of a recovery says nothing, and the restart from a rest is not a
+ * recovery, so it does not hide the lines of an interruption that follows. */
+void aRestartFromTheRestDoesNotArmTheFlapSuppression()
+{
+    using uml::audio::FlapGuard;
+    const auto at = [](int milliseconds) {
+        return origin + std::chrono::milliseconds(milliseconds);
+    };
+    FlapGuard guard {seconds(10)};
+    require(!guard.flapping(at(0)), "no recovery, no flap");
+
+    // A restart from the rest, then an interruption's mute 3 s later: its
+    // lines are said.
+    guard.resumed(at(1000), true);
+    require(!guard.flapping(at(1000)) && !guard.flapping(at(4000)),
+        "a restart from the rest arms nothing");
+
+    // An interruption's recovery arms it for the interval, and not longer.
+    guard.resumed(at(20000), false);
+    require(guard.flapping(at(20000)) && guard.flapping(at(25000)) &&
+            guard.flapping(at(30000)),
+        "a recovery silences the mute that follows within the interval");
+    require(!guard.flapping(at(30001)), "and not after it");
+
+    // A restart from the rest inside the window does not extend it.
+    guard.resumed(at(28000), true);
+    require(!guard.flapping(at(30001)), "the rest's restart does not extend it");
+}
+
 } // namespace
 
 int main()
@@ -729,5 +759,6 @@ int main()
     aClickEveryTwoHundredMillisecondsRestsOnce();
     theOutputsLatencyIsAddedToTheBound();
     aRestartIsReportedOnceAndEndsWithTheStream();
+    aRestartFromTheRestDoesNotArmTheFlapSuppression();
     return 0;
 }

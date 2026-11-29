@@ -1245,7 +1245,7 @@ private:
             // One line per mute, and none for a mute that follows a recovery
             // closely: a session the system keeps taking back would otherwise
             // log every second.
-            muteLogged_ = now - lastResumed_ > flapInterval;
+            muteLogged_ = !flap_.flapping(now);
             // The handlers of buffers the player still holds stand down:
             // their periods are the clock's from here on.
             state_->epoch.fetch_add(1, std::memory_order_acq_rel);
@@ -1526,6 +1526,9 @@ private:
     void completeResume()
     {
         bool playing = false;
+        // The mute is the rest's restart or a recovery's: only the second
+        // arms the flap suppression of the interruption lines.
+        const bool fromRest = restMute_;
         @try {
             NSError* error = nil;
             if (!engine_.isRunning) {
@@ -1550,12 +1553,13 @@ private:
         }
         if (playing) {
             faulted_ = false;
-            lastResumed_ = Clock::now();
-            restartWatch_.started(lastResumed_);
+            const auto resumed = Clock::now();
+            flap_.resumed(resumed, fromRest);
+            restartWatch_.started(resumed);
             if (muteLogged_) {
                 const auto milliseconds =
                     std::chrono::duration_cast<std::chrono::milliseconds>(
-                        lastResumed_ - muteStarted_);
+                        resumed - muteStarted_);
                 std::fprintf(stderr, "Audio resumed after %lld ms\n",
                     static_cast<long long>(milliseconds.count()));
             }
@@ -2638,7 +2642,7 @@ private:
     std::shared_ptr<Resumption> resumption_;
     Clock::time_point muteStarted_ {};
     Clock::time_point nextHintPoll_ {};
-    Clock::time_point lastResumed_ {};
+    FlapGuard flap_ {flapInterval};
     bool muteLogged_ {};
     // The mute is the rest's restart (restartFromRest), not an interruption or
     // a wait for the output: a stopped stream gives its periods back.

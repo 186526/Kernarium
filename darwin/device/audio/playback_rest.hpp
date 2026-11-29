@@ -230,6 +230,39 @@ private:
     bool restarted_ {};
 };
 
+/* The interruption lines' flap suppression: a mute that begins within
+ * `interval` of the output's recovery from an interruption says nothing, so
+ * that a session the system keeps taking back does not log every second. A
+ * restart from the rest is not such a recovery and does not arm it. Device
+ * thread only. */
+class FlapGuard final {
+public:
+    using Clock = MuteClock::Clock;
+
+    explicit FlapGuard(Clock::duration interval) noexcept
+        : interval_(interval)
+    {
+    }
+
+    // The output plays again at `now`, after an interruption or a route wait
+    // (`fromRest` false) or after a rest.
+    void resumed(Clock::time_point now, bool fromRest) noexcept
+    {
+        if (!fromRest)
+            last_ = now;
+    }
+
+    // A mute that begins at `now` follows a recovery closely.
+    [[nodiscard]] bool flapping(Clock::time_point now) const noexcept
+    {
+        return now - last_ <= interval_;
+    }
+
+private:
+    Clock::duration interval_;
+    Clock::time_point last_ {};
+};
+
 /* What the sink says of a restart from the rest: whether the output really
  * started and how long it took, from the end of the rest to the engine running
  * and to the first period the output consumed. It is for that restart alone: a
