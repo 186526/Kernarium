@@ -355,13 +355,16 @@ void theDebugLogNamesTheHeldCommands()
     text.assign(buffer, static_cast<std::size_t>(size));
     const auto expected =
         "queue 0, 5 waiting, in order: "
-        "SUBMIT_3D ctx=3 fence size=52 first=cmd8/len12; "
+        "SUBMIT_3D ctx=3 fence size=52 first=cmd8/len12 cmds=8; "
         "SUBMIT_3D ctx=3 fence size=0 x2; "
         "RESOURCE_CREATE_3D ctx=3; "
         "CTX_DESTROY ctx=3";
     require(text.find(expected) != std::string::npos, "the log of the held commands is not as expected: " + text);
     require(text.find("request gate opened with 5 request(s) waiting") != std::string::npos,
             "the opening line is missing: " + text);
+    /* What arrived while the gate held, as it arrived. */
+    require(text.find("request gate held: queue 0, 5 parked now, 5 new: ") != std::string::npos,
+            "the line of the parked requests is missing: " + text);
 }
 
 } // namespace

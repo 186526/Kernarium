@@ -370,7 +370,7 @@ public:
         case protocol::GpuCommand::moveCursor: name = "MOVE_CURSOR"; break;
         case protocol::GpuCommand::umlGetMemory: name = "UML_GET_MEMORY"; break;
         }
-        char text[160];
+        char text[320];
         int length = name != nullptr
             ? std::snprintf(text, sizeof(text), "%s", name)
             : std::snprintf(text, sizeof(text), "0x%04x", header.type);
@@ -396,12 +396,75 @@ public:
                     sizeof(protocol::GpuSubmit3d) + sizeof(std::uint32_t)) {
                 const auto word = loadUnaligned<std::uint32_t>(
                     request.data() + sizeof(protocol::GpuSubmit3d));
-                (void)std::snprintf(
+                length += std::snprintf(
                     text + length,
                     sizeof(text) - static_cast<std::size_t>(length),
                     " first=cmd%u/len%u",
                     word & 0xffU,
                     word >> 16U);
+                /* The commands the buffer holds, walked by their lengths:
+                 * each command once in the order it first appears, with its
+                 * count. A buffer that does not walk to its end says so. */
+                std::array<std::pair<std::uint32_t, std::size_t>, 12> kinds {};
+                std::size_t kindCount = 0;
+                bool tooMany = false;
+                bool walked = true;
+                const auto words = submit.size / sizeof(std::uint32_t);
+                const auto* commands =
+                    request.data() + sizeof(protocol::GpuSubmit3d);
+                for (std::size_t at = 0, steps = 0; at < words; ++steps) {
+                    const auto header = loadUnaligned<std::uint32_t>(
+                        commands + at * sizeof(std::uint32_t));
+                    const auto commandLength = header >> 16U;
+                    if (at + 1U + commandLength > words || steps > (1U << 20U)) {
+                        walked = false;
+                        break;
+                    }
+                    const auto command = header & 0xffU;
+                    auto found = std::find_if(
+                        kinds.begin(),
+                        kinds.begin() + static_cast<std::ptrdiff_t>(kindCount),
+                        [&](const auto& kind) { return kind.first == command; });
+                    if (found != kinds.begin() + static_cast<std::ptrdiff_t>(kindCount)) {
+                        ++found->second;
+                    } else if (kindCount < kinds.size()) {
+                        kinds[kindCount++] = {command, 1U};
+                    } else {
+                        tooMany = true;
+                    }
+                    at += 1U + commandLength;
+                }
+                length += std::snprintf(
+                    text + length,
+                    sizeof(text) - static_cast<std::size_t>(length),
+                    " cmds=");
+                for (std::size_t kind = 0; kind < kindCount; ++kind) {
+                    const char* const separator = kind == 0 ? "" : ",";
+                    if (kinds[kind].second > 1) {
+                        length += std::snprintf(
+                            text + length,
+                            sizeof(text) - static_cast<std::size_t>(length),
+                            "%s%ux%zu",
+                            separator,
+                            kinds[kind].first,
+                            kinds[kind].second);
+                    } else {
+                        length += std::snprintf(
+                            text + length,
+                            sizeof(text) - static_cast<std::size_t>(length),
+                            "%s%u",
+                            separator,
+                            kinds[kind].first);
+                    }
+                    if (length >= static_cast<int>(sizeof(text)) - 24)
+                        break;
+                }
+                (void)std::snprintf(
+                    text + length,
+                    sizeof(text) - static_cast<std::size_t>(length),
+                    "%s%s",
+                    tooMany ? ",..." : "",
+                    walked ? "" : " (not walked to the end)");
             }
         }
         return text;

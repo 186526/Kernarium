@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <limits>
 #include <mutex>
@@ -1661,67 +1662,130 @@ std::size_t VhostUserServer::waitingBuffers(std::uint32_t index)
     return waiting > queue.size ? 0U : waiting;
 }
 
+std::string VhostUserServer::describeWaiting(
+    std::uint32_t index, std::size_t from, std::size_t& count)
+{
+    count = 0;
+    const auto waiting = waitingBuffers(index);
+    if (waiting <= from)
+        return {};
+    const auto& queue = queues_[index];
+    const auto* available = translate(
+        queue.availableAddress,
+        protocol::splitRingHeaderSize +
+            static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
+        true);
+    if (available == nullptr)
+        return {};
+    std::string line;
+    std::string run;
+    std::size_t runLength = 0;
+    const auto endRun = [&] {
+        if (runLength == 0)
+            return;
+        if (!line.empty())
+            line += "; ";
+        line += run;
+        if (runLength > 1)
+            line += " x" + std::to_string(runLength);
+        runLength = 0;
+    };
+    try {
+        for (std::size_t position = from; position < waiting; ++position) {
+            const auto slot = static_cast<std::uint16_t>(
+                (queue.lastAvailable + position) % queue.size);
+            const auto head = loadUnaligned<std::uint16_t>(
+                available + protocol::splitRingHeaderSize +
+                static_cast<std::size_t>(slot) * sizeof(std::uint16_t));
+            const auto segments = descriptorChain(queue, head);
+            std::size_t requestSize = 0;
+            for (const auto& segment : segments) {
+                if (!segment.writable)
+                    requestSize += segment.length;
+            }
+            if (requestSize > maximumVhostUserMessagePayload)
+                break;
+            auto text = device_->describeRequest(
+                index, readRequest(segments, requestSize));
+            if (text.empty())
+                text = requestSize == 0 ? "buffer" : "request";
+            if (runLength != 0 && text != run)
+                endRun();
+            run = std::move(text);
+            ++runLength;
+            ++count;
+        }
+    } catch (const std::exception&) {
+        /* A debug log gives up on a chain it cannot read. */
+    }
+    endRun();
+    return line;
+}
+
+/* The wall-clock time of day, to the millisecond, so that the log lines of
+ * the host and those of a test that runs beside it can be put in order. */
+static std::string logTimeOfDay()
+{
+    const auto now = std::chrono::system_clock::now();
+    const auto time = std::chrono::system_clock::to_time_t(now);
+    const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
+        now.time_since_epoch()).count() % 1000;
+    std::tm local {};
+    ::localtime_r(&time, &local);
+    char text[32];
+    std::snprintf(
+        text,
+        sizeof(text),
+        "%02d:%02d:%02d.%03d",
+        local.tm_hour,
+        local.tm_min,
+        local.tm_sec,
+        static_cast<int>(milliseconds));
+    return text;
+}
+
+void VhostUserServer::logParkedRequests(std::uint32_t index)
+{
+    if (index >= queues_.size())
+        return;
+    if (heldLogged_.size() < queues_.size())
+        heldLogged_.resize(queues_.size(), 0);
+    const auto waiting = waitingBuffers(index);
+    auto& logged = heldLogged_[index];
+    if (waiting < logged)
+        logged = 0;
+    if (waiting == logged)
+        return;
+    std::size_t count = 0;
+    const auto line = describeWaiting(index, logged, count);
+    logged = waiting;
+    std::fprintf(
+        stdout,
+        "[%s] %s request gate held: queue %u, %zu parked now, %zu new: %s\n",
+        logTimeOfDay().c_str(),
+        device_->name(),
+        index,
+        waiting,
+        count,
+        line.c_str());
+    (void)std::fflush(stdout);
+}
+
 void VhostUserServer::logWaitingRequests()
 {
+    heldLogged_.assign(queues_.size(), 0);
     for (std::uint32_t index = 0; index < queues_.size(); ++index) {
-        const auto waiting = waitingBuffers(index);
-        if (waiting == 0)
+        std::size_t count = 0;
+        const auto line = describeWaiting(index, 0, count);
+        if (count == 0)
             continue;
-        const auto& queue = queues_[index];
-        const auto* available = translate(
-            queue.availableAddress,
-            protocol::splitRingHeaderSize +
-                static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
-            true);
-        if (available == nullptr)
-            continue;
-        std::string line;
-        std::string run;
-        std::size_t runLength = 0;
-        const auto endRun = [&] {
-            if (runLength == 0)
-                return;
-            if (!line.empty())
-                line += "; ";
-            line += run;
-            if (runLength > 1)
-                line += " x" + std::to_string(runLength);
-            runLength = 0;
-        };
-        try {
-            for (std::size_t position = 0; position < waiting; ++position) {
-                const auto slot = static_cast<std::uint16_t>(
-                    (queue.lastAvailable + position) % queue.size);
-                const auto head = loadUnaligned<std::uint16_t>(
-                    available + protocol::splitRingHeaderSize +
-                    static_cast<std::size_t>(slot) * sizeof(std::uint16_t));
-                const auto segments = descriptorChain(queue, head);
-                std::size_t requestSize = 0;
-                for (const auto& segment : segments) {
-                    if (!segment.writable)
-                        requestSize += segment.length;
-                }
-                if (requestSize > maximumVhostUserMessagePayload)
-                    break;
-                auto text = device_->describeRequest(
-                    index, readRequest(segments, requestSize));
-                if (text.empty())
-                    text = requestSize == 0 ? "buffer" : "request";
-                if (runLength != 0 && text != run)
-                    endRun();
-                run = std::move(text);
-                ++runLength;
-            }
-        } catch (const std::exception&) {
-            /* A debug log gives up on a chain it cannot read. */
-        }
-        endRun();
         std::fprintf(
             stdout,
-            "%s request gate held, queue %u, %zu waiting, in order: %s\n",
+            "[%s] %s request gate opened, queue %u, %zu waiting, in order: %s\n",
+            logTimeOfDay().c_str(),
             device_->name(),
             index,
-            waiting,
+            count,
             line.c_str());
     }
     (void)std::fflush(stdout);
@@ -1819,6 +1883,8 @@ void VhostUserServer::processQueue(std::uint32_t index)
             : RequestGate::State::open;
         if (gateState == RequestGate::State::held ||
             (gateState == RequestGate::State::discarding && !queue.enabled)) {
+            if (gateState == RequestGate::State::held && heldRequestLogEnabled())
+                logParkedRequests(index);
             break;
         }
         if (gateState == RequestGate::State::discarding) {
