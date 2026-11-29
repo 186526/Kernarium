@@ -489,26 +489,43 @@ void a_load_into_its_own_base_keeps_the_loaded_value()
 	/* No writeback: x1 is the loaded address. */
 	require(first.v2.cpu.registers[1] == data_base + 0x200);
 
-	const std::vector<std::uint32_t> rest{
-		0xaa0103e6,  // mov x6, x1
-		0xf8408c21,  // ldr x1, [x1, #8]!
-		0xaa0603e1,  // mov x1, x6
-		0xa8c10821,  // ldp x1, x2, [x1], #16
-		0xaa0603e1,  // mov x1, x6
-		0xa9c10423,  // ldp x3, x1, [x1, #16]!
-		0xaa0603e1,  // mov x1, x6
-		0xf8008421,  // str x1, [x1], #8
-		0xaa0603e1,  // mov x1, x6
-		0xa9810821,  // stp x1, x2, [x1, #16]!
-		svc,
+	/* Each overlapping form alone, so that its base is the register the
+	 * program ends with: the loaded value for a load, the written-back
+	 * address for a store. */
+	struct Overlap final {
+		std::uint32_t word;
+		/* A load: the address its base's new value is read from. */
+		std::uint64_t value_at;
+		/* A store: the base after the writeback. */
+		std::uint64_t writeback;
 	};
-	const auto second = both(rest, initial_state());
-	require(second.v2.event == Event::system_call);
-	require(second.v2.executed == rest.size());
-	/* The store of the base's old value: its writeback moved the base, and
-	 * the data holds the old value. */
-	require(second.v2.cpu.registers[1] == data_base + 0x100 + 16);
-	require(second.v2.v2_counts.refused == 0);
+	const std::uint64_t base = initial_state().registers[1];
+	const std::array overlaps{
+		/* ldr x1, [x1, #8]!: the loaded value, no writeback */
+		Overlap{0xf8408c21, base + 8, 0},
+		/* ldp x1, x2, [x1], #16: the first register, no writeback */
+		Overlap{0xa8c10821, base, 0},
+		/* ldp x3, x1, [x1, #16]!: the second register, no writeback */
+		Overlap{0xa9c10423, base + 16 + 8, 0},
+		/* str x1, [x1], #8: the old base is stored, the base moves */
+		Overlap{0xf8008421, 0, base + 8},
+		/* stp x1, x2, [x1, #16]!: the old base is stored, the base moves */
+		Overlap{0xa9810821, 0, base + 16},
+	};
+	Machine fresh{next_generation++, {svc}};
+	const auto pattern = fresh.data();
+	for (const auto &overlap : overlaps) {
+		const auto alone = both({overlap.word, svc}, initial_state());
+		require(alone.v2.event == Event::system_call);
+		require(alone.v2.executed == 2);
+		require(alone.v2.v2_counts.refused == 0);
+		std::uint64_t expected = overlap.writeback;
+		if (overlap.value_at != 0)
+			std::memcpy(&expected,
+				    pattern.data() + (overlap.value_at - data_base),
+				    sizeof(expected));
+		require(alone.v2.cpu.registers[1] == expected);
+	}
 }
 
 /* The one access of a pair that crosses into an unmapped page faults before
