@@ -87,6 +87,14 @@ final class RecordingAppsIndex: AndroidAppsSearchIndexing {
 
 /// The waits of the run's first listing, held until a test lets them go: nothing of it depends on a clock.
 /// A wait that is cancelled ends at once.
+/// A clock that stands still until a test moves it.
+nonisolated final class HeldClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var instant = ContinuousClock.now
+    var now: ContinuousClock.Instant { lock.withLock { instant } }
+    func advance(by duration: Duration) { lock.withLock { instant += duration } }
+}
+
 nonisolated final class HeldWaits: @unchecked Sendable {
     private let lock = NSLock()
     private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
@@ -159,6 +167,8 @@ final class AndroidAppsModelTests {
         let directory: URL
         /// The run's first listing waits here, until a test lets it go.
         let waits: HeldWaits
+        /// The clock the first listing's deadline is judged by.
+        let clock: HeldClock
         var state: AndroidAppsState { model.androidApps }
         var tool: ScriptedAppsTool { scripted.tool }
 
@@ -201,7 +211,12 @@ final class AndroidAppsModelTests {
         state.adoptCache()
         let waits = HeldWaits()
         state.sleep = { await waits.wait($0) }
-        return Rig(model: model, driver: driver, scripted: scripted, index: index, directory: directory, waits: waits)
+        // The first listing's deadline is judged by a clock the tests move.
+        let clock = HeldClock()
+        state.now = { clock.now }
+        return Rig(
+            model: model, driver: driver, scripted: scripted, index: index, directory: directory, waits: waits,
+            clock: clock)
     }
 
     private func eventually(_ seconds: Double = 10, _ condition: () -> Bool) async -> Bool {
@@ -1419,6 +1434,49 @@ final class AndroidAppsModelTests {
         #expect(await eventually { rig.waits.durations == [rig.state.startDelay, rig.state.startDelay] }, "waits: \(rig.waits.durations)")
         rig.waits.releaseAll()
         #expect(await eventually { rig.state.listed })
+    }
+
+    @Test func theReturnWaitsOnlyForWhatIsLeftOfTheFirstDelay() async throws {
+        let rig = try rig(phase: .running(.normal))
+        defer { rig.stop() }
+        rig.model.applicationActive = false
+        rig.model.androidAppsBootFinished(recovery: false)
+        #expect(rig.state.first == nil && rig.state.firstOwed)
+        rig.clock.advance(by: .seconds(20))
+        rig.model.applicationActive = true
+        let left = rig.state.startDelay - .seconds(20)
+        #expect(await eventually { rig.waits.durations == [left] }, "the return waits for the rest: \(rig.waits.durations)")
+        rig.waits.releaseAll()
+        #expect(await eventually { rig.state.listed })
+    }
+
+    @Test func visitsMinutesApartThatAreShorterThanTheDelayStillListAfterTheDeadline() async throws {
+        let rig = try rig(phase: .running(.normal))
+        defer { rig.stop() }
+        // Android is up while the application is away; the first visit comes minutes later and is short.
+        rig.model.applicationActive = false
+        rig.model.androidAppsBootFinished(recovery: false)
+        rig.clock.advance(by: .seconds(300))
+        rig.model.applicationActive = true
+        #expect(await eventually { rig.state.listed }, "the deadline has passed, so the visit asks at once")
+        #expect(rig.waits.durations.isEmpty, "no wait is made after the deadline: \(rig.waits.durations)")
+        #expect(rig.tool.listingsAsked + rig.tool.digestsAsked > 0, "Android was asked")
+    }
+
+    @Test func aWaitThatTheVisitEndedKeepsTheOriginalDeadlineForTheNextVisit() async throws {
+        let rig = try rig(phase: .running(.normal))
+        defer { rig.stop() }
+        rig.model.androidAppsBootFinished(recovery: false)
+        let first = try #require(rig.state.first)
+        #expect(await eventually { rig.waits.holding == 1 })
+        // The visit ends before the delay does; the next one comes after the deadline.
+        rig.model.applicationActive = false
+        rig.clock.advance(by: .seconds(120))
+        rig.waits.releaseAll()
+        #expect(await ends(first), "the task ends when the application is away")
+        rig.model.applicationActive = true
+        #expect(await eventually { rig.state.listed }, "the second visit finds the deadline passed")
+        #expect(rig.waits.durations == [rig.state.startDelay], "only the first wait was made: \(rig.waits.durations)")
     }
 
     @Test func aPauseForSpaceDuringTheWaitKeepsTheFirstListingOwed() async throws {

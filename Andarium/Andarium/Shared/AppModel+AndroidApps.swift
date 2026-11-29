@@ -141,12 +141,15 @@ extension AppModel {
     /// to start tools and render icons, which its vCPUs, running at the
     /// system's pace there, would pay the sound for. It stays owed and is made
     /// when the application is active again (`androidAppsApplicationBecameActive`),
-    /// unless the request that began the boot needs the list.
+    /// unless the request that began the boot needs the list. The wait is
+    /// always for what is left of `startDelay` from the boot's end
+    /// (`firstDeadline`), however often the task is started again.
     func refreshAndroidAppsAtStart(listNeeded: Bool = false) {
         let state = androidApps
         guard hostOffersAddToHomeScreen, !state.listed else { return }
         state.firstOwed = true
         state.firstNeedsList = listNeeded
+        if state.firstDeadline == nil { state.firstDeadline = state.now() + state.startDelay }
         startOwedFirstListing()
     }
 
@@ -177,7 +180,7 @@ extension AppModel {
                 if holdingForAnOpen {
                     wait = state.retryInterval
                 } else if attempt == 0 {
-                    wait = listNeeded ? .zero : state.startDelay
+                    wait = listNeeded ? .zero : state.firstWait()
                 } else {
                     wait = state.retryInterval * (1 << (attempt - 1))
                 }
