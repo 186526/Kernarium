@@ -1218,8 +1218,8 @@ channel reads at most once
   access, what the release offers, whether the run asked, and the counters of
   the session, controller, bridge, gate and radio, as fixed words and
   numbers. Where Bluetooth LE is not available it reads the switch as off,
-  says the run asked for nothing and adds "bluetooth LE in this launch: not
-  available".
+  gives no iOS access ("not read in this launch"), says the run asked for
+  nothing and adds "bluetooth LE in this launch: not available".
 - **Location.** Location is a per-guest switch under Capabilities on Home,
   off for a new guest and for one stored before. iOS is asked, for
   when-in-use access, only when the person turns it on; Andarium has no
