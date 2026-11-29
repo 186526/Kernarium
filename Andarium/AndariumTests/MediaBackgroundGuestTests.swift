@@ -269,14 +269,11 @@ struct MediaBackgroundGuestTests {
             try await Self.playTone(operations)
             try await Self.requireSound(runtime)
 
-            // A screen the return must draw again: Settings, in front.
-            let started = try await operations.shell(
-                "am start -W -n com.android.settings/.Settings 2>&1 | tail -3; sleep 3", limit: .seconds(60))
-            Self.say("settings started: \(started.text.replacingOccurrences(of: "\n", with: " | "))")
+            // A screen the return must draw again: the player's, in front.
             let screenBefore = try await Self.screen(operations)
             Self.say("in front: \(screenBefore)")
-            try #require(screenBefore.focus.contains("com.android.settings") && screenBefore.pngBytes > 4096,
-                         "Settings is not drawn in front: \(screenBefore)")
+            try #require(screenBefore.component.contains(Self.player) && screenBefore.pngBytes > 4096,
+                         "the player is not drawn in front: \(screenBefore)")
 
             // What the two processes and the crash records look like in front.
             let identity = try await operations.shell("id; getprop ro.build.type; getprop ro.debuggable", limit: .seconds(30))
@@ -373,7 +370,7 @@ struct MediaBackgroundGuestTests {
             try await Task.sleep(for: .seconds(3))
             let screenAfter = try await Self.screen(operations)
             Self.say("after the return: \(screenAfter)")
-            #expect(screenAfter.focus.contains("com.android.settings"),
+            #expect(screenAfter.component == screenBefore.component,
                     "the screen in front after the return is not the one before: \(screenBefore) -> \(screenAfter)")
             #expect(screenAfter.pngBytes > 4096 && screenAfter.pngBytes * 2 > screenBefore.pngBytes
                         && screenAfter.pngBytes < screenBefore.pngBytes * 2,
@@ -569,7 +566,8 @@ struct MediaBackgroundGuestTests {
 
     /// The pids of SystemUI and the launcher, their render threads' kernel
     /// state, and the counts of crash and ANR records in dropbox and in the
-    /// event log.
+    /// event log: the crashes and ANRs of any process, and the deaths of these
+    /// two (the trims end cached processes, which is no failure).
     private static let uiStateCommand = #"""
         for pkg in com.android.systemui com.android.launcher3; do
           pids=$(pidof $pkg)
@@ -584,7 +582,7 @@ struct MediaBackgroundGuestTests {
           done
         done
         echo "RECORDS $(dumpsys dropbox 2>/dev/null | grep -c -E '(system_app|data_app|system_server)_(crash|anr)|SYSTEM_(RESTART|TOMBSTONE)')"
-        echo "EVENTS $(logcat -b events -d 2>/dev/null | grep -c -E 'am_(anr|crash)|am_proc_died')"
+        echo "EVENTS $(logcat -b events -d 2>/dev/null | grep -c -E 'am_(anr|crash)|am_proc_died.*(com\.android\.systemui|com\.android\.launcher3)')"
         """#
 
     private static func uiState(_ operations: AdbGuestOperations) async throws -> UIState {
@@ -632,6 +630,12 @@ struct MediaBackgroundGuestTests {
     private struct Screen: CustomStringConvertible {
         var focus: String
         var pngBytes: Int
+        /// The window in focus, without the number the window manager gave it.
+        var component: String {
+            guard let start = focus.range(of: " u0 "), let end = focus.lastIndex(of: "}"), start.upperBound <= end
+            else { return "" }
+            return String(focus[start.upperBound..<end])
+        }
         var description: String { "focus \(focus), screenshot \(pngBytes) bytes" }
     }
 
