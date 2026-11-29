@@ -212,6 +212,9 @@ private final class FakeEffects: PauseEffects {
     private var reads = 0
     /// Runs when a suspension is asked, so a test can end the pause under it.
     var atSuspend: (@MainActor () -> Void)?
+    /// The marker's directory when `makeController` made one: it goes with
+    /// the controller, which holds these effects.
+    var scratch: ScratchDirectory?
     /// Whether a resume finishes at once, as the runtime's queue does.
     var resumesAtOnce = false
     /// How long the hold takes, as it does when it waits for the guest to stop
@@ -252,11 +255,10 @@ private final class FakeEffects: PauseEffects {
 
 @MainActor
 private func makeController(runClock: GuestRunClock? = nil) throws -> (PauseController, FakeEffects, PauseMarker) {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("andarium-pause-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    let marker = PauseMarker(url: directory.appendingPathComponent("pause.json"))
+    let scratch = try ScratchDirectory("andarium-pause-")
+    let marker = PauseMarker(url: scratch.url.appendingPathComponent("pause.json"))
     let effects = FakeEffects()
+    effects.scratch = scratch
     let controller = PauseController(
         effects: effects, marker: marker, runClock: runClock, spaceWait: { _ in })
     return (controller, effects, marker)
@@ -801,6 +803,7 @@ struct PauseMarkerTests {
     @Test func consumeReportsOnce() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("andarium-marker-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
         let marker = PauseMarker(url: directory.appendingPathComponent("nested/pause.json"))
         #expect(!marker.consume())
         #expect(marker.arm())
@@ -811,6 +814,7 @@ struct PauseMarkerTests {
     @Test func unreadableFileStillCounts() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("andarium-marker-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("pause.json")
         try Data("not json".utf8).write(to: url)

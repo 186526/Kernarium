@@ -23,6 +23,9 @@ Rules every test follows:
   tooling test's bound is sized from its duration at gate concurrency on a
   loaded host, not alone. A wait inside a test for something the test started
   is bounded below the test's own bound and is never retried or unbounded.
+- A test removes what it makes under the per-user temporary directory on every
+  path: a Swift package test keeps it in a `ScratchDirectory` (or removes it in
+  a `defer`), a Java tooling test removes it in a `finally`.
 - CTest ends a timed-out test with SIGINT, then SIGKILL. A Python test keeps
   its scratch in a `with` block or a `tempfile.TemporaryDirectory`, because
   `unittest` runs no cleanup callback after `KeyboardInterrupt`.
@@ -994,8 +997,10 @@ included), a boot that was told the shape (its area from the first frame, a
 fold or a failed check before and after it, what is handed on for the next
 boot, a reading that comes during the kernel's start), `EdgesBootStartTests`
 what a start tells and when it tells none (a window tells none), how a start at
-launch waits for the scene's first reading (`AndroidAppsModelTests` for the
-requests that arrive during the wait), and, on the real runtime with a held
+launch waits for the scene's first reading and, on a folding iPhone, for the
+hinge's first report (`FoldReportWaitTests` of `AndariumCoreTests`, and rows of
+`FoldSessionHostingTests`; `AndroidAppsModelTests` for the requests that arrive
+during the wait), and, on the real runtime with a held
 run, the file a told boot leaves until Android's completion (a crash, a stop or
 a power-off before it, an erase, a restart in place, which boot owns it across
 a Recovery, a rescue, an untold boot and a start that failed, the next boot's

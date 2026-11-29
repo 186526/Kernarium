@@ -111,6 +111,114 @@ final class EdgesBootStartTests {
         }
     }
 
+    @Test func aFoldingPhoneWhoseHingeHasNotReportedKeepsTheStartWaitingAndAnIPhoneOrAnIPadDoesNot() async throws {
+        // The first reading comes 60 ms into the start. With a hinge still to report the start waits on, and with
+        // none to come (an iPhone that does not fold, an iPad) it begins at once, whatever the hinge's bound.
+        for (name, reading) in [("an iPhone", ScreenFixtures.island()), ("an iPad", ScreenFixtures.pad())] {
+            let (model, driver) = model(screen: nil)
+            model.sceneReadingBound = .seconds(30)
+            model.hingeReportBound = .seconds(30)
+            let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+            try await Task.sleep(for: .milliseconds(60))
+            #expect(driver.begun.isEmpty, "\(name): the start waits for the reading")
+            let readAt = ContinuousClock.now
+            self.read(model, reading)
+            await started.value
+            #expect(ContinuousClock.now - readAt < .seconds(1), "\(name): nothing waits on for a hinge")
+            #expect(driver.begun.count == 1 && model.edgesLink.outcome == .boot, "\(name)")
+        }
+        let (duo, duoDriver) = model(screen: nil)
+        duo.sceneReadingBound = .seconds(30)
+        duo.hingeReportBound = .seconds(30)
+        let started = Task { @MainActor in await duo.startAfterSceneReading(.normal) }
+        try await Task.sleep(for: .milliseconds(60))
+        read(duo, ScreenFixtures.innerTurnedBeforeTheHinge())
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(duoDriver.begun.isEmpty, "the Duo's reading without its hinge is not the one the start is made from")
+        #expect(duo.edgesNeed != nil && duo.edgesBootAwaitsScene(for: .normal))
+        read(duo, ScreenFixtures.innerTurned())
+        await started.value
+        #expect(duoDriver.begun.count == 1 && duo.edgesLink.outcome == .boot)
+        #expect(duo.edgesLink.held == duo.edgesNeed?.payload, "the shape held is the one the hinge's reading needs")
+    }
+
+    @Test func aHingeThatReportsLateWithAnUnsettledReadingIsWaitedForUntilTheReadingSettles() async throws {
+        // The first reading comes 60 ms into the start, the hinge reports at 600 ms, past the scene's bound, while the
+        // corner probe still has the old window's size, and the reading settles 100 ms later: the start goes on
+        // waiting under the hinge's bound and is made from the settled reading.
+        let (model, driver) = model(screen: nil)
+        let began = ContinuousClock.now
+        let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+        try await Task.sleep(for: .milliseconds(60))
+        read(model, ScreenFixtures.innerTurnedBeforeTheHinge())
+        try await Task.sleep(for: .milliseconds(540))
+        read(model, ScreenFixtures.innerTurnedUnsettled())
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(driver.begun.isEmpty, "the start waits for the reading to settle")
+        #expect(model.edgesNeed == nil, "the hinge's first reading does not agree with itself")
+        try await Task.sleep(for: .milliseconds(50))
+        read(model, ScreenFixtures.innerTurned())
+        await started.value
+        #expect(ContinuousClock.now - began < .seconds(2), "the wait ends with the settled reading")
+        #expect(driver.begun.count == 1 && model.edgesLink.outcome == .boot)
+        #expect(model.edgesLink.held == model.edgesNeed?.payload, "the shape held is the settled reading's")
+    }
+
+    @Test func aWaitForAHingeThatNeverReportsEndsAtTheHingesBoundNotAtTheSumOfTheTwo() async throws {
+        let (model, driver) = model(screen: nil)
+        model.sceneReadingBound = .milliseconds(400)
+        model.hingeReportBound = .milliseconds(800)
+        let began = ContinuousClock.now
+        let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+        try await Task.sleep(for: .milliseconds(40))
+        read(model, ScreenFixtures.innerTurnedBeforeTheHinge())
+        await started.value
+        let waited = ContinuousClock.now - began
+        #expect(waited >= .milliseconds(800), "the start waited \(waited) for a hinge that was not coming")
+        #expect(waited < .milliseconds(1100), "one bound from the start of the wait, not the scene's and then the hinge's: \(waited)")
+        #expect(driver.begun.count == 1)
+    }
+
+    @Test func aPlainIPhoneAndAnIPadWhoseReadingDoesNotSettleEndAtTheSceneBoundNotTheHinges() async throws {
+        for (name, reading) in [("an iPhone", ScreenFixtures.island()), ("an iPad", ScreenFixtures.pad())] {
+            var unsettled = reading
+            unsettled.corners = nil
+            let (model, driver) = model(screen: nil)
+            model.sceneReadingBound = .milliseconds(250)
+            model.hingeReportBound = .seconds(30)
+            let began = ContinuousClock.now
+            let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+            try await Task.sleep(for: .milliseconds(30))
+            self.read(model, unsettled)
+            await started.value
+            let waited = ContinuousClock.now - began
+            #expect(waited >= .milliseconds(250), "\(name): the start waited \(waited)")
+            #expect(waited < .seconds(2), "\(name): nothing waits on for a hinge: \(waited)")
+            #expect(driver.begun.count == 1 && model.edgesLink.outcome == .none, "\(name)")
+        }
+    }
+
+    @Test func theHingesWaitIsNoWaitOnTheSafeAreaOnAReleaseThatTakesNothingOrInRecovery() async throws {
+        let long = Duration.seconds(30)
+        var cases: [(String, AppModel, StartMode)] = []
+        let safe = model(area: .safeArea, screen: ScreenFixtures.innerTurnedBeforeTheHinge())
+        cases.append(("the safe area is the choice", safe.0, .normal))
+        let noOption = model(takesAtBoot: false, screen: ScreenFixtures.innerTurnedBeforeTheHinge())
+        cases.append(("the release does not take the shape", noOption.0, .normal))
+        let noHelper = model(displayEdges: 0, screen: ScreenFixtures.innerTurnedBeforeTheHinge())
+        cases.append(("the release has no helper", noHelper.0, .normal))
+        let recovery = model(screen: ScreenFixtures.innerTurnedBeforeTheHinge())
+        cases.append(("a recovery start", recovery.0, .recovery))
+        for (name, model, mode) in cases {
+            model.sceneReadingBound = long
+            model.hingeReportBound = long
+            #expect(!model.edgesBootAwaitsScene(for: mode), "\(name)")
+            let began = ContinuousClock.now
+            await model.awaitSceneReading(for: mode)
+            #expect(ContinuousClock.now - began < .seconds(1), "\(name)")
+        }
+    }
+
     @Test func aStartTheLaunchHasNoReadingForIsNotWaitedForOnAPersonsStart() throws {
         // A person's start is a tap on Home after the first layout: the reading is here, and `start` is told at once.
         let (model, driver) = model()
