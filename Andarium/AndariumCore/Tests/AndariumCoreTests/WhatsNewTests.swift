@@ -443,6 +443,20 @@ struct WhatsNewCatalogTests {
         #expect(Set(named.compactMap(\.feature)) == Set(WhatsNewFeature.allCases))
     }
 
+    /// Version 1.2's notes: the two background modes (Keep media playing and
+    /// Picture in Picture) are not offered, so nothing in any build's notes
+    /// names them or what they do.
+    @Test func versionOnePointTwoDoesNotNameTheBackgroundModes() throws {
+        let releases = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
+        let current = try #require(releases.first { $0.version.hasPrefix("1.2") })
+        #expect(current.entries.map(\.id) == ["screen-area", "bluetooth-le", "jit", "send-feedback", "build-19-fixes"])
+        let words = releases.flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
+        for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Control Center"] {
+            let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
+            #expect(!named, Comment(rawValue: word))
+        }
+    }
+
     @Test func anEmptyListIsNotes() throws {
         #expect(try decode("[]").isEmpty)
     }

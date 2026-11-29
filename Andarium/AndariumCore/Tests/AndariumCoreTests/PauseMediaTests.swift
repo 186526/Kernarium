@@ -428,6 +428,33 @@ struct PauseMediaEdgeTests {
         #expect(rig.calls == plainPause)
     }
 
+    /// The modes are not available unless the launch says so
+    /// (`BackgroundModeAvailability`): a guest that stores each of the three
+    /// choices has Pause in force, pauses at the edge whatever plays, and no
+    /// Now Playing card is planned for what Android shows.
+    @Test func withTheModesOffAGuestThatStoresAnyChoicePausesAndShowsNoCard() throws {
+        let offer = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .off)
+        for stored in BackgroundMode.allCases {
+            let inForce = offer.effective(stored)
+            let rig = try Rig(mode: inForce)
+            rig.play()
+            let state = rig.controller.mediaState
+            #expect(state.session != nil, "\(stored)")
+            #expect(NowPlayingPlan.make(state: state, mode: inForce, now: rig.timers.now) == nil, "\(stored)")
+            rig.controller.didEnterBackground()
+            #expect(rig.controller.phase == .paused, "\(stored)")
+            #expect(rig.calls == plainPause, "\(stored)")
+            #expect(rig.clock.isPaused, "\(stored)")
+        }
+        // The same walk with the modes on keeps Android running for the media
+        // it stored, so the rows above prove the switch and not the rig.
+        let on = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .on)
+        let rig = try Rig(mode: on.effective(.media))
+        rig.play()
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .media)
+    }
+
     @Test func thePictureInPictureModePausesWhereNoWindowCanShow() throws {
         let rig = try Rig(mode: .pictureInPicture)
         rig.play()
