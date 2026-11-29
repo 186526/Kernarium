@@ -845,7 +845,8 @@ do not wait for the release on them; what needs the GPU waits for it
 ([`darwin/device/gpu/README.md`](../darwin/device/gpu/README.md)). The media
 channel reads at most once
   a second (the request is stamped when the channel asks, so two source entries
-  can be closer when the main actor was busy), gives a read 15 s and drops its
+  can be closer when the main actor was busy; a change the bridge pushes is read
+  at once), gives a read 15 s and drops its
   late answer by the clock at receipt, asks a source nothing
   while a read it gave up on is still out, and sends or reads only for the run
   that asked: a call that waits for the source's own queue is cancelled with the
@@ -857,7 +858,10 @@ channel reads at most once
   refuses is asked again, a few times, unless a later request or the run's end
   comes first. Writes to iOS's Now Playing display are a second apart at least
   (`NowPlayingCenter`): a change inside the interval waits and the state that is
-  true at its end is the one written. A card looks again when it may change with
+  true at its end is the one written, except that a change between playing and
+  paused waits a quarter of a second at most. A Toggle follows the Play or Pause
+  the host last sent until the guest answers or 2 s pass, so two taps in a row ask
+  for the opposite things. A card looks again when it may change with
   no input: the sound window of a stream that stopped ends, and a paused card ages
   out (`NowPlayingPlan.look`). The Android app's label and icon come from the
   host's cache through a lookup that runs off the main actor

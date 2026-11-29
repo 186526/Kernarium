@@ -402,6 +402,17 @@ public struct MediaState: Equatable, Sendable {
     /// fails or cannot be read renews nothing, so a session that was last read
     /// playing does not keep the guest running for longer than this.
     public static let readingLifetime = 40.0
+    /// How long a Play or Pause the host sent stands as what the session will
+    /// do, for a Toggle, when the guest has not said otherwise.
+    public static let commandBound = 2.0
+
+    /// A Play (`plays`) or a Pause the host sent at `at`, with the session the
+    /// host held then.
+    public struct SentTransport: Equatable, Sendable {
+        public var plays: Bool
+        public var at: Double
+        var session: MediaSession?
+    }
 
     public private(set) var session: MediaSession?
     /// When the guest last told the host its session (`update`): nil until it
@@ -416,6 +427,9 @@ public struct MediaState: Equatable, Sendable {
     public internal(set) var held: String?
     public private(set) var position: PlaybackPosition?
     public private(set) var androidClock: AndroidClock?
+    /// The last Play or Pause the host sent, until the guest answers or
+    /// `commandBound` passes: what a Toggle that comes meanwhile decides from.
+    public private(set) var transport: SentTransport?
     /// When a frame last said something new of media that plays: the session
     /// began to play, was selected, or began to wait. What a stream that is
     /// released silent falls back to, since no sound ended with it.
@@ -442,10 +456,30 @@ public struct MediaState: Equatable, Sendable {
     public var readingExpiresAt: Double? { readAt.map { $0 + Self.readingLifetime } }
 
     /// Whether the session plays and its sound reaches the output at `now`:
-    /// the one state the card, the Toggle and the wake read.
+    /// the one state the card and the wake read.
     public func isPlayingNow(at now: Double) -> Bool {
         guard let session, MediaRule.refusal(of: session) == nil else { return false }
         return output.isSounding(at: now)
+    }
+
+    /// Whether a Toggle at `now` finds the session playing: what the host last
+    /// asked of it while the guest has not answered, else `isPlayingNow`. The
+    /// guest takes a moment to do what it was asked and to say so (a pause is
+    /// heard on the output for longer still), and a second Toggle that finds the
+    /// state the first one found would ask for the same thing twice.
+    public func togglePlays(at now: Double) -> Bool {
+        if let transport, max(now - transport.at, 0) <= Self.commandBound { return transport.plays }
+        return isPlayingNow(at: now)
+    }
+
+    /// The host sent `op` to the session at `now`. Only a Play or a Pause says
+    /// what the session will do next.
+    public mutating func commandSent(_ op: AndroidMediaOp, at now: Double) {
+        switch op {
+        case .play: transport = SentTransport(plays: true, at: now, session: session)
+        case .pause: transport = SentTransport(plays: false, at: now, session: session)
+        default: break
+        }
     }
 
     /// Whether a session that is not playing still has its card: its media
@@ -505,6 +539,12 @@ public struct MediaState: Equatable, Sendable {
         let old = session
         session = newSession
         readAt = now
+        // A session that says something other than what the host asked of it
+        // has answered: another session, or the other state.
+        if let sent = transport, newSession != sent.session,
+           newSession?.package != sent.session?.package || newSession?.isPlaying != sent.plays {
+            transport = nil
+        }
         // Selecting another session ends what the first one kept: its card
         // does not come back when it is selected again.
         if old?.package != newSession?.package { card = .none }
@@ -554,6 +594,7 @@ public struct MediaState: Equatable, Sendable {
         wordAt = nil
         soundEndedAt = nil
         readAt = nil
+        transport = nil
         end(at: now)
     }
 

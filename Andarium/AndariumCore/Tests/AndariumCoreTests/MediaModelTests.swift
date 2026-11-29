@@ -351,10 +351,9 @@ struct Sim {
         return readAt + Self.readInterval
     }
 
-    /// A frame the tool writes is a new frame for the host; a session that
-    /// states Android's time (the dump's) has no frame.
+    /// A frame the tool writes is a new frame for the host, whatever it says.
     mutating func stamped(_ session: MediaSession?) -> MediaSession? {
-        guard var session, session.updatedMs == 0 else { return session }
+        guard var session else { return nil }
         lastFrame += 1
         session.frame = lastFrame
         return session
@@ -1003,6 +1002,25 @@ struct MediaModelFoundTests {
     @Test func aToggleOfAnOutputThatIsSilentAsksForThePlay() {
         let sim = replay([.aPlay, .started, .silence, .cmdToggle])
         #expect(sim.dispatched.last?.0 == .play)
+    }
+
+    @Test func aSecondToggleBeforeTheGuestAnswersAsksForTheOppositeOfTheFirst() {
+        // The recording: the Pause the first Toggle asked for is not heard on
+        // the output yet, and the session has not said it paused.
+        let sim = replay([.aPlay, .started, .cmdToggle, .cmdToggle, .cmdToggle])
+        #expect(sim.dispatched.map { $0.0 } == [.pause, .play, .pause])
+    }
+
+    @Test func aToggleAfterTheGuestPausedWhileItsSoundStillEndsPlays() {
+        let sim = replay([.aPlay, .started, .cmdToggle, .aPause, .cmdToggle])
+        #expect(sim.dispatched.map { $0.0 } == [.pause, .play])
+    }
+
+    @Test func aToggleAfterTheGuestsAnswerThatContradictsItFollowsTheSession() {
+        // The person plays in Android's own app right after the Pause: the
+        // next Toggle pauses.
+        let sim = replay([.aPlay, .started, .cmdToggle, .aPause, .aPlay, .cmdToggle])
+        #expect(sim.dispatched.map { $0.0 } == [.pause, .pause])
     }
 
     @Test func togglingTheSpacePauseFasterThanTheGuestWakesAsksForNoMoreThanTheBound() {

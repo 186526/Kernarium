@@ -325,9 +325,10 @@ public struct NowPlayingPlan: Equatable, Sendable {
     /// session does not offer it. It is resolved when the command is given, not
     /// when it was queued:
     ///
-    /// - the toggle follows the effective state (`MediaState.isPlayingNow`): a
-    ///   session that plays pauses, one that does not plays, and a session
-    ///   that offers only the other does nothing.
+    /// - the toggle follows the effective state (`MediaState.togglePlays`: what
+    ///   the host last asked of the session until it answers, else what plays
+    ///   now): a session that plays pauses, one that does not plays, and a
+    ///   session that offers only the other does nothing.
     /// - a skip becomes the session's fast forward or rewind when it has one,
     ///   else a seek from the position carried to `now`.
     public static func op(for command: RemoteCommand, state: MediaState, now: Double) -> AndroidMediaOp? {
@@ -338,7 +339,7 @@ public struct NowPlayingPlan: Equatable, Sendable {
         case .play: return .play
         case .pause: return .pause
         case .togglePlayPause:
-            if state.isPlayingNow(at: now) { return offered.contains(.pause) ? .pause : nil }
+            if state.togglePlays(at: now) { return offered.contains(.pause) ? .pause : nil }
             return offered.contains(.play) ? .play : nil
         case .nextTrack: return .next
         case .previousTrack: return .previous

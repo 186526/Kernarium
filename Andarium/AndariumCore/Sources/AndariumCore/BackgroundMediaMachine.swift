@@ -973,6 +973,7 @@ struct BackgroundMediaMachine {
               let op = NowPlayingPlan.op(for: command, state: media, now: now)
         else { return false }
         out.append(.dispatch(op, package: package))
+        media.commandSent(op, at: now)
         // What ends the playback pays a route loss that was carried.
         if op == .pause || op == .stop { ledger.settle(package: package) }
         // A Play that iOS authorised, or the person asked for, answers the
@@ -1766,7 +1767,7 @@ struct BackgroundMediaMachine {
             || (command == .togglePlayPause && NowPlayingPlan.op(for: .togglePlayPause, state: media, now: now) == .pause)
         // A toggle of what plays asks for a pause, offered or not; only a
         // toggle of what does not play asks for a Play.
-        let plays = command == .play || (command == .togglePlayPause && !media.isPlayingNow(at: now))
+        let plays = command == .play || (command == .togglePlayPause && !media.togglePlays(at: now))
         // The person's own Play is the person's word over the host's Pause.
         if plays { endAskedToEnd() }
         // A command that waits is what the person meant when they gave it: a

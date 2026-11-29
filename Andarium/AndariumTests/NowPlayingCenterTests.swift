@@ -414,6 +414,33 @@ struct NowPlayingCenterTests {
         #expect(rig.timers.pending == 0)
     }
 
+    @Test func aChangeBetweenPlayingAndPausedWaitsAQuarterSecondAtMostNotTheInterval() {
+        let rig = Rig()
+        let playing = Rig.plan(Rig.session())
+        rig.center.show(playing, now: 100, run: 1)
+        let first = rig.info.writes
+        // The paused card, from a session that played.
+        var state = MediaState()
+        state.update(session: Rig.session(), uptimeMs: nil, at: 100)
+        state.apply(.outputStarted, at: 100)
+        state.update(session: Rig.session(state: AndroidPlayback.paused), uptimeMs: nil, at: 100.1)
+        let paused = NowPlayingPlan.make(state: state, mode: .media, now: 100.1)
+        #expect(paused?.playback == .paused)
+        // Inside the quarter second the change waits for it, not for the second.
+        rig.center.show(paused, now: 100.1, run: 1)
+        #expect(rig.info.writes == first && rig.timers.pending == 1)
+        rig.center.refresh = { [center = rig.center] in center.show(paused, now: 100.37, run: 1) }
+        rig.timers.advance(by: 0.3)
+        #expect(rig.info.writes == first + 1)
+        #expect(rig.info.state == .paused)
+        // Past the quarter second it is written at once, and any other change
+        // inside the second still waits.
+        rig.center.show(playing, now: 100.7, run: 1)
+        #expect(rig.info.writes == first + 2 && rig.info.state == .playing)
+        rig.center.show(Rig.plan(Rig.session(title: "Other")), now: 100.8, run: 1)
+        #expect(rig.info.writes == first + 2 && rig.timers.pending == 1)
+    }
+
     @Test func aChangeThatSettlesBackToWhatIsShownWritesNothing() {
         let rig = Rig()
         rig.center.show(Rig.plan(Rig.session(title: "One")), now: 100, run: 1)

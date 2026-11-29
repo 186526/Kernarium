@@ -1541,7 +1541,10 @@ struct PauseMediaRemoteTests {
         let dispatched = rig.calls.filter { $0.hasPrefix("dispatch") }
         #expect(Array(dispatched.prefix(3)) == ["dispatch(play)", "dispatch(next)", "dispatch(previous)"])
         #expect(dispatched.count == 4)
-        // Once the guest is back a command goes straight on.
+        // Once the guest is back a command goes straight on. The Play that
+        // went out stands for its bound as what the session will do, so the
+        // Toggle comes after it.
+        rig.timers.advance(by: MediaState.commandBound + 0.5)
         rig.clearCalls()
         rig.controller.remoteCommand(.togglePlayPause)
         #expect(rig.calls == ["dispatch(play)"])
