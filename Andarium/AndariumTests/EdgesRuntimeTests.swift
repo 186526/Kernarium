@@ -1275,6 +1275,8 @@ struct EdgesRuntimeTests {
         let guest = FakeShell()
         let model = model(screen: island(strip: 34))
         let (runtime, timers) = runtimeWithHeldSettle(for: model, guest: guest)
+        var handed: [EdgesPayload?] = []
+        runtime.heldChanged = { handed.append($0) }
         runtime.begin()
         runtime.androidIsUp()
         #expect(await until { model.edgesLink.outcome == .told })
@@ -1299,6 +1301,7 @@ struct EdgesRuntimeTests {
         model.screen = island(strip: 34)
         #expect(await until({ model.edgesLink.held == nil }, for: .seconds(2)), "what is held does not cover the bigger shape")
         #expect(model.guestAreaKind == .bottom)
+        #expect(handed.count == 3 && handed[2] == nil, "an in-place restart is told nothing meanwhile: \(handed)")
         model.screen = island(strip: 24)
         #expect(model.guestAreaKind == .bottom, "not raised by what was held before the bigger shape")
         #expect(model.edgesLink.held == nil)
@@ -1307,6 +1310,7 @@ struct EdgesRuntimeTests {
         await settled(model, guest)
         #expect(guest.requests[2].payload == small)
         #expect(model.edgesLink.held == small && model.guestAreaKind == .whole)
+        #expect(handed.count == 4 && handed[3] == small, "told again once the answer holds it: \(handed)")
         runtime.end()
     }
 

@@ -951,21 +951,24 @@ corners; on the cover, whose camera is beside them; in a window held sideways;
 and in every other state, where the frame is the one they always had;
 `EdgesLinkSearchTests` a search of every order of the events (a fold or a
 turn, a scene need that changes between a shape and one it covers with its
-settle apart from the change, the runtime's looks at an exchange in flight (at
-the change, in the next turn and before its answer is judged, each a step of
-its own that a change or its undo can come between), a trigger, an answer that
-is late, repeated, of another id or boot, lost or refused without the shape's
-digest, a restart, a first boot that was told the shape, the full size also
-one that Android did not apply and a restart into either, the person
-dismissing the notice) through the real
+settle apart from the change, the runtime's looks at an exchange in flight or a
+shape held (at the change, in the next turn and before its answer is judged,
+each a step of its own that a change or its undo can come between), a trigger,
+an answer that is late, repeated, of another id or boot, lost or refused without
+the shape's digest, a restart, a first boot that was told the shape, the full
+size also one that Android did not apply and a restart into either, and a fold
+while the readings disagree, the person dismissing the notice) through the real
 `EdgesLink` and `EdgesAreaRule`, which checks that the guest takes more than the
 safe area only while Android holds what covers the need (after an outside loss
 of what it holds, the Whole screen that stood at the next trigger may stand
-until the check after it is answered, and is not raised again meanwhile), that
-no answer after a change of the scene under its exchange counts as current, that
-the notice follows the outcome, and that every order converges. Its reduced
-size runs with the suite; the full size is opt-in
-(`ANDARIUM_EDGES_SEARCH=full`, a minute optimised:
+until the check after it is answered, and is not raised again meanwhile; a boot
+that was told the shape and Android did not apply is exposed only until its
+first exchange is judged), that no answer after a change of the scene under its
+exchange counts as current, that the notice follows the outcome, and that every
+order converges. Its reduced size runs with the suite; two traces after an
+outside loss (a shape held with nothing in flight, and a fold that is undone
+while the readings disagree) are rows of their own; the full size is opt-in
+(`ANDARIUM_EDGES_SEARCH=full`, optimised:
 `swift test -c release -Xswiftc -enable-testing`); `FoldLayoutTests`
 the cover's guest once its camera is told and the form of its keys in each
 state of the choice (the column beside the guest, the closed keys once it takes

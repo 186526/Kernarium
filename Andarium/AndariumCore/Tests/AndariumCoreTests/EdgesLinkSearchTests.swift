@@ -26,8 +26,11 @@ import Testing
 // exchange of exposure that an outside loss has too. The ordinary search starts the run's first boot told and applied;
 // the full search also has it not applied, and restarts into a boot of each kind from any state.
 //
-// The ordinary suite runs a reduced search (no outside loss, one quarantine variant). The full size takes minutes,
-// and is opt-in: `ANDARIUM_EDGES_SEARCH=full swift test -c release -Xswiftc -enable-testing --filter EdgesLinkSearch`.
+// The ordinary suite runs a reduced search (no outside loss, one quarantine variant); the two paths to a shape that
+// the host holds and Android has lost, with nothing in flight (an overtaken answer after the loss, and a fold that is
+// undone while the readings disagree), are rows of their own, which a runtime that looks only at an exchange in flight
+// fails. The full size takes minutes, and is opt-in:
+// `ANDARIUM_EDGES_SEARCH=full swift test -c release -Xswiftc -enable-testing --filter EdgesLinkSearch`.
 
 /// The needs, as shapes that cover only themselves, but for `Cs`, which `C` covers. `O` is nothing told, and needed of
 /// nothing.
@@ -113,6 +116,9 @@ private enum Overtake: CaseIterable {
 private struct LinkWorld {
     var link = EdgesLink()
     var helperPresent = true
+    /// The runtime looks at a shape held, and not only at an exchange in flight (`EdgesLink.sceneNeeds`). Constant for a
+    /// search, and no part of a state.
+    var forgetsHeld = true
     var stored = ScreenArea.bottom
     var housing = true, windowed = false, settled = true
     /// The scene changed with the readings agreeing, and the settle that states its shape has not ended.
@@ -142,6 +148,11 @@ private struct LinkWorld {
     // after that trigger has been answered, and whether the exchange in flight was sent after it.
     var lossActive = false, triggerSinceLoss = false, standingAtTrigger = false, freshDelivered = false
     var inflightFresh = false
+    /// An exchange of this boot has been judged while the boot's outcome is still the one it started with (a boot
+    /// that was told, whose first exchange an overtaking trigger kept from ending it): the one exposure that the boot's
+    /// first exchange ends is over, whether or not that exchange was sent after the latest loss. Only kept while the
+    /// outcome is `.boot`.
+    var bootDelivered = false
     /// While the readings disagree the area uses the last settled need, if it was for the same display.
     var lastNeed: NeedShape?, lastHousing = true, lastWindowed = false
     /// The requests sent by the step being checked; not state.
@@ -200,7 +211,7 @@ private struct LinkWorld {
             (owed ? 1 : 0) | (triggeredInFlight ? 2 : 0) | (lossActive ? 4 : 0) | (triggerSinceLoss ? 8 : 0)
                 | (standingAtTrigger ? 16 : 0) | (freshDelivered ? 32 : 0) | (inflightFresh ? 64 : 0), 7)
         put(lastNeed.map { $0.rawValue + 1 } ?? 0, 3)
-        put((pending ? 1 : 0) | (changedInFlight ? 2 : 0) | (overtakePending ? 4 : 0), 3)
+        put((pending ? 1 : 0) | (changedInFlight ? 2 : 0) | (overtakePending ? 4 : 0) | (bootDelivered ? 8 : 0), 4)
         put((lastHousing ? 1 : 0) | (lastWindowed ? 2 : 0), 2)
         return bits
     }
@@ -215,10 +226,14 @@ private struct LinkWorld {
         sends.append(ticket)
     }
 
-    /// The look at the exchange in flight (`EdgesRuntime.overtakeExchange`): it states another shape than the scene
-    /// needs now (none at all, while the readings disagree), and a trigger overtakes it.
+    /// The look at the scene (`EdgesRuntime.overtakeExchange`): a shape held that the scene no longer needs, where it
+    /// is another display's or the area's need is not covered by it, is forgotten (`EdgesLink.sceneNeeds`); and an
+    /// exchange in flight that states another shape than the scene needs now (none at all, while the readings
+    /// disagree) is overtaken by a trigger.
     mutating func overtakeExchange() {
-        guard let flight = link.sending, helperPresent, NeedShape.of(flight.request.payload) != need else { return }
+        guard helperPresent else { return }
+        if forgetsHeld { link.sceneNeeds(areaNeed?.payload) }
+        guard let flight = link.sending, NeedShape.of(flight.request.payload) != need else { return }
         trigger()
     }
 
@@ -227,8 +242,8 @@ private struct LinkWorld {
     mutating func sceneChanges(_ rules: Overtake, _ change: (inout LinkWorld) -> Void) {
         if rules.atTheChange { overtakeExchange() }
         change(&self)
-        guard let flight = link.sending, helperPresent else { return }
-        if NeedShape.of(flight.request.payload) != need { changedInFlight = true }
+        guard helperPresent, link.sending != nil || (forgetsHeld && link.held != nil) else { return }
+        if let flight = link.sending, NeedShape.of(flight.request.payload) != need { changedInFlight = true }
         if rules.nextTurn { overtakePending = true }
     }
 
@@ -258,6 +273,7 @@ private struct LinkWorld {
         if let sending = link.sending { stale = sending }
         if let told { link.startTold(told.payload) } else { link.guestStarted() }
         answer = nil; owed = false; triggeredInFlight = false; changedInFlight = false; pending = false
+        bootDelivered = false
         dismissed = false
         if !keepQuarantine { quarantined = nil }
         if lossActive { triggerSinceLoss = true; freshDelivered = false; standingAtTrigger = false }
@@ -276,10 +292,14 @@ private struct LinkSearch {
     let overtake: Overtake
     /// The search ends once this many failures are recorded.
     var stopAfter: Int?
+    /// The runtime forgets a shape held that the scene no longer needs, at the change; a search without it is the
+    /// runtime before that look, which the traces after a loss and the full search must find.
+    let forgetsHeld: Bool
 
-    init(full: Bool, overtake: Overtake = .all) {
+    init(full: Bool, overtake: Overtake = .all, forgetsHeld: Bool = true) {
         self.full = full
         self.overtake = overtake
+        self.forgetsHeld = forgetsHeld
     }
 
     var events: [LinkEvent] {
@@ -339,11 +359,12 @@ private struct LinkSearch {
             if first { w.standingAtTrigger = w.area == .whole }
         case .fold, .window, .unsettle:
             // A fold or a window change makes the readings disagree until they settle on the new display; the settle
-            // that follows is the trigger that owes the exchange.
-            guard w.settled else { return nil }
+            // that follows is the trigger that owes the exchange. The full search also folds while the readings
+            // disagree (a phone that opens and closes inside the settle): the last settled need then stays what it was.
+            guard w.settled || (e == .fold && full) else { return nil }
             if e == .fold { guard !w.windowed else { return nil } }
             if e == .window { guard !w.housing else { return nil } }
-            w.lastNeed = w.need; w.lastHousing = w.housing; w.lastWindowed = w.windowed
+            if w.settled { w.lastNeed = w.need; w.lastHousing = w.housing; w.lastWindowed = w.windowed }
             w.sceneChanges(overtake) {
                 if e == .fold { $0.housing.toggle() }
                 if e == .window { $0.windowed.toggle() }
@@ -405,6 +426,7 @@ private struct LinkSearch {
             let done = w.link.finished(
                 sending, a.reply(to: sending), need: needNow, makeID: { last = 1 - last; return LinkWorld.ids[last] })
             w.lastID = last
+            w.bootDelivered = w.outcome == .boot
             w.sent(done.next)
             // The link classified the reply as the answer was.
             check(done.failure == a.failure, "I0 reply classified", "\(a): \(String(describing: done.failure))")
@@ -471,8 +493,11 @@ private struct LinkSearch {
         // it is not raised again by coverage once dropped, nor by an answer older than that trigger.
         // A boot that was told the shape has its area from the first frame, and if Android did not apply the value (the
         // framework's own check can refuse it) the helper holds nothing until the boot's first exchange has delivered:
-        // the one exposure of a told boot, which that exchange ends, and which I14 and I15 hold to the told shape.
-        if a == .whole, !(w.outcome == .boot && w.lossActive && !w.freshDelivered), let d = w.areaNeed, !w.helper.allSatisfy({ NeedShape.covers($0, d) }) {
+        // the one exposure of a told boot, which that exchange ends, and which I14 and I15 hold to the told shape. The
+        // exposure is over at the first exchange of the boot that is judged, answered for the latest loss or not
+        // (`bootDelivered`): a trigger that overtook it leaves the outcome as the boot began, and a raise after it is
+        // none of the boot's.
+        if a == .whole, !(w.outcome == .boot && w.lossActive && !w.bootDelivered), let d = w.areaNeed, !w.helper.allSatisfy({ NeedShape.covers($0, d) }) {
             let residual = w.lossActive && (!w.triggerSinceLoss || (w.standingAtTrigger && !w.freshDelivered))
             check(residual, "I1 whole over a helper that does not cover it", "after \(e) from \(w0) to \(w)")
             if w0.area != .whole { check(w.lossActive && !w.triggerSinceLoss, "I1 whole raised after a trigger that followed a loss", "after \(e)") }
@@ -568,6 +593,24 @@ private struct LinkSearch {
         return w.outcome == .told && NeedShape.of(w.link.held) == w.need && w.area == full && w.notice == nil ? nil : "told: \(w.outcome) \(w.area)"
     }
 
+    /// The state after the shortest trace to a return that states the shape again after an outside loss, which the reduced
+    /// search has no way to reach; the trace below starts from it. Whole screen stands on the bigger shape, the strip gets
+    /// shorter, a return states the smaller one and a second one overtakes it, Android loses what it was told while the
+    /// answer is in transit, and a third return states the smaller shape again (the first trigger since the loss, with
+    /// Whole screen standing). The answer is still in transit: arriving overtaken while the scene settles, it leaves the
+    /// shape it confirmed held with nothing in flight.
+    mutating func stateAfterTheLoss(from start: LinkWorld) -> LinkWorld? {
+        var w = start
+        let success = HelperAnswer.allCases.firstIndex(of: .success)!
+        for e in [LinkEvent.up, .answer(success), .deliver, .resize, .foreground, .answer(success), .lose, .foreground] {
+            guard let next = step(w, e) else { return nil }
+            transitions += 1
+            invariants(w, e, next)
+            w = next
+        }
+        return w
+    }
+
     /// Runs the search; returns the numbers and the failures.
     mutating func run() -> (states: Int, transitions: Int, stuck: Int) {
         var totalStates = 0, totalStuck = 0
@@ -579,7 +622,7 @@ private struct LinkSearch {
             var stack: [LinkWorld] = []
             for housing in [true, false] {
                 var w = LinkWorld()
-                w.helperPresent = helper; w.stored = option; w.housing = housing
+                w.helperPresent = helper; w.stored = option; w.housing = housing; w.forgetsHeld = forgetsHeld
                 if seen.insert(w.key).inserted { stack.append(w) }
                 // The run's first boot is told the shape and Android applied it: the start of the guest with the helper
                 // and an option that takes more than the safe area. The full search also has the value not applied (an
@@ -641,6 +684,63 @@ struct EdgesLinkSearchTests {
             search.stopAfter = 1
             _ = search.run()
             #expect(search.failures.keys.contains { $0.hasPrefix("I13") }, "\(rules)")
+        }
+    }
+
+    /// A runtime that looks only at an exchange in flight leaves a shape held when an overtaken answer leaves nothing in
+    /// flight, and raises Whole screen over it again after a scene that the shape does not cover: the trace from the
+    /// state after the loss (`stateAfterTheLoss`) ends in the housing violation without the look at a shape held, and
+    /// in none with it.
+    @Test func aRuntimeThatDoesNotForgetAHeldShapeIsCaughtOnTheTraceFromTheStateAfterTheLoss() {
+        for forgetsHeld in [false, true] {
+            var search = LinkSearch(full: false, forgetsHeld: forgetsHeld)
+            var start = LinkWorld()
+            start.stored = .whole
+            start.forgetsHeld = forgetsHeld
+            guard var w = search.stateAfterTheLoss(from: start) else {
+                Issue.record("the events up to the loss are all possible")
+                return
+            }
+            #expect(w.lossActive && w.triggerSinceLoss && w.link.sending != nil && w.answer != nil)
+            // The answer arrives overtaken while the scene settles, and the scene needs the bigger shape and again the
+            // one the answer held.
+            for e in [LinkEvent.deliver, .resize, .overtake, .resize] {
+                guard let next = search.step(w, e) else {
+                    #expect(e == .overtake && !forgetsHeld, "\(e) is possible")
+                    continue
+                }
+                search.invariants(w, e, next)
+                w = next
+            }
+            #expect(search.failures.isEmpty == forgetsHeld, "forgets \(forgetsHeld): \(search.failures)")
+            #expect(forgetsHeld ? w.link.held == nil && w.area == .bottom : w.area == .whole)
+        }
+    }
+
+    /// The same on a folding cover: a return rechecks the shape, Android loses what it held with the answer in transit,
+    /// the phone opens to an inner display whose readings have not settled, the answer arrives overtaken, and the phone
+    /// closes inside the settle. The full search folds while the readings disagree, which is the second event of it.
+    @Test func aRuntimeThatDoesNotForgetAHeldShapeIsCaughtOnTheTraceOfAnUnfoldAndARefoldInsideTheSettle() {
+        for forgetsHeld in [false, true] {
+            var search = LinkSearch(full: true, forgetsHeld: forgetsHeld)
+            var w = LinkWorld()
+            w.stored = .whole
+            w.forgetsHeld = forgetsHeld
+            let success = HelperAnswer.allCases.firstIndex(of: .success)!
+            let events: [LinkEvent] = [
+                .up, .answer(success), .deliver, .foreground, .answer(success), .lose, .fold, .overtake, .deliver, .fold,
+            ]
+            for e in events {
+                guard let next = search.step(w, e) else {
+                    #expect(e == .overtake && !forgetsHeld, "\(e) is possible")
+                    continue
+                }
+                search.invariants(w, e, next)
+                w = next
+            }
+            #expect(w.lossActive && !w.settled && w.housing && w.link.sending == nil)
+            #expect(search.failures.isEmpty == forgetsHeld, "forgets \(forgetsHeld): \(search.failures)")
+            #expect(forgetsHeld ? w.link.held == nil && w.area != .whole : w.area == .whole)
         }
     }
 
