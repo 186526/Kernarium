@@ -14,6 +14,8 @@
 // Each row names the mutant that turns it red, which the row's author ran.
 #include "held_gate_support.hpp"
 
+#include "virtio_gpu_device.hpp"
+
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -32,18 +34,28 @@ const HeldSetup creationsSucceed {
 
 /* A buffer of the commands that change state, create and destroy objects and
  * draw, the way a guest's flush of its command stream sends them: a context
- * made current (SET_SUB_CTX), an object created, a clear, a draw, an inline
- * write and an object destroyed. */
+ * made current (SET_SUB_CTX), an object created, a framebuffer set, a clear, a
+ * draw and an object destroyed. */
 [[nodiscard]] std::vector<std::uint8_t> mixedSubmit(std::uint64_t fence)
 {
     return submitOf(heldContextId, fence, {
         virglCommand(28, 1), 1U,
         virglCommand(1, 0),
+        virglCommand(5, 0),
         virglCommand(7, 0),
         virglCommand(8, 0),
-        virglCommand(9, 0),
         virglCommand(3, 0),
     });
+}
+
+bool noGuestReads(std::uint64_t, std::span<std::uint8_t>)
+{
+    return false;
+}
+
+std::span<std::uint8_t> noGuestMappings(std::uint64_t, std::size_t)
+{
+    return {};
 }
 
 /* Whether any renderer event names the id. */
@@ -270,15 +282,17 @@ void requireItWaits(
  * keep the submission in its ring, as does one that does not walk to its end
  * or holds a command no one knows.
  * Mutant: the command check keeps every submission whose first command is
- * known, or follows the design's first list of numbers (21, 43, 44, 45, 47). */
+ * known, or follows the design's first list of numbers (21, 43, 44, 45, 47),
+ * or keeps RESOURCE_INLINE_WRITE (9). */
 void aSubmissionOfCommandsThatNeedTheHostWaits()
 {
+    constexpr std::uint32_t inlineWrite = 9;
     constexpr std::uint32_t getQueryResult = 21;
     constexpr std::uint32_t getQueryResultQbo = 42;
     constexpr std::uint32_t transfer3d = 43;
     constexpr std::uint32_t copyTransfer3d = 45;
     constexpr std::uint32_t pipeResourceCreate = 48;
-    for (const auto command : {getQueryResult, getQueryResultQbo, transfer3d, copyTransfer3d, pipeResourceCreate, 63U}) {
+    for (const auto command : {inlineWrite, getQueryResult, getQueryResultQbo, transfer3d, copyTransfer3d, pipeResourceCreate, 63U}) {
         const auto what = "a submission of command " + std::to_string(command) +
             " was answered while the gate was closed";
         /* A draw first, so that the command is not the first one. */
@@ -432,6 +446,107 @@ void theSpoolsBytesAreBounded()
                 "the spool kept more than its bytes' bound, or asked the renderer");
         releaseAndRequireAnswersInOrder(held, numbers);
     }, setup);
+}
+
+/* A buffer the renderer keeps in the guest's own pages (a PIPE_BUFFER with the
+ * CUSTOM or the STAGING bind) reads and writes those pages when it is created,
+ * backed, unbacked and ended, and so does an inline write into it, and the
+ * guest may have reused the pages by the time a kept command runs: all of
+ * these wait in their ring, with the request behind them. A buffer of any
+ * other bind, and a texture that carries the same bit, are kept as before.
+ * Mutant: the buffers are not told apart (they are kept like any resource). */
+void aBufferInTheGuestsPagesWaits()
+{
+    for (const auto bind : {virglBindCustom, virglBindStaging}) {
+        requireItWaits("the creation of a buffer in the guest's pages was answered while held",
+            resourceCreate3d(heldContextId, 30, pipeBuffer, bind), creationsSucceed);
+    }
+    HeldSetup made = creationsSucceed;
+    made.beforeHold = [](OpenGate& open) {
+        (void)sendOpen(open, resourceCreate3d(heldContextId, 30, pipeBuffer, virglBindCustom));
+        (void)sendOpen(open, resourceCreate3d(heldContextId, 31, pipeBuffer, virglBindStaging));
+    };
+    for (const std::uint32_t id : {30U, 31U}) {
+        requireItWaits("the backing of a buffer in the guest's pages was attached while held",
+            resourceAttachBacking(id), made);
+        requireItWaits("the backing of a buffer in the guest's pages was detached while held",
+            resourceDetachBacking(id), made);
+        requireItWaits("a buffer in the guest's pages was ended while held", resourceUnref(id), made);
+    }
+    requireItWaits("an inline write was answered while held",
+        submitOf(heldContextId, heldFenceId, {virglCommand(8, 0), virglCommand(9, 0)}));
+
+    withClosedGate([](Held& held) {
+        (void)send(held, resourceCreate3d(heldContextId, 40, pipeBuffer, 1U << 4U));
+        (void)send(held, resourceCreate3d(heldContextId, 41, pipeTexture2d, virglBindCustom));
+        (void)send(held, resourceAttachBacking(40));
+        (void)send(held, resourceDetachBacking(40));
+        (void)send(held, resourceUnref(40));
+        requireAnsweredWithoutTheGpu(held, 5,
+            "a buffer that is not in the guest's pages, or a texture, was not kept while held");
+    }, creationsSucceed);
+}
+
+/* The numbers the kept commands made and ended are remembered until the spool
+ * is empty, and a gate that closes again before then, over and over, does not
+ * let it be: what is remembered is bounded as the spool is, and a command
+ * that would add a number past the bound waits in its ring. Here the spool has
+ * a command in it throughout, as each hold keeps one more and each release
+ * runs one, and the bound is eight.
+ * Mutant: the numbers are not counted. */
+void theViewOfKeptNumbersIsBoundedAcrossReHolds()
+{
+    FenceHoldingRenderer renderer;
+    renderer.setCreationsSucceed(true);
+    renderer.setHeldSpoolBounds(8, 1U << 20U);
+    VirtioGpuDevice device {renderer, noGuestReads, noGuestMappings};
+    const auto context = contextCreate(heldContextId);
+    require(!device.process(context, false).empty());
+    constexpr auto room = sizeof(protocol::GpuControlHeader);
+    const auto keep = [&](const std::vector<std::uint8_t>& request) {
+        return device.processHeld(request, false, false, room).answered;
+    };
+    std::size_t kept = 0;
+    require(keep(fencedEmptySubmit(heldContextId, heldFenceId)));
+    std::size_t spooled = 1;
+    for (std::uint32_t id = 1; id <= 40; ++id) {
+        if (keep(resourceCreate3d(heldContextId, id))) {
+            ++kept;
+            ++spooled;
+        }
+        /* The release runs one command, and the gate closes again. */
+        if (spooled > 1) {
+            (void)device.replayOneSpooled();
+            --spooled;
+        }
+    }
+    require(kept == 8, "the numbers of the kept commands were not bounded: " + std::to_string(kept));
+    require(device.takeHeldFigures().boundReached, "the bound was not reported");
+    while (device.hasSpooledWork())
+        (void)device.replayOneSpooled();
+    require(keep(resourceCreate3d(heldContextId, 100)),
+            "the view of the kept numbers was not released once the spool had run");
+}
+
+/* The replay of a context's end reports it: the transport forgets what it
+ * learned of the context's fences, as it does for the end a guest sends
+ * through an open gate, so that a context that is given the same number does
+ * not inherit its history.
+ * Mutant: the replay reports no context. */
+void aReplayedContextEndIsReported()
+{
+    FenceHoldingRenderer renderer;
+    renderer.setCreationsSucceed(true);
+    VirtioGpuDevice device {renderer, noGuestReads, noGuestMappings};
+    require(!device.process(contextCreate(heldContextId), false).empty());
+    constexpr auto room = sizeof(protocol::GpuControlHeader);
+    require(device.processHeld(contextDestroy(heldContextId), false, false, room).answered);
+    require(device.processHeld(contextCreate(heldContextId), false, false, room).answered);
+    const auto ended = device.replayOneSpooled();
+    require(ended.has_value() && *ended == heldContextId,
+            "the replay of a context's end did not report the context");
+    require(!device.replayOneSpooled().has_value(),
+            "the replay of a context's creation reported a context that ended");
 }
 
 /* The spool runs in the order it was kept and carries no fence: the renderer
@@ -627,6 +742,9 @@ int main(int argc, char** argv)
         {"bound-entries", theSpoolsEntriesAreBounded},
         {"bound-bytes", theSpoolsBytesAreBounded},
         {"replay-order", theSpoolRunsInOrderWithoutItsFences},
+        {"guest-page-buffers", aBufferInTheGuestsPagesWaits},
+        {"bound-view", theViewOfKeptNumbersIsBoundedAcrossReHolds},
+        {"replay-context-end", aReplayedContextEndIsReported},
         {"re-hold", aGateThatClosesAgainStopsTheReplay},
         {"discard", aDiscardDropsTheSpool},
         {"reset", aResetDropsTheSpool},

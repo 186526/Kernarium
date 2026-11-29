@@ -68,14 +68,34 @@ namespace {
  * objects, draw, clear, copy or blit on the host, all of which take what they
  * need from the command buffer, and answer the guest nothing. Left out are
  * GET_QUERY_RESULT (21) and GET_QUERY_RESULT_QBO (42), which return host data,
- * TRANSFER3D (43) and COPY_TRANSFER3D (45), which read or write the guest's
- * memory, SET_TWEAKS (46), PIPE_RESOURCE_CREATE (48) and everything numbered
- * above, which make resources the device does not know of or reach hardware
- * the host's renderer owns. END_TRANSFERS (44) is a no-op, which Mesa pads
- * the transfer part of every submission with. */
+ * RESOURCE_INLINE_WRITE (9), which writes into the guest's pages when its
+ * resource is a buffer made of them (guestPageBuffer), TRANSFER3D (43) and
+ * COPY_TRANSFER3D (45), which read or write the guest's memory, SET_TWEAKS
+ * (46), PIPE_RESOURCE_CREATE (48) and everything numbered above, which make
+ * resources the device does not know of or reach hardware the host's renderer
+ * owns. END_TRANSFERS (44) is a no-op, which Mesa pads the transfer part of
+ * every submission with. */
 constexpr std::uint64_t spoolableCommandMask =
-    (((std::uint64_t {1} << 42U) - 1U) & ~(std::uint64_t {1} << 21U)) |
+    (((std::uint64_t {1} << 42U) - 1U) &
+     ~((std::uint64_t {1} << 9U) | (std::uint64_t {1} << 21U))) |
     (std::uint64_t {1} << 44U) | (std::uint64_t {1} << 47U);
+
+/* A buffer the renderer keeps in the guest's own pages: a PIPE_BUFFER whose
+ * bind is VIRGL_BIND_CUSTOM (the renderer copies it from the pages when they
+ * are attached, into them when they are detached) or VIRGL_BIND_STAGING (its
+ * only storage). Creating, backing, unbacking and ending one touch pages the
+ * guest may have reused by the time a kept command runs, so they stay in the
+ * ring. */
+constexpr std::uint32_t pipeBufferTarget = 0;
+constexpr std::uint32_t virglBindCustom = std::uint32_t {1} << 17U;
+constexpr std::uint32_t virglBindStaging = std::uint32_t {1} << 19U;
+
+[[nodiscard]] constexpr bool guestPageBuffer(
+    std::uint32_t target, std::uint32_t bind) noexcept
+{
+    return target == pipeBufferTarget &&
+        (bind & (virglBindCustom | virglBindStaging)) != 0;
+}
 
 /* Whether every command in a submission's buffer, walked by the lengths in
  * their headers (command in the low byte, length in words above bit 16), may
@@ -1352,6 +1372,7 @@ VirtioGpuDevice::ResourceView VirtioGpuDevice::resourceInView(
         return {
             .kind = ResourceView::Kind::virgl,
             .backed = !virgl->second.vectors.empty(),
+            .guestPages = virgl->second.guestPages,
         };
     }
     if (const auto blob = blobResources_.find(id); blob != blobResources_.end()) {
@@ -1477,6 +1498,7 @@ std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
             create->resourceId == protocol::invalidResourceId ||
             create->width == 0 || create->height == 0 ||
             create->depth == 0 || create->arraySize == 0 ||
+            guestPageBuffer(create->target, create->bind) ||
             resourceInView(create->resourceId).kind !=
                 ResourceView::Kind::none) {
             return std::nullopt;
@@ -1493,7 +1515,8 @@ std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
          * the guest's mapping to go. A 2D resource does too, since it may be
          * the scanout. */
         const auto resource = resourceInView(reference->resourceId);
-        if (resource.kind == ResourceView::Kind::virgl ||
+        if ((resource.kind == ResourceView::Kind::virgl &&
+             !resource.guestPages) ||
             (resource.kind == ResourceView::Kind::blob && !resource.venus &&
              resource.unmapped)) {
             return HeldEffect {Type::resourceEnded, reference->resourceId};
@@ -1510,6 +1533,7 @@ std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
         const auto resource = resourceInView(attach->resourceId);
         std::vector<iovec> vectors;
         if (resource.kind != ResourceView::Kind::virgl || resource.backed ||
+            resource.guestPages ||
             !parseBacking(request, sizeof(*attach), attach->entryCount, vectors)) {
             return std::nullopt;
         }
@@ -1519,11 +1543,11 @@ std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
     case protocol::GpuCommand::resourceDetachBacking: {
         const auto* reference =
             readStructure<protocol::GpuResourceReference>(request);
-        if (reference == nullptr ||
-            resourceInView(reference->resourceId).kind !=
-                ResourceView::Kind::virgl) {
+        if (reference == nullptr)
             return std::nullopt;
-        }
+        const auto resource = resourceInView(reference->resourceId);
+        if (resource.kind != ResourceView::Kind::virgl || resource.guestPages)
+            return std::nullopt;
         return HeldEffect {Type::resourceUnbacked, reference->resourceId};
     }
 
@@ -1587,6 +1611,22 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
     const auto effect = heldEffect(request, header);
     if (!effect)
         return {};
+    /* The view of the numbers the kept commands made and ended is released
+     * when the spool is empty, which a gate that closes again before then
+     * never lets it be: it is bounded as the spool is, and a command that
+     * would add a number past the bound stays in its ring. */
+    if (effect->type != HeldEffect::Type::none) {
+        const bool context = effect->type == HeldEffect::Type::contextMade ||
+            effect->type == HeldEffect::Type::contextEnded;
+        const bool known = context ? heldContexts_.contains(effect->id)
+                                   : heldResources_.contains(effect->id);
+        if (!known &&
+            heldContexts_.size() + heldResources_.size() >=
+                UML_GPU_HELD_SPOOL_ENTRIES) {
+            heldFigures_.boundReached = true;
+            return {};
+        }
+    }
     try {
         spool_.emplace_back(request.begin(), request.end());
         try {
@@ -1628,10 +1668,10 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
     };
 }
 
-void VirtioGpuDevice::replayOneSpooled() noexcept
+std::optional<std::uint32_t> VirtioGpuDevice::replayOneSpooled() noexcept
 {
     if (spool_.empty())
-        return;
+        return std::nullopt;
     auto bytes = std::move(spool_.front());
     spool_.pop_front();
     spoolBytes_ -= bytes.size();
@@ -1646,8 +1686,10 @@ void VirtioGpuDevice::replayOneSpooled() noexcept
     std::memcpy(bytes.data(), &header, sizeof(header));
     std::uint32_t outcome = static_cast<std::uint32_t>(
         protocol::GpuResponse::errorUnspecified);
+    std::optional<std::uint32_t> destroyedContextId;
     try {
-        const auto reply = processInternal(bytes, false, 0, nullptr, nullptr);
+        const auto reply = processInternal(
+            bytes, false, 0, nullptr, &destroyedContextId);
         if (reply.size() >= sizeof(header)) {
             protocol::GpuControlHeader answer {};
             std::memcpy(&answer, reply.data(), sizeof(answer));
@@ -1662,7 +1704,7 @@ void VirtioGpuDevice::replayOneSpooled() noexcept
         }
     }
     if (!spool_.empty())
-        return;
+        return destroyedContextId;
     heldContexts_.clear();
     heldResources_.clear();
     if (replayFailures_ != 0) {
@@ -1676,6 +1718,7 @@ void VirtioGpuDevice::replayOneSpooled() noexcept
             firstReplayFailureResponse_);
         replayFailures_ = 0;
     }
+    return destroyedContextId;
 }
 
 void VirtioGpuDevice::discardSpool() noexcept
@@ -2059,6 +2102,8 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
                     .target = create->target,
                     .width = create->width,
                     .height = create->height,
+                    .guestPages =
+                        guestPageBuffer(create->target, create->bind),
                 });
         } catch (const std::bad_alloc&) {
             UML_GPU_LEDGER.resourceReleased(create->resourceId);

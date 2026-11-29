@@ -63,6 +63,22 @@ inline constexpr std::chrono::milliseconds heldQuietTime {250};
     return submitOf(context, fence, std::span<const std::uint32_t> {words.begin(), words.size()});
 }
 
+/* A submission whose header declares `declared` bytes of commands, whatever
+ * `words` hold: a guest that lies about its size, or sends it truncated. */
+[[nodiscard]] inline std::vector<std::uint8_t> submitDeclaring(
+    std::uint32_t context,
+    std::uint64_t fence,
+    std::initializer_list<std::uint32_t> words,
+    std::uint32_t declared)
+{
+    auto bytes = submitOf(context, fence, words);
+    protocol::GpuSubmit3d submit {};
+    std::memcpy(&submit, bytes.data(), sizeof(submit));
+    submit.size = declared;
+    std::memcpy(bytes.data(), &submit, sizeof(submit));
+    return bytes;
+}
+
 /* A fenced submission with no command in it: what a guest sends to have the
  * host's fence for a context signalled once its earlier work is done (the
  * flush of glFinish on a context that has nothing pending). */
@@ -82,16 +98,27 @@ inline constexpr std::chrono::milliseconds heldQuietTime {250};
     return submitOf(context, fence, words);
 }
 
+/* The bits of a Virgl resource's bind that put its storage in the guest's own
+ * pages (VIRGL_BIND_CUSTOM, VIRGL_BIND_STAGING), and the target of a buffer
+ * (PIPE_BUFFER) and of a texture (PIPE_TEXTURE_2D). */
+inline constexpr std::uint32_t virglBindCustom = 1U << 17U;
+inline constexpr std::uint32_t virglBindStaging = 1U << 19U;
+inline constexpr std::uint32_t pipeBuffer = 0;
+inline constexpr std::uint32_t pipeTexture2d = 2;
+
 [[nodiscard]] inline std::vector<std::uint8_t> resourceCreate3d(
-    std::uint32_t context, std::uint32_t resourceId)
+    std::uint32_t context,
+    std::uint32_t resourceId,
+    std::uint32_t target = pipeTexture2d,
+    std::uint32_t bind = 2)
 {
     protocol::GpuResourceCreate3d create {};
     create.header.type = static_cast<std::uint32_t>(GpuCommand::resourceCreate3d);
     create.header.contextId = context;
     create.resourceId = resourceId;
-    create.target = 2;
+    create.target = target;
     create.format = 1;
-    create.bind = 2;
+    create.bind = bind;
     create.width = 16;
     create.height = 16;
     create.depth = 1;

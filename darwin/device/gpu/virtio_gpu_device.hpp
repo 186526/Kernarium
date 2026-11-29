@@ -184,8 +184,10 @@ public:
     /* Runs the oldest kept command, on the renderer, without the fence it
      * carried; a command that fails is counted and the next one runs. Called
      * with the gate open, and once the spool is empty the device's view of
-     * what the kept commands leave is released. */
-    void replayOneSpooled() noexcept;
+     * what the kept commands leave is released. Returns the context the
+     * command destroyed, which the transport forgets as it does for a
+     * command that came from the guest. */
+    std::optional<std::uint32_t> replayOneSpooled() noexcept;
     /* Forgets the kept commands, which never run: the connection is ending. */
     void discardSpool() noexcept;
     /* What the device did while the gate was held, since the last call. */
@@ -243,6 +245,9 @@ private:
         std::uint32_t width {};
         std::uint32_t height {};
         std::vector<iovec> vectors;
+        /* A buffer the renderer keeps in the guest's pages (guestPageBuffer):
+         * a held gate leaves its backing and end in the ring. */
+        bool guestPages {};
     };
 
     struct BlobResource {
@@ -318,6 +323,7 @@ private:
         bool backed {};
         bool venus {};
         bool unmapped {};
+        bool guestPages {};
     };
     struct HeldEffect {
         enum class Type : std::uint8_t {
