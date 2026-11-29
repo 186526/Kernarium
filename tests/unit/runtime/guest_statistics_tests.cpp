@@ -422,6 +422,50 @@ void the_background_times_have_no_half_changed_state()
 	platform::forgetBackgroundFigures();
 }
 
+/* The reader takes its clock before it loads the words, so a writer that
+ * finishes in between leaves a reading that the meter keeps: the sequence that
+ * took the clock after the word (a pause in between, then a row of 19 ms with
+ * 103 ms of throttle in it, then a total that fell to 18 ms) gives a row that
+ * is within its span, and the readings after it do not fall. A stretch that
+ * begins in between counts nothing yet, and is not a total that wrapped. */
+void the_background_times_are_a_total_the_meter_keeps()
+{
+	namespace platform = uml::platform;
+	constexpr std::uint64_t ms = 1'000'000ULL;
+	platform::forgetBackgroundFigures();
+	platform::noteBackgroundThrottle(true, 0);
+	platform::noteBackgroundRaise(true, 0);
+	const auto first = platform::backgroundFigures(1 * ms);
+	/* The reader's clock reads 18 ms; the writers end both stretches at 18 ms
+	 * before it loads the words. */
+	const std::uint64_t clock = 18 * ms;
+	platform::noteBackgroundThrottle(false, 18 * ms);
+	platform::noteBackgroundRaise(false, 18 * ms);
+	const auto second = platform::backgroundFigures(clock);
+	const std::uint64_t span = clock - 1 * ms;
+	require(second.throttle_ns - first.throttle_ns <= span &&
+			second.raise_ns - first.raise_ns <= span,
+		"a row counted more than its span of a stretch that ended in the read");
+	const auto third = platform::backgroundFigures(40 * ms);
+	require(third.throttle_ns == 18 * ms && third.raise_ns == 18 * ms,
+		"the meter did not end with the stretch's own total");
+	require(second.throttle_ns <= third.throttle_ns && second.raise_ns <= third.raise_ns &&
+			second.throttle_ns >= first.throttle_ns && second.raise_ns >= first.raise_ns,
+		"a reading passed the total the meter keeps, or fell below an earlier one");
+	/* A stretch that began after the reader's clock: 1 ms were counted before
+	 * it, and the stretch began at 5 ms, the clock read 3 ms. */
+	platform::forgetBackgroundFigures();
+	platform::noteBackgroundThrottle(true, 0);
+	platform::noteBackgroundThrottle(false, 1 * ms);
+	platform::noteBackgroundThrottle(true, 5 * ms);
+	const auto early = platform::backgroundFigures(3 * ms);
+	require(early.throttle_ns <= 1 * ms,
+		"a stretch that began after the reader's clock was counted, or wrapped");
+	require(platform::backgroundFigures(7 * ms).throttle_ns == 3 * ms,
+		"the stretch was not counted from its beginning");
+	platform::forgetBackgroundFigures();
+}
+
 /* Writers that change the counts as fast as they can, each on a clock of its
  * own that the test moves, and a reader that reads as fast as it can: no
  * reading passes the clock it counts to, and when the writers are done the
@@ -447,13 +491,18 @@ void the_background_times_hold_under_writers()
 	}};
 	std::uint64_t reads = 0;
 	const auto read_once = [&] {
-		/* The words first and the clocks after, as the figures read them. */
-		const auto throttle_word = uml::platform::detail::throttleMeter.load();
-		const auto raise_word = uml::platform::detail::raiseMeter.load();
+		/* The clocks first and the words after, as the figures read them; a
+		 * writer that changes a word in between is later than the clock, so
+		 * the reading may be a total of a moment after it, which the clocks
+		 * read after the words still cover. */
 		const std::uint64_t throttle_now = throttle_clock.load();
 		const std::uint64_t raise_now = raise_clock.load();
-		require(throttle_word.at(throttle_now) <= throttle_now &&
-				raise_word.at(raise_now) <= raise_now,
+		const auto throttle_word = uml::platform::detail::throttleMeter.load();
+		const auto raise_word = uml::platform::detail::raiseMeter.load();
+		const std::uint64_t throttle_after = throttle_clock.load();
+		const std::uint64_t raise_after = raise_clock.load();
+		require(throttle_word.at(throttle_now) <= throttle_after &&
+				raise_word.at(raise_now) <= raise_after,
 			"a total passed the clock it counted to");
 		++reads;
 	};
@@ -610,6 +659,8 @@ int main()
 			the_background_times_are_the_applications_own_count},
 		{"the-background-times-have-no-half-changed-state",
 			the_background_times_have_no_half_changed_state},
+		{"the-background-times-are-a-total-the-meter-keeps",
+			the_background_times_are_a_total_the_meter_keeps},
 		{"the-background-times-hold-under-writers",
 			the_background_times_hold_under_writers},
 		{"the-host-state-is-the-one-the-watch-published",

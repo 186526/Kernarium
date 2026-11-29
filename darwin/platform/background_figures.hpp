@@ -47,15 +47,26 @@ namespace detail {
  * stretch lasts. Neither side waits for the other, and the totals only grow. */
 class Meter final {
 public:
-    /* One reading of the word, to be taken at a moment that is not before the
-     * last change: take the moment after `load()`. */
+    /* One reading of the word, projected to a moment that the reader took
+     * BEFORE `load()`. A writer that changed the word since that moment makes
+     * the reading a late one, never an early one: a stretch that ended counts
+     * whole, and one that began counts nothing yet. A reading therefore never
+     * passes the total the meter ends with, and a later reading is never below
+     * it. */
     class Word final {
     public:
         constexpr Word() noexcept = default;
         [[nodiscard]] std::uint64_t at(std::uint64_t nowNs) const noexcept
         {
             const std::uint64_t value = packed_ >> 1;
-            return (packed_ & inForce) != 0 ? (value + nowNs) & mask : value;
+            if ((packed_ & inForce) == 0)
+                return value;
+            /* A stretch that began after `nowNs` takes the sum below the total
+             * before it, and below zero (modulo 2^63) when that total is
+             * small. A true total is far below 2^62 ns (146 years), so a sum
+             * in the upper half is one such, and counts nothing. */
+            const std::uint64_t sum = (value + nowNs) & mask;
+            return sum >= negative ? 0 : sum;
         }
 
     private:
@@ -107,6 +118,7 @@ private:
 
     static constexpr std::uint64_t inForce = 1U;
     static constexpr std::uint64_t mask = ~std::uint64_t {0} >> 1;
+    static constexpr std::uint64_t negative = std::uint64_t {1} << 62;
     std::atomic<std::uint64_t> word_ {0};
 };
 
@@ -138,21 +150,19 @@ inline void noteBackgroundRaise(bool inForce, std::uint64_t nowNs) noexcept
     detail::raiseMeter.note(inForce, nowNs);
 }
 
-/* The figures at `nowNs`, which must not be before the last change of either
- * condition (a test's own clock). */
+/* The figures at `nowNs`, a test's own clock. */
 [[nodiscard]] inline BackgroundFigures backgroundFigures(std::uint64_t nowNs) noexcept
 {
     return {detail::throttleMeter.load().at(nowNs), detail::raiseMeter.load().at(nowNs)};
 }
 
-/* The figures now: the clock is read after the words, so no change a reader
- * sees is later than the moment it counts to. */
+/* The figures now: the clock is read before the words, so no reading is from
+ * a moment later than the words it counts, and a writer that finishes in
+ * between makes the reading a total that the meter keeps. */
 [[nodiscard]] inline BackgroundFigures backgroundFigures() noexcept
 {
-    const auto throttle = detail::throttleMeter.load();
-    const auto raise = detail::raiseMeter.load();
     const auto nowNs = detail::backgroundNanoseconds();
-    return {throttle.at(nowNs), raise.at(nowNs)};
+    return {detail::throttleMeter.load().at(nowNs), detail::raiseMeter.load().at(nowNs)};
 }
 
 /* For a test of the figures: nothing was ever in force. */
