@@ -435,6 +435,22 @@ private:
       CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
       std::uint64_t code_changes, std::uint64_t block_key,
       std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
+      bool one_block, std::size_t &executed) {
+    return v2_ ? run_translated_block_of<true>(
+                     cpu, memory, generation, code_changes, block_key,
+                     pending_source, cells, one_block, executed)
+               : run_translated_block_of<false>(
+                     cpu, memory, generation, code_changes, block_key,
+                     pending_source, cells, one_block, executed);
+  }
+  /* The body of run_translated_block for an executor of one backend: the
+   * legacy instantiation holds no v2 code, so that the legacy cache hit
+   * costs the choice of instantiation and nothing in its own path. */
+  template <bool V2>
+  [[nodiscard, gnu::noinline]] Event run_translated_block_of(
+      CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+      std::uint64_t code_changes, std::uint64_t block_key,
+      std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
       bool one_block, std::size_t &executed);
   /* The ahead-of-time component's state of this executor, made by the first
    * run that enters it (the member is there in every build, so that the

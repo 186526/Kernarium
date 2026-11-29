@@ -177,14 +177,17 @@ template <bool Aot>
 }
 #endif
 
-[[nodiscard]] Event JitExecutor::Implementation::run_translated_block(
+template <bool V2>
+[[nodiscard]] Event JitExecutor::Implementation::run_translated_block_of(
     CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
     std::uint64_t code_changes, std::uint64_t block_key,
     std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
     bool one_block, std::size_t &executed) {
   auto *block = find(generation, code_changes, block_key, memory);
-  if (block != nullptr && block->v2)
-    return run_v2_block(cpu, *block, one_block, executed);
+  if constexpr (V2) {
+    if (block != nullptr && block->v2)
+      return run_v2_block(cpu, *block, one_block, executed);
+  }
   if (block == nullptr) {
     const auto mode = guest_translation_mode(cpu);
     const auto key = translation_key(cpu.pc, mode);
@@ -207,16 +210,18 @@ template <bool Aot>
     }
     const auto fetched = std::span{instructions}.first(count);
     /* A v2 executor lowers what v2 does, and the legacy backend the rest. */
-    if (v2_ && guest_sme_mode(cpu) == 0U) {
-      if (auto *unit = compile_v2_block(generation, code_changes, key, cpu.pc,
-                                        fetched))
-        return run_v2_block(cpu, *unit, one_block, executed);
-    }
+    if constexpr (V2) {
+      if (guest_sme_mode(cpu) == 0U) {
+        if (auto *unit = compile_v2_block(generation, code_changes, key,
+                                          cpu.pc, fetched))
+          return run_v2_block(cpu, *unit, one_block, executed);
+      }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-    else if (v2_) {
-      ++cache_validation_diagnostics_.v2_handoffs_sme;
-    }
+      else {
+        ++cache_validation_diagnostics_.v2_handoffs_sme;
+      }
 #endif
+    }
     compile_arena_.reset();
     JitCompiler compiler{
         this, &Implementation::resolve_block_link, false,
