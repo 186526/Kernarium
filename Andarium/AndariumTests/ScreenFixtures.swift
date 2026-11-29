@@ -78,4 +78,25 @@ enum ScreenFixtures {
             device: .phone, window: window, safeArea: fold.sessionSafeArea, corners: .uniform(55),
             cornersWindow: window.size, model: "iPhone19,4", nativeScale: 3, fold: fold)
     }
+
+    /// The inner display turned and flat (the hinge across it, the window 669 by 951 points), once the hinge has
+    /// reported.
+    static func innerTurned() -> ScreenReading {
+        let window = CGRect(x: 0, y: 0, width: 669, height: 951)
+        let fold = FoldReading(
+            window: window, safeArea: CGRect(x: 0, y: 0, width: 669, height: 917), hinge: .fullyOpen,
+            division: .init(frame: CGRect(x: 0, y: 455.5, width: 669, height: 40), isActive: false))
+        return ScreenReading(
+            device: .phone, window: window, safeArea: fold.sessionSafeArea, corners: .uniform(55),
+            cornersWindow: window.size, model: "iPhone19,4", nativeScale: 3, fold: fold)
+    }
+
+    /// The same display as the scene reads it at launch, before the hinge has reported: no fold, so the pose is
+    /// plain, and the launch status bar's inset on top stays as if it were a housing.
+    static func innerTurnedBeforeTheHinge() -> ScreenReading {
+        let window = CGRect(x: 0, y: 0, width: 669, height: 951)
+        return ScreenReading(
+            device: .phone, window: window, safeArea: CGRect(x: 0, y: 82, width: 669, height: 869),
+            corners: .uniform(55), cornersWindow: window.size, model: "iPhone19,4", nativeScale: 3)
+    }
 }
