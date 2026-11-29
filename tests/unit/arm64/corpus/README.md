@@ -305,6 +305,20 @@ base register tagged. The `arm64-tlb` unit test and the `guest_tagged_*_loop.S`
 probes ([performance tools](../../../perf/README.md#focused-assembly-probes))
 own which TLB key an engine fills.
 
+## Polymorphic indirect-branch cases
+
+A RET with eight targets, a BLR through a table of four functions and a BR
+through the same table leave the few targets an engine caches per site, and
+the target the guest branched to must still be the one that runs.
+[`indirect-polymorphic-corpus.py`](../../../../tools/arm64-tests/indirect-polymorphic-corpus.py)
+authors the `arm64-indirect-polymorphic` record: loops of several rounds, so
+that a target the first round trained is branched to again after the others
+displaced it, each with and without top-byte ignore. The table's functions
+compute x0 = 8 * x0 + n, so the order they run in shows in x0. The
+expectation is the architecture's, and
+`arm64-instruction-corpus-indirect-polymorphic` re-derives it with an
+interpreter of its own. Faulting targets are the next section's.
+
 ## Indirect-branch target cases
 
 BR, BLR, RET and the fused epilogue (LDP X29, X30, [SP], #16 ; RET) take their
@@ -319,6 +333,22 @@ authors the `arm64-control-target` record, and
 a cold site; the cached sites of the gadget engine, which hold the same exit
 to the guest, are the unit tests' work (`arm64-pc-alignment-contract` and
 `arm64-gadget-indirect-links`).
+
+## Mid-block ordered-access cases
+
+STLR, STLUR, LDAPUR and the LDAPURS forms are single-copy atomic accesses with
+release or acquire ordering, and the JIT runs them inside the block like any
+other access. The other ordered cases run one such word and the SVC after it.
+[`ordered-inline-corpus.py`](../../../../tools/arm64-tests/ordered-inline-corpus.py)
+authors the `arm64-ordered-inline` record, which puts them among ordinary
+instructions (a store and a load of one location in the block, a base, source or
+SP written earlier in it, every size and sign form, loops whose blocks chain
+with their stores in flight), ordered accesses around a store-exclusive pair
+(each a retry loop that accepts any number of retried passes), faults after
+earlier instructions retired, and every ordered form through an SP base: an
+SP that is 16-byte aligned completes, and one eight bytes off faults at SP even
+where the access is aligned by its own address. The expectation is the
+architecture's, and `arm64-instruction-corpus-ordered-inline` re-derives it.
 
 ## Compare-retry exclusive cases
 

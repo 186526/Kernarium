@@ -173,15 +173,15 @@ void saved_words_are_charged_by_set_and_the_arena_takes_the_rest()
 	}
 }
 
-/* An executor allocates its AArch32 indirect-target table when it first runs
- * AArch32 code (4,096 records of 16 bytes), apart from the cache's tables, so
- * the budget carries it per executor. The smallest budget one executor
+/* An executor allocates its indirect-target table, which A64 and AArch32 code
+ * share, when it first runs (4,096 records of 16 bytes), apart from the
+ * cache's tables, so the budget carries it per executor. The smallest budget one executor
  * accepts is what the README quotes; it moves by the table's bytes if the
  * charge is dropped, and the README moves with it. */
-void the_aarch32_target_table_is_charged()
+void the_indirect_target_table_is_charged()
 {
 	require(arm64::jit_indirect_target_bytes == 4096U * 16U,
-		"the AArch32 indirect-target table changed size");
+		"the indirect-target table changed size");
 	require(arm64::minimum_jit_cache_budget_per_executor() == 825944U,
 		"the smallest one-executor budget is not the README's");
 }
@@ -596,7 +596,7 @@ int main()
 		geometry_respects_every_supported_executor_count();
 		representative_geometry_remains_stable_and_bounded();
 		saved_words_are_charged_by_set_and_the_arena_takes_the_rest();
-		the_aarch32_target_table_is_charged();
+		the_indirect_target_table_is_charged();
 		the_budget_splits_by_executor_count_alone();
 		the_aot_tables_are_charged_only_where_the_budget_funds_them();
 		publication_is_an_atomic_first_valid_pair();

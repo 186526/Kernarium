@@ -270,15 +270,17 @@ void semantic_helper_materializes_status_and_restores_host() {
   constexpr std::uint64_t value = 0x1122'3344'5566'7788ULL;
   JitBacking backing{2};
   backing.put32(0, native_divide);
-  backing.put32(4, 0xc89f'fc83U); // stlr x3, [x4]
+  /* An exclusive load runs in the semantic helper; STLR is native. */
+  backing.put32(4, 0xc85f'7c83U); // ldxr x3, [x4]
   backing.put32(8, system_call);
+  backing.put64(page, value);
   JitMapping mapping{generation, base, backing, 2};
   JitExecutor executor;
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   set_vector_lanes(cpu.vectors[1], 0x3f80'0000U);
   set_vector_lanes(cpu.vectors[2], 0);
-  cpu.registers[3] = value;
+  cpu.registers[3] = 0;
   cpu.registers[4] = base + page;
   cpu.pc = base;
   const auto host_fpcr = native_fpcr();
@@ -294,7 +296,7 @@ void semantic_helper_materializes_status_and_restores_host() {
   run = run_block(executor, memory, generation, cpu);
   require(run.event == ::uml::cpu::EngineEvent::continued && run.executed == 1);
   require(cpu.pc == base + 8);
-  require(backing.get64(page) == value);
+  require(cpu.registers[3] == value);
   require(!cpu.gadget_fp_active);
   require((cpu.fpsr & fpsr_divide_by_zero) != 0);
   require(native_fpcr() == host_fpcr);

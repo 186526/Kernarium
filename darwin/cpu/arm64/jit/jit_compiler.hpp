@@ -373,10 +373,26 @@ private:
   void emit_native_atomic_address(std::uint32_t instruction,
                                   std::uint64_t pc);
 
-  /* LDAR or LDAPR as the host's own load-acquire through the translated
-   * base. A misaligned address takes `slow`. */
+  /* The address step of the native ordered accesses below: x8 holds the
+   * host pointer of the translated base plus displacement. A misaligned
+   * address (and an SP base that is not 16-byte aligned, before the
+   * displacement) takes `slow`, a failed translation takes `fault`. */
+  void emit_native_ordered_address(unsigned base, std::int64_t displacement,
+                                   std::size_t bytes, Access access,
+                                   Arm64Emitter::Label slow,
+                                   Arm64Emitter::Label fault);
+
+  /* LDAR, LDAPR or LDAPUR (and its sign-extending forms) as the host's own
+   * load-acquire through the translated address. A misaligned address takes
+   * `slow`. */
   void emit_native_ordered_load(std::uint32_t instruction, std::uint64_t pc,
                                 ColdPath::Action slow);
+
+  /* STLR or STLUR as the host's own store-release through the translated
+   * address, published and tracked like any other store of the block. A
+   * misaligned address takes `slow`. */
+  void emit_native_ordered_store(std::uint32_t instruction, std::uint64_t pc,
+                                 ColdPath::Action slow);
 
   [[nodiscard]] bool emit_pair_memory(std::uint32_t instruction,
                                       std::uint64_t pc);

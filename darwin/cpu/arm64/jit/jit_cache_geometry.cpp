@@ -192,9 +192,9 @@ std::size_t JitCacheGeometry::total_bytes() const noexcept
 	checked_add(total, JitBlockLinkTable::allocation_bytes(block_links));
 	checked_add(total,
 		JitIndirectLinkTable::allocation_bytes(indirect_links));
-	/* The AArch32 indirect-target table is one allocation, made when the
-	 * executor first runs AArch32 code, apart from the indirect-site table
-	 * above. */
+	/* The indirect-target table, which A64 and AArch32 code share, is one
+	 * allocation, made when the executor first runs either, apart from the
+	 * indirect-site table above. */
 	checked_add(total, jit_indirect_target_bytes);
 	checked_add(total, allocation_allowance);
 	/* The compile arena's storage is one allocation. */
