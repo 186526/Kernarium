@@ -428,6 +428,29 @@ void theGuestsOwnReportClosesTheRaiseBeforeItsThreadsGo()
     require(raise.close() == 2, "the close did not end the two overrides");
 }
 
+/* The throttle's interval ends with the carriers it belonged to: a guest that
+ * restarts records no throttle time for its next boot before the application
+ * holds that boot's threads down. */
+void theThrottleIntervalEndsWithTheCarriers()
+{
+    namespace platform = uml::platform;
+    using namespace std::chrono_literals;
+    platform::forgetBackgroundFigures();
+    platform::noteBackgroundThrottle(true);
+    std::this_thread::sleep_for(20ms);
+    require(platform::backgroundFigures().throttle_ns >= 15'000'000ULL, "a throttle in force was not counted");
+    kernarium::vcpu::QosRaise raise;
+    kernarium::vcpu::endBackgroundPolicy(raise);
+    const auto ended = platform::backgroundFigures().throttle_ns;
+    std::this_thread::sleep_for(20ms);
+    require(platform::backgroundFigures().throttle_ns == ended, "the throttle went on counting for a boot that ended");
+    platform::noteBackgroundThrottle(true);
+    std::this_thread::sleep_for(20ms);
+    require(platform::backgroundFigures().throttle_ns > ended, "the next boot's throttle was not counted");
+    kernarium::vcpu::endBackgroundPolicy(raise);
+    platform::forgetBackgroundFigures();
+}
+
 /* No carrier, no raise: the call says zero and holds nothing. */
 void noCarriersNoRaise()
 {
@@ -476,6 +499,7 @@ int main()
     aStartRacingARetirementNeverReachesAThreadThatIsNotALiveCarrier();
     anEndLeavesNoMachRightBehind();
     theGuestsOwnReportClosesTheRaiseBeforeItsThreadsGo();
+    theThrottleIntervalEndsWithTheCarriers();
     noCarriersNoRaise();
     theTimeOfTheRaiseIsCounted();
     callsFromSeveralThreadsDoNotLeak();

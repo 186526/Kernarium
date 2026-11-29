@@ -165,4 +165,15 @@ inline void closeAtGuestEnd(void* context) noexcept
     (void)static_cast<QosRaise*>(context)->close();
 }
 
+/* The guest's carriers are gone, or about to be: what the application held on
+ * them ends with them. The raise's overrides end while their threads live when
+ * the object was closed before (`QosRaise::close`); this is for what is still
+ * standing, and ends the session record's count of the throttle too, which
+ * belongs to carriers that no longer exist. */
+inline void endBackgroundPolicy(QosRaise& raise)
+{
+    (void)raise.set(false);
+    ::uml::platform::noteBackgroundThrottle(false);
+}
+
 } // namespace kernarium::vcpu

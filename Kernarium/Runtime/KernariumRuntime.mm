@@ -991,6 +991,7 @@ public:
         registration_.reset();
         vcpuQosGuestEndHooked.store(false, std::memory_order_release);
         (void)vcpuQosRaise.close();
+        kernarium::vcpu::endBackgroundPolicy(vcpuQosRaise);
     }
 
 private:
@@ -1867,9 +1868,9 @@ public:
     {
         boot_.reset();
         /* The old guest's carriers are gone with it, and the new guest's have
-         * no raise until the application asks again; the raise was closed
-         * before they went, and this ends what stands. */
-        (void)vcpuQosRaise.set(false);
+         * neither the raise nor the throttle until the application asks again;
+         * the raise was closed before they went, and this ends what stands. */
+        kernarium::vcpu::endBackgroundPolicy(vcpuQosRaise);
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* No camera is open any more; the device is gone, so nothing
          * reports after this. */
