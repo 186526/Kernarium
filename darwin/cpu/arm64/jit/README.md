@@ -173,7 +173,20 @@ of `v2/` where it can: the integer and the floating-point and Advanced SIMD
 data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
 ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
 the barriers and the system registers of the thread pointer and the
-floating-point state, and the branches, each ending its unit. The dispatcher
+floating-point state, and the branches. A unit is a superblock of at most 64
+instructions: it goes on past a conditional branch, up to the sixth, and ends
+after B, BL, BR, BLR, RET, a conditional branch that is always taken, a write
+to FPCR (the mode its following words run in), a word it does not lower and
+the end of the fetched words. The taken side of a forward conditional is a
+linked exit refunding what the unit did not run; a branch to an earlier
+instruction of the unit is a back-edge that charges the passes it repeats and
+leaves for the dispatcher at its target when the budget cannot pay, so a
+dispatch retires at most 4,096 instructions whatever a unit holds, and the
+ahead-of-time step returns at a back-edge's target. The accesses of adjacent
+instructions through one base register in one direction share one probe (a
+run, split at a back-edge's target; the helper runs its first access alone and
+the unit leaves), and SP's alignment is tested once on each path through a
+unit. The dispatcher
 links a unit's direct exits to the units they lead to, patching only `nop` to
 `b` words through the arena's writer; an indirect branch probes a table of
 targets keyed by address space, mode and requirements; a change to guest code
