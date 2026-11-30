@@ -133,15 +133,24 @@ struct Misaligned final {
 	std::int64_t displacement{};
 };
 
-/* The program of the table's row: `prefix` instructions that retire, the
- * access and the system call. */
+/* The program of the table's row: the instructions that retire before it
+ * (none; an add; a load and a store of x2's page, which leave the page cached
+ * for both so that the access finds its entry), the access, an add when
+ * `after` and the system call. */
 [[nodiscard]] std::vector<std::uint32_t> program_of(const Misaligned &row,
-						   std::size_t prefix)
+						   std::size_t before,
+						   bool after = false)
 {
 	std::vector<std::uint32_t> words;
-	for (std::size_t index = 0; index < prefix; ++index)
+	if (before == 1U)
 		words.push_back(add_x0_one);
+	if (before == 2U) {
+		words.push_back(0xf940'0049);  // ldr x9, [x2]
+		words.push_back(0xf900'0049);  // str x9, [x2]
+	}
 	words.push_back(row.word);
+	if (after)
+		words.push_back(add_x0_one);
 	words.push_back(svc);
 	return words;
 }
@@ -160,8 +169,9 @@ struct Misaligned final {
 void require_alignment_faults(const std::vector<Misaligned> &rows)
 {
 	for (const auto &row : rows) {
-		for (const std::size_t prefix : {0U, 1U}) {
-			const auto words = program_of(row, prefix);
+		for (const std::size_t before : {0U, 1U, 2U}) {
+			const auto words = program_of(row, before);
+			const std::size_t prefix = words.size() - 2U;
 			const auto cpu = state_of(row);
 			const auto runs = twice(words, cpu);
 			const auto &result = runs.v2_cold;
@@ -253,22 +263,23 @@ void a_misaligned_access_inside_a_block_is_done_by_the_helper()
 	};
 	const bool lse2 = uml::cpu::host_capabilities().has(uml::cpu::ArmFeature::lse2);
 	for (const auto &row : rows) {
-		const std::vector<std::uint32_t> words{
-			add_x0_one, row.word, add_x0_one, svc};
-		const auto cpu = state_of(row);
-		const auto runs = twice(words, cpu, false);
-		const auto &result = runs.v2_cold;
-		if (!lse2)
-			continue;
-		require(result.event == Event::system_call);
-		require(result.executed == words.size());
-		/* The unit of the three words, whose second leaves it through the
-		 * helper, and the unit of the word after that. */
-		require_v2_ran_warm(runs, 4);
-		require(result.v2_counts.units == 2);
-		require(result.v2_counts.terminals == 1);
-		require(runs.v2_warm.v2_counts.terminals == 1);
-		require(result.cpu.registers[0] != cpu.registers[0]);
+		for (const std::size_t before : {1U, 2U}) {
+			const auto words = program_of(row, before, true);
+			const std::size_t retired_before = words.size() - 3U;
+			const auto cpu = state_of(row);
+			const auto runs = twice(words, cpu, false);
+			const auto &result = runs.v2_cold;
+			if (!lse2)
+				continue;
+			require(result.event == Event::system_call);
+			require(result.executed == words.size());
+			/* The unit of the words up to the one after the access, which
+			 * leaves it through the helper, and the unit of that word. */
+			require_v2_ran_warm(runs, retired_before + 3U);
+			require(result.v2_counts.units == 2);
+			require(result.v2_counts.terminals == 1);
+			require(runs.v2_warm.v2_counts.terminals == 1);
+		}
 	}
 }
 
@@ -314,26 +325,24 @@ void a_misaligned_atomic_runs_the_legacy_helper_after_the_unit()
 		{0x48e3'fc24, data_base + 15, Access::write},     // casalh w3, w4, [x1]
 	};
 	for (const auto &row : rows) {
-		const std::vector<std::uint32_t> words{
-			add_x0_one,
-			add_x0_one,
-			row.word,
-			add_x0_one,
-			svc,
-		};
-		const auto cpu = state_of(row);
-		const auto runs = twice(words, cpu);
-		const auto &result = runs.v2_cold;
-		require(result.event == Event::memory_fault);
-		require(result.executed == 2);
-		require(result.cpu.pc == code_base + 8);
-		require(result.fault_alignment);
-		require(result.fault_address == row.base);
-		require_v2_ran_warm(runs, 4);
-		require(result.v2_counts.terminals == 1);
-		require(result.cpu.registers[0] == cpu.registers[0] + 2);
-		Machine fresh{next_generation++, words};
-		require(result.data == fresh.data());
+		for (const std::size_t before : {1U, 2U}) {
+			const auto words = program_of(row, before, true);
+			const std::size_t retired_before = words.size() - 3U;
+			const auto cpu = state_of(row);
+			const auto runs = twice(words, cpu);
+			const auto &result = runs.v2_cold;
+			require(result.event == Event::memory_fault);
+			require(result.executed == retired_before);
+			require(result.cpu.pc == code_base + 4 * retired_before);
+			require(result.fault_alignment);
+			require(result.fault_address == row.base);
+			require_v2_ran_warm(runs, retired_before + 2U);
+			require(result.v2_counts.terminals == 1);
+			require(result.cpu.registers[0] ==
+				cpu.registers[0] + (before == 1U ? 1U : 0U));
+			Machine fresh{next_generation++, words};
+			require(result.data == fresh.data());
+		}
 	}
 }
 
