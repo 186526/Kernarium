@@ -477,6 +477,48 @@ void a_discarded_run_restores_its_registers_and_flags()
 	require_fused(runs[1].v2, false);
 }
 
+/* The rollback leaves for the terminal exit with the CpuState's own address in
+ * the scratch register that names a guest address in a refill. That exit's
+ * record is terminal-only, so the refill gives it the terminal exit whatever
+ * the address is; a record that could resume would serve it when a guest page
+ * is mapped at that very number, as a separate backing can be, and the run
+ * would go on from its read probe with the CpuState's number for an address.
+ * The discarded run of the row above, with a page mapped there, must be the
+ * semantic load's, as on the legacy backend. */
+void a_rollback_is_the_terminal_exit_with_the_cpu_address_mapped()
+{
+	const std::vector<std::uint32_t> words{
+		load_exclusive(3, false, 3, 1),
+		add_sub_register(true, true, true, 6, 3, 4), // subs x6, x3, x4
+		add_sub_immediate(true, false, false, 7, 6, 3),
+		branch_condition(ne, 4),
+		store_exclusive(3, false, 5, 7, 1),
+		compare_branch(false, true, 5, -5),
+		system_call, system_call};
+	Both pair;
+	/* A record that resumed would loop in the unit, which no budget
+	 * bounds: the row ends, and is named, when the alarm does. */
+	alarm(30);
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, words};
+		machine.put_data64(slot_offset, 0x1111U);
+		machine.put_data64(slot_offset + 8U, 0);
+		auto cpu = start({{1, slot}, {4, 0x77U}, {6, 0xdead'beefU}, {7, 0xfeed'faceU}});
+		const auto cpu_page = reinterpret_cast<std::uint64_t>(&cpu) & ~(page - 1U);
+		JitBacking other{1};
+		JitMapping mapped{machine.generation(), cpu_page, other, 1};
+		auto executor = make_executor(backend);
+		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
+			run(executor, machine, cpu);
+	}
+	alarm(0);
+	require_same(pair.legacy, pair.v2, false);
+	require(pair.v2.event == Event::system_call);
+	require(pair.v2.v2_counts.terminals >= 1);
+	require(pair.v2.cpu.exclusive_size == 8U);
+	require_fused(pair.v2);
+}
+
 /* The registers a run reads that the frame holds, in the registers of its
  * pool, and one more than the pool: the run declines and completes as the
  * semantic path completes it. */
@@ -1147,12 +1189,14 @@ int main(int argc, char **argv)
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
+	std::signal(SIGALRM, &report_row);
 	ROW(the_hot_sequences_fuse_and_roll_back);
 	ROW(a_sequence_that_straddles_a_page_runs_whole);
 	ROW(an_interior_store_entry_is_ordinary_code);
 	ROW(a_recursive_lock_makes_progress);
 	ROW(the_incoming_flags_reach_a_side_exit);
 	ROW(a_discarded_run_restores_its_registers_and_flags);
+	ROW(a_rollback_is_the_terminal_exit_with_the_cpu_address_mapped);
 	ROW(a_run_beyond_the_scratch_registers_declines);
 	ROW(the_registers_the_frame_holds_in_a_run);
 	ROW(the_faults_of_a_run_are_the_semantic_paths);
