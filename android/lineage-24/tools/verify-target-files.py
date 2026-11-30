@@ -6,6 +6,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import collections
 import functools
 import hashlib
 import io
@@ -7057,6 +7058,13 @@ def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None
                 fail(f"unexpected ABI in {info.filename}: {key}={value!r}, not {expected!r}")
         if key == "ro.zygote" and value != VENDOR_MULTILIB_PROPERTIES["ro.zygote"]:
             fail(f"unexpected zygote in {info.filename}: {value}")
+        # Only a track that asks for the deep buffer reaches it: the property would also send
+        # flagless media to it (including a game's music), and with it the game's latency.
+        if key.strip() == AUDIO_DEEP_BUFFER_MEDIA:
+            fail(
+                f"{AUDIO_DEEP_BUFFER_MEDIA} is set in {info.filename}: media would no longer "
+                "keep the primary output unless it asks for the deep buffer"
+            )
         if key == OVERLAY_THEME_PROPERTY:
             fail(
                 f"{info.filename} sets {key}={value}: a vendor overlay theme enables overlays at "
@@ -7387,6 +7395,13 @@ AUDIO_RING_PROPERTIES = {
     "ro.hardware.audio.tinyalsa.period_size_multiplier": "4",
 }
 AUDIO_HAL_DOMAIN = "hal_audio_default"
+# The mixer outputs of the primary audio policy, in order: name -> flags.
+AUDIO_OUTPUT_PORTS = {
+    "primary output": "AUDIO_OUTPUT_FLAG_PRIMARY",
+    "deep_buffer": "AUDIO_OUTPUT_FLAG_DEEP_BUFFER",
+}
+AUDIO_DEEP_BUFFER_MEDIA = "audio.deep_buffer.media"
+XINCLUDE_NAMESPACE = "http://www.w3.org/2001/XInclude"
 
 
 def check_audio_ring_policy(contexts: list[str], policies: tuple[bytes, ...]) -> None:
@@ -7418,6 +7433,15 @@ def check_audio_policy(
     except ET.ParseError as error:
         fail(f"cannot parse UML audio policy: {error}")
 
+    # The checks below read the primary policy as written. The overlay's file uses no XInclude,
+    # and one would put a module the checks never see (a board's primary-only module chosen
+    # over the two-output one left in its fallback, or the reverse) behind the ports they count.
+    if any(
+        element.tag.startswith("{" + XINCLUDE_NAMESPACE + "}") for element in primary_root.iter()
+    ):
+        fail("UML primary audio policy contains an XInclude: the verifier does not resolve "
+             "includes, so the module the framework loads would go unchecked")
+
     includes = {
         element.attrib["href"]
         for element in main_root.iter()
@@ -7443,17 +7467,42 @@ def check_audio_policy(
     profiles = elements("profile")
     device_ports = elements("devicePort")
     routes = elements("route")
+    # The outputs are exactly these two: the primary output (a fast mixer, the path of games and
+    # voice) and a deep-buffer output that only a track asking for a deep buffer reaches. The
+    # primary audio HAL declares the same two ports (route p0005): a policy port without one
+    # cannot be opened, and a third output has no substream of the Virtio sound device to use.
+    outputs = {
+        port.attrib.get("name"): port.attrib.get("flags")
+        for port in mix_ports
+        if port.attrib.get("role") == "source"
+    }
+    if outputs != AUDIO_OUTPUT_PORTS or [
+        port.attrib.get("name") for port in mix_ports if port.attrib.get("role") == "source"
+    ] != list(AUDIO_OUTPUT_PORTS):
+        fail("UML primary audio policy must declare exactly the two outputs "
+             f"{AUDIO_OUTPUT_PORTS}: {outputs}")
     if [port.attrib for port in mix_ports] != [
         {
             "name": "primary output",
             "role": "source",
             "flags": "AUDIO_OUTPUT_FLAG_PRIMARY",
         },
+        {
+            "name": "deep_buffer",
+            "role": "source",
+            "flags": "AUDIO_OUTPUT_FLAG_DEEP_BUFFER",
+        },
         {"name": "primary input", "role": "sink"},
     ]:
-        fail("UML primary audio policy must expose one ordinary mixer output "
-             "and one ordinary mixer input")
+        fail("UML primary audio policy must expose its primary and deep-buffer mixer "
+             "outputs and one ordinary mixer input")
     if [profile.attrib for profile in profiles] != [
+        {
+            "name": "",
+            "format": "AUDIO_FORMAT_PCM_16_BIT",
+            "samplingRates": "48000",
+            "channelMasks": "AUDIO_CHANNEL_OUT_STEREO",
+        },
         {
             "name": "",
             "format": "AUDIO_FORMAT_PCM_16_BIT",
@@ -7483,12 +7532,23 @@ def check_audio_policy(
         },
     ]:
         fail("UML primary audio policy must expose only its speaker and built-in microphone")
-    if [route.attrib for route in routes] != [
-        {"type": "mix", "sink": "Speaker", "sources": "primary output"},
-        {"type": "mix", "sink": "primary input", "sources": "Built-In Mic"},
+    # A route's sources are the names in a comma-separated list, each looked up by tag name
+    # (Serializer.cpp's RouteTraits deserializer, which adds the route to every one): their
+    # order is no part of the route, a repeated name and one led by a space are.
+    if [
+        (
+            {name: value for name, value in route.attrib.items() if name != "sources"},
+            collections.Counter(
+                source for source in route.attrib.get("sources", "").split(",") if source
+            ),
+        )
+        for route in routes
+    ] != [
+        ({"type": "mix", "sink": "Speaker"}, collections.Counter(AUDIO_OUTPUT_PORTS.keys())),
+        ({"type": "mix", "sink": "primary input"}, collections.Counter(["Built-In Mic"])),
     ]:
-        fail("UML primary audio routes do not connect the mixer to the speaker "
-             "and the built-in microphone to the input mixer")
+        fail("UML primary audio routes do not connect the primary and deep-buffer mixers to "
+             "the speaker and the built-in microphone to the input mixer")
     if [item.text for item in elements("item")] != ["Speaker", "Built-In Mic"]:
         fail("UML primary audio policy must attach only its speaker and built-in microphone")
     if set(re.findall(rb"AUDIO_DEVICE_IN_[A-Z0-9_]+", primary_payload)) != {

@@ -215,6 +215,13 @@ private:
     void forgetParkedFront() noexcept;
     /* Takes a request off the account of what the parked ones may change. */
     void forgetParkedEffect(const ParkedRequest& request) noexcept;
+    /* Tells the gate whose request the device left waiting, or that a
+     * requester is gone, for a request offered to the device while the gate
+     * is held (`RequestGate::waiters`). */
+    void trackWaiter(
+        std::uint32_t index,
+        std::span<const std::uint8_t> request,
+        bool answered) noexcept;
     /* Tells a device that asked for it that the gate has closed, once for
      * each closing, and publishes what that completes. */
     void noticeHold();

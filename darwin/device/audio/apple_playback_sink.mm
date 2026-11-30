@@ -4,6 +4,7 @@
 
 #include "audio_background.hpp"
 #include "audio_session.hpp"
+#include "interruption_record.hpp"
 #include "output_claim.hpp"
 #include "playback_mute_clock.hpp"
 #include "playback_output_cycle.hpp"
@@ -28,6 +29,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -84,6 +86,8 @@ struct NotificationFlags final {
     struct InterruptionEvent final {
         bool began {};
         bool resumeRecommended {};
+        // For a beginning, the number the session's record gave it.
+        std::uint64_t number {};
     };
 
     /* A notice that invalidates the session is in the ring before the epoch
@@ -441,31 +445,54 @@ enum class EngineStart : std::uint8_t {
     }
 }
 
-/* The process's audio session, as the playback output holds it. */
+[[nodiscard]] constexpr session::Client sessionClient(
+    PlaybackOutput output) noexcept
+{
+    return output == PlaybackOutput::first ? session::Client::playback
+                                           : session::Client::playbackSecond;
+}
+
+/* The process's audio session, as one of the playback outputs holds it: each
+ * output is a client of its own. */
 class PlaybackSessionPort final : public SessionPort {
 public:
+    explicit PlaybackSessionPort(session::Client client) noexcept
+        : client_(client)
+    {
+    }
+
     [[nodiscard]] session::Acquired acquire(
         session::Guard guard) noexcept override
     {
-        return session::acquire(session::Client::playback, guard);
+        return session::acquire(client_, guard);
     }
 
-    void release() noexcept override
-    {
-        session::release(session::Client::playback);
-    }
+    void release() noexcept override { session::release(client_); }
+
+private:
+    session::Client client_;
 };
+
+/* The process's output cycles: what each playback output asks, which the
+ * macOS output device is set to the shortest of (see OutputCycles). */
+[[nodiscard]] OutputCycles& processOutputCycles() noexcept
+{
+    static OutputCycles cycles;
+    return cycles;
+}
 
 class ApplePlaybackSink final : public PlaybackSink {
 public:
     ApplePlaybackSink(std::shared_ptr<const Waker> waker,
-        std::shared_ptr<AudioBackground> background)
-        : wake_(std::move(waker))
+        std::shared_ptr<AudioBackground> background, PlaybackOutput output)
+        : output_(output)
+        , wake_(std::move(waker))
         , background_(std::move(background))
         , notifications_(std::make_shared<NotificationFlags>(wake_))
         , state_(std::make_shared<PlaybackState>(wake_))
         , engine_([[AVAudioEngine alloc] init])
         , player_([[AVAudioPlayerNode alloc] init])
+        , sessionPort_(sessionClient(output))
         , conditions_(notifications_->sessionEpoch, background_.get())
         , claim_(sessionPort_, conditions_)
     {
@@ -477,6 +504,9 @@ public:
 #if TARGET_OS_IPHONE
         const std::weak_ptr<NotificationFlags> weakNotifications =
             notifications_;
+        // Each beginning is counted in the session's record by the
+        // notification itself, so that an output made later finds it there.
+        const session::Client client = sessionClient(output);
         routeObserver_ = [[NSNotificationCenter defaultCenter]
             addObserverForName:AVAudioSessionRouteChangeNotification
                         object:[AVAudioSession sharedInstance]
@@ -507,7 +537,9 @@ public:
                               notification.userInfo[
                                   AVAudioSessionDeactivationContextKey];
                           if (context.interruptionContext != nil)
-                              flags->report({.began = true});
+                              flags->report({.began = true,
+                                  .number = session::interruptions()
+                                                .posted(client)});
                           else if (context.source ==
                                    AVAudioSessionDeactivationSourceSystem)
                               flags->invalidateSession();
@@ -549,7 +581,9 @@ public:
                               AVAudioSessionInterruptionTypeKey];
                           if (type.unsignedIntegerValue ==
                               AVAudioSessionInterruptionTypeBegan) {
-                              flags->report({.began = true});
+                              flags->report({.began = true,
+                                  .number = session::interruptions()
+                                                .posted(client)});
                               return;
                           }
                           const NSNumber* options = notification.userInfo[
@@ -640,7 +674,8 @@ public:
                 static_cast<double>(frameCapacity);
             outputCycle_ = OutputCycle::seconds(parameters);
             // iOS asks the session, which the next activation applies.
-            session::preferIoCycle(session::Client::playback, outputCycle_);
+            session::preferIoCycle(sessionClient(output_), outputCycle_);
+            processOutputCycles().ask(outputIndex(), outputCycle_);
             paceSampled_ = {};
             for (std::size_t index = 0; index < state->slotCount; ++index) {
                 state->slots[index].buffer = [[AVAudioPCMBuffer alloc]
@@ -718,6 +753,9 @@ public:
         settleResumption();
 #endif
         refresh(false);
+        // A stream that recovers from an underrun starts again without being
+        // set up: its release withdrew the request that set up made.
+        askOutputCycle(outputCycle_);
         state_->underruns.forget();
         // A start that finds the output at rest (the plan's restart) ends it
         // here: the engine starts below.
@@ -850,6 +888,10 @@ public:
         }
         abortPending();
         forgetRest(RestEnd::release);
+        // A released stream asks nothing of the output's cycle until it is set
+        // up again or starts again; the cycle of an output that remains
+        // applies.
+        askOutputCycle(0.0);
         // The engine's pause and the session's return wait for a start that
         // may follow at once (ReleaseDeferral), unless something ends the
         // stream for good. The player has stopped and the periods are back
@@ -889,6 +931,7 @@ public:
         cancelEndTimer();
         forgetRest(RestEnd::reset);
         cancelRestTimer();
+        askOutputCycle(0.0);
         claim_.release();
 #if TARGET_OS_IPHONE
         endStreamMute();
@@ -1114,6 +1157,33 @@ public:
     }
 
 private:
+    [[nodiscard]] std::size_t outputIndex() const noexcept
+    {
+        return output_ == PlaybackOutput::first ? 0U : 1U;
+    }
+
+    /* One line on the standard error. Every line begins with "Audio"; the
+     * second output's says "Audio (second output)" instead, so that the two
+     * outputs' lines tell apart. */
+    void say(const char* text) const noexcept
+    {
+        if (output_ == PlaybackOutput::first || std::strncmp(text, "Audio", 5) != 0) {
+            std::fputs(text, stderr);
+            return;
+        }
+        std::fprintf(stderr, "Audio (second output)%s", text + 5);
+    }
+
+    [[gnu::format(printf, 2, 3)]] void sayf(const char* format, ...) const noexcept
+    {
+        std::array<char, 512> text {};
+        std::va_list arguments;
+        va_start(arguments, format);
+        std::vsnprintf(text.data(), text.size(), format, arguments);
+        va_end(arguments);
+        say(text.data());
+    }
+
     void schedule(
         std::shared_ptr<PlaybackState> state,
         std::size_t index,
@@ -1218,7 +1288,7 @@ private:
         for (const auto& event : notifications_->takeInterruptionEvents()) {
             if (event.began) {
                 began = true;
-                interrupted_ = true;
+                interrupted_.began(event.number);
                 ++interruptions_;
                 endPending_ = false;
                 continue;
@@ -1258,7 +1328,7 @@ private:
             } @catch (NSException*) {
             }
             if (muteLogged_)
-                std::fputs(line, stderr);
+                say(line);
         }
         muteClock_.restart(now);
         nextHintPoll_ = now + hintPollInterval;
@@ -1292,7 +1362,7 @@ private:
     void endMute() noexcept
     {
         endStreamMute();
-        interrupted_ = false;
+        interrupted_.settle();
     }
 
     /* The system says the interrupter let go. Taking the session back
@@ -1308,7 +1378,7 @@ private:
         if (!resumeRecommended && session::otherAudioPlaying())
             return;
         if (!muted_) {
-            interrupted_ = false;
+            interrupted_.settle();
             return;
         }
         // A command that is tearing the stream down does not start a thread
@@ -1391,6 +1461,7 @@ private:
             notifications_;
         const std::shared_ptr<AudioBackground> hub = background_;
         const std::uint64_t decided = decided_;
+        const session::Client client = sessionClient(output_);
         dispatch_async(
             dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
               auto outcome = Resumption::Outcome::sessionRefused;
@@ -1400,8 +1471,8 @@ private:
                   const Conditions conditions(
                       notifications->sessionEpoch, hub.get());
                   const Claim::Decision decision {conditions, decided};
-                  const auto taken = session::acquire(
-                      session::Client::playback, decision.guard());
+                  const auto taken =
+                      session::acquire(client, decision.guard());
                   if (taken == session::Acquired::superseded) {
                       outcome = Resumption::Outcome::superseded;
                   } else if (taken == session::Acquired::activated) {
@@ -1538,7 +1609,7 @@ private:
                 // The engine stopped between the hand-back and now, as it does
                 // when the route goes: a start of this engine would fail for
                 // good. Ask again, with a fresh one and the wait's deadline.
-                interrupted_ = false;
+                interrupted_.settle();
                 (void)waitForOutput(WaitCause::route);
                 nextHintPoll_ = Clock::now();
                 armMute();
@@ -1563,7 +1634,7 @@ private:
                 const auto milliseconds =
                     std::chrono::duration_cast<std::chrono::milliseconds>(
                         resumed - muteStarted_);
-                std::fprintf(stderr, "Audio resumed after %lld ms\n",
+                sayf("Audio resumed after %lld ms\n",
                     static_cast<long long>(milliseconds.count()));
             }
             return;
@@ -1649,7 +1720,7 @@ private:
                 case HandbackAction::waitForRoute:
                     // The session is ours again, so the interruption is over;
                     // the output has no route, and the wait for it is bounded.
-                    interrupted_ = false;
+                    interrupted_.settle();
                     (void)waitForOutput(WaitCause::route);
                     nextHintPoll_ = now + hintPollInterval;
                     break;
@@ -1657,7 +1728,7 @@ private:
                     // The engine is gone with the route; ask again at once,
                     // with the wait's deadline so that a route that keeps
                     // changing cannot keep the sink asking for good.
-                    interrupted_ = false;
+                    interrupted_.settle();
                     (void)waitForOutput(WaitCause::route);
                     nextHintPoll_ = now;
                     break;
@@ -1773,8 +1844,7 @@ private:
 #endif
             } @catch (NSException*) {
             }
-            std::fprintf(stderr,
-                "Audio pace: %.0f periods/s arrive, %.0f expected (completed "
+            sayf("Audio pace: %.0f periods/s arrive, %.0f expected (completed "
                 "by the output %llu, the mute clock %llu, the device's "
                 "pacing %llu in %.1f s; periods of %u frames, engine %s, "
                 "player %s, hardware %.0f Hz, engine output %.0f Hz)\n",
@@ -1866,7 +1936,12 @@ private:
         @try {
             AudioUnit unit = engine_.outputNode.audioUnit;
             const double rate = [engine_.outputNode outputFormatForBus:0].sampleRate;
-            if (unit == nullptr || outputCycle_ <= 0.0 || rate <= 0.0)
+            // The device keeps one cycle for this process, whichever output
+            // asks: the shortest any output asks (OutputCycles).
+            double cycle = processOutputCycles().shortest();
+            if (cycle <= 0.0)
+                cycle = outputCycle_;
+            if (unit == nullptr || cycle <= 0.0 || rate <= 0.0)
                 return;
             AudioDeviceID device = kAudioObjectUnknown;
             UInt32 size = sizeof(device);
@@ -1885,14 +1960,32 @@ private:
                 range.mMaximum < range.mMinimum || range.mMinimum < 1.0)
                 return;
             const auto frames = static_cast<UInt32>(std::clamp(
-                std::lround(outputCycle_ * rate),
+                std::lround(cycle * rate),
                 std::lround(range.mMinimum), std::lround(range.mMaximum)));
-            (void)AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize,
-                kAudioUnitScope_Global, 0, &frames, sizeof(frames));
+            // A write the device refused leaves it where it was: the cycle is
+            // asked for again at the next change of a request.
+            if (AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize,
+                    kAudioUnitScope_Global, 0, &frames, sizeof(frames)) ==
+                noErr)
+                processOutputCycles().applied(cycle);
         } @catch (NSException*) {
         }
     }
 #endif
+
+    /* This output's request for the IO cycle changes (0 withdraws it). On
+     * macOS the device keeps one cycle for the process, so the cycle that is
+     * now the shortest asked is set when it is not the one the device runs at;
+     * iOS asks the session, whose clients each state their own. */
+    void askOutputCycle(double seconds) noexcept
+    {
+#if TARGET_OS_IPHONE
+        processOutputCycles().ask(outputIndex(), seconds);
+#else
+        if (processOutputCycles().set(outputIndex(), seconds) > 0.0)
+            applyOutputCycle();
+#endif
+    }
 
     enum class OutputStart : std::uint8_t {
         running,
@@ -2013,7 +2106,7 @@ private:
         } else if (!said && muteLogged_) {
             // Already muted, by an interruption that has just ended or by the
             // other cause.
-            std::fputs(line, stderr);
+            say(line);
         }
         return true;
 #else
@@ -2041,9 +2134,8 @@ private:
             now - faultLogged_ < std::chrono::seconds(10))
             return;
         faultLogged_ = now;
-        std::fprintf(stderr,
-            "Audio output unavailable (%s): periods are discarded and the "
-            "device paces the guest\n", reason);
+        sayf("Audio output unavailable (%s): periods are discarded and the "
+             "device paces the guest\n", reason);
     }
 
     /* Hands back every queued period unplayed. The device completes them
@@ -2155,7 +2247,7 @@ private:
             // Nothing is taken back while paused; the interruption is over
             // when the system says so, or no other app plays.
             if (resumeAdvised || !session::otherAudioPlaying())
-                sink.interrupted_ = false;
+                sink.interrupted_.settle();
 #else
             (void)resumeAdvised;
 #endif
@@ -2409,8 +2501,7 @@ private:
         } @catch (NSException*) {
         }
         armRest();
-        std::fputs("Audio engine paused: the media session is paused\n",
-            stderr);
+        say("Audio engine paused: the media session is paused\n");
     }
 
     /* The rest ends where it stands. The guest's ring holds a few milliseconds
@@ -2457,9 +2548,8 @@ private:
         if (const auto report = restartWatch_.consumed(
                 std::chrono::steady_clock::time_point(
                     std::chrono::nanoseconds(first - 1U)))) {
-            std::fprintf(stderr,
-                "Audio engine restarted: output running after %lld ms, first "
-                "period consumed after %lld ms\n",
+            sayf("Audio engine restarted: output running after %lld ms, first "
+                 "period consumed after %lld ms\n",
                 static_cast<long long>(report->running.count()),
                 static_cast<long long>(report->consumed.count()));
         }
@@ -2471,8 +2561,7 @@ private:
     {
         if (const auto took =
                 restartWatch_.failed(std::chrono::steady_clock::now())) {
-            std::fprintf(stderr,
-                "Audio engine did not restart after %lld ms: %s\n",
+            sayf("Audio engine did not restart after %lld ms: %s\n",
                 static_cast<long long>(took->count()), reason);
         }
     }
@@ -2480,8 +2569,7 @@ private:
     // A rest in force that ends without its own restart says why, once.
     void sayRestEnded(RestEnd cause) noexcept
     {
-        std::fprintf(stderr, "Audio rest ended without a restart: %s\n",
-            restEndCause(cause));
+        sayf("Audio rest ended without a restart: %s\n", restEndCause(cause));
     }
 
     // The stream or the output ends: no rest, and no restart to report.
@@ -2620,6 +2708,11 @@ private:
         fault(reason);
     }
 
+    // Which of the guest's playback streams this output plays. The first
+    // behaves as the only one always did; the second is another player with an
+    // engine and a session client of its own, and says so in the lines it
+    // prints.
+    const PlaybackOutput output_;
     std::shared_ptr<const Waker> wake_;
     std::shared_ptr<AudioBackground> background_;
     std::shared_ptr<NotificationFlags> notifications_;
@@ -2635,8 +2728,13 @@ private:
     id __strong deactivationObserver_;
     id __strong resumptionObserver_;
     id __strong interruptionObserver_;
-    // The system has the session, and no end has come yet.
-    bool interrupted_ {};
+    // The system has the session, and no end has come yet. An output made
+    // while the first one is interrupted joins its interruption.
+    session::Interrupted interrupted_ {session::interruptions(),
+        sessionClient(output_),
+        output_ == PlaybackOutput::first
+            ? std::nullopt
+            : std::optional {session::Client::playback}};
     // How many interruptions have begun.
     std::uint64_t interruptions_ {};
     // An end of an interruption that no beginning overtook, not acted on yet,
@@ -2709,11 +2807,12 @@ private:
 
 std::unique_ptr<PlaybackSink> makeApplePlaybackSink(
     std::shared_ptr<const Waker> waker,
-    std::shared_ptr<AudioBackground> background)
+    std::shared_ptr<AudioBackground> background,
+    PlaybackOutput output)
 {
     @try {
         return std::make_unique<ApplePlaybackSink>(
-            std::move(waker), std::move(background));
+            std::move(waker), std::move(background), output);
     } @catch (NSException* exception) {
         const char* reason = exception.reason.UTF8String;
         throw std::runtime_error(

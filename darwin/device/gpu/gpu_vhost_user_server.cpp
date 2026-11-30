@@ -368,6 +368,26 @@ public:
         return {.answered = true, .response = std::move(answer.response)};
     }
 
+    /* The context a request belongs to, for the requesters the gate says are
+     * waiting; a context that the kept commands made or ended has an owner
+     * the host does not know yet, and is not named. */
+    [[nodiscard]] Requester requesterOf(
+        std::uint32_t index,
+        std::span<const std::uint8_t> request) const noexcept override
+    {
+        if (index == protocol::gpuCursorQueue ||
+            request.size() < sizeof(protocol::GpuControlHeader))
+            return {};
+        const auto header =
+            loadUnaligned<protocol::GpuControlHeader>(request.data());
+        const bool ends = static_cast<protocol::GpuCommand>(header.type) ==
+            protocol::GpuCommand::contextDestroy;
+        if (header.contextId == 0 ||
+            (!ends && gpu_.contextChangedWhileHeld(header.contextId)))
+            return {};
+        return {.id = header.contextId, .ends = ends};
+    }
+
     /* What the device does not answer while the gate is held is taken out of
      * its ring, so that a glFinish or a teardown behind it is answered. */
     [[nodiscard]] bool parksRequestsWhileHeld() const noexcept override

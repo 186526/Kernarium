@@ -31,16 +31,26 @@ std::unique_ptr<uml::gpu::InProcessVhostUserService> makeInProcessService(
             // that other threads use.
             const AudioBackground::HoldBusy busy(options.background);
             auto clock = makePeriodClock();
-            auto sink = options.output == OutputMode::null
-                ? makeNullPlaybackSink()
-                : makeApplePlaybackSink(clock, options.background);
+            // One output for each of the guest's two playback streams: the
+            // host mixes them. The second is made when the guest first sets
+            // its stream up, so that a guest that plays on one stream never
+            // has a second output in the audio session.
+            const auto makeSink = [options, clock](PlaybackOutput output) {
+                return options.output == OutputMode::null
+                    ? makeNullPlaybackSink()
+                    : makeApplePlaybackSink(clock, options.background, output);
+            };
+            auto sink = makeSink(PlaybackOutput::first);
+            PlaybackSinkFactory secondSink = [makeSink] {
+                return makeSink(PlaybackOutput::second);
+            };
             auto capture = options.microphone
                 ? makeMicrophoneCaptureSource(
                       options.microphone, makeAppleMicrophoneInput(), clock)
                 : makeSilentCaptureSource();
             return std::make_unique<VirtioSoundDevice>(
-                std::move(sink), std::move(capture), std::move(clock),
-                options.background);
+                std::move(sink), std::move(secondSink), std::move(capture),
+                std::move(clock), options.background);
         });
 }
 

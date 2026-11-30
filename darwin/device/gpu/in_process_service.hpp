@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -214,6 +215,17 @@ public:
         std::size_t maximumHolders,
         std::chrono::milliseconds minimumIdle,
         std::uint64_t minimumBytes) const;
+
+    /* The guest processes that have a request waiting behind the closed gate:
+     * the owners the ledger knows of the contexts the gate names (the
+     * transport notes a context when the device leaves one of its requests
+     * unanswered, and forgets it when the context is destroyed), each process
+     * once. Writes up to `out.size()` of them and returns how many; none while
+     * the gate is open, and when no process can be named (a guest kernel
+     * without the process naming). It reads counters, waits for no request
+     * and may be called from any thread, whether or not requests are held. */
+    [[nodiscard]] std::size_t heldWaiters(
+        std::span<ProcessIdentity> out) const noexcept;
 
     /* The port a VNC display listens on, or nothing for any other display. */
     [[nodiscard]] std::optional<std::uint16_t> vncPort() const noexcept;
