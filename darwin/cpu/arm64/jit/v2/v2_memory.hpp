@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include "cpu/arm64/jit/v2/v2_unit.hpp"
+
+#include <cstdint>
+#include <optional>
+
+namespace uml::cpu::arm64::jit::v2 {
+
+/*
+ * One guest memory access as v2 lowers it: an integer load or store of a
+ * register or of a pair, by an immediate offset (unsigned, unscaled and
+ * unprivileged), a pre- or post-indexed one, a register offset or a literal.
+ * Every other word of the load/store classes (the SIMD&FP forms, prefetches,
+ * ordered, exclusive and atomic forms, structures) is not lowered, and the
+ * legacy backend runs it.
+ *
+ * The access is a probe of the TLB with the address in scratch0 and, on a
+ * hit, the access itself through the delta the entry holds (v2_memory.cpp).
+ */
+struct MemoryForm final {
+	enum class Mode : std::uint8_t {
+		offset,
+		pre_index,
+		post_index,
+		register_offset,
+		literal,
+	};
+
+	Mode mode{Mode::offset};
+	bool pair{};
+	bool load{};
+	/* The bytes of each register the access transfers. */
+	std::uint8_t bytes{};
+	std::uint8_t rt{};
+	std::uint8_t rt2{};
+	/* The base register of every mode but the literal; 31 is SP. */
+	std::uint8_t rn{};
+	std::uint8_t rm{};
+	/* The extend and the shift of a register offset. */
+	std::uint8_t option{};
+	std::uint8_t amount{};
+	/* In bytes: added to the base for the address (offset, pre-index) or
+	 * after the access (post-index), or from the PC (literal). */
+	std::int32_t displacement{};
+	/* The size and opcode bits of the host's own access. */
+	std::uint32_t access{};
+};
+
+/* The form of `word` when v2 lowers it. A predicate here is strict: reserved
+ * and unpredictable allocations are not lowered, so that the legacy backend
+ * reports them as it does. */
+[[nodiscard]] std::optional<MemoryForm> decode_memory(
+	std::uint32_t word) noexcept;
+
+/* Lowers the access `word` of instruction `index` of `unit` (v2_unit.hpp):
+ * the check of SP's alignment where SP is the base, the address, the probe
+ * and the access, and the writeback; the cold stub is recorded as a site. */
+void lower_memory(UnitBuilder &unit, std::uint32_t word,
+		  const MemoryForm &form, std::uint32_t index) noexcept;
+
+} // namespace uml::cpu::arm64::jit::v2

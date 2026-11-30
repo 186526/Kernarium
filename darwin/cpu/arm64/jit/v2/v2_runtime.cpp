@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 
+#include "cpu/arm64/jit/jit_semantic_memory.hpp"
+#include "uml_darwin_guest.h"
+
+#include <algorithm>
+#include <new>
+
 extern "C" {
 /* The thunk and its layout table (v2_trampolines.S). */
 extern const std::uint32_t uml_arm64_jit_v2_thunk[];
@@ -20,6 +26,7 @@ enum Layout : std::size_t {
 	layout_memory_fault,
 	layout_illegal,
 	layout_breakpoint,
+	layout_memory_slow,
 };
 
 [[nodiscard]] bool exit_slot(Event event, std::size_t &slot) noexcept
@@ -65,6 +72,111 @@ std::uint32_t thunk_exit_offset(Event event) noexcept
 	return exit_slot(event, slot) ? uml_arm64_jit_v2_thunk_layout[slot] : 0U;
 }
 
+std::uint32_t thunk_memory_slow_offset() noexcept
+{
+	return uml_arm64_jit_v2_thunk_layout[layout_memory_slow];
+}
+
+bool SiteTable::reserve_more(std::size_t count) noexcept
+{
+	const auto needed = sites_.size() + count;
+	if (needed > capacity_)
+		return false;
+	if (needed <= sites_.capacity())
+		return true;
+	try {
+		/* Geometric, so that a stream of units takes few allocations, and
+		 * never beyond the capacity. */
+		sites_.reserve(std::min(capacity_,
+					std::max(needed, 2 * sites_.capacity())));
+	} catch (const std::bad_alloc &) {
+		return false;
+	}
+	return true;
+}
+
+void SiteTable::clear() noexcept
+{
+	sites_.clear();
+	if (sites_.capacity() > capacity_)
+		std::vector<MemSite>{}.swap(sites_);
+}
+
+void SiteTable::add(const MemSite &site) noexcept
+{
+	/* An address that does not follow the last site's is a placement after a
+	 * reset of the arena: the records at and above it name bytes that no
+	 * longer hold their stubs. */
+	while (!sites_.empty() && sites_.back().stub >= site.stub)
+		sites_.pop_back();
+	sites_.push_back(site);
+}
+
+const MemSite *SiteTable::find(std::uint64_t stub) const noexcept
+{
+	const auto found = std::ranges::lower_bound(
+		sites_, stub, {}, &MemSite::stub);
+	return found != sites_.end() && found->stub == stub ? &*found : nullptr;
+}
+
+namespace {
+
+/* The site a stub that no record names takes the terminal exit of. */
+constexpr MemSite unknown_site{.helper = Helper::fatal};
+
+RefillResult refill(RuntimeContext *context, ::uml::memory::Tlb *tlb,
+		    std::uint64_t stub, std::uint64_t address,
+		    std::uint64_t guest_sp) noexcept
+{
+	const auto *site = context->sites.find(stub);
+	if (site == nullptr)
+		return {0, reinterpret_cast<std::uint64_t>(&unknown_site)};
+	const auto terminal = RefillResult{0, reinterpret_cast<std::uint64_t>(site)};
+	/* A check that failed, not a miss: SP's alignment comes before the
+	 * access, whatever the address register holds. */
+	if (site->resume == 0 || (site->sp_base && (guest_sp & 15U) != 0))
+		return terminal;
+	/* The page's translation serves the access only when every byte of its
+	 * span is in that page: anything else (a page crossing, a fault) is for
+	 * the semantic helper, which does it exactly. */
+	if ((address & (DARWIN_UML_GUEST_PAGE_SIZE - 1U)) + site->span >
+	    DARWIN_UML_GUEST_PAGE_SIZE)
+		return terminal;
+	auto *host = tlb->translate(address, site->write
+						     ? ::uml::memory::Access::write
+						     : ::uml::memory::Access::read);
+	if (host == nullptr)
+		return terminal;
+	return {site->resume, reinterpret_cast<std::uint64_t>(host) - address};
+}
+
+std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb,
+		       const MemSite *site) noexcept
+{
+	switch (site->helper) {
+	case Helper::memory:
+		/* The stub is reached for a misaligned SP before any access. */
+		if (site->sp_base && (cpu->sp & 15U) != 0)
+			return uml_arm64_jit_alignment_fault(cpu, tlb,
+							     site->instruction);
+		return uml_arm64_jit_execute_memory(cpu, tlb, site->instruction);
+	case Helper::pair:
+		/* The helper checks SP's alignment itself, and reports the
+		 * address register as the guest has it. */
+		return uml_arm64_jit_execute_pair(cpu, tlb, site->instruction);
+	case Helper::fatal:
+		break;
+	}
+	return pack_jit_result(Event::fatal, 0);
+}
+
+} // namespace
+
+RuntimeContext::RuntimeContext(std::size_t site_capacity) noexcept
+	: entries{&refill, &terminal}, sites{site_capacity}
+{
+}
+
 Installed install(jit::detail::ExecutableArena &arena,
 		  std::span<std::uint32_t> words,
 		  const FixupTable &fixups) noexcept
@@ -84,14 +196,15 @@ Installed install(jit::detail::ExecutableArena &arena,
 }
 
 std::uint64_t enter(::uml::cpu::arm64::CpuState &cpu, ::uml::memory::Tlb &tlb,
-		    const void *code, std::size_t length, bool step) noexcept
+		    RuntimeContext &context, const void *code, std::size_t length,
+		    bool step) noexcept
 {
 	if (!step)
 		return uml_arm64_jit_v2_enter(&cpu, &tlb, code, dispatch_budget,
-					      dispatch_budget);
+					      dispatch_budget, &context);
 	return uml_arm64_jit_v2_enter(
 		&cpu, &tlb, static_cast<const std::byte *>(code) + charge_bytes,
-		step_budget, step_b0(length));
+		step_budget, step_b0(length), &context);
 }
 
 } // namespace uml::cpu::arm64::jit::v2

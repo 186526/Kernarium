@@ -11,10 +11,28 @@
  *   +32   the guest registers that no host register holds, in the order
  *         x18, x23, x24, x25, x26, x27, x28, x29
  *   +96   the host's x19-x28
+ *   +176  the RuntimeContext * of the executor (v2_runtime.hpp)
+ *   +184  the MemSite * a terminal exit of a memory site is running
  */
-#define UML_V2_FRAME_BYTES 176
+#define UML_V2_FRAME_BYTES 192
 #define UML_V2_SLOT_CPU 16
 #define UML_V2_SLOT_B0 24
 #define UML_V2_SLOT_GUEST 32
 #define UML_V2_SLOT_HOST 96
 #define UML_V2_GUEST_SLOTS 8
+#define UML_V2_SLOT_CTX 176
+#define UML_V2_SLOT_SITE 184
+
+/* The two entries of the RuntimeContext the thunk calls (v2_runtime.hpp
+ * checks them), and the fields of a MemSite its terminal exit reads. */
+#define UML_V2_CTX_REFILL 0
+#define UML_V2_CTX_TERMINAL 8
+#define UML_V2_SITE_PC 0
+#define UML_V2_SITE_REFUND 8
+
+/* The register-save area of the refill bridge: x0-x17, then x30 and NZCV,
+ * the live FPCR and FPSR, and q0-q31 (the whole 128 bits of each). */
+#define UML_V2_BRIDGE_X30 144
+#define UML_V2_BRIDGE_FPCR 160
+#define UML_V2_BRIDGE_Q 176
+#define UML_V2_BRIDGE_BYTES 688

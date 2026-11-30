@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -35,6 +36,10 @@ namespace uml::cpu::arm64 {
 
 namespace jit::a32 {
 struct Result;
+}
+
+namespace jit::v2 {
+struct RuntimeContext;
 }
 
 using ::uml::memory::Access;
@@ -322,8 +327,19 @@ private:
   [[nodiscard, gnu::noinline]] CompiledBlock *compile_v2_block(
       unsigned long generation, std::uint64_t changes, std::uint64_t key,
       std::uint64_t pc, std::span<const std::uint32_t> fetched);
-  [[nodiscard]] Event run_v2_block(CpuState &cpu, CompiledBlock &block,
-                                   bool one_block, std::size_t &executed);
+  struct ThreadCells;
+  [[nodiscard]] Event run_v2_block(CpuState &cpu, StaticGuestMemory &memory,
+                                   const ThreadCells &cells,
+                                   CompiledBlock &block, bool one_block,
+                                   std::size_t &executed);
+  /* The two ways a v2 block runs: the unit itself, and the legacy backend's
+   * tracked variant of its words (run_v2_block publishes the block's stores
+   * as the legacy path does, and a reservation held by any vCPU tracks them). */
+  [[nodiscard]] Event enter_v2_unit(CpuState &cpu, CompiledBlock &block,
+                                    bool one_block, std::size_t &executed);
+  [[nodiscard]] Event enter_v2_tracked(CpuState &cpu, CompiledBlock &block,
+                                       JitFunction tracked,
+                                       std::size_t &executed);
 
   // The AArch32 entry (jit_executor_a32.cpp), which stores, installs and
   // publishes through the A64 functions above; a T32 block counts its saved
@@ -483,6 +499,9 @@ private:
   JitCacheValidationDiagnostics cache_validation_diagnostics_{};
   JitIndirectLinkDiagnostics indirect_link_diagnostics_{};
   bool dispatch_reserved_{};
+  /* The code of the v2 units that hold a memory access: what the count of
+   * v2_memory_units asks of a unit it enters. */
+  std::unordered_set<std::uintptr_t> v2_memory_unit_code_;
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};
@@ -492,6 +511,10 @@ private:
 #endif
   bool link_sequence_initialized_{};
   ::uml::cpu::HostCapabilities host_capabilities_;
+  /* What a v2 unit reaches through its frame: the entries of its memory slow
+   * path and the sites of its cold stubs; made with the executor when it is
+   * a v2 one. Last, so that no other member moves. */
+  std::unique_ptr<jit::v2::RuntimeContext> v2_context_;
 };
 
 #if UML_AOT

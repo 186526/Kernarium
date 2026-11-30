@@ -73,8 +73,11 @@ JitExecutor::Implementation::Implementation(
   static_assert(sizeof(Implementation) <= sizeof(Tlb) + 48U * 1024U);
   tlb_.unaligned_atomics = host_capabilities_.has(ArmFeature::lse2);
   /* The arena's slabs each begin with the thunks v2's units exit through. */
-  if (v2_)
+  if (v2_) {
     ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
+    v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
+        ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size()));
+  }
 #if UML_AOT
   aot_selected_ = ::uml::cpu::arm64::aot::enabled();
 #endif

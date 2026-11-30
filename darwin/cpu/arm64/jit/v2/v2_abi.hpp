@@ -18,6 +18,12 @@ namespace uml::cpu::arm64::jit::v2 {
 
 using Event = ::uml::cpu::EngineEvent;
 
+/* Which helper of the semantic path the cold exit of a memory access runs
+ * when the unit cannot go on inline: the cold action the legacy decoder
+ * assigns to the opcode. `fatal` is no helper: the site a stub that no
+ * record names is given. */
+enum class Helper : std::uint8_t { memory, pair, fatal };
+
 /* Host registers a unit uses besides the ones that hold the guest's. */
 inline constexpr unsigned host_zero = 31;
 inline constexpr unsigned host_guest_sp = 23;
@@ -47,13 +53,23 @@ static_assert(guest_slot(18) == UML_V2_SLOT_GUEST);
 static_assert(guest_slot(23) == UML_V2_SLOT_GUEST + 8);
 static_assert(guest_slot(29) == UML_V2_SLOT_GUEST + 8 * (UML_V2_GUEST_SLOTS - 1));
 static_assert(UML_V2_SLOT_GUEST + 8 * UML_V2_GUEST_SLOTS == UML_V2_SLOT_HOST);
-static_assert(UML_V2_SLOT_HOST + 8 * 10 == UML_V2_FRAME_BYTES);
+static_assert(UML_V2_SLOT_HOST + 8 * 10 == UML_V2_SLOT_CTX);
+static_assert(UML_V2_SLOT_CTX + 16 == UML_V2_FRAME_BYTES);
+static_assert(UML_V2_SLOT_SITE == UML_V2_SLOT_CTX + 8);
+static_assert(UML_V2_BRIDGE_Q + 32 * 16 == UML_V2_BRIDGE_BYTES);
+static_assert(UML_V2_BRIDGE_BYTES % 16 == 0);
+static_assert(UML_V2_BRIDGE_FPCR + 16 == UML_V2_BRIDGE_Q);
+static_assert(UML_V2_BRIDGE_X30 + 16 == UML_V2_BRIDGE_FPCR);
+static_assert(UML_V2_BRIDGE_X30 == 18 * 8);
 static_assert(UML_V2_FRAME_BYTES % 16 == 0);
 static_assert(UML_V2_SLOT_CPU + 8 == UML_V2_SLOT_B0);
 static_assert(offsetof(CpuState, registers) == UML_GADGET_CPU_X0);
 static_assert(offsetof(CpuState, sp) == UML_GADGET_CPU_SP);
 static_assert(offsetof(CpuState, pc) == UML_GADGET_CPU_PC);
 static_assert(offsetof(CpuState, nzcv) == UML_GADGET_CPU_NZCV);
+static_assert(offsetof(CpuState, gadget_fp_active) == UML_ARM64_CPU_FP_ACTIVE);
+static_assert(offsetof(CpuState, gadget_host_fpcr) == UML_ARM64_CPU_HOST_FPCR);
+static_assert(offsetof(CpuState, gadget_host_fpsr) == UML_ARM64_CPU_HOST_FPSR);
 static_assert(static_cast<int>(Event::system_call) == UML_GADGET_EVENT_SYSCALL);
 static_assert(static_cast<int>(Event::memory_fault) ==
 	      UML_GADGET_EVENT_MEMORY_FAULT);
@@ -184,5 +200,9 @@ struct ExitRow final {
  * thunk_has_exit() says which. */
 [[nodiscard]] bool thunk_has_exit(Event event) noexcept;
 [[nodiscard]] std::uint32_t thunk_exit_offset(Event event) noexcept;
+
+/* Where the entry of the memory slow path begins in the thunk copy: the
+ * stub of a memory access branches to it (v2_trampolines.S). */
+[[nodiscard]] std::uint32_t thunk_memory_slow_offset() noexcept;
 
 } // namespace uml::cpu::arm64::jit::v2

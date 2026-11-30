@@ -5,11 +5,13 @@
 #include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/v2/v2_abi.hpp"
 #include "cpu/arm64/jit/v2/v2_fixups.hpp"
+#include "cpu/arm64/jit/v2/v2_unit.hpp"
 #include "memory/tlb.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 namespace uml::cpu::arm64::jit::v2 {
 
@@ -20,6 +22,131 @@ inline constexpr std::size_t slab_bytes = std::size_t{64} * 1024 * 1024;
 
 /* The code every slab of a v2 arena begins with: the exits of units. */
 [[nodiscard]] std::span<const std::uint32_t> thunk_words() noexcept;
+
+/* The side record of a cold stub of a memory access (the stub is two words
+ * of the unit: it names itself and leaves for the thunk's mem_slow entry,
+ * which finds the record by that address). The thunk reads `pc` and
+ * `refund`. */
+struct MemSite final {
+	/* The guest PC of the instruction. */
+	std::uint64_t pc{};
+	/* What the exit adds back to the budget: the instructions of the unit
+	 * from this one to its end (the unit's charge took the whole length). */
+	std::uint32_t refund{};
+	/* The guest word, which the helper runs. */
+	std::uint32_t instruction{};
+	/* The address of the stub: the record's key. */
+	std::uint64_t stub{};
+	/* Where the unit goes on after a refill that proved the access, or zero
+	 * when the stub is no TLB miss (a check that failed) and is never a
+	 * refill. */
+	std::uint64_t resume{};
+	Helper helper{Helper::memory};
+	/* Whether the access writes, and how many bytes from the address it
+	 * covers (a pair's two registers included). */
+	bool write{};
+	std::uint8_t span{};
+	/* The access is through SP, whose alignment the stub is also reached
+	 * for: a misaligned SP is the terminal exit with no refill. */
+	bool sp_base{};
+};
+
+static_assert(offsetof(MemSite, pc) == UML_V2_SITE_PC);
+static_assert(offsetof(MemSite, refund) == UML_V2_SITE_REFUND);
+
+/* The sites an arena of `arena_bytes` may have records for: one for each 48
+ * bytes (an access takes at least 36: its probe, the access and its stub),
+ * and the sites of one unit at the least. A table at its capacity refuses the
+ * next unit, which the legacy backend then compiles, so that the records stay
+ * within about the arena's size in memory. */
+inline constexpr std::size_t site_bytes_per_record = 48;
+
+[[nodiscard]] constexpr std::size_t site_capacity(
+	std::size_t arena_bytes) noexcept
+{
+	const auto capacity = arena_bytes / site_bytes_per_record;
+	return capacity < maximum_unit_instructions ? maximum_unit_instructions
+						    : capacity;
+}
+
+/* The sites of one executor's arena, in the order of their stubs' addresses:
+ * units are placed at increasing addresses between two resets of the arena,
+ * so a site that does not follow the last one means the arena was reset, and
+ * the records of the earlier placement go. */
+class SiteTable final {
+public:
+	/* A table of at most `capacity` sites. */
+	explicit SiteTable(std::size_t capacity) noexcept : capacity_{capacity}
+	{
+	}
+	/* Makes room for `count` more sites. False when there is none (the table
+	 * would hold more than its capacity, or the memory is not there), and no
+	 * site may be added then. */
+	[[nodiscard]] bool reserve_more(std::size_t count) noexcept;
+	/* Adds a site; the room was reserved. */
+	void add(const MemSite &site) noexcept;
+	[[nodiscard]] const MemSite *find(std::uint64_t stub) const noexcept;
+	/* Drops every site, and the memory the table holds beyond its
+	 * capacity. */
+	void clear() noexcept;
+	[[nodiscard]] std::size_t size() const noexcept { return sites_.size(); }
+	[[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
+
+private:
+	std::size_t capacity_;
+	std::vector<MemSite> sites_;
+};
+
+struct RuntimeContext;
+
+/* What a refill returns: where to resume and the host address less the
+ * address, or no label and the site the terminal exit runs. */
+struct RefillResult final {
+	std::uint64_t resume{};
+	std::uint64_t value{};
+};
+
+/* The two entries the thunk calls (v2_layout.h: UML_V2_CTX_*). */
+struct ContextEntries final {
+	/* The thunk's refill: `stub` is the address of the cold stub that was
+	 * reached, `address` the untagged address of the access (nothing when
+	 * the stub was reached by a failed check of SP's alignment, which
+	 * `guest_sp` says), `guest_sp` the guest's SP. It translates the page for
+	 * the site's access and resumes the unit only when that succeeded and
+	 * the whole span of the site lies in the page; every other case is the
+	 * site's terminal exit. It runs under the host's FP environment, between
+	 * the thunk's save and restore of the guest's registers. */
+	RefillResult (*refill)(RuntimeContext *, ::uml::memory::Tlb *,
+			       std::uint64_t stub, std::uint64_t address,
+			       std::uint64_t guest_sp) noexcept;
+	/* The terminal exit's helper: the semantic helper of the site's
+	 * instruction, run on CpuState once the thunk has stored the state, with
+	 * the PC at the instruction; a misaligned SP of an ordinary access is the
+	 * alignment fault, as the legacy decoder gives it. Returns
+	 * pack_jit_result(event, retired) for the instruction alone. */
+	std::uint64_t (*terminal)(::uml::cpu::arm64::CpuState *,
+				  ::uml::memory::Tlb *, const MemSite *) noexcept;
+};
+
+static_assert(offsetof(ContextEntries, refill) == UML_V2_CTX_REFILL);
+static_assert(offsetof(ContextEntries, terminal) == UML_V2_CTX_TERMINAL);
+
+/* The capacity of the site table of a context made with no other. */
+inline constexpr std::size_t default_site_capacity = std::size_t{1} << 16;
+
+/* An executor's state that its units reach through the frame: the entries
+ * the thunk calls, and the sites of the arena's stubs. It also holds the
+ * builder that the executor's compiles lower a unit into. */
+struct RuntimeContext final {
+	explicit RuntimeContext(
+		std::size_t site_capacity = default_site_capacity) noexcept;
+
+	ContextEntries entries;
+	SiteTable sites;
+	UnitBuilder unit;
+};
+
+static_assert(offsetof(RuntimeContext, entries) == 0);
 
 /* Makes `arena` a v2 arena: slabs of slab_bytes, each with the thunks. */
 inline void use_slabs(jit::detail::ExecutableArena &arena) noexcept
@@ -51,9 +178,11 @@ struct Installed final {
 /* Runs the unit of `length` instructions at `code`: a dispatch enters at its
  * charge with the dispatch's budget, and the AOT step (`step`) past it with a
  * budget no charge can empty, so that it retires exactly the unit's own
- * instructions and never chains. Returns pack_jit_result(event, retired). */
+ * instructions and never chains. `context` holds the sites of the arena the
+ * unit is in. Returns pack_jit_result(event, retired). */
 [[nodiscard]] std::uint64_t enter(::uml::cpu::arm64::CpuState &cpu,
-				  ::uml::memory::Tlb &tlb, const void *code,
+				  ::uml::memory::Tlb &tlb,
+				  RuntimeContext &context, const void *code,
 				  std::size_t length, bool step) noexcept;
 
 } // namespace uml::cpu::arm64::jit::v2
@@ -65,5 +194,6 @@ extern "C" {
  * AOT step at charge_bytes with step_budget and step_b0(). */
 [[nodiscard]] std::uint64_t uml_arm64_jit_v2_enter(
 	::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb,
-	const void *entry, std::int64_t budget, std::int64_t b0) noexcept;
+	const void *entry, std::int64_t budget, std::int64_t b0,
+	::uml::cpu::arm64::jit::v2::RuntimeContext *context) noexcept;
 }

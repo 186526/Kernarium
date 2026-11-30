@@ -7,6 +7,7 @@
 // every exit returns to the dispatcher.
 
 #include "jit_executor_internal.hpp"
+#include "jit_semantic_reservation.hpp"
 
 #include "v2/v2_compiler.hpp"
 #include "v2/v2_runtime.hpp"
@@ -27,6 +28,58 @@ static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
 
 } // namespace
 
+namespace {
+
+/* The side records of a placed unit's cold stubs (v2_runtime.hpp). */
+void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
+                    const void *code) noexcept {
+  const auto base = reinterpret_cast<std::uint64_t>(code);
+  for (const auto &record : unit.sites()) {
+    v2::MemSite site;
+    site.pc = unit.pc() + 4U * std::uint64_t{record.index};
+    /* The fault and the helper leave without retiring the instruction. */
+    site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
+    site.instruction = record.instruction;
+    site.stub = base + 4U * std::uint64_t{record.stub_word};
+    site.resume = base + 4U * std::uint64_t{record.resume_word};
+    site.helper = record.helper;
+    site.write = record.write;
+    site.span = record.span;
+    site.sp_base = record.sp_base;
+    table.add(site);
+  }
+}
+
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+/* A diagnostics executor counts what its units' accesses do: the context's
+ * entries are replaced by these, which count in the executor that is running
+ * a unit on this thread and then do what the originals do. */
+thread_local JitCacheValidationDiagnostics *counting = nullptr;
+
+const v2::ContextEntries &original_entries() noexcept {
+  static const v2::ContextEntries entries = v2::RuntimeContext{}.entries;
+  return entries;
+}
+
+v2::RefillResult counting_refill(v2::RuntimeContext *context,
+                                 ::uml::memory::Tlb *tlb, std::uint64_t stub,
+                                 std::uint64_t address,
+                                 std::uint64_t guest_sp) noexcept {
+  if (counting != nullptr)
+    ++counting->v2_refills;
+  return original_entries().refill(context, tlb, stub, address, guest_sp);
+}
+
+std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
+                                const v2::MemSite *site) noexcept {
+  if (counting != nullptr)
+    ++counting->v2_terminals;
+  return original_entries().terminal(cpu, tlb, site);
+}
+#endif
+
+} // namespace
+
 [[nodiscard]] CompiledBlock *JitExecutor::Implementation::compile_v2_block(
     unsigned long generation, std::uint64_t changes, std::uint64_t key,
     std::uint64_t pc, std::span<const std::uint32_t> fetched) {
@@ -37,9 +90,14 @@ static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
 #endif
     return nullptr;
   }
-  v2::UnitBuilder unit{pc, length};
+  const bool tbi = (translation_key_mode(key) & translation_mode_tbi) != 0U;
+  /* The executor's own builder: its 12 KiB are not on this frame. */
+  auto &unit = v2_context_->unit;
+  unit.reset(pc, length, tbi);
   v2::lower_unit(unit, fetched.first(length));
-  if (!unit.ok()) {
+  /* The room for the unit's stubs' records is made before the unit is placed,
+   * so that a placed unit always has them. */
+  if (!unit.ok() || !v2_context_->sites.reserve_more(unit.sites().size())) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_refused;
 #endif
@@ -61,34 +119,47 @@ static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
 #endif
     return nullptr;
   }
+  register_sites(v2_context_->sites, unit, installed.code);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
+  if (!unit.sites().empty())
+    v2_memory_unit_code_.insert(reinterpret_cast<std::uintptr_t>(installed.code));
   ++cache_validation_diagnostics_.v2_units;
   cache_validation_diagnostics_.v2_guest_instructions += length;
   cache_validation_diagnostics_.v2_words += unit.words().size();
 #endif
+  /* A store of the unit is a direct store of its block: it is published
+   * (run_v2_block), and tracked while a reservation is held. */
   auto &block = store_native(
       generation, changes, key,
       sign_jit_function<JitFunction>(const_cast<void *>(installed.code)), 0,
-      nullptr, {}, 0, fetched.first(length), length, length, 0, 0, false, false,
-      false, false);
+      nullptr, {}, 0, fetched.first(length), length, length,
+      unit.store_mask(), unit.store_mask(), false, false, false, false);
   block.v2 = true;
   return &block;
 }
 
-[[nodiscard]] Event JitExecutor::Implementation::run_v2_block(
+[[nodiscard]] Event JitExecutor::Implementation::enter_v2_unit(
     CpuState &cpu, CompiledBlock &block, bool one_block,
     std::size_t &executed) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-  sample_dispatch();
   count_dispatch();
   ++cache_validation_diagnostics_.v2_dispatches;
 #endif
+  const auto *code = reinterpret_cast<const void *>(callable_address(
+      reinterpret_cast<const void *>(block.function)));
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  if (v2_context_->entries.refill != &counting_refill)
+    v2_context_->entries = {&counting_refill, &counting_terminal};
+  cache_validation_diagnostics_.v2_memory_units +=
+      v2_memory_unit_code_.contains(reinterpret_cast<std::uintptr_t>(code));
+  counting = &cache_validation_diagnostics_;
+#endif
   /* The AOT step never chains and runs only what the unit holds. */
-  const auto result = v2::enter(
-      cpu, tlb_,
-      reinterpret_cast<const void *>(callable_address(
-          reinterpret_cast<const void *>(block.function))),
-      block.instruction_count, one_block);
+  const auto result = v2::enter(cpu, tlb_, *v2_context_, code,
+                                block.instruction_count, one_block);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  counting = nullptr;
+#endif
   debug_check_host_streaming_state(host_capabilities_);
   const auto [event, retired] = unpack_jit_result(result);
   executed = retired;
@@ -96,6 +167,74 @@ static_assert(v2::maximum_unit_instructions == maximum_block_instructions);
     tlb_.discard(tlb_.fault_address);
   reconcile_reservation(cpu, executed);
   return event;
+}
+
+[[nodiscard]] Event JitExecutor::Implementation::enter_v2_tracked(
+    CpuState &cpu, CompiledBlock &block, JitFunction tracked,
+    std::size_t &executed) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  count_dispatch();
+  ++cache_validation_diagnostics_.v2_handoffs_tracked;
+#endif
+  /* The legacy variant of the unit's words, with no link record, as the
+   * legacy backend runs it with a reservation held. */
+  tracked_store_ranges_.fill({});
+  JitChainState chain{
+      .stores = tracked_store_ranges_.data(),
+      .indirect_targets = indirect_targets_.get(),
+      .indirect_target_tag = link_epoch_,
+  };
+  chain.link_selector = unlinked_chain_selector;
+  const auto result = tracked(&cpu, &tlb_, &chain);
+  debug_check_host_streaming_state(host_capabilities_);
+  jit::semantic::invalidate_store_ranges(
+      cpu, std::span<const JitStoreRange>{tracked_store_ranges_}.first(
+               block.instruction_count));
+  const auto [event, current_executed] = unpack_jit_result(result);
+  executed = maximum_chain_instructions -
+                 static_cast<std::size_t>(chain.remaining_instructions) +
+             current_executed;
+  if (event == Event::memory_fault)
+    tlb_.discard(tlb_.fault_address);
+  reconcile_reservation(cpu, executed);
+  return event;
+}
+
+[[nodiscard]] Event JitExecutor::Implementation::run_v2_block(
+    CpuState &cpu, StaticGuestMemory &memory, const ThreadCells &cells,
+    CompiledBlock &block, bool one_block, std::size_t &executed) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  sample_dispatch();
+#endif
+  if (block.direct_memory_write_mask == 0)
+    return enter_v2_unit(cpu, block, one_block, executed);
+  Event event{};
+  bool tracked_unavailable = false;
+  {
+    JitBlockPublication publication{store_participant_,
+                                    *cells.store_participant};
+    if (!publication.needs_tracking()) {
+      event = enter_v2_unit(cpu, block, one_block, executed);
+    } else {
+      const auto tracked = tracked_store_function(block, memory);
+      if (tracked == nullptr)
+        tracked_unavailable = true;
+      else
+        event = enter_v2_tracked(cpu, block, tracked, executed);
+    }
+  }
+  if (!tracked_unavailable)
+    return event;
+  /* Nothing has run: the unit's first instruction runs as the legacy
+   * backend's own single translation, which republishes and tracks its
+   * stores as a tracked block does. */
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  ++cache_validation_diagnostics_.v2_handoffs_tracked_single;
+#endif
+  std::uint32_t instruction{};
+  if (!fetch_instruction(memory, cpu.pc, instruction))
+    return Event::memory_fault;
+  return run_single_instruction(cpu, instruction, executed);
 }
 
 } // namespace uml::cpu::arm64
