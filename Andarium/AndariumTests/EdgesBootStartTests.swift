@@ -665,6 +665,11 @@ final class EdgesBootStartTests {
         private(set) var exchanges = 0
         private(set) var rotations = 0
         func shell(_ command: String, _ limit: Duration) async throws -> ShellResult {
+            // The audio hardening's command is the runtime's too, and is asked at every boot that completes.
+            if command == AudioHardening.disableCommand {
+                await gate.wait()
+                throw CancellationError()
+            }
             if command.contains(EdgesProtocol.requestKey) { exchanges += 1 } else { rotations += 1 }
             await gate.wait()
             throw CancellationError()

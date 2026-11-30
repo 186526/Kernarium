@@ -135,6 +135,10 @@ final class LiveRuntime: RuntimeDriver {
     /// The sweep of the partial files earlier runs left in the guest, which a
     /// normal run makes once per boot that owes it, after Android has booted.
     private(set) var partialSweep: PartialFileSweep?
+    /// Android's background playback hardening, turned off once per boot of a normal run
+    /// (`AudioHardeningOff`): it mutes an app that is not in front, and no guest app is while the application
+    /// keeps the guest running behind the screen.
+    private(set) var audioHardening: AudioHardeningOff?
     private let motion = MotionSensors()
     /// The guest's hardware keyboard and mouse: plugged while iOS has the
     /// hardware, and fed by the display's view (`GuestLayer`).
@@ -846,6 +850,7 @@ final class LiveRuntime: RuntimeDriver {
         // finds the file and tells none (`AppModel.edgesBootMarker`).
         let edgesMarkerToArm = edgesTold == nil ? nil : model?.edgesBootMarker
         beginPartialSweep()
+        beginAudioHardening()
         // The 120 Hz display is asked for at the start, for the size it boots
         // at, and the runtime decides once whether the run has it: the run
         // has what it granted, which is read as soon as the guest's console
@@ -1159,6 +1164,25 @@ final class LiveRuntime: RuntimeDriver {
             sweep: { [weak self] in try await self?.sweepPartialFiles() ?? 0 })
     }
 
+    /// A normal run turns Android's audio hardening off at each boot that completes (`AudioHardeningOff`), in
+    /// every background setting. A recovery boot starts no Android to ask, and a guest that booted without the
+    /// application's adb key cannot be asked either. The command goes through the runtime's own shell, which a
+    /// test replaces, with the key this boot carries.
+    private func beginAudioHardening() {
+        audioHardening?.runEnded()
+        guard normalRun, adbIdentity != nil else {
+            audioHardening = nil
+            return
+        }
+        audioHardening = AudioHardeningOff(
+            shell: { [weak self] command, limit in
+                guard let self else { throw CancellationError() }
+                let result = try await self.runtimeShell(command, limit: limit)
+                return GuestShellOutput(text: result.text, exitCode: result.exitCode)
+            },
+            now: { [clock] in clock.now })
+    }
+
     /// The sweep, with the mark that is current when it runs. `walk` is what
     /// removes the leftovers in the guest and returns how many.
     func sweepPartialFiles(
@@ -1404,6 +1428,8 @@ final class LiveRuntime: RuntimeDriver {
         if bootCompleted {
             reachedBootCompleted = true
             androidIsGoingDown = false
+            // First, so that the command is on its way before a player makes a track.
+            audioHardening?.guestBooted()
             // Android's completion is the end of what a told boot owed (`AppModel.edgesBootMarker`): a boot that
             // told nothing leaves what an earlier boot owes alone.
             if model.edgesBootToldAtStart { model.edgesBootMarker?.disarm() }
@@ -1464,6 +1490,7 @@ final class LiveRuntime: RuntimeDriver {
         // and it names its file.
         runMark = GuestRunMark.random()
         partialSweep?.guestRestarting()
+        audioHardening?.guestRestarting()
         spaceAlertOpen = false
         motion.stop()
         haptics.restart()
@@ -1490,6 +1517,8 @@ final class LiveRuntime: RuntimeDriver {
         edgesMarkerArmedAfterCompletion = false
         partialSweep?.runEnded()
         partialSweep = nil
+        audioHardening?.runEnded()
+        audioHardening = nil
         edges.end()
         normalRun = false
         runActive = false

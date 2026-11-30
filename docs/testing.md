@@ -1063,7 +1063,11 @@ vendor SKU, the camera IDs and the lens cover of a live and a blocked session
 on the synthetic camera, with `TEST_RUNNER_KERNARIUM_CAMERA_SOURCE=synthetic`,
 on an image that has the camera HAL) and the hardware keyboard and mouse
 against Android's input devices (`KeyboardMouseGuestTests`, which needs a
-kernel that follows configuration changes and its Android release) and Android's
+kernel that follows configuration changes and its Android release), the guest's audio
+hardening, which the application turns off at each Android boot (`AudioHardeningGuestTests`,
+`TEST_RUNNER_ANDARIUM_AUDIO_HARDENING_TESTS=1`,
+`TEST_RUNNER_ANDARIUM_GUEST_INSTANCE=audio-hardening`: the audio service holds the override
+once the boot has completed; no player is needed) and Android's
 media behind the screen (`MediaBackgroundGuestTests`, with
 `TEST_RUNNER_ANDARIUM_MEDIA_BACKGROUND_TESTS=1`: the image's music player plays a
 tone the test writes, and the guest is kept, held or shown nothing at the
