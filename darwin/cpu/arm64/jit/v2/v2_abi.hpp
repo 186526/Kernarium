@@ -73,6 +73,8 @@ static_assert(UML_V2_SLOT_GUEST + 8 * UML_V2_GUEST_SLOTS == UML_V2_SLOT_HOST);
 static_assert(UML_V2_SLOT_HOST + 8 * 10 == UML_V2_SLOT_CTX);
 static_assert(UML_V2_SLOT_SITE == UML_V2_SLOT_CTX + 8);
 static_assert(UML_V2_SLOT_FLAGS == UML_V2_SLOT_SITE + 8);
+static_assert(UML_V2_SLOT_SPILL == UML_V2_SLOT_FLAGS + 8);
+static_assert(UML_V2_SLOT_SPILL + 8 <= UML_V2_SLOT_D8);
 static_assert(UML_V2_SLOT_D8 % 16 == 0 && UML_V2_SLOT_D8 > UML_V2_SLOT_FLAGS);
 static_assert(UML_V2_SLOT_D8 + 8 * 8 == UML_V2_FRAME_BYTES);
 static_assert(offsetof(CpuState, vectors) == UML_GADGET_CPU_V0);

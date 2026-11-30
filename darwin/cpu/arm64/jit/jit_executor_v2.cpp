@@ -42,7 +42,9 @@ void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
     site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
     site.instruction = record.instruction;
     site.stub = base + 4U * std::uint64_t{record.stub_word};
-    site.resume = base + 4U * std::uint64_t{record.resume_word};
+    site.resume = record.terminal_only
+                      ? 0U
+                      : base + 4U * std::uint64_t{record.resume_word};
     site.helper = record.helper;
     site.write = record.write;
     site.span = record.span;

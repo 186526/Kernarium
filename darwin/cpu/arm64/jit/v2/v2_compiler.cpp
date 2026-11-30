@@ -2,6 +2,7 @@
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/arm64/jit/v2/v2_exclusive.hpp"
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_system.hpp"
@@ -444,6 +445,9 @@ bool ends_unit(std::uint32_t word) noexcept
 
 std::size_t unit_length(std::span<const std::uint32_t> words) noexcept
 {
+	/* A load-exclusive that begins an exclusive run is the unit of the run. */
+	if (const auto run = decode_exclusive_run(words))
+		return run->length;
 	std::size_t length = 0;
 	while (length < words.size() && length < maximum_unit_instructions) {
 		const auto decoded = decode(words[length]);
@@ -461,6 +465,12 @@ void lower_unit(UnitBuilder &unit,
 {
 	if (words.size() != unit.length()) {
 		unit.fail();
+		return;
+	}
+	if (const auto run = decode_exclusive_run(words);
+	    run && run->length == words.size()) {
+		lower_exclusive_run(unit, words, *run);
+		unit.finish();
 		return;
 	}
 	bool ended = false;

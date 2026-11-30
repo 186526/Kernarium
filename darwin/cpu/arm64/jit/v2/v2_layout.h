@@ -14,6 +14,8 @@
  *   +176  the RuntimeContext * of the executor (v2_runtime.hpp)
  *   +184  the MemSite * a terminal exit of a memory site is running
  *   +192  the context's flags the unit was entered with
+ *   +200  a word a unit may spill (an exclusive run keeps the write
+ *         translation's delta there)
  *   +208  the caller's d8-d15, while the unit holds the guest's vectors
  */
 #define UML_V2_FRAME_BYTES 272
@@ -25,6 +27,7 @@
 #define UML_V2_SLOT_CTX 176
 #define UML_V2_SLOT_SITE 184
 #define UML_V2_SLOT_FLAGS 192
+#define UML_V2_SLOT_SPILL 200
 #define UML_V2_SLOT_D8 208
 
 /* The two entries of the RuntimeContext the thunk calls (v2_runtime.hpp

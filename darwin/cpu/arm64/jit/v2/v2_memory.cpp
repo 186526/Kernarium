@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
+#include "cpu/arm64/jit/v2/v2_probe.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
 #include "cpu/host_capabilities.hpp"
@@ -373,6 +374,40 @@ namespace {
 }
 
 } // namespace
+
+namespace probe {
+
+/* The pieces of an access's lowering that the exclusive runs use as well
+ * (v2_probe.hpp). */
+bool is_virtual(unsigned guest) noexcept
+{
+	return v2::is_virtual(guest);
+}
+
+unsigned address_register(UnitBuilder &unit, unsigned guest,
+			  unsigned scratch) noexcept
+{
+	return v2::address_register(unit, guest, scratch);
+}
+
+void emit_address(UnitBuilder &unit, unsigned base,
+		  std::int64_t displacement) noexcept
+{
+	v2::emit_address(unit, base, displacement);
+}
+
+std::size_t emit_probe(UnitBuilder &unit, bool write, unsigned span,
+		       bool whole) noexcept
+{
+	return v2::emit_probe(unit, write, span, whole);
+}
+
+std::size_t emit_sp_check(UnitBuilder &unit) noexcept
+{
+	return v2::emit_sp_check(unit);
+}
+
+} // namespace probe
 
 std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 {

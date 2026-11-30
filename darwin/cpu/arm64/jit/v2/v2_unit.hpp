@@ -227,6 +227,9 @@ struct SiteRecord final {
 	/* The alignment an ordered or atomic access needs to be served by its
 	 * translation, 1 for no requirement. */
 	std::uint8_t align{1};
+	/* The stub has no label to go on at: whatever reaches it leaves
+	 * through the terminal exit, a refill never resumes it. */
+	bool terminal_only{};
 };
 
 inline constexpr std::uint16_t no_word = 0xffff;
