@@ -108,6 +108,8 @@ JitExecutor::Implementation::Implementation(
         v2_units, v2_edges, arena_);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     v2_context_->links->enabled = diagnostics.v2_links;
+    v2_before_history_read_ = diagnostics.before_v2_history_read;
+    v2_before_history_read_context_ = diagnostics.before_v2_history_read_context;
 #endif
   }
 #if UML_AOT

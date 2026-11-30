@@ -536,6 +536,9 @@ private:
   /* The code of the v2 units that are a fused exclusive run, likewise for
    * v2_exclusive_run_entries. */
   std::unordered_set<std::uintptr_t> v2_exclusive_run_code_;
+  /* diagnostics.before_v2_history_read and its argument. */
+  void (*v2_before_history_read_)(void *){};
+  void *v2_before_history_read_context_{};
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};

@@ -42,6 +42,12 @@ struct JitExecutorDiagnosticsOptions final {
 	 * unit is entered by a dispatch (a count of the entries into a kind of
 	 * unit is then a count of its executions). */
 	bool v2_links{true};
+	/* Called by the v2 backend just before it reads the history of code
+	 * changes to bring a link context up to date: after the dispatch's own
+	 * read for the legacy links, which another vCPU's publication may
+	 * follow. A test makes that publication here. */
+	void (*before_v2_history_read)(void *){};
+	void *before_v2_history_read_context{};
 };
 
 struct JitCacheValidationDiagnostics final {

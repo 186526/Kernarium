@@ -649,9 +649,10 @@ void an_entry_beyond_the_list_is_cleared_when_its_unit_is_retired()
  * patches of the address space go, and the units run the code that is mapped
  * now, not the unit a patch still named. The rule is held twice, by the legacy
  * pass that re-epochs the context (which v2 then follows) and by v2's own
- * check of the ranges it is given, over the same interval: the row is red
- * when both are missing, and a mutant that removes either alone is
- * equivalent. */
+ * check of the ranges it is given. Over a history that no publication
+ * extends between the two reads a mutant that removes either alone is
+ * equivalent, and this row is red when both are missing; the next row is the
+ * one a publication between the reads reaches, and it needs v2's own. */
 void a_flush_of_the_whole_space_wipes_the_links_of_its_context()
 {
 	std::uint64_t final_x0[2]{};
@@ -672,6 +673,81 @@ void a_flush_of_the_whole_space_wipes_the_links_of_its_context()
 		machine.flush_and_remap_code();
 		auto cpu = from_start();
 		final_x0[index] = step(executor, machine, cpu).x0;
+	}
+	require(final_x0[0] == 9 && final_x0[1] == final_x0[0]);
+}
+
+/* A publication of the whole address space: the kernel wrote a page through
+ * an alias of a frame it does not name, which no range can name (one of no
+ * length). */
+void publish_the_whole_space(unsigned long generation)
+{
+	require(darwin_uml_static_vm_invalidate_code_frame(
+			generation, at(2 * page), 4, -1, 0) == 0);
+}
+
+/* The hook of a diagnostics executor, which v2 calls between the dispatch's
+ * read of the history for the legacy links and its own: it publishes the
+ * whole space once, as another vCPU's publication may at that moment. */
+struct PublishBetweenReads final {
+	unsigned long generation{};
+	bool armed{};
+
+	static void fire(void *self)
+	{
+		auto &state = *static_cast<PublishBetweenReads *>(self);
+		if (!state.armed)
+			return;
+		state.armed = false;
+		publish_the_whole_space(state.generation);
+	}
+};
+
+/* The history the dispatch read for the legacy links held a range no unit
+ * touches; the whole space is published before v2 reads it for its own, so v2
+ * is given a range of no length that no range-wise retirement can honour: it
+ * wipes the context, and the callee, which a register branch reaches through
+ * the table of indirect targets, is looked up again and made from the code
+ * that is mapped now. A v2 that took that range for an empty one would enter
+ * the callee it has, as it was (a lookup, which the dispatcher makes for
+ * the unit it enters, finds a stale block; the table does not). */
+void a_whole_space_publication_between_the_two_history_reads_wipes_the_links()
+{
+	std::uint64_t final_x0[2]{};
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Image image;
+		image.put(0, {add_x0(1), adr(16, at(4), at(page)),
+			      branch_register(16)});
+		image.put(page, {add_x0(2), svc});
+		image.put(2 * page, {add_x0(16), svc});
+		Machine machine{next_generation++, image.words, data_pages, true, 3};
+		PublishBetweenReads between{machine.generation(), false};
+		auto executor = make_with(
+			backend,
+			{.before_v2_history_read = &PublishBetweenReads::fire,
+			 .before_v2_history_read_context = &between});
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		/* A unit on a third page, which a range can name. */
+		auto third_cpu = from(at(2 * page));
+		require(step(executor, machine, third_cpu).x0 == 16);
+		auto cold_cpu = from_start();
+		(void)step(executor, machine, cold_cpu);
+		auto warm_cpu = from_start();
+		require(step(executor, machine, warm_cpu).x0 == 3);
+		/* The second unit's word differs where the space is mapped (not
+		 * published), and the third page is changed and published. */
+		machine.put_code32(page, add_x0(8));
+		change_code(machine.generation(), at(2 * page), add_x0(32));
+		/* The publication follows the dispatch's read of that range: at
+		 * the hook for v2, and before the run for legacy, which reads
+		 * the history once. */
+		if (backend == JitBackend::v2)
+			between.armed = true;
+		else
+			publish_the_whole_space(machine.generation());
+		auto cpu = from_start();
+		final_x0[index] = step(executor, machine, cpu).x0;
+		require(!between.armed);
 	}
 	require(final_x0[0] == 9 && final_x0[1] == final_x0[0]);
 }
@@ -984,6 +1060,7 @@ int main(int argc, char **argv)
 	ROW(a_run_with_a_side_exit_is_not_entered_through_a_register_branch);
 	ROW(a_run_with_a_side_exit_is_not_entered_with_the_flags_the_caller_set);
 	ROW(a_flush_of_the_whole_space_wipes_the_links_of_its_context);
+	ROW(a_whole_space_publication_between_the_two_history_reads_wipes_the_links);
 	ROW(an_indirect_target_that_needs_the_vectors_is_not_trained_by_a_unit_that_loads_none);
 	ROW(a_displaced_owners_patches_are_gone_before_it_runs_again);
 	ROW(a_displaced_owner_returning_does_not_make_a_unit_list_loop);

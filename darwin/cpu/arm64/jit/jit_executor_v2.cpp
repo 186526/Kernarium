@@ -237,6 +237,10 @@ void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
   std::array<v2::CodeRange, 32> retired;
   std::uint64_t current = 0;
   int count = -1;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  if (v2_before_history_read_ != nullptr)
+    v2_before_history_read_(v2_before_history_read_context_);
+#endif
   if (execution_context_ != nullptr && execution_generation_ == generation &&
       context.code_changes < code_changes)
     count = darwin_uml_static_vm_execution_context_code_change_ranges(
