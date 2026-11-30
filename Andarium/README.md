@@ -2113,12 +2113,9 @@ is on. `AndariumCore/Adb` speaks the protocol.
 
 ### Reporting a problem
 
-A public problem report uses the form
-[`.github/ISSUE_TEMPLATE/bug-report.yml`](../.github/ISSUE_TEMPLATE/bug-report.yml),
-which asks for the facts a report needs: the version and build (Info on Home),
-the installation route and Apple ID kind, the device and system, JIT, the
-settings changed and the steps. Questions and feature requests have forms of
-their own, and blank issues are off.
+A public problem report is a GitHub issue that gives the facts a report needs:
+the version and build (Info on Home), the installation route and Apple ID kind,
+the device and system, JIT, the settings changed and the steps.
 
 A bug report is never attached to a public issue: an attachment is readable by
 anyone and stays reachable after it is deleted, and Android's own report holds

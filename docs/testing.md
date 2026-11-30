@@ -1088,11 +1088,9 @@ keeps every developer-owned `*.local.xcconfig` of Andarium out of Git
 (`andarium-feedback-receiver-setting`: the feature in Debug and Release exactly
 when a receiver is named, and never in the preview), Bluetooth's setting
 (`andarium-bluetooth-setting`: the condition and the usage text in Debug and
-Release alike, the condition and no text in the preview), the bug report form's
-installation dropdown (`andarium-install-method-form`: the tools of Send
-feedback's installation picker, in its order), the copy-mode document pickers
-(`andarium-document-pickers`), what any archive of Release must satisfy
-beyond its embedded artifacts (`andarium-release-archive`: the profile link to
+Release alike, the condition and no text in the preview), the copy-mode
+document pickers (`andarium-document-pickers`), what any archive of Release
+must satisfy beyond its embedded artifacts (`andarium-release-archive`: the profile link to
 X, the Send feedback receiver, the build host's paths and debug map, test bundles and linked test
 support, and Bluetooth LE: the usage text and a strong or weak CoreBluetooth load
 command in the executable or the dylib beside it, and no peripheral usage text, no
