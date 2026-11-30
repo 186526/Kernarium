@@ -599,6 +599,49 @@ void a_change_on_a_units_second_page_clears_its_entries()
 	require(script[1][3].dispatches < script[1][2].dispatches);
 }
 
+/* The table keeps a list of 1,024 entries a pass has to look at; the 1,025th
+ * trained is beyond it, and a pass then looks at every entry: the unit of that
+ * last entry, retired by a change, is not entered from the table. */
+void an_entry_beyond_the_list_is_cleared_when_its_unit_is_retired()
+{
+	constexpr std::uint64_t trained = 1025;
+	constexpr std::uint64_t first = page;
+	const auto target = [&](std::uint64_t index) {
+		return at(first + 8U * index);
+	};
+	Image image;
+	image.put(0, {branch_register(1)});
+	for (std::uint64_t index = 0; index < trained; ++index)
+		image.put(first + 8U * index, {add_x0(1), svc});
+	Step last[2][2];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 4};
+		auto executor = make_executor(backend);
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		const auto jump_to = [&](std::uint64_t to) {
+			auto cpu = from(at(0));
+			cpu.registers[1] = to;
+			return step(executor, machine, cpu);
+		};
+		for (std::uint64_t entry = 0; entry < trained; ++entry) {
+			const auto result = jump_to(target(entry));
+			require(result.x0 == 1);
+			require(backend != JitBackend::v2 ||
+				result.counts.indirect_trains == 1);
+		}
+		/* The last unit is alone on its page: its entry is the 1,025th. */
+		change_code(machine.generation(), target(trained - 1), add_x0(8));
+		last[index][0] = jump_to(target(trained - 1));
+		last[index][1] = jump_to(target(0));
+	}
+	require_same_step(last[0][0], last[1][0]);
+	require_same_step(last[0][1], last[1][1]);
+	require(last[1][0].x0 == 8 && last[1][1].x0 == 1);
+	/* One unit was retired, and its entry was the only one it owned. */
+	require(last[1][0].counts.units_retired == 1 &&
+		last[1][0].counts.indirect_clears == 1);
+}
+
 /* More changes than the history holds are the wipe: every patch of the
  * address space is restored, so a caller that was linked to a callee whose
  * code changed runs the callee's new code. */
@@ -656,6 +699,7 @@ int main(int argc, char **argv)
 	ROW(a_target_trained_in_one_address_space_misses_in_another);
 	ROW(an_address_no_entry_may_name_is_the_dispatchers);
 	ROW(a_change_on_a_units_second_page_clears_its_entries);
+	ROW(an_entry_beyond_the_list_is_cleared_when_its_unit_is_retired);
 	ROW(a_lost_history_wipe_restores_the_link_to_a_changed_callee);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
