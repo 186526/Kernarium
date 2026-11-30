@@ -31,7 +31,9 @@
  *   failed store keeps what it learned;
  * - vCPUs that contend through sequences the bound cuts still exclude each
  *   other, a plain store of the same value included, and a signal handler's
- *   own pair inside the window leaves the interrupted site alone. */
+ *   own pair inside the window leaves the interrupted site alone;
+ * - a retry loop whose backoff ends the slice inside a pair of six branches
+ *   completes at its first attempt on the default backend. */
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
 
@@ -2052,15 +2054,21 @@ void a_pair_over_half_a_slice_completes_in_two_attempts(
 		"the retry of a cut pair did not start with a fresh slice");
 }
 
-/* The reviewers' seven cases of a pair that calls into rewritten code,
- * `first` being the budget of the slice the task entered the pair in:
- * without the renewal the retry starts in a depleted slice, and the tail
- * after its end is charged as rewritten code charges it. */
+/* The reviewers' seven cases of a pair that calls into rewritten code, and
+ * a two-carrier case that every backend needs the renewal for, `first` being
+ * the budget of the slice the task entered the pair in: without the renewal
+ * the retry starts in a depleted slice, and the tail after its end is charged
+ * as rewritten code charges it. `control` is false for a case that only the
+ * legacy backend fails without the renewal: the default backend runs the
+ * store-free units of an open reservation one dispatch at a time, so that
+ * slice order reaches its store-exclusive at the third attempt either way.
+ * The case keeps the renewal's assertions; the next one carries the control. */
 struct CallCase final {
 	const char *name;
 	unsigned iterations;
 	std::size_t first;
 	bool alternate;
+	bool control{true};
 };
 
 void a_call_pair_completes_at_the_production_slice(const CallCase &c,
@@ -2090,7 +2098,7 @@ void a_call_pair_completes_at_the_production_slice(const CallCase &c,
 		    after.slices, after.renewals);
 	require(old.done && old.attempts == 1 && old.slices == 1,
 		"the control (a marked site) did not complete at once");
-	require(!before.done || before.attempts > after.attempts,
+	require(!c.control || !before.done || before.attempts > after.attempts,
 		"the case needs no renewal: it is no case");
 	const unsigned expected = c.alternate ? 3U : 2U;
 	require(after.done && after.attempts == expected &&
@@ -2144,6 +2152,67 @@ void a_pair_that_cannot_fit_its_retry_path_is_the_limit(
 	require(!after.done && after.yields == 40,
 		"the limit changed: a guest whose retry path cannot fit its "
 		"pair now completes, or fails in another way");
+}
+
+/* A load-exclusive, six untaken conditional branches and a store-exclusive;
+ * on a failed store a yield and a backoff of `backoff` instructions (from the
+ * yield's return to the load-exclusive), then the same pair again. */
+[[nodiscard]] Units retry_loop(unsigned backoff)
+{
+	const unsigned padding = (backoff - 3U) % 2U;
+	const unsigned iterations = (backoff - 3U - padding) / 2U;
+	Units words{a64::attempt, a64::ldxr};
+	for (unsigned branch = 0; branch < 6; ++branch)
+		words.push_back(a64::cbnz_w(10, 1));
+	words.push_back(a64::stxr);
+	words.push_back(a64::cbnz_w(5, 2));
+	words.push_back(a64::svc);
+	words.push_back(0xd280'0f88U);  // mov x8, #124
+	words.push_back(a64::svc);      // the yield
+	words.push_back(0xd280'0009U | (iterations << 5));
+	if (padding != 0U)
+		words.push_back(0xd503'201fU);  // nop
+	words.push_back(0x5100'0529U);  // sub w9, w9, #1
+	words.push_back(a64::cbnz_w(9, -1));
+	words.push_back(0x1400'0000U |
+			signed_field(-static_cast<int>(words.size()), 26));
+	return words;
+}
+
+constexpr std::uint32_t retry_loop_yield_at = 13U * 4U;
+
+/* A retry loop whose backoff leaves the slice's last instructions inside the
+ * pair (the slice is 65,536; at 65,532 four remain: the load-exclusive and
+ * three branches) meets the entry that clears the monitor at every retry, if
+ * its first store fails. The default backend ages the reservation by its own
+ * units, and the six branches are one of them, so the first store does not
+ * fail and the guest completes at its first attempt at every backoff around
+ * the slice. (The legacy backend's cold run ends a dispatch at each branch,
+ * ages the reservation past the bound, fails the first store and then never
+ * completes at 65,529 to 65,535, which is the limit that the reservation
+ * life states: it is not asserted here.) */
+void a_retry_loop_with_a_backoff_around_the_slice_completes(
+	unsigned long generation)
+{
+	if (uml::cpu::jit_backend_from_environment() != uml::cpu::JitBackend::v2)
+		return;
+	for (unsigned backoff = 65520U; backoff <= 65544U; ++backoff) {
+		Region region{generation++, code_base};
+		write(region, Isa::a64, retry_loop(backoff));
+		region.put32(data_offset, 0);
+		const auto out = run_slices(Isa::a64, region, How::plain, {
+			.limit = 400, .yields = 40,
+			.yield_at = retry_loop_yield_at});
+		if (!out.done || out.attempts != 1U)
+			std::fprintf(stderr, "backoff %u: %s after %llu attempts "
+				     "(%u failed stores)\n", backoff,
+				     out.done ? "done" : "not done",
+				     static_cast<unsigned long long>(out.attempts),
+				     out.yields);
+		require(out.done && out.attempts == 1U && out.yields == 0U,
+			"a retry loop around the slice did not complete at its "
+			"first attempt");
+	}
 }
 
 /* A peer vCPU on its own thread whose reservation is held (opened and left
@@ -2368,7 +2437,9 @@ void production_slice_tests(unsigned long &generation, unsigned which)
 		     CallCase{"N=9200, a fresh slice", 9200, production_slice, false},
 		     CallCase{"N=14000, a fresh slice", 14000, production_slice, false},
 		     CallCase{"N=15000, a fresh slice", 15000, production_slice, false},
-		     CallCase{"N=9200, two carriers", 9200, production_slice, true},
+		     CallCase{"N=9200, two carriers", 9200, production_slice, true,
+			      false},
+		     CallCase{"N=14000, two carriers", 14000, production_slice, true},
 		     CallCase{"N=2800, first slice 12500", 2800, 12500, false},
 		     CallCase{"N=2800, first slice 14000", 2800, 14000, false},
 		     CallCase{"N=2800, first slice 15000", 2800, 15000, false}}) {
@@ -2379,6 +2450,9 @@ void production_slice_tests(unsigned long &generation, unsigned which)
 	generation += 3;
 	if (selected())
 		a_pair_that_cannot_fit_its_retry_path_is_the_limit(generation);
+	generation += 30;
+	if (selected())
+		a_retry_loop_with_a_backoff_around_the_slice_completes(generation);
 	generation += 5;
 	if (selected())
 		a_peers_cut_changes_the_budget_before_a_pair(generation);
