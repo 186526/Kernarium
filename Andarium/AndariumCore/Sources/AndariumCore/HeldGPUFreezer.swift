@@ -32,21 +32,33 @@ public struct GPUWaiterReading: Equatable, Sendable {
 /// ("AudioPlaybackConfiguration piid:71 deviceIds:[] type:android.media.AudioTrack
 /// u/pid:10129/4160 state:started attr:...").
 public enum AudioPlaybackList {
-    public static let command = "dumpsys audio | grep 'AudioPlaybackConfiguration piid'"
+    /// The dump's lines that name its playback monitor, and the player lines
+    /// under it: the first says the dump is the one the parser knows, even when
+    /// no player is listed.
+    public static let command = "dumpsys audio | grep -E 'PlaybackActivityMonitor|AudioPlaybackConfiguration piid'"
 
-    /// The processes with a player that is started now.
-    public static func startedPlayers(_ text: String) -> Set<UInt32> {
+    /// The processes with a player that is started now, or nil when the dump
+    /// is not one the parser knows: it names no playback monitor (an empty
+    /// dump, a failed service, a format that changed), or one of its player
+    /// lines has no state or owner the parser can read. Nothing can be said of
+    /// the processes then, and a dump that is not understood is never "no
+    /// player".
+    public static func startedPlayers(_ text: String) -> Set<UInt32>? {
+        var namesMonitor = false
         var pids: Set<UInt32> = []
-        for line in text.split(whereSeparator: \.isNewline) where line.contains("AudioPlaybackConfiguration") {
+        for line in text.split(whereSeparator: \.isNewline) {
+            if line.contains("PlaybackActivityMonitor") { namesMonitor = true }
+            guard line.contains("AudioPlaybackConfiguration") else { continue }
             let tokens = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            guard tokens.contains("state:started"),
+            guard tokens.contains(where: { $0.hasPrefix("state:") }),
                 let owner = tokens.first(where: { $0.hasPrefix("u/pid:") })
-            else { continue }
+            else { return nil }
             // "u/pid:10129/4160": the user, then the process.
             let parts = owner.dropFirst("u/pid:".count).split(separator: "/")
-            if parts.count == 2, let pid = UInt32(parts[1]) { pids.insert(pid) }
+            guard parts.count == 2, let pid = UInt32(parts[1]) else { return nil }
+            if tokens.contains("state:started") { pids.insert(pid) }
         }
-        return pids
+        return namesMonitor ? pids : nil
     }
 }
 
@@ -83,6 +95,8 @@ public enum HeldGPUFreezePolicy {
         case notAnApp
         case persistent
         case hostsActivities
+        /// Its `act:` field is one the parser does not know.
+        case activitiesUnknown
         case playsSound
         /// The hold's freezes are used up.
         case limit
@@ -117,6 +131,7 @@ public enum HeldGPUFreezePolicy {
         guard commandMatches(command: waiter.command, processName: process.name) else { return .refuse(.anotherProcess) }
         guard isApp(process) else { return .refuse(.notAnApp) }
         guard !process.isPersistent else { return .refuse(.persistent) }
+        guard !process.activitiesUnknown else { return .refuse(.activitiesUnknown) }
         guard !process.hostsActivities else { return .refuse(.hostsActivities) }
         guard !playing.contains(process.pid) else { return .refuse(.playsSound) }
         return .freeze
@@ -422,9 +437,19 @@ public actor HeldGPUFreezeSession {
         }
         // Both listings, or neither: a process is judged on what the guest
         // says of both, and a listing that failed is read again next time.
-        guard let processes = await processList(), let playing = await playbackList(),
-            signals.isCurrent(generation)
-        else { return }
+        let processes: [AndroidProcess]
+        switch await processList() {
+        case .failed: return
+        case .unrecognized: return refuseUnrecognized(fresh)
+        case .value(let value): processes = value
+        }
+        let playing: Set<UInt32>
+        switch await playbackList() {
+        case .failed: return
+        case .unrecognized: return refuseUnrecognized(fresh)
+        case .value(let value): playing = value
+        }
+        guard signals.isCurrent(generation) else { return }
         var frozenNow = 0
         var refusedNow = 0
         for waiter in fresh {
@@ -466,19 +491,38 @@ public actor HeldGPUFreezeSession {
 
     private var currentGeneration: Int { signals.currentGeneration }
 
-    private func processList() async -> [AndroidProcess]? {
-        guard let output = try? await shell.run(AndroidProcessList.command, limit: HeldGPUFreezePolicy.listingLimit),
-            output.exitCode == 0
-        else { return nil }
-        return AndroidProcessList.parse(output.text)
+    /// What asking the guest for a list came to: its content, a command that
+    /// failed (asked again at the next reading), or a content the parser does
+    /// not know (never taken for a list of nothing).
+    private enum Listing<Value> {
+        case value(Value)
+        case failed
+        case unrecognized
     }
 
-    /// A pipeline's status is the filter's: 1 says no player is started.
-    private func playbackList() async -> Set<UInt32>? {
+    /// A list of the guest that the parser cannot read: nothing is frozen on
+    /// it, and the hold does not ask again for these waiters.
+    private func refuseUnrecognized(_ waiters: [GPUWaiter]) {
+        for waiter in waiters { book.refuse(waiter) }
+        log("Andarium: guest GPU waiters not frozen: the guest's list is not in a format the policy knows (\(waiters.count))")
+    }
+
+    private func processList() async -> Listing<[AndroidProcess]> {
+        guard let output = try? await shell.run(AndroidProcessList.command, limit: HeldGPUFreezePolicy.listingLimit),
+            output.exitCode == 0
+        else { return .failed }
+        guard AndroidProcessList.isRecognized(output.text) else { return .unrecognized }
+        return .value(AndroidProcessList.parse(output.text))
+    }
+
+    /// A pipeline's status is the filter's: 1 says it kept no line at all,
+    /// which a dump that names its monitor never is.
+    private func playbackList() async -> Listing<Set<UInt32>> {
         guard let output = try? await shell.run(AudioPlaybackList.command, limit: HeldGPUFreezePolicy.listingLimit),
             output.exitCode == 0 || output.exitCode == 1
-        else { return nil }
-        return AudioPlaybackList.startedPlayers(output.text)
+        else { return .failed }
+        guard let players = AudioPlaybackList.startedPlayers(output.text) else { return .unrecognized }
+        return .value(players)
     }
 
     // MARK: Thawing

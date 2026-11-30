@@ -81,6 +81,9 @@ public struct AndroidProcess: Equatable, Sendable {
     /// only recent tasks or a client's activities ("act:client", which a
     /// process that serves an activity's client has), hosts none.
     public var hostsActivities: Bool
+    /// Whether the `act:` field says something the parser does not know: a
+    /// process whose activities are not known is not one that hosts none.
+    public var activitiesUnknown = false
 
     /// Decided by the importance label alone: "cch" is adj 900 and above,
     /// whatever its state ("CEM", "CAC", and "LAST" for the cached activity
@@ -116,7 +119,8 @@ public struct AndroidProcess: Equatable, Sendable {
     }
 
     public init(
-        pid: UInt32, name: String, uid: String, label: String, state: String, hostsActivities: Bool = false
+        pid: UInt32, name: String, uid: String, label: String, state: String, hostsActivities: Bool = false,
+        activitiesUnknown: Bool = false
     ) {
         self.pid = pid
         self.name = name
@@ -124,6 +128,7 @@ public struct AndroidProcess: Equatable, Sendable {
         self.label = label
         self.state = state
         self.hostsActivities = hostsActivities
+        self.activitiesUnknown = activitiesUnknown
     }
 }
 
@@ -156,19 +161,41 @@ public enum AndroidProcessList {
         index += 1
         for position in index..<tokens.count {
             if let identity = identity(tokens[position]) {
+                let activities = activityField(tokens[(position + 1)...])
                 return AndroidProcess(
                     pid: identity.pid, name: identity.name, uid: identity.uid, label: label, state: state,
-                    hostsActivities: hostsActivities(tokens[(position + 1)...]))
+                    hostsActivities: activities.hosts, activitiesUnknown: activities.unknown)
             }
         }
         return nil
     }
 
+    /// What the guest's list prints in a process's `act:` field, separated by
+    /// "|": its own activities, its recent tasks, a client's activities, and a
+    /// process treated like one that hosts an activity.
+    private static let activityNames: Set<String> = ["activities", "recents", "client", "treated"]
+
     /// The `act:` field that follows a process in the list names what its
-    /// activities are, separated by "|": "act:activities|recents".
-    private static func hostsActivities(_ tokens: ArraySlice<String>) -> Bool {
-        guard let field = tokens.first(where: { $0.hasPrefix("act:") }) else { return false }
-        return field.dropFirst("act:".count).split(separator: "|").contains("activities")
+    /// activities are: "act:activities|recents". No field says the process
+    /// has none; a field that names anything else (or nothing) is one the
+    /// parser does not know, which says nothing.
+    private static func activityField(_ tokens: ArraySlice<String>) -> (hosts: Bool, unknown: Bool) {
+        guard let field = tokens.first(where: { $0.hasPrefix("act:") }) else { return (false, false) }
+        let names = field.dropFirst("act:".count).split(separator: "|").map(String.init)
+        if names.isEmpty { return (false, true) }
+        return (names.contains("activities"), names.contains { !activityNames.contains($0) })
+    }
+
+    /// Whether the text is a list of the format the parser knows: the guest
+    /// always lists some process with an `act:` field (the launcher hosts its
+    /// activities). A text with none, whatever else it holds, is a format that
+    /// changed or a list cut short, and no process can be judged by it.
+    public static func isRecognized(_ text: String) -> Bool {
+        text.split(whereSeparator: \.isNewline).contains { line in
+            let tokens = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            return tokens.first?.hasPrefix("#") == true && tokens.contains { $0.hasPrefix("act:") }
+                && parse(line: String(line)) != nil
+        }
     }
 
     private static func isOffset(_ token: String) -> Bool {

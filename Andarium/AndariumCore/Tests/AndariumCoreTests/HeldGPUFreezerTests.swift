@@ -15,7 +15,10 @@ private func lruText(_ entries: [(pid: UInt32, name: String, uid: String, label:
         let suffix = entry.act.isEmpty ? "" : " act:\(entry.act)"
         return "  #\(entry.pid % 90): \(entry.label) TRNB -------TI \(entry.pid):\(entry.name)/\(entry.uid)\(suffix)"
     }
-    return (["ACTIVITY MANAGER LRU PROCESSES (dumpsys activity lru)", "  Other:"] + lines).joined(separator: "\n")
+    // The launcher is in every list the guest prints, with the activities it hosts.
+    let launcher = "  #98: home     HOME --------I 1559:org.lineageos.setupwizard/1000 act:activities|recents"
+    return (["ACTIVITY MANAGER LRU PROCESSES (dumpsys activity lru)", "  Activities:", launcher, "  Other:"] + lines)
+        .joined(separator: "\n")
 }
 
 private let chromeGpu = (pid: UInt32(4160), name: "com.android.chrome:privileged_process0", uid: "u0a126", label: "prcl")
@@ -34,6 +37,12 @@ private func kernelCommand(of name: String) -> String { command(of: name) }
 
 private func playerLine(pid: UInt32, state: String, uid: UInt32 = 10129) -> String {
     "  AudioPlaybackConfiguration piid:71 deviceIds:[] type:android.media.AudioTrack u/pid:\(uid)/\(pid) state:\(state) attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x0 tags= bundle=null sessionId:0 mutedState:none"
+}
+
+/// What the command's filter keeps of the audio service's dump: the line that
+/// names the playback monitor, and the player lines it lists.
+private func audioDump(_ players: [String]) -> String {
+    (["## PlaybackActivityMonitor", "  players:"] + players).joined(separator: "\n")
 }
 
 private func freezeReply(_ pid: UInt32) -> GuestShellOutput {
@@ -145,12 +154,10 @@ private final class Harness: @unchecked Sendable {
         processes: [(pid: UInt32, name: String, uid: String, label: String, act: String)], playing: [UInt32]
     ) -> ScriptedShell.Script {
         let listing = lruText(processes)
-        let players = playing.map { playerLine(pid: $0, state: "started") }.joined(separator: "\n")
+        let players = audioDump(playing.map { playerLine(pid: $0, state: "started") })
         return { command, _ in
             if command == AndroidProcessList.command { return GuestShellOutput(text: listing, exitCode: 0) }
-            if command == AudioPlaybackList.command {
-                return GuestShellOutput(text: players, exitCode: players.isEmpty ? 1 : 0)
-            }
+            if command == AudioPlaybackList.command { return GuestShellOutput(text: players, exitCode: 0) }
             if command.hasPrefix("cat /proc/"), command.hasSuffix("/comm"),
                 let pid = UInt32(command.dropFirst("cat /proc/".count).dropLast("/comm".count))
             {
@@ -231,18 +238,49 @@ struct HeldGPUFreezePolicyTests {
     /// Red: a started player not found, or an idle or released one counted.
     @Test func theAudioListNamesTheProcessesWithAStartedPlayer() {
         let text = [
+            "## PlaybackActivityMonitor",
             playerLine(pid: 4160, state: "started"),
             playerLine(pid: 5000, state: "idle"),
             playerLine(pid: 5100, state: "paused"),
             playerLine(pid: 5200, state: "released"),
             playerLine(pid: 5300, state: "started", uid: 1000),
-            "  AudioPlaybackConfiguration piid:9 deviceIds:[] type:android.media.AudioTrack state:started",
             "not a player line u/pid:1/2 state:started",
             "",
         ].joined(separator: "\n")
         #expect(AudioPlaybackList.startedPlayers(text) == [4160, 5300])
-        #expect(AudioPlaybackList.startedPlayers("").isEmpty)
-        #expect(AudioPlaybackList.command == "dumpsys audio | grep 'AudioPlaybackConfiguration piid'")
+        #expect(AudioPlaybackList.startedPlayers("## PlaybackActivityMonitor\n  players:\n") == [])
+        #expect(AudioPlaybackList.command == "dumpsys audio | grep -E 'PlaybackActivityMonitor|AudioPlaybackConfiguration piid'")
+    }
+
+    /// Red: a dump that is not recognized is read as one with no player.
+    @Test func anAudioDumpThatIsNotRecognizedNamesNoPlayers() {
+        #expect(AudioPlaybackList.startedPlayers("") == nil, "an empty dump")
+        #expect(AudioPlaybackList.startedPlayers(playerLine(pid: 4160, state: "started")) == nil, "no monitor named")
+        let header = "## PlaybackActivityMonitor"
+        let noOwner = "  AudioPlaybackConfiguration piid:9 deviceIds:[] type:android.media.AudioTrack state:started"
+        #expect(AudioPlaybackList.startedPlayers([header, noOwner].joined(separator: "\n")) == nil, "a player with no owner")
+        let noState = "  AudioPlaybackConfiguration piid:9 u/pid:10129/4160 playerState:active"
+        #expect(AudioPlaybackList.startedPlayers([header, noState].joined(separator: "\n")) == nil, "a player with no state")
+        let badOwner = "  AudioPlaybackConfiguration piid:9 u/pid:10129 state:started"
+        #expect(AudioPlaybackList.startedPlayers([header, badOwner].joined(separator: "\n")) == nil, "an owner with no process")
+    }
+
+    /// Red: an `act:` field the parser does not know is read as no activity,
+    /// and the process is frozen with the activity it may host.
+    @Test func anActFieldTheParserDoesNotKnowIsNotNoActivity() {
+        func process(_ act: String) -> AndroidProcess {
+            AndroidProcessList.parse(lruText([gpuProcess(act: act)])).first { $0.pid == 4160 }!
+        }
+        for known in ["", "client", "recents", "recents|client", "activities", "activities|recents", "treated"] {
+            #expect(!process(known).activitiesUnknown, "act:\(known) is a field the guest prints")
+        }
+        for odd in ["gui", "activity", "client|surprise", "ACTIVITIES", "windows"] {
+            #expect(process(odd).activitiesUnknown, "act:\(odd) was taken for a known field")
+        }
+        let bare = AndroidProcessList.parse("  #12: prcl TRNB -------TI 4160:com.example/u0a126 act:")
+        #expect(bare.first?.activitiesUnknown == true, "an empty act: field was taken for none")
+        #expect(verdict(processes: [gpuProcess(act: "surprise")]) == .refuse(.activitiesUnknown))
+        #expect(verdict(processes: [gpuProcess(act: "client")]) == .freeze)
     }
 
     /// Red: a pid the guest reused (another name) frozen, or a name compared
@@ -318,7 +356,7 @@ struct HeldGPUFreezeSessionTests {
         harness.hold([gpuWaiter])
         await harness.session.tick()
         #expect(harness.shell.commands == [
-            "dumpsys activity lru", "dumpsys audio | grep 'AudioPlaybackConfiguration piid'", "cat /proc/4160/comm",
+            "dumpsys activity lru", AudioPlaybackList.command, "cat /proc/4160/comm",
             "am freeze --sticky 4160",
         ])
         #expect(await harness.session.frozenPids == [4160])
@@ -334,7 +372,7 @@ struct HeldGPUFreezeSessionTests {
         harness.hold([GPUWaiter(pid: 4160, command: command(of: name))])
         await harness.session.tick()
         let allowed = Set([
-            "dumpsys activity lru", "dumpsys audio | grep 'AudioPlaybackConfiguration piid'", "cat /proc/4160/comm",
+            "dumpsys activity lru", AudioPlaybackList.command, "cat /proc/4160/comm",
             "am freeze --sticky 4160",
         ])
         #expect(Set(harness.shell.commands).isSubset(of: allowed))
@@ -585,6 +623,79 @@ struct HeldGPUFreezeSessionTests {
         harness.canAsk.value = true
         await harness.session.tick()
         #expect(harness.freezeCommands == ["am freeze --sticky 4160"])
+    }
+
+    // MARK: Fail closed
+
+    /// A harness whose guest answers one command with `answer`, and everything
+    /// else as a guest does.
+    private func harness(answering command: String, with answer: GuestShellOutput) -> Harness {
+        let harness = Harness()
+        let good = Harness.script(processes: [gpuProcess()], playing: [])
+        harness.shell.answer { asked, nth in
+            asked == command ? answer : try good(asked, nth)
+        }
+        return harness
+    }
+
+    /// Red: a list with no `act:` field in it (a format that changed) is read
+    /// as a guest whose processes host nothing, and a browser is frozen.
+    @Test func aListingThatNamesNoActivitiesAnywhereFreezesNothing() async {
+        let bare = """
+            ACTIVITY MANAGER LRU PROCESSES (dumpsys activity lru)
+              Other:
+              #12: prcl TRNB -------TI 4160:com.android.chrome:privileged_process0/u0a126
+            """
+        let harness = harness(answering: AndroidProcessList.command, with: GuestShellOutput(text: bare, exitCode: 0))
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        #expect(harness.freezeCommands.isEmpty, "a process was frozen on a list with no activity field")
+        #expect(await harness.session.counts.refusals == 1)
+        let asked = harness.shell.commands.count
+        await harness.session.tick()
+        #expect(harness.shell.commands.count == asked, "a list that is not recognized was asked for again")
+    }
+
+    /// Red: an audio dump that says nothing recognizable is read as a guest
+    /// that plays nothing.
+    @Test func anAudioDumpTheParserDoesNotKnowFreezesNothing() async {
+        // The filter kept no line at all: an empty dump, or one with no monitor.
+        let empty = harness(answering: AudioPlaybackList.command, with: GuestShellOutput(text: "", exitCode: 1))
+        empty.hold([gpuWaiter])
+        await empty.session.tick()
+        #expect(empty.freezeCommands.isEmpty, "an empty audio dump was taken for no player")
+        #expect(await empty.session.counts.refusals == 1)
+        let asked = empty.shell.commands.count
+        await empty.session.tick()
+        #expect(empty.shell.commands.count == asked, "an audio dump that is not recognized was asked for again")
+
+        // A player line in a format that changed: its state or owner is gone.
+        let changed = [
+            "## PlaybackActivityMonitor",
+            "  AudioPlaybackConfiguration piid:71 deviceIds:[] type:android.media.AudioTrack u/pid:10129/4160 playerState:active",
+        ].joined(separator: "\n")
+        let format = harness(answering: AudioPlaybackList.command, with: GuestShellOutput(text: changed, exitCode: 0))
+        format.hold([gpuWaiter])
+        await format.session.tick()
+        #expect(format.freezeCommands.isEmpty, "a player line with no state was taken for no player")
+        #expect(await format.session.counts.refusals == 1)
+
+        // A command that failed is read again at the next reading, not decided.
+        let failed = harness(answering: AudioPlaybackList.command, with: GuestShellOutput(text: "", exitCode: 2))
+        failed.hold([gpuWaiter])
+        await failed.session.tick()
+        #expect(failed.freezeCommands.isEmpty && failed.shell.count(of: AudioPlaybackList.command) == 1)
+        #expect(await failed.session.counts.refusals == 0, "a failed command was taken for a decision")
+        await failed.session.tick()
+        #expect(failed.shell.count(of: AudioPlaybackList.command) == 2, "a failed command was not asked again")
+
+        // The dump of a guest that plays nothing names its monitor and no player.
+        let quiet = harness(
+            answering: AudioPlaybackList.command,
+            with: GuestShellOutput(text: "## PlaybackActivityMonitor\n  players:\n", exitCode: 0))
+        quiet.hold([gpuWaiter])
+        await quiet.session.tick()
+        #expect(quiet.freezeCommands == ["am freeze --sticky 4160"], "a dump with no player refused a waiter")
     }
 
     // MARK: Identity at the action
