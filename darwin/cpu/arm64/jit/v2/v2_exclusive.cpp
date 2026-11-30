@@ -261,8 +261,7 @@ std::optional<ExclusiveRun> decode_exclusive_run(
 		return std::nullopt;
 
 	/* The frame's registers the interval names, each in a scratch register:
-	 * the ones it reads or writes, the status, and a scratch for a status
-	 * that is the zero register. */
+	 * the ones it reads or writes, and the status. */
 	const auto hold = [&](unsigned guest, bool live, bool write) {
 		for (std::size_t index = 0; index < run.shadow_count; ++index)
 			if (run.shadows[index].guest == guest) {
@@ -287,11 +286,6 @@ std::optional<ExclusiveRun> decode_exclusive_run(
 	if (status_written && probe::is_virtual(run.status) &&
 	    !hold(run.status, false, true))
 		return std::nullopt;
-	if (run.status == 31U) {
-		if (run.shadow_count == scratch_pool.size())
-			return std::nullopt;
-		run.zero_status = static_cast<std::uint8_t>(scratch_pool[run.shadow_count]);
-	}
 	/* The registers a discarded attempt has to put back. */
 	for (unsigned guest = 0; guest < 31U; ++guest)
 		if (written[guest] && !probe::is_virtual(guest))
@@ -387,9 +381,9 @@ void lower_exclusive_run(UnitBuilder &unit, std::span<const std::uint32_t> words
 			break;
 		}
 	}
-	const unsigned status_host =
-		run.status == 31U ? run.zero_status : host_of(run, run.status);
-	unit.emit((store & ~operand_fields) | (status_host << 16U) |
+	/* A status that is the zero register stays one: the host discards it
+	 * too. */
+	unit.emit((store & ~operand_fields) | (host_of(run, run.status) << 16U) |
 		  (host_of(run, run.store_rt2) << 10U) | (t0 << 5U) |
 		  host_of(run, run.store_rt));
 

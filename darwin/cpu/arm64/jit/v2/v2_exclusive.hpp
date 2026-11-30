@@ -57,9 +57,6 @@ struct ExclusiveRun final {
 	};
 	std::array<Shadow, 2> shadows{};
 	std::size_t shadow_count{};
-	/* The scratch register of a store-exclusive to the zero register's
-	 * status, zero when the status is a register. */
-	std::uint8_t zero_status{};
 	/* The pinned guest registers the interval writes, by number: restored
 	 * from CpuState when the attempt is discarded. */
 	std::uint32_t restored{};
