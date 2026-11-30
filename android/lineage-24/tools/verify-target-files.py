@@ -7387,6 +7387,12 @@ AUDIO_RING_PROPERTIES = {
     "ro.hardware.audio.tinyalsa.period_size_multiplier": "4",
 }
 AUDIO_HAL_DOMAIN = "hal_audio_default"
+# The mixer outputs of the primary audio policy, in order: name -> flags.
+AUDIO_OUTPUT_PORTS = {
+    "primary output": "AUDIO_OUTPUT_FLAG_PRIMARY",
+    "deep_buffer": "AUDIO_OUTPUT_FLAG_DEEP_BUFFER",
+}
+AUDIO_DEEP_BUFFER_MEDIA = "audio.deep_buffer.media"
 
 
 def check_audio_ring_policy(contexts: list[str], policies: tuple[bytes, ...]) -> None:
@@ -7443,17 +7449,42 @@ def check_audio_policy(
     profiles = elements("profile")
     device_ports = elements("devicePort")
     routes = elements("route")
+    # The outputs are exactly these two: the primary output (a fast mixer, the path of games and
+    # voice) and a deep-buffer output that only a track asking for a deep buffer reaches. The
+    # primary audio HAL declares the same two ports (route p0005): a policy port without one
+    # cannot be opened, and a third output has no substream of the Virtio sound device to use.
+    outputs = {
+        port.attrib.get("name"): port.attrib.get("flags")
+        for port in mix_ports
+        if port.attrib.get("role") == "source"
+    }
+    if outputs != AUDIO_OUTPUT_PORTS or [
+        port.attrib.get("name") for port in mix_ports if port.attrib.get("role") == "source"
+    ] != list(AUDIO_OUTPUT_PORTS):
+        fail("UML primary audio policy must declare exactly the two outputs "
+             f"{AUDIO_OUTPUT_PORTS}: {outputs}")
     if [port.attrib for port in mix_ports] != [
         {
             "name": "primary output",
             "role": "source",
             "flags": "AUDIO_OUTPUT_FLAG_PRIMARY",
         },
+        {
+            "name": "deep_buffer",
+            "role": "source",
+            "flags": "AUDIO_OUTPUT_FLAG_DEEP_BUFFER",
+        },
         {"name": "primary input", "role": "sink"},
     ]:
-        fail("UML primary audio policy must expose one ordinary mixer output "
-             "and one ordinary mixer input")
+        fail("UML primary audio policy must expose its primary and deep-buffer mixer "
+             "outputs and one ordinary mixer input")
     if [profile.attrib for profile in profiles] != [
+        {
+            "name": "",
+            "format": "AUDIO_FORMAT_PCM_16_BIT",
+            "samplingRates": "48000",
+            "channelMasks": "AUDIO_CHANNEL_OUT_STEREO",
+        },
         {
             "name": "",
             "format": "AUDIO_FORMAT_PCM_16_BIT",
@@ -7484,11 +7515,11 @@ def check_audio_policy(
     ]:
         fail("UML primary audio policy must expose only its speaker and built-in microphone")
     if [route.attrib for route in routes] != [
-        {"type": "mix", "sink": "Speaker", "sources": "primary output"},
+        {"type": "mix", "sink": "Speaker", "sources": "primary output,deep_buffer"},
         {"type": "mix", "sink": "primary input", "sources": "Built-In Mic"},
     ]:
-        fail("UML primary audio routes do not connect the mixer to the speaker "
-             "and the built-in microphone to the input mixer")
+        fail("UML primary audio routes do not connect the primary and deep-buffer mixers to "
+             "the speaker and the built-in microphone to the input mixer")
     if [item.text for item in elements("item")] != ["Speaker", "Built-In Mic"]:
         fail("UML primary audio policy must attach only its speaker and built-in microphone")
     if set(re.findall(rb"AUDIO_DEVICE_IN_[A-Z0-9_]+", primary_payload)) != {
@@ -7544,6 +7575,12 @@ def check_audio_policy(
         ]
         if values != [expected]:
             fail(f"unexpected vendor audio property {property_name}: {values}")
+    # Only a track that asks for the deep buffer reaches it: the property would also send
+    # flagless media to it (including a game's music), and with it the game's latency.
+    for properties in (product_properties, vendor_properties):
+        if any(line.partition("=")[0] == AUDIO_DEEP_BUFFER_MEDIA for line in properties):
+            fail(f"{AUDIO_DEEP_BUFFER_MEDIA} is set: media would no longer keep the primary "
+                 "output unless it asks for the deep buffer")
 
 
 def read_elf_prefix(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes | None:

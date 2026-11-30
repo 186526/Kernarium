@@ -1962,6 +1962,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           missing_midi_feature: bool = False,
                           missing_mic_policy: bool = False,
                           extra_input_device: bool = False,
+                          audio_output_variant: str | None = None,
+                          deep_buffer_media: bool = False,
                           wrong_kernel_config: bool = False,
                           kernel_config_variant: str | None = None,
                           wrong_kernel_release: bool = False,
@@ -2218,6 +2220,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "ro.config.alarm_vol_default=7\n"
                     "ro.config.system_vol_default=7\n"
                     "ro.config.assistant_vol_default=15\n"
+                    + ("audio.deep_buffer.media=true\n" if deep_buffer_media else "")
                     + ("persist.sys.usb.config=adb\n" if usb_debugging_default else "")
                     + {
                         "product": "ro.adb.secure=0\n",
@@ -2498,6 +2501,34 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     '<xi:include href="default_volume_tables.xml"/>'
                     "</audioPolicyConfiguration>",
                 )
+                # The two outputs of the primary policy: the primary output and the deep buffer
+                # that only a track asking for it reaches (variants drop, mislabel or add one).
+                output_profile = (
+                    '<profile name="" format="AUDIO_FORMAT_PCM_16_BIT" samplingRates="48000" '
+                    'channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>'
+                )
+                deep_flags = (
+                    "AUDIO_OUTPUT_FLAG_PRIMARY"
+                    if audio_output_variant == "deep-buffer-primary-flags"
+                    else "AUDIO_OUTPUT_FLAG_DEEP_BUFFER"
+                )
+                deep_buffer_port = (
+                    ""
+                    if audio_output_variant == "no-deep-buffer"
+                    else f'<mixPort name="deep_buffer" role="source" flags="{deep_flags}">'
+                    f"{output_profile}</mixPort>"
+                )
+                third_output_port = (
+                    f'<mixPort name="fast output" role="source" flags="AUDIO_OUTPUT_FLAG_FAST">'
+                    f"{output_profile}</mixPort>"
+                    if audio_output_variant == "third-output"
+                    else ""
+                )
+                speaker_sources = (
+                    "primary output"
+                    if audio_output_variant in ("no-deep-buffer", "deep-buffer-not-routed")
+                    else "primary output,deep_buffer"
+                )
                 archive.writestr(
                     "VENDOR/etc/primary_audio_policy_configuration.xml",
                     '<module name="primary" halVersion="3.0">'
@@ -2506,9 +2537,11 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     + '</attachedDevices>'
                     '<defaultOutputDevice>Speaker</defaultOutputDevice>'
                     '<mixPorts><mixPort name="primary output" role="source" '
-                    'flags="AUDIO_OUTPUT_FLAG_PRIMARY"><profile name="" '
-                    'format="AUDIO_FORMAT_PCM_16_BIT" samplingRates="48000" '
-                    'channelMasks="AUDIO_CHANNEL_OUT_STEREO"/></mixPort>'
+                    'flags="AUDIO_OUTPUT_FLAG_PRIMARY">'
+                    + output_profile
+                    + '</mixPort>'
+                    + deep_buffer_port
+                    + third_output_port
                     + (
                         ""
                         if missing_mic_policy
@@ -2536,7 +2569,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     )
                     + '</devicePorts>'
                     '<routes><route type="mix" sink="Speaker" '
-                    'sources="primary output"/>'
+                    f'sources="{speaker_sources}"/>'
                     + (
                         ""
                         if missing_mic_policy
@@ -4787,6 +4820,11 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("missing-midi-feature", {"missing_midi_feature": True}),
             ("missing-mic-policy", {"missing_mic_policy": True}),
             ("extra-input-device", {"extra_input_device": True}),
+            ("no-deep-buffer-output", {"audio_output_variant": "no-deep-buffer"}),
+            ("deep-buffer-primary-flags", {"audio_output_variant": "deep-buffer-primary-flags"}),
+            ("third-audio-output", {"audio_output_variant": "third-output"}),
+            ("deep-buffer-not-routed", {"audio_output_variant": "deep-buffer-not-routed"}),
+            ("deep-buffer-media-property", {"deep_buffer_media": True}),
             ("kernel-config", {"wrong_kernel_config": True}),
             ("kernel-no-macvlan", {"kernel_config_variant": "missing:CONFIG_MACVLAN"}),
             ("kernel-no-cfg80211", {"kernel_config_variant": "unset:CONFIG_CFG80211"}),
@@ -6422,6 +6460,16 @@ def verify_target_files_fixtures(verifier: Path) -> None:
              "ordinary mixer input"),
             ("extra-input-device-cause", {"extra_input_device": True},
              "only its speaker and built-in microphone"),
+            ("no-deep-buffer-output-cause", {"audio_output_variant": "no-deep-buffer"},
+             "exactly the two outputs"),
+            ("deep-buffer-primary-flags-cause",
+             {"audio_output_variant": "deep-buffer-primary-flags"}, "exactly the two outputs"),
+            ("third-audio-output-cause", {"audio_output_variant": "third-output"},
+             "exactly the two outputs"),
+            ("deep-buffer-not-routed-cause", {"audio_output_variant": "deep-buffer-not-routed"},
+             "do not connect the primary and deep-buffer mixers"),
+            ("deep-buffer-media-property-cause", {"deep_buffer_media": True},
+             "audio.deep_buffer.media is set"),
             ("no-64-bit-compiler-cause", {"dex2oat64": False}, "dalvik.vm.dex2oat64.enabled"),
             ("missing-32-bit-runtime-cause",
              {"entries": {"SYSTEM/bin/app_process32": None}}, "required entries are missing"),
@@ -11354,6 +11402,13 @@ def verify_hal_selections(android_root: Path) -> None:
     # minimum period lowered from 10 ms.
     if command_line.count("virtio_snd.pcm_period_ms_min=5") != 1:
         fail("boot command line does not lower the Virtio sound minimum period to 5 ms once")
+
+    # The deep-buffer output's ALSA ring is four periods of one 40 ms HAL buffer, 160 ms, and a
+    # later step up of its depth (an 80 ms buffer, 320 ms) is one HAL constant, so the driver's
+    # buffer limit already admits 320 ms. The limit bounds the substreams; the HAL asks for
+    # its sizes, so the primary output and the input keep theirs.
+    if command_line.count("virtio_snd.pcm_buffer_ms=320") != 1:
+        fail("boot command line does not raise the Virtio sound buffer limit to 320 ms once")
 
 
 def newc_entry(name: str, mode: int, payload: bytes, inode: int) -> bytes:

@@ -899,9 +899,15 @@ transport. The primary output has a 5 ms HAL buffer, so AudioFlinger gives it a
 fast mixer, and its writer runs at `SCHED_FIFO` priority 3 and writes straight
 into an ALSA ring of four such periods (route `p0005` and the
 `ro.hardware.audio.tinyalsa.*` vendor properties); the boot command line lowers
-the Virtio sound driver's minimum period to 5 ms for it. The output reports its
-position from its ALSA device, less the frames in the ring and the latency the
-host reports for its output (route `p0005`). The input's ALSA read alone
+the Virtio sound driver's minimum period to 5 ms for it. A second output,
+`deep_buffer`, serves the tracks that ask for a deep buffer (an AAudio stream
+or an AudioTrack in power-saving mode) through a 40 ms HAL buffer and an ALSA
+ring of four such periods, 160 ms, on the second playback substream of the
+Virtio sound device; FAST and flagless tracks and voice communication stay on
+the primary output (`audio.deep_buffer.media` is unset), and the command line
+raises the driver's buffer limit to 320 ms (route `p0005`). Each output reports
+its position from its ALSA device, less the frames in the ring and the latency
+the host reports for its output (route `p0005`). The input's ALSA read alone
 paces its I/O thread, and the frames its client takes keep to real time: a read
 waits for its frames until a short slack after the last of them is due and makes
 the missing ones up then, so that a stall of the device leaves the audio of a
