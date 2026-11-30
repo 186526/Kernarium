@@ -3,6 +3,9 @@
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/jit_linking.hpp"
+#include "cpu/arm64/jit/v2/v2_fixups.hpp"
+#include "cpu/arm64/jit/v2/v2_indirect.hpp"
+#include "cpu/arm64/jit/v2/v2_patch_table.hpp"
 #include "require.hpp"
 
 #include <array>
@@ -588,6 +591,75 @@ void direct_link_records_are_writable_outside_the_code_arena()
 		"a repeated target allocated duplicate mutable activation state");
 }
 
+/* An executor of the v2 backend has the legacy geometry of its budget less
+ * what its own tables cost, taken out of the code arena and the legacy link
+ * records: the total never grows, the lookup and tracked-store storage stay,
+ * and the tables are charged. The legacy geometry carries none of them.
+ * The rows of the table are printed: budget, then the arena and records
+ * before and after, the v2 tables, and the total bytes of each. */
+void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
+{
+	namespace v2 = ::uml::cpu::arm64::jit::v2;
+	struct Budget final {
+		std::size_t total;
+		unsigned executors;
+		std::size_t cap;
+	};
+	std::printf("v2 geometry per executor: budget (total/executors/cap) -> "
+		    "arena before/after, legacy records before/after, v2 "
+		    "units/edges, total bytes before/after\n");
+	for (const auto budget : {Budget{2U * gib, 8, 256U * mib},
+				  Budget{4U * gib, 10, 256U * mib},
+				  Budget{2U * gib, 4, 256U * mib},
+				  Budget{1U * gib, 6, 256U * mib},
+				  Budget{4U * gib, 10, 64U * mib},
+				  Budget{512U * mib, 2, 256U * mib},
+				  Budget{4U * gib, 10, 32U * mib}}) {
+		const auto legacy = arm64::derive_jit_cache_geometry(
+			budget.total, budget.executors, budget.cap);
+		require(legacy.valid(), "the budget has no geometry");
+		/* The geometry a legacy executor has holds no v2 table. */
+		require(legacy.v2_units == 0 && legacy.v2_edges == 0,
+			"the legacy geometry carries v2 tables");
+		const auto v2_geometry = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+		require(v2_geometry.valid(), "the v2 geometry is invalid");
+		std::printf("  %zu MiB/%u/%zu MiB: arena %zu -> %zu KiB, records %zu "
+			    "-> %zu, v2 %zu units %zu edges, total %zu -> %zu "
+			    "KiB\n",
+			    budget.total / mib, budget.executors, budget.cap / mib,
+			    legacy.arena_bytes / 1024U, v2_geometry.arena_bytes / 1024U,
+			    legacy.block_links, v2_geometry.block_links,
+			    v2_geometry.v2_units, v2_geometry.v2_edges,
+			    legacy.total_bytes() / 1024U,
+			    v2_geometry.total_bytes() / 1024U);
+		require(v2_geometry.total_bytes() <= legacy.total_bytes(),
+			"the v2 geometry grew the executor's memory");
+		require(v2_geometry.executable_bytes() <= legacy.executable_bytes(),
+			"the v2 geometry grew the executor's executable memory");
+		require(v2_geometry.arena_bytes <= legacy.arena_bytes &&
+				v2_geometry.arena_bytes >= legacy.arena_bytes / 2U,
+			"the v2 arena is not within the legacy arena and half of it");
+		require(v2_geometry.cache_sets == legacy.cache_sets &&
+				v2_geometry.indirect_links == legacy.indirect_links &&
+				v2_geometry.tracked_store_arena_bytes ==
+					legacy.tracked_store_arena_bytes,
+			"the v2 geometry changed the lookup or the tracked store");
+		require(v2_geometry.v2_units >= v2::maximum_unit_instructions &&
+				v2_geometry.v2_edges >= v2_geometry.v2_units,
+			"the v2 tables are too small to hold a unit's links");
+		/* The tables are charged: what the geometry costs with them is what
+		 * it costs without, and at least their allocations. */
+		auto without = v2_geometry;
+		without.v2_units = 0;
+		without.v2_edges = 0;
+		require(v2_geometry.total_bytes() - without.total_bytes() >=
+				v2::PatchTable::allocation_bytes(v2_geometry.v2_units,
+								 v2_geometry.v2_edges) +
+					v2::IndirectTable::allocation_bytes(),
+			"the v2 tables are not charged");
+	}
+}
+
 } // namespace
 
 int main()
@@ -597,6 +669,7 @@ int main()
 		representative_geometry_remains_stable_and_bounded();
 		saved_words_are_charged_by_set_and_the_arena_takes_the_rest();
 		the_indirect_target_table_is_charged();
+		the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone();
 		the_budget_splits_by_executor_count_alone();
 		the_aot_tables_are_charged_only_where_the_budget_funds_them();
 		publication_is_an_atomic_first_valid_pair();
