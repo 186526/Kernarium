@@ -429,6 +429,96 @@ struct MediaBackgroundGuestTests {
         }
     }
 
+    /// A client of the guest that starts while the GPU is held (the image's
+    /// EGL probe, which creates a context and draws) and then the trim of
+    /// SystemUI's and the launcher's render threads, whose `glFinish` at a
+    /// context's teardown is what an app's finalizer waits for (a person's
+    /// phone lost an app to that wait). Both render threads answer within two
+    /// seconds of the trim, the probe finishes at the return, and the two
+    /// processes are not replaced. A client's request the host cannot answer
+    /// while it holds the GPU waits behind the ones it can, not the other way
+    /// round.
+    ///
+    /// It needs `TEST_RUNNER_ANDARIUM_GPU_HOLD_TESTS=1`.
+    @Test(.timeLimit(.minutes(15)))
+    func aClientStartedWhileTheGPUIsHeldDoesNotKeepTheRenderThreadsWaiting() async throws {
+        guard Self.gpuHoldEnabled else { return }
+        var runtime: LiveRuntime?
+        var offered = false
+        defer { Self.restore(runtime, offered: offered) }
+        try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
+            offered = model.mediaPassthroughOffered
+            model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
+            model.guest?.background = .media
+            runtime = try #require(model.driver as? LiveRuntime)
+            runtime?.makeMediaSource = { DumpMediaSource(shell: AdbGuestShell(operations: $0)) }
+        }) { model, operations in
+            let runtime = try #require(runtime)
+            try await Self.playTone(operations)
+            try await Self.requireSound(runtime)
+            let before = try await Self.uiState(operations)
+            let answeringBefore = try await Self.renderThreadsAnswer(operations)
+            Self.say("in front: \(before); render threads answer: \(answeringBefore)")
+            try #require(before.pids.count == Self.uiPackages.count, "SystemUI and the launcher are not both running: \(before)")
+
+            Self.leave()
+            try #require(
+                await Self.eventually(.seconds(60)) { runtime.pause.phase == .media },
+                "the guest was not kept: \(runtime.pause.phase) \(Self.soundState())")
+            try await Task.sleep(for: .seconds(8))
+
+            // The client starts, as an app does while the screen is off, and
+            // its first requests reach the held GPU.
+            let probeOutput = "/data/local/tmp/egl-probe.out"
+            let started = try await operations.shell(
+                "rm -f \(probeOutput); (nohup sh -c 'kernarium_egl_configs > \(probeOutput) 2>&1; echo rc=$? >> \(probeOutput)' > /dev/null 2>&1 &); sleep 1; echo started",
+                limit: .seconds(30))
+            try #require(started.text.contains("started"), "the probe did not start: \(started.text)")
+            try await Task.sleep(for: .seconds(5))
+
+            // The trim a stopped app gets, and the two seconds a render thread has.
+            let trim = Self.uiPackages.map { "am send-trim-memory --user 0 \($0) RUNNING_CRITICAL 2>&1" }.joined(separator: "; ")
+            let trimmed = try await operations.shell(trim, limit: .seconds(60))
+            Self.say("trim: rc \(String(describing: trimmed.exitCode)) \(trimmed.text.replacingOccurrences(of: "\n", with: " | "))")
+            try await Task.sleep(for: .seconds(2))
+            let answering = try await Self.renderThreadsAnswer(operations)
+            Self.say("2 s after the trim: render threads answer: \(answering)")
+            #expect(answering.count == Self.uiPackages.count && answering.values.allSatisfy { $0 },
+                    "a render thread waits for the held GPU after the trim: \(answering)")
+            // Not a call that took a moment: it answers again a few seconds later.
+            try await Task.sleep(for: .seconds(3))
+            let answeringLater = try await Self.renderThreadsAnswer(operations)
+            Self.say("5 s after the trim: render threads answer: \(answeringLater)")
+            #expect(answeringLater.count == Self.uiPackages.count && answeringLater.values.allSatisfy { $0 },
+                    "a render thread waits for the held GPU five seconds after the trim: \(answeringLater)")
+
+            // The return: the probe finishes, and nothing was replaced.
+            Self.returnToForeground()
+            try #require(
+                await Self.eventually(.seconds(60)) { runtime.pause.phase == .foreground },
+                "no foreground: \(runtime.pause.phase)")
+            var output = ""
+            let deadline = ContinuousClock.now + .seconds(60)
+            while ContinuousClock.now < deadline {
+                output = try await operations.shell("cat \(probeOutput)", limit: .seconds(30)).text
+                if output.contains("rc=") { break }
+                try await Task.sleep(for: .seconds(2))
+            }
+            Self.say("probe output after the return: \(output.replacingOccurrences(of: "\n", with: " | "))")
+            #expect(output.contains("rc=0") && output.contains("result: ok"), "the probe did not finish well: \(output)")
+            _ = try? await operations.shell("rm -f \(probeOutput)", limit: .seconds(30))
+
+            let after = try await Self.uiState(operations)
+            let answeringAfter = try await Self.renderThreadsAnswer(operations)
+            Self.say("after the return: \(after); render threads answer: \(answeringAfter)")
+            #expect(answeringAfter.values.allSatisfy { $0 }, "a render thread does not answer after the return: \(answeringAfter)")
+            #expect(after.pids == before.pids, "SystemUI or the launcher was replaced: \(before.pids) -> \(after.pids)")
+            #expect(after.crashRecords == before.crashRecords && after.crashEvents == before.crashEvents,
+                    "new crash or ANR records: \(before.crashRecords) / \(before.crashEvents) -> \(after.crashRecords) / \(after.crashEvents)")
+        }
+    }
+
     /// On an image that carries the media reader tool, with the application's
     /// own client (nothing is replaced): the host reads the session through
     /// the tool, which gives what `dumpsys` cannot (the duration, so the

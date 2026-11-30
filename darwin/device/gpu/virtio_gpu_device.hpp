@@ -162,25 +162,65 @@ public:
      * command that fails when it runs is lost: that failure is logged. A
      * fence the command carries is answered with it and not run, so that
      * the guest's wait for it ends; the guest's fences retire in order, which
-     * is why nothing is kept while an earlier fence is owed (`fencesOwed`).
+     * is why a fenced request is not answered behind one that waits.
      *
-     * Everything else stays in the ring: every Venus command, transfers
-     * between the host's resources and the guest's memory, the commands that
-     * return host data, resource mapping, the scanout, and a request that
-     * would pass heldSpoolMaximumEntries or heldSpoolMaximumBytes. */
+     * Everything else waits, and the server parks it: every Venus command,
+     * transfers between the host's resources and the guest's memory, the
+     * commands that return host data, resource mapping, the scanout, and a
+     * request that would pass heldSpoolMaximumEntries or
+     * heldSpoolMaximumBytes. */
     struct HeldAnswer {
         bool answered {};
         std::vector<std::uint8_t> response;
+        /* A request left unanswered carries a fence: the fenced requests
+         * that come after it wait for it. */
+        bool fenced {};
+        /* A request left unanswered may write the guest's pages (a readback),
+         * and the resource it names: what a later transfer to the host would
+         * copy from them is not copied while one waits. */
+        bool readback {};
+        std::uint32_t resource {};
     };
+    /* What the earlier requests that wait (they are parked) are. `fenced`
+     * says that one carries a fence: a request that carries a fence is not
+     * answered before it, whatever it is, and one that carries none is
+     * answered as usual. A transfer to the host is not kept while a request
+     * that may write the guest's pages (`readback`) waits, or one that names
+     * its resource (`resources`), because the bytes it would copy are not yet
+     * what the guest's order makes them. */
+    struct HeldAhead {
+        bool fenced {};
+        bool readback {};
+        const std::unordered_map<std::uint32_t, std::uint32_t>* resources {};
+        [[nodiscard]] bool names(std::uint32_t resource) const
+        {
+            return resources != nullptr && resources->contains(resource);
+        }
+    };
+    /* The caller has answered the fences the guest was owed when the gate
+     * closed: none is owed while it is closed. */
     [[nodiscard]] HeldAnswer processHeld(
         std::span<const std::uint8_t> request,
         bool cursorQueue,
-        bool fencesOwed,
+        const HeldAhead& ahead,
         std::size_t responseCapacity);
+    [[nodiscard]] HeldAnswer processHeld(
+        std::span<const std::uint8_t> request,
+        bool cursorQueue,
+        bool fenceBlocked,
+        std::size_t responseCapacity)
+    {
+        return processHeld(
+            request, cursorQueue, HeldAhead {.fenced = fenceBlocked},
+            responseCapacity);
+    }
     [[nodiscard]] bool hasSpooledWork() const noexcept
     {
         return !spool_.empty();
     }
+    /* How many commands the spool has taken and run or dropped in all. */
+    [[nodiscard]] std::uint64_t spoolAdded() const noexcept { return spoolAdded_; }
+    [[nodiscard]] std::uint64_t spoolRun() const noexcept { return spoolRun_; }
     /* Runs the oldest kept command, on the renderer, without the fence it
      * carried; a command that fails is counted and the next one runs. Called
      * with the gate open, and once the spool is empty the device's view of
@@ -334,18 +374,30 @@ private:
             resourceEnded,
             resourceBacked,
             resourceUnbacked,
+            /* A transfer to the host, with its `payload`. */
+            transferToHost,
         };
 
         Type type {};
         std::uint32_t id {};
+        /* For a transfer to the host, the bytes of the guest's backing that it
+         * reads, from its offset. */
+        std::vector<std::uint8_t> payload {};
     };
     [[nodiscard]] ResourceView resourceInView(std::uint32_t id) const;
     [[nodiscard]] bool contextInView(std::uint32_t id) const;
     /* The effect on the device's view of a command the spool may keep, or
-     * none when the command stays in its ring. Reads and changes nothing. */
+     * none when the command stays in its ring. Changes nothing of the view;
+     * a transfer to the host reads the guest's backing. */
     [[nodiscard]] std::optional<HeldEffect> heldEffect(
         std::span<const std::uint8_t> request,
-        const protocol::GpuControlHeader& header) const;
+        const protocol::GpuControlHeader& header,
+        const HeldAhead& ahead);
+    /* What a request that waits may change, for the requests behind it. */
+    void describeParked(
+        std::span<const std::uint8_t> request,
+        const protocol::GpuControlHeader& header,
+        HeldAnswer& answer) const;
     [[nodiscard]] bool capsetReadyWithoutRenderer(
         std::span<const std::uint8_t> request,
         const protocol::GpuControlHeader& header) const;
@@ -395,8 +447,18 @@ private:
      * their bytes, and what they will have made of the contexts and resources
      * by the time they have all run: a context or a resource that exists after
      * them (true) or not, and a resource's backing. Cleared when they have. */
-    std::deque<std::vector<std::uint8_t>> spool_;
+    /* A kept command's bytes, and for a transfer to the host the bytes it
+     * reads from the guest's backing, copied when it arrived. */
+    struct Spooled {
+        std::vector<std::uint8_t> bytes;
+        std::vector<std::uint8_t> payload;
+    };
+    std::deque<Spooled> spool_;
+    /* The bytes of the kept transfer that is running (replayOneSpooled). */
+    const std::vector<std::uint8_t>* replayPayload_ {};
     std::size_t spoolBytes_ {};
+    std::uint64_t spoolAdded_ {};
+    std::uint64_t spoolRun_ {};
     std::unordered_map<std::uint32_t, bool> heldContexts_;
     std::unordered_map<std::uint32_t, std::optional<bool>> heldResources_;
     HeldFigures heldFigures_;

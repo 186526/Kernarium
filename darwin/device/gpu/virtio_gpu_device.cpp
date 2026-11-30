@@ -1427,9 +1427,50 @@ bool VirtioGpuDevice::capsetReadyWithoutRenderer(
     return !capsetId || capsetCache_.contains(*capsetId);
 }
 
+void VirtioGpuDevice::describeParked(
+    std::span<const std::uint8_t> request,
+    const protocol::GpuControlHeader& header,
+    HeldAnswer& answer) const
+{
+    switch (static_cast<protocol::GpuCommand>(header.type)) {
+    case protocol::GpuCommand::transferFromHost3d:
+        answer.readback = true;
+        [[fallthrough]];
+    case protocol::GpuCommand::transferToHost3d:
+        if (const auto* transfer = readStructure<protocol::GpuTransferHost3d>(request))
+            answer.resource = transfer->resourceId;
+        break;
+    case protocol::GpuCommand::resourceAttachBacking:
+        if (const auto* attach = readStructure<protocol::GpuAttachBacking>(request))
+            answer.resource = attach->resourceId;
+        break;
+    case protocol::GpuCommand::resourceDetachBacking:
+    case protocol::GpuCommand::resourceUnref:
+        if (const auto* reference = readStructure<protocol::GpuResourceReference>(request))
+            answer.resource = reference->resourceId;
+        break;
+    case protocol::GpuCommand::resourceCreate3d:
+        if (const auto* create = readStructure<protocol::GpuResourceCreate3d>(request))
+            answer.resource = create->resourceId;
+        break;
+    case protocol::GpuCommand::resourceCreateBlob:
+        if (const auto* create = readStructure<protocol::GpuResourceCreateBlob>(request))
+            answer.resource = create->resourceId;
+        break;
+    /* A Virgl command buffer that is not kept may copy from the host into a
+     * resource's backing; a Venus one reaches the guest through mapped memory. */
+    case protocol::GpuCommand::submit3d:
+        answer.readback = !venusContexts_.contains(header.contextId);
+        break;
+    default:
+        break;
+    }
+}
+
 std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
     std::span<const std::uint8_t> request,
-    const protocol::GpuControlHeader& header) const
+    const protocol::GpuControlHeader& header,
+    const HeldAhead& ahead)
 {
     using Type = HeldEffect::Type;
     switch (static_cast<protocol::GpuCommand>(header.type)) {
@@ -1490,6 +1531,66 @@ std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
             return std::nullopt;
         }
         return HeldEffect {};
+    }
+
+    /* A transfer to the host of a resource that exists and has its backing:
+     * the bytes it reads are copied from the backing now, as the guest wrote
+     * them for this command, and the command runs on the copy when the gate
+     * opens, so that nothing reads the guest's pages then. The copy runs from
+     * the transfer's offset to the end of the backing, which holds what the
+     * box reads whatever its layout; a transfer whose copy would pass the
+     * spool's bytes waits. A resource a kept command made or ended has no
+     * backing of the device's yet, and one that keeps its storage in the
+     * guest's pages is read and written at its end: both wait. */
+    case protocol::GpuCommand::transferToHost3d: {
+        const auto* transfer = readStructure<protocol::GpuTransferHost3d>(request);
+        if (transfer == nullptr || request.size() != sizeof(*transfer) ||
+            transfer->box.width == 0 || transfer->box.height == 0 ||
+            transfer->box.depth == 0 ||
+            (header.contextId != protocol::invalidContextId &&
+             (!contextInView(header.contextId) ||
+              venusContexts_.contains(header.contextId))) ||
+            heldResources_.contains(transfer->resourceId) ||
+            ahead.readback || ahead.names(transfer->resourceId)) {
+            return std::nullopt;
+        }
+        const auto resource = virglResources_.find(transfer->resourceId);
+        if (resource == virglResources_.end() || resource->second.guestPages ||
+            resource->second.vectors.empty()) {
+            return std::nullopt;
+        }
+        std::uint64_t total = 0;
+        for (const auto& vector : resource->second.vectors)
+            total += vector.iov_len;
+        if (transfer->offset >= total)
+            return std::nullopt;
+        const auto length = total - transfer->offset;
+        if (length > UML_GPU_HELD_SPOOL_BYTES - spoolBytes_ - request.size()) {
+            heldFigures_.boundReached = true;
+            return std::nullopt;
+        }
+        HeldEffect effect {Type::transferToHost, transfer->resourceId};
+        try {
+            effect.payload.resize(static_cast<std::size_t>(length));
+        } catch (const std::bad_alloc&) {
+            return std::nullopt;
+        }
+        std::uint64_t skipped = transfer->offset;
+        std::size_t written = 0;
+        for (const auto& vector : resource->second.vectors) {
+            if (skipped >= vector.iov_len) {
+                skipped -= vector.iov_len;
+                continue;
+            }
+            const auto count = static_cast<std::size_t>(vector.iov_len - skipped);
+            std::memcpy(
+                effect.payload.data() + written,
+                static_cast<const std::uint8_t*>(vector.iov_base) + skipped,
+                count);
+            written += count;
+            skipped = 0;
+        }
+        return effect;
     }
 
     case protocol::GpuCommand::resourceCreate3d: {
@@ -1559,9 +1660,10 @@ std::optional<VirtioGpuDevice::HeldEffect> VirtioGpuDevice::heldEffect(
 VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
     std::span<const std::uint8_t> request,
     bool cursorQueue,
-    bool fencesOwed,
+    const HeldAhead& ahead,
     std::size_t responseCapacity)
 {
+    const bool fenceBlocked = ahead.fenced;
     /* The device has no cursor plane: its commands are consumed. */
     if (cursorQueue)
         return {.answered = true};
@@ -1579,20 +1681,24 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
     }
     const protocol::GpuControlHeader header = *headerPointer;
     const bool fenced = (header.flags & protocol::gpuFlagFence) != 0;
+    /* A request that is not answered waits for the gate's opening; if it
+     * carries a fence, so do the fenced requests after it. */
+    HeldAnswer waits {.fenced = fenced};
+    describeParked(request, header, waits);
 
     switch (static_cast<protocol::GpuCommand>(header.type)) {
     case protocol::GpuCommand::getCapsetInfo:
     case protocol::GpuCommand::getCapset:
         if (!capsetReadyWithoutRenderer(request, header))
-            return {};
+            return waits;
         [[fallthrough]];
     case protocol::GpuCommand::getDisplayInfo:
     case protocol::GpuCommand::getEdid:
     case protocol::GpuCommand::umlGetMemory: {
         /* An answer that carries a fence retires it, so it waits for the
-         * fences owed before it, as every fence does. */
-        if (fenced && fencesOwed)
-            return {};
+         * fence of a request parked before it, as every fence does. */
+        if (fenced && fenceBlocked)
+            return waits;
         auto result = processWithDeferredFence(
             request, false, 0, responseCapacity);
         ++heldFigures_.answered;
@@ -1602,20 +1708,22 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
         break;
     }
 
-    if (fencesOwed || spool_.size() >= UML_GPU_HELD_SPOOL_ENTRIES ||
+    if ((fenced && fenceBlocked) ||
+        spool_.size() >= UML_GPU_HELD_SPOOL_ENTRIES ||
         request.size() > UML_GPU_HELD_SPOOL_BYTES - spoolBytes_) {
-        if (!fencesOwed)
+        if (!(fenced && fenceBlocked))
             heldFigures_.boundReached = true;
-        return {};
+        return waits;
     }
-    const auto effect = heldEffect(request, header);
+    const auto effect = heldEffect(request, header, ahead);
     if (!effect)
-        return {};
+        return waits;
     /* The view of the numbers the kept commands made and ended is released
      * when the spool is empty, which a gate that closes again before then
      * never lets it be: it is bounded as the spool is, and a command that
      * would add a number past the bound stays in its ring. */
-    if (effect->type != HeldEffect::Type::none) {
+    if (effect->type != HeldEffect::Type::none &&
+        effect->type != HeldEffect::Type::transferToHost) {
         const bool context = effect->type == HeldEffect::Type::contextMade ||
             effect->type == HeldEffect::Type::contextEnded;
         const bool known = context ? heldContexts_.contains(effect->id)
@@ -1624,11 +1732,16 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
             heldContexts_.size() + heldResources_.size() >=
                 UML_GPU_HELD_SPOOL_ENTRIES) {
             heldFigures_.boundReached = true;
-            return {};
+            return waits;
         }
     }
+    std::size_t payloadBytes = 0;
     try {
-        spool_.emplace_back(request.begin(), request.end());
+        payloadBytes = effect->payload.size();
+        spool_.push_back(Spooled {
+            std::vector<std::uint8_t>(request.begin(), request.end()),
+            std::move(effect->payload),
+        });
         try {
             switch (effect->type) {
             case HeldEffect::Type::none:
@@ -1649,15 +1762,18 @@ VirtioGpuDevice::HeldAnswer VirtioGpuDevice::processHeld(
             case HeldEffect::Type::resourceEnded:
                 heldResources_.insert_or_assign(effect->id, std::nullopt);
                 break;
+            case HeldEffect::Type::transferToHost:
+                break;
             }
         } catch (...) {
             spool_.pop_back();
             throw;
         }
     } catch (const std::bad_alloc&) {
-        return {};
+        return waits;
     }
-    spoolBytes_ += request.size();
+    spoolBytes_ += request.size() + payloadBytes;
+    ++spoolAdded_;
     ++heldFigures_.spooled;
     heldFigures_.peakEntries =
         std::max(heldFigures_.peakEntries, spool_.size());
@@ -1672,9 +1788,11 @@ std::optional<std::uint32_t> VirtioGpuDevice::replayOneSpooled() noexcept
 {
     if (spool_.empty())
         return std::nullopt;
-    auto bytes = std::move(spool_.front());
+    auto kept = std::move(spool_.front());
     spool_.pop_front();
-    spoolBytes_ -= bytes.size();
+    spoolBytes_ -= kept.bytes.size() + kept.payload.size();
+    auto& bytes = kept.bytes;
+    ++spoolRun_;
     /* The guest's answer, and the fence it carried, went when the command was
      * kept. */
     protocol::GpuControlHeader header {};
@@ -1688,14 +1806,17 @@ std::optional<std::uint32_t> VirtioGpuDevice::replayOneSpooled() noexcept
         protocol::GpuResponse::errorUnspecified);
     std::optional<std::uint32_t> destroyedContextId;
     try {
+        replayPayload_ = kept.payload.empty() ? nullptr : &kept.payload;
         const auto reply = processInternal(
             bytes, false, 0, nullptr, &destroyedContextId);
+        replayPayload_ = nullptr;
         if (reply.size() >= sizeof(header)) {
             protocol::GpuControlHeader answer {};
             std::memcpy(&answer, reply.data(), sizeof(answer));
             outcome = answer.type;
         }
     } catch (...) {
+        replayPayload_ = nullptr;
     }
     if (outcome != static_cast<std::uint32_t>(protocol::GpuResponse::okNoData)) {
         if (replayFailures_++ == 0) {
@@ -1723,6 +1844,7 @@ std::optional<std::uint32_t> VirtioGpuDevice::replayOneSpooled() noexcept
 
 void VirtioGpuDevice::discardSpool() noexcept
 {
+    spoolRun_ = spoolAdded_;
     spool_.clear();
     spoolBytes_ = 0;
     heldContexts_.clear();
@@ -2414,15 +2536,26 @@ std::vector<std::uint8_t> VirtioGpuDevice::processInternal(
             .depth = transfer->box.depth,
         };
         auto success = response(*header, protocol::GpuResponse::okNoData);
-        if (UML_GPU_RENDERER.transferResource(
-                command == protocol::GpuCommand::transferToHost3d,
-                transfer->resourceId,
-                header->contextId,
-                transfer->level,
-                transfer->stride,
-                transfer->layerStride,
-                box,
-                transfer->offset) != 0) {
+        /* A kept transfer runs on the bytes copied when it arrived. */
+        const int transferred = replayPayload_ != nullptr
+            ? UML_GPU_RENDERER.transferResourceFromBytes(
+                  transfer->resourceId,
+                  header->contextId,
+                  transfer->level,
+                  transfer->stride,
+                  transfer->layerStride,
+                  box,
+                  *replayPayload_)
+            : UML_GPU_RENDERER.transferResource(
+                  command == protocol::GpuCommand::transferToHost3d,
+                  transfer->resourceId,
+                  header->contextId,
+                  transfer->level,
+                  transfer->stride,
+                  transfer->layerStride,
+                  box,
+                  transfer->offset);
+        if (transferred != 0) {
             return response(
                 *header, protocol::GpuResponse::errorInvalidParameter);
         }
