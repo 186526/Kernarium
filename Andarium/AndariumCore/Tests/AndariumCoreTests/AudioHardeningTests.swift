@@ -75,10 +75,6 @@ private final class VirtualTime: @unchecked Sendable {
     private let lock = NSLock()
     private var elapsed = Duration.zero
     private(set) var waits: [Duration] = []
-    /// A wait that also takes real time, for a test that ends the run while the attempts go on.
-    private let real: Duration?
-
-    init(real: Duration? = nil) { self.real = real }
 
     var now: Duration { lock.withLock { elapsed } }
 
@@ -87,7 +83,6 @@ private final class VirtualTime: @unchecked Sendable {
             elapsed += duration
             waits.append(duration)
         }
-        if let real { try await Task.sleep(for: real) }
         try Task.checkCancellation()
         await Task.yield()
     }
@@ -106,9 +101,9 @@ private struct Rig {
     let console: Console
     let hardening: AudioHardeningOff
 
-    init(_ steps: [ScriptedShell.Step], realWait: Duration? = nil) {
+    init(_ steps: [ScriptedShell.Step]) {
         let shell = ScriptedShell(steps)
-        let time = VirtualTime(real: realWait)
+        let time = VirtualTime()
         let console = Console()
         self.shell = shell
         self.time = time
@@ -120,7 +115,8 @@ private struct Rig {
 }
 
 private func eventually(_ condition: () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(5)
+    // A bound only for a test that fails: a loaded host takes long over the 85 attempts of a refused boot.
+    let deadline = ContinuousClock.now + .seconds(60)
     while !condition(), ContinuousClock.now < deadline {
         try? await Task.sleep(for: .milliseconds(2))
     }
@@ -175,7 +171,7 @@ struct AudioHardeningBootTests {
     @Test func aBootThatCompletesIssuesTheCommandOnceAndStopsAtTheFirstSuccess() async {
         let rig = Rig([.answer(applied)])
         rig.hardening.guestBooted()
-        #expect(await eventually { rig.hardening.phase == .off })
+        #expect(await eventually { rig.hardening.phase == .off && rig.console.lines.count == 1 })
         // Whatever else reports this boot's completion, and a slow second look, sends nothing.
         rig.hardening.guestBooted()
         rig.hardening.guestBooted()
@@ -197,7 +193,7 @@ struct AudioHardeningBootTests {
     @Test func aShellThatIsNotUpYetIsAskedAgainEveryTwoSecondsUntilItAnswers() async {
         let rig = Rig([.unreachable, .unreachable, .answer(GuestShellOutput(text: "", exitCode: 127)), .answer(applied)])
         rig.hardening.guestBooted()
-        #expect(await eventually { rig.hardening.phase == .off })
+        #expect(await eventually { rig.hardening.phase == .off && rig.console.lines.count == 1 })
         #expect(rig.shell.count == 4, "no command after the first success")
         #expect(rig.time.waits == [.seconds(2), .seconds(2), .seconds(2)])
         #expect(rig.console.lines == ["Andarium: the guest's audio hardening is off, 6.0 s after boot completion (attempt 4)"])
@@ -206,7 +202,7 @@ struct AudioHardeningBootTests {
     @Test func aRefusedCommandIsAskedAgainAndTheFirstAnswerThatSucceedsEndsIt() async {
         let rig = Rig([.answer(refused), .answer(applied)])
         rig.hardening.guestBooted()
-        #expect(await eventually { rig.hardening.phase == .off })
+        #expect(await eventually { rig.hardening.phase == .off && rig.console.lines.count == 1 })
         #expect(rig.shell.count == 2)
         #expect(rig.console.lines.count == 1 && rig.console.lines[0].contains("(attempt 2)"), "\(rig.console.lines)")
     }
@@ -214,7 +210,7 @@ struct AudioHardeningBootTests {
     @Test func aBootTheGuestNeverTookGivesUpAtTheBoundAndSaysWhatTheGuestAnswered() async {
         let rig = Rig([.answer(refused)])
         rig.hardening.guestBooted()
-        #expect(await eventually { rig.hardening.phase == .gaveUp })
+        #expect(await eventually { rig.hardening.phase == .gaveUp && rig.console.lines.count == 1 })
         // Every 2 s for the first minute (30 attempts: at 0, 2 ... 58 s), then every 10 s (at 60, 70 ... 600 s).
         let waits = rig.time.waits
         #expect(waits.prefix(30).allSatisfy { $0 == .seconds(2) } && waits.dropFirst(30).allSatisfy { $0 == .seconds(10) })
@@ -232,19 +228,19 @@ struct AudioHardeningBootTests {
     @Test func aGuestThatNeverAnswersIsReportedAsNoAnswer() async {
         let rig = Rig([.unreachable])
         rig.hardening.guestBooted()
-        #expect(await eventually { rig.hardening.phase == .gaveUp })
+        #expect(await eventually { rig.hardening.phase == .gaveUp && !rig.console.lines.isEmpty })
         #expect(rig.console.lines.last?.hasSuffix(": no answer") == true, "\(rig.console.lines)")
     }
 
     @Test func aBootThatSucceededIsTriedAgainAtTheNextBootOfTheRun() async {
         let rig = Rig([.answer(applied)])
         rig.hardening.guestBooted()
-        #expect(await eventually { rig.hardening.phase == .off })
+        #expect(await eventually { rig.hardening.phase == .off && rig.console.lines.count == 1 })
         // The guest restarts in place: Android's memory is new, and so is the override's state.
         rig.hardening.guestRestarting()
         #expect(rig.hardening.phase == .waiting)
         rig.hardening.guestBooted()
-        #expect(await eventually { rig.hardening.phase == .off && rig.shell.count == 2 })
+        #expect(await eventually { rig.hardening.phase == .off && rig.shell.count == 2 && rig.console.lines.count == 2 })
         #expect(rig.hardening.boots == 2)
         #expect(rig.console.lines.count == 2)
         // A restart in the middle of the run does not make the same boot ask twice.
@@ -277,7 +273,7 @@ struct AudioHardeningBootTests {
         try? await Task.sleep(for: .milliseconds(50))
         #expect(rig.hardening.phase == .waiting && rig.console.lines.count == 1 && rig.shell.count == 2)
         rig.hardening.guestBooted()
-        #expect(await eventually { rig.hardening.phase == .off })
+        #expect(await eventually { rig.hardening.phase == .off && rig.console.lines.count == 2 })
         #expect(rig.shell.count == 3 && rig.hardening.boots == 2)
     }
 
@@ -292,21 +288,23 @@ struct AudioHardeningBootTests {
     }
 
     @Test func theRunEndingStopsEveryBootForGood() async {
-        let rig = Rig([.answer(refused)], realWait: .milliseconds(5))
+        // The guest refused once; the second command is in flight when the run ends.
+        let rig = Rig([.answer(refused), .parked, .answer(applied)])
         rig.hardening.guestBooted()
-        #expect(await eventually { rig.shell.count >= 3 })
+        #expect(await eventually { rig.shell.parkedCount == 1 })
         rig.hardening.runEnded()
         #expect(rig.hardening.phase == .stopped)
+        #expect(rig.console.lines.count == 1 && rig.console.lines[0].contains("the boot ended after 1 attempt: exit 255, "),
+                "\(rig.console.lines)")
+        // An answer that arrives after the end changes nothing, and nothing is asked again, for this boot or the next.
+        rig.shell.release(.success(applied))
         try? await Task.sleep(for: .milliseconds(50))
-        let stopped = rig.shell.count
-        try? await Task.sleep(for: .milliseconds(50))
-        #expect(rig.shell.count == stopped, "no attempt after the run's end")
+        #expect(rig.shell.count == 2 && rig.hardening.phase == .stopped && rig.console.lines.count == 1)
         rig.hardening.guestBooted()
         rig.hardening.guestRestarting()
         rig.hardening.guestBooted()
         try? await Task.sleep(for: .milliseconds(30))
-        #expect(rig.shell.count == stopped && rig.hardening.phase == .stopped && rig.hardening.boots == 1)
-        #expect(rig.console.lines.last?.contains("the boot ended after") == true, "\(rig.console.lines)")
+        #expect(rig.shell.count == 2 && rig.hardening.phase == .stopped && rig.hardening.boots == 1)
     }
 
     @Test func aBootCutOffBeforeTheGuestAnsweredAnythingSaysNothing() async {

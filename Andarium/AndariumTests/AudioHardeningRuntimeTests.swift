@@ -98,7 +98,7 @@ final class AudioHardeningRuntimeTests {
         func end() { gate.signal() }
     }
 
-    private func until(_ seconds: Double = 8, _ condition: () -> Bool) async -> Bool {
+    private func until(_ seconds: Double = 30, _ condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(seconds)
         while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
         return condition()
@@ -169,7 +169,7 @@ final class AudioHardeningRuntimeTests {
         try #require(await until { rig.shell.hardening >= 1 })
         #expect(rig.runtime.audioHardening?.phase == .running)
         // The first retry is two seconds after the refusal.
-        try #require(await until(8) { rig.shell.hardening == 2 && rig.runtime.audioHardening?.phase == .off })
+        try #require(await until { rig.shell.hardening == 2 && rig.runtime.audioHardening?.phase == .off })
         await finish(rig, run)
     }
 
