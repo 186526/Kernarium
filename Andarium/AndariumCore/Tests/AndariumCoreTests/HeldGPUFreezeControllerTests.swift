@@ -529,6 +529,32 @@ struct HeldGPUFreezeControllerTests {
         #expect(!ended.touchedFreezing)
     }
 
+    /// Red: the loop reads on after the media ended and the stay became a
+    /// paused one behind the held GPU, or ends while the media is kept, or the
+    /// book is dropped with it.
+    @Test func theLoopEndsWhenTheMediaEndsAndTheStayIsPausedBehindTheHeldGPU() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: 120)
+        #expect(rig.controller.phase == .paused, "the guest was not paused")
+        #expect(rig.freezingCalls == ["stop-watching"], "the loop did not end once, and nothing else: \(rig.calls)")
+        // The book is kept: the release thaws what was frozen, and the loop
+        // is not ended twice.
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        #expect(rig.freezingCalls == ["release-waiters", "thaw"], "\(rig.calls)")
+        // A stay that never lost its media does not end the loop before the
+        // release.
+        let playing = try Rig()
+        playing.leaveWhilePlaying()
+        playing.controller.willEnterForeground()
+        #expect(!playing.calls.contains("stop-watching"), "the loop ended with the media still kept: \(playing.calls)")
+    }
+
     /// The controllers of the application's tests that never heard of the
     /// freezing take the defaults of its calls.
     @Test func aMediaEffectsThatFreezesNothingStillWorks() throws {
