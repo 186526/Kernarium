@@ -363,7 +363,8 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             v2_fp
             v2_ordered
             v2_system
-            v2_exclusive)
+            v2_exclusive
+            v2_links)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
         if(JIT_TEST STREQUAL "cache_validation" OR
            JIT_TEST STREQUAL "a64_indirect_targets" OR
