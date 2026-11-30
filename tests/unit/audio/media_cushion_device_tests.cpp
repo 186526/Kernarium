@@ -29,6 +29,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -149,12 +150,14 @@ public:
     {
         held = value;
         holds.push_back(value);
+        trace.push_back(value ? 'h' : 'r');
         // A resumed player consumes from now.
         head = std::max(head, clock->time);
     }
     void flushQueued() noexcept override
     {
         ++flushes;
+        trace.push_back('f');
         dropAll();
     }
     std::uint32_t outputLatencyBytes() const noexcept override
@@ -211,6 +214,8 @@ public:
     std::set<std::uint64_t> marked;
     std::vector<std::size_t> reserveCalls;
     std::vector<bool> holds;
+    // What it was asked, in order: hold ('h'), resume ('r'), flush ('f').
+    std::string trace;
     std::size_t guest {};
     std::size_t capacity {};
     std::chrono::nanoseconds each {period};
@@ -1017,10 +1022,17 @@ void theGuestSetsItsStreamUpAgain(Rig& rig,
     std::uint32_t period = periodBytes)
 {
     rig.setUp(period);
-    // The ring behind the held sound has room only as the output plays it.
-    for (std::uint32_t index = 0; index < ringPeriods; ++index)
-        (void)rig.give(0x5a, protocol::streamId, period);
+    // The ring behind the held sound has room only as the output plays it, and
+    // a stream that continues behind it takes nothing before its start: what
+    // waits is offered again once it has started.
+    std::uint32_t waiting = 0;
+    for (std::uint32_t index = 0; index < ringPeriods; ++index) {
+        if (!rig.give(0x5a, protocol::streamId, period))
+            ++waiting;
+    }
     rig.start();
+    for (std::uint32_t index = 0; index < waiting; ++index)
+        (void)rig.give(0x5a, protocol::streamId, period);
     (void)rig.serve();
 }
 
@@ -1038,7 +1050,10 @@ void aStreamTheGuestEndsWhileTheMediaIsHeldKeepsItsSoundForThePlay()
         rig.sink->queue.begin(), rig.sink->queue.end());
     const auto playedAtHold = rig.sink->playedOrder.size();
     const auto givenAtHold = rig.given.size();
-    require(held.size() >= threeSeconds, "the sink holds the cushion");
+    // The depth and the guest's ring: the retained sound at most.
+    require(held.size() >= threeSeconds &&
+            held.size() <= threeSeconds + ringPeriods,
+        "the sink holds the cushion and the guest's ring, no more");
     require(rig.sink->stops == 0 && rig.sink->releases == 0 &&
             rig.sink->flushes == 0,
         "the sink is neither stopped, released nor flushed");
@@ -1088,7 +1103,7 @@ void aStreamTheGuestEndsWhileTheMediaIsHeldKeepsItsSoundForThePlay()
                 worst, std::llabs(told - delay - playedNew));
         }
     }
-    require(worst <= 3 * static_cast<std::int64_t>(periodFrames),
+    require(worst <= static_cast<std::int64_t>(periodFrames),
         "the position the guest derives is what the output played");
     const std::vector<std::uint64_t> fresh(
         rig.given.begin() + static_cast<std::ptrdiff_t>(givenAtHold),
@@ -1145,9 +1160,10 @@ void aFlushEndsTheSoundAStreamThatEndedWasKeeping()
         rig.setUp();
         rig.background->flushCushion();
         (void)rig.serve();
+        require(!rig.give(), "nothing is taken before the stream starts");
+        rig.start();
         for (std::uint32_t index = 0; index < ringPeriods; ++index)
             require(rig.give());
-        rig.start();
         require(rig.sink->flushes == 1 && rig.sink->queue.size() <= ringPeriods);
         rig.background->setPlaybackHeld(false);
         for (int index = 0; index < 20; ++index)
@@ -1338,7 +1354,7 @@ void theNullOutputKeepsTheHeldSoundAcrossTheGuestsStreamToo()
     require(rig.all.size() > before, "the new stream's periods complete");
     // The delay the guest is told includes what was held: at the first
     // completions it is nearly all of it.
-    require(rig.all[before].latencyFrames + 8 * periodFrames >= full,
+    require(rig.all[before].latencyFrames + 2 * periodFrames >= full,
         "the delay includes the held sound");
     // Once it has played, the guest's delay is its own again.
     for (int index = 0; index < 400; ++index) {
@@ -1349,6 +1365,273 @@ void theNullOutputKeepsTheHeldSoundAcrossTheGuestsStreamToo()
     }
     require(rig.all.back().latencyFrames >= 60 * periodFrames,
         "and the cushion builds again behind it");
+}
+
+/* The stream the guest ended while the host held its media, with a full
+ * cushion: the state every row of a held release starts from. */
+void aHeldReleaseOf(Rig& rig)
+{
+    startMedia(rig);
+    (void)rig.serve();
+    require(build(rig, threeSeconds, 2.0) < 100000);
+    rig.background->setPlaybackHeld(true);
+    (void)rig.serve();
+    theGuestEndsItsStream(rig);
+}
+
+void aStreamThatIsInFrontIsExactlyAStreamWithNoDepth()
+{
+    // The media is not held or flushed, and its stop and release leave
+    // nothing behind, in front: the person's pause and seek there are the
+    // guest's own. The default depth makes no difference.
+    for (const std::uint32_t depth : {0U, 3000U}) {
+        {
+            Rig rig;
+            rig.background->setCushion(depth);
+            rig.setUp();
+            rig.start();
+            for (std::uint32_t index = 0; index < ringPeriods; ++index)
+                require(rig.give());
+            (void)rig.serve();
+            rig.background->setPlaybackHeld(true);
+            (void)rig.serve();
+            rig.background->flushCushion();
+            (void)rig.serve();
+            require(!rig.sink->held && rig.sink->flushes == 0 &&
+                    rig.sink->queue.size() == ringPeriods,
+                "in front a hold and a flush touch nothing");
+            (void)rig.advance(period * 2);
+            require(rig.sink->consumed >= 1, "and the stream plays on");
+        }
+        {
+            Rig rig;
+            rig.background->setCushion(depth);
+            rig.setUp();
+            rig.start();
+            for (std::uint32_t index = 0; index < ringPeriods; ++index)
+                require(rig.give());
+            (void)rig.serve();
+            rig.command(protocol::Request::pcmStop);
+            rig.command(protocol::Request::pcmRelease);
+            const auto done = rig.serve();
+            require(done.size() == ringPeriods, "every period is returned");
+            for (const auto& completion : done)
+                require(completion.latencyFrames == 0,
+                    "with no delay, as there is no sound");
+            require(rig.sink->releases == 1 && rig.sink->queue.empty(),
+                "and the sink is released at once");
+            (void)rig.advance(std::chrono::minutes(11));
+            require(rig.sink->releases == 1 && rig.outstanding() == 0);
+        }
+    }
+    // A cushion that was built behind the screen is the output's still in
+    // front: a seek drops it there.
+    Rig rig;
+    startMedia(rig);
+    (void)rig.serve();
+    require(build(rig, threeSeconds, 2.0) < 100000);
+    rig.background->setMode(BackgroundMode::front);
+    (void)rig.serve();
+    rig.background->flushCushion();
+    (void)rig.serve();
+    require(rig.sink->flushes == 1, "the cushion that was built is flushed");
+}
+
+void aCushionThatBeginsMidStreamTakesTheGuestsPeriodsInOrder()
+{
+    // The stream runs in front and the application then goes behind the
+    // screen: the guest has four periods outstanding when the cushion begins.
+    Rig rig;
+    rig.setUp();
+    rig.start();
+    for (std::uint32_t index = 0; index < ringPeriods; ++index)
+        require(rig.give());
+    (void)rig.serve();
+    rig.media();
+    for (int index = 0; index < 3; ++index) {
+        (void)rig.advance(period);
+        require(rig.give());
+        (void)rig.serve();
+    }
+    // The first the cushion completes early is the oldest the guest owes.
+    for (std::size_t index = 0; index < rig.all.size(); ++index)
+        require(rig.all[index].id == rig.given[index],
+            "the guest's periods complete in the order it gave them");
+    rig.background->setPlaybackHeld(true);
+    (void)rig.serve();
+    rig.command(protocol::Request::pcmStop);
+    rig.command(protocol::Request::pcmRelease);
+    (void)rig.serve();
+    (void)rig.advance(std::chrono::seconds(30));
+    require(rig.outstanding() == 0, "no period is left owed at the release");
+}
+
+void aStreamThatContinuesBehindTheHeldSoundPlaysNothingBeforeItsStart()
+{
+    Rig rig;
+    aHeldReleaseOf(rig);
+    const auto playedAtHold = rig.sink->playedOrder.size();
+    rig.setUp();
+    require(!rig.give(), "its periods wait for the start");
+    // The Play: the held sound plays; nothing of the new stream does.
+    rig.background->setPlaybackHeld(false);
+    (void)rig.serve();
+    for (int index = 0; index < 4 * 12; ++index) {
+        (void)rig.advance(period);
+        require(!rig.give(), "still waiting for the start");
+    }
+    require(rig.sink->playedOrder.size() > playedAtHold,
+        "the held sound plays meanwhile");
+    require(rig.outstanding() == 0 && rig.sink->starts == 1);
+    rig.start();
+    for (std::uint32_t index = 0; index < ringPeriods; ++index)
+        require(rig.give(), "and are taken once it has started");
+}
+
+void theBoundOfTheHeldSoundEndsOnceAndASecondReleaseGivesTheSinkUp()
+{
+    // Past the bound with the stream prepared again and no start: the sound
+    // goes once, and a release then returns the sink.
+    {
+        Rig rig;
+        aHeldReleaseOf(rig);
+        rig.setUp();
+        (void)rig.advance(uml::audio::MediaCushion::heldReleaseBound + std::chrono::seconds(1));
+        const auto flushes = rig.sink->flushes;
+        require(flushes == 1, "the sound goes at the bound");
+        for (int index = 0; index < 8; ++index)
+            (void)rig.advance(std::chrono::microseconds(250));
+        require(rig.sink->flushes == 1 && rig.outstanding() == 0,
+            "once: the bound is not met again");
+        rig.command(protocol::Request::pcmRelease);
+        (void)rig.serve();
+        require(rig.sink->releases == 1, "the released stream gives the sink up");
+    }
+    // A second release before the start, the hold standing: the sound waits
+    // for the Play and the sink is released when it has played.
+    {
+        Rig rig;
+        aHeldReleaseOf(rig);
+        rig.setUp();
+        rig.command(protocol::Request::pcmRelease);
+        (void)rig.serve();
+        require(rig.sink->releases == 0 && rig.sink->flushes == 0,
+            "the sound is still the pause's");
+        rig.background->setPlaybackHeld(false);
+        (void)rig.serve();
+        (void)rig.advance(period * 90);
+        require(rig.sink->releases == 1 && rig.sink->queue.empty(),
+            "the sink is released once the held sound has played");
+    }
+}
+
+void aStartAloneDoesNotCancelTheBoundOfTheHeldSound()
+{
+    Rig rig;
+    aHeldReleaseOf(rig);
+    const std::vector<std::uint64_t> held(
+        rig.sink->queue.begin(), rig.sink->queue.end());
+    const auto playedAtHold = rig.sink->playedOrder.size();
+    theGuestSetsItsStreamUpAgain(rig);
+    (void)rig.advance(uml::audio::MediaCushion::heldReleaseBound + std::chrono::seconds(1));
+    require(rig.sink->flushes == 1,
+        "the sound a pause kept goes at the bound, the new stream running");
+    rig.background->setPlaybackHeld(false);
+    (void)rig.serve();
+    (void)rig.advance(period * 8);
+    const auto& played = rig.sink->playedOrder;
+    for (std::size_t index = playedAtHold; index < played.size(); ++index)
+        require(std::find(held.begin(), held.end(), played[index]) == held.end(),
+            "none of the old sound plays on a later Play");
+}
+
+void aFlushReachesTheSoundAReleasedStreamPlaysOut()
+{
+    // An ordinary stop and release, the sink playing the cushion out.
+    {
+        Rig rig;
+        startMedia(rig);
+        (void)rig.serve();
+        require(build(rig, threeSeconds, 2.0) < 100000);
+        theGuestEndsItsStream(rig);
+        const auto queued = rig.sink->queue.size();
+        require(queued >= threeSeconds && rig.sink->releases == 0);
+        rig.background->flushCushion();
+        (void)rig.serve();
+        const auto played = rig.sink->playedOrder.size();
+        (void)rig.advance(std::chrono::seconds(4));
+        require(rig.sink->flushes == 1 && rig.sink->queue.empty() &&
+                rig.sink->playedOrder.size() == played,
+            "the old sound is dropped, none of it plays");
+        require(rig.sink->releases == 1, "and the sink is released");
+    }
+    // A flush and the end of the hold together: the sound is dropped before
+    // the player is let go.
+    {
+        Rig rig;
+        aHeldReleaseOf(rig);
+        const auto played = rig.sink->playedOrder.size();
+        rig.background->flushCushion();
+        rig.background->setPlaybackHeld(false);
+        (void)rig.serve();
+        (void)rig.advance(period * 4);
+        require(rig.sink->playedOrder.size() == played,
+            "nothing of the old sound is heard");
+        const auto& trace = rig.sink->trace;
+        require(trace.find("fr") != std::string::npos,
+            "the flush comes before the resume");
+    }
+}
+
+void aLateWorkerReportsTheSoundThatIsReallyAhead()
+{
+    Rig rig;
+    startMedia(rig);
+    (void)rig.serve();
+    require(build(rig, threeSeconds, 2.0) < 100000);
+    for (int index = 0; index < 8; ++index)
+        rig.tick(true);
+    const auto before = rig.all.size();
+    // The worker did not run for 40 periods; the player did.
+    rig.clock->time += period * 40;
+    rig.sync();
+    const auto played = rig.sink->playedOrder.size();
+    const auto done = rig.serve();
+    require(done.size() >= 3);
+    for (std::size_t index = 0; index < 3; ++index) {
+        const auto reported =
+            (done[index].latencyFrames - outputLatencyFrames) / periodFrames;
+        const auto really = static_cast<long>(before + index + 1) -
+            static_cast<long>(played);
+        require(std::labs(static_cast<long>(reported) - really) <= 1,
+            "the reply says what is ahead after the backlog");
+    }
+}
+
+void theNullOutputAndThePlayerAgreeAtAnAdoption()
+{
+    std::uint32_t delays[2] {};
+    for (int model = 0; model < 2; ++model) {
+        Rig rig(model == 1);
+        startMedia(rig);
+        (void)rig.serve();
+        for (int index = 0; index < 200; ++index)
+            rig.tick(true);
+        rig.background->setPlaybackHeld(true);
+        (void)rig.serve();
+        theGuestEndsItsStream(rig);
+        (void)rig.advance(std::chrono::seconds(90));
+        rig.background->setPlaybackHeld(false);
+        (void)rig.serve();
+        (void)rig.advance(period * 8);
+        const auto before = rig.all.size();
+        theGuestSetsItsStreamUpAgain(rig);
+        require(rig.all.size() > before);
+        const auto hardware = model == 1 ? 0U : outputLatencyFrames;
+        delays[model] = (rig.all[before].latencyFrames - hardware) / periodFrames;
+    }
+    require(delays[0] == delays[1],
+        "the null output keeps the guest's ring like the player does");
 }
 
 /* What the host hears of the guest's sound: the events, and when each came
@@ -1455,6 +1738,14 @@ int main()
     aStreamThatSetsUpWhileTheHeldSoundPlaysOutContinuesBehindIt();
     aHeldSoundSurvivesTheReturnToTheFrontAndDrainsAfterThePlay();
     theNullOutputKeepsTheHeldSoundAcrossTheGuestsStreamToo();
+    aStreamThatIsInFrontIsExactlyAStreamWithNoDepth();
+    aCushionThatBeginsMidStreamTakesTheGuestsPeriodsInOrder();
+    aStreamThatContinuesBehindTheHeldSoundPlaysNothingBeforeItsStart();
+    theBoundOfTheHeldSoundEndsOnceAndASecondReleaseGivesTheSinkUp();
+    aStartAloneDoesNotCancelTheBoundOfTheHeldSound();
+    aFlushReachesTheSoundAReleasedStreamPlaysOut();
+    aLateWorkerReportsTheSoundThatIsReallyAhead();
+    theNullOutputAndThePlayerAgreeAtAnAdoption();
     theActivityTheBackgroundHearsIsTheGuestsOwn();
     return EXIT_SUCCESS;
 }

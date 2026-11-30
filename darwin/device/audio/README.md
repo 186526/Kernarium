@@ -272,9 +272,19 @@ sink holds the sound.
   up; the sound and the playback head are right.
 - The sink holds the cushion in slots beyond the guest's periods (`reserve`;
   8 KiB per 2048-frame period, about 0.6 MB per 3 s), is told which of its
-  periods are the cushion (`markAhead`), and keeps them across the paused mode
-  and a rest of the engine. A rest waits for the silence to outlast everything
-  the sink holds.
+  periods are the cushion (`markAhead`), and keeps them across the paused mode,
+  a change of route, an interruption and a rest of the engine. A rest waits for
+  the silence to outlast everything the sink holds. A sound held for a pause
+  also keeps the guest's own ring, so what a stream retains is the depth's slots
+  plus the ring's periods (70 plus 4 of 2048 frames at a depth of 3000 ms).
+  The sink's clocks stand still while the host holds the media, and sound
+  parked for a pause is scheduled once on recovery.
+- Hold, flush and the delay of a release apply to a stream that owns a cushion
+  or builds one in the `media` mode; a stream in front with none behaves as with
+  a depth of 0, and the cushion that is there drains through the foreground. A
+  stream already running when the cushion is turned on accounts for the periods
+  it has outstanding in the order they came, and every period the guest owns
+  is returned at its release.
 - When the mode leaves `media` for `front`, the cushion drains: one period is
   completed early for every two the output consumes, so the guest runs at half
   of real time until the cushion is gone, and the reported delay shrinks
@@ -295,9 +305,15 @@ sink holds the sound.
   again; the delay it reports includes the held sound. A flush (a seek, a skip,
   a track change, the end of the session), new parameters of another geometry
   and a reset end it, as does a hold nobody resumes after ten minutes
-  (`MediaCushion::heldReleaseBound`). Back at the front the held sound waits
-  for the resume like the guest's own and then drains. A stream that ends
-  with no hold plays out as above and is not continued.
+  (`MediaCushion::heldReleaseBound`, which the guest's start does not cancel
+  while the hold lasts). A flush also reaches sound that plays out after a
+  release, and one that arrives with the replacement of a held session is
+  applied before the sound plays. The adopted stream's new periods wait for its
+  start, and a second release before the start gives the sink up. Back at the
+  front the held sound waits for the resume like the guest's own and then
+  drains. A stream that ends with no hold plays out as above and is not
+  continued. The null output keeps the guest's ring at such a release as the
+  player does.
 - The console says `Audio cushion: <state>, <ms> ahead of <ms> (<periods>), the
   guest holds <n>` when the state (`building`, `full`, `draining`, `held`,
   `empty`) changes and every two seconds while it builds or drains.

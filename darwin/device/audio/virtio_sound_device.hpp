@@ -289,6 +289,7 @@ private:
         PlaybackStream& stream,
         const std::vector<MediaCushion::Completion>& completions);
     // The periods the sink holds that the guest was told are played.
+    [[nodiscard]] static bool retainsSound(const PlaybackStream& stream) noexcept;
     [[nodiscard]] static std::size_t aheadInSink(
         const PlaybackStream& stream) noexcept;
     // A release of a stream the cushion counts: the periods the device times

@@ -713,7 +713,10 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             // left to end.
             stream.stopDeferred = false;
             stream.releaseDeferred = false;
-            stream.heldRelease = false;
+            // The sound held for the pause stays bound (and heldRelease says
+            // so) until the hold ends, whatever the guest's stream does.
+            if (!stream.holdApplied)
+                stream.heldRelease = false;
             stream.adopted = false;
             stream.state = StreamState::running;
             timePacedTransfers(stream);
@@ -785,9 +788,25 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
                 return status(protocol::Status::ioError, responseCapacity);
             }
             stream.state = StreamState::released;
+            // A stream released before its START gives up the sink it adopted.
+            stream.adopted = false;
             dropPreparedPeriods(stream);
             stream.coverLeft = {};
-            if (stream.cushion.empty()) {
+            if (!retainsSound(stream)) {
+                // Nothing of the cushion is the sink's to play out: the
+                // periods the device times itself are the guest's to be told.
+                for (auto transfer = stream.paced.begin();
+                     transfer != stream.paced.end();) {
+                    if (stream.cushion.isAhead(transfer->requestId)) {
+                        (void)stream.cushion.consumed(
+                            transfer->requestId, clock_->now());
+                        transfer = stream.paced.erase(transfer);
+                    } else {
+                        stream.cushion.dropOutstanding(transfer->requestId);
+                        ++transfer;
+                    }
+                }
+                stream.cushion.flush();
                 stream.sink->release();
                 // A release returns every queued period at once.
                 for (const auto& transfer : stream.paced)
@@ -837,6 +856,10 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processTransmit(
         }));
     }
     auto& stream = playback_[*index];
+    // A stream that continues behind the held sound plays nothing of its own
+    // before it starts: its periods wait for the START.
+    if (stream.adopted && stream.state != StreamState::running)
+        return {};
     // The guest has its buffer's worth of periods outstanding at most, whoever
     // holds them: a sink that discards, or a stream that waits to start, takes
     // no more than one that plays.
@@ -852,7 +875,9 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processTransmit(
         }));
     }
     ++stream.deferredTransfers;
-    if (stream.cushionCapable)
+    // The guest's periods are accounted from their arrival, whether or not the
+    // cushion builds yet: it may begin at any time, and takes them in order.
+    if (background_ && mediaStream(stream))
         stream.cushion.arrived(requestId);
     if (background_) {
         const bool silent = digitalSilence(pcm);
@@ -996,7 +1021,11 @@ bool VirtioSoundDevice::takeStreamCompletion(
     uml::virtio::VhostUserQueueCompletion& completion)
 {
     for (;;) {
-        // The cushion's completions are due before the output's.
+        // What the output consumed since the last turn is accounted before the
+        // cushion's completions are due, so that a late worker reports the
+        // sound that is really ahead.
+        if (stream.cushionCapable || stream.cushion.ahead() != 0)
+            swallowSinkCompletions(stream, clock_->now());
         settleCushion(stream, clock_->now());
         std::uint32_t latencyBytes {};
         auto outcome = PlaybackOutcome::played;
@@ -1129,7 +1158,7 @@ void VirtioSoundDevice::syncCushion(PlaybackStream& stream, ClockTime now)
     const bool live = stream.state == StreamState::prepared ||
         stream.state == StreamState::running ||
         stream.state == StreamState::stopped || stream.heldRelease ||
-        stream.adopted;
+        stream.adopted || stream.releaseDeferred || stream.stopDeferred;
     const bool media = live && depth != 0 && mediaStream(stream);
     std::size_t periods = 0;
     if (media) {
@@ -1143,7 +1172,15 @@ void VirtioSoundDevice::syncCushion(PlaybackStream& stream, ClockTime now)
             protocol::maximumPeriods > guest ? protocol::maximumPeriods - guest : 0;
         periods = std::min(wanted, room);
     }
-    const bool held = media && background_->playbackHeld();
+    // A hold or a flush is the cushion's: in front, a stream that owns none
+    // (nothing ahead, no hold, no sound kept for a pause) is not touched, so
+    // that the person's pause or seek there stays the guest's own.
+    const bool owns = stream.holdApplied || stream.heldRelease ||
+        stream.cushion.ahead() != 0 || stream.releaseDeferred ||
+        stream.stopDeferred;
+    const bool behindTheScreen = background_->mode() == BackgroundMode::media;
+    const bool held = media && background_->playbackHeld() &&
+        (owns || behindTheScreen);
     // The cushion builds only while the application keeps media going behind
     // its edge, and the host neither holds the guest nor its media.
     const bool allowed = media && !held &&
@@ -1157,19 +1194,27 @@ void VirtioSoundDevice::syncCushion(PlaybackStream& stream, ClockTime now)
     }
     stream.cushionCapable = media && periods != 0;
     stream.cushion.configure(periods, allowed);
+    // A flush drops the sound before the player is let go again: the old
+    // sound is not heard in between.
+    if (flushes != stream.flushesSeen) {
+        stream.flushesSeen = flushes;
+        if (live && (owns || (stream.cushionCapable && behindTheScreen)))
+            flushCushion(stream, now);
+    }
     if (held != stream.holdApplied) {
         stream.holdApplied = held;
         stream.sink->hold(held);
         holdPaced(stream, held, now);
+        // The sound kept for a pause is the stream's own again once the hold
+        // ends (a stream that plays), or plays out (one that does not).
+        if (!held && stream.state == StreamState::running)
+            stream.heldRelease = false;
     }
-    if (flushes != stream.flushesSeen) {
-        stream.flushesSeen = flushes;
-        if (live && (stream.cushionCapable || !stream.cushion.empty()))
-            flushCushion(stream, now);
-    }
-    // A pause nobody answers does not hold the output for ever.
+    // A pause nobody answers does not hold the output for ever; the sound it
+    // kept goes once.
     if (stream.heldRelease && stream.holdApplied &&
         now >= stream.heldReleaseAt + MediaCushion::heldReleaseBound) {
+        stream.heldRelease = false;
         flushCushion(stream, now);
         settleCushion(stream, now);
     }
@@ -1261,6 +1306,15 @@ void VirtioSoundDevice::queueEarlyCompletions(
     }
 }
 
+/* Whether the sink plays sound out or holds it for the person's pause: the
+ * sound a release leaves to it. A stream that has none is released at once, as
+ * every stream is without a cushion. */
+bool VirtioSoundDevice::retainsSound(const PlaybackStream& stream) noexcept
+{
+    return stream.stopDeferred || stream.heldRelease ||
+        (stream.holdApplied && stream.cushion.ahead() != 0);
+}
+
 std::size_t VirtioSoundDevice::aheadInSink(
     const PlaybackStream& stream) noexcept
 {
@@ -1296,7 +1350,9 @@ void VirtioSoundDevice::settleCushion(PlaybackStream& stream, ClockTime now)
 }
 
 /* The guest's stream ended while the host held its media: the sound the sink
- * holds stays for the Play, and the guest's next stream continues behind it. */
+ * holds stays for the Play, and the guest's next stream continues behind it.
+ * What is kept is the cushion's depth and the guest's own ring at most (the
+ * ring's periods are completed at the release and stay ahead). */
 void VirtioSoundDevice::keepHeldSound(
     PlaybackStream& stream, ClockTime now) noexcept
 {
@@ -1400,6 +1456,11 @@ void VirtioSoundDevice::releaseCushion(PlaybackStream& stream)
             }
             (void)stream.cushion.consumed(transfer->requestId, now);
         } else {
+            // The ring of a stream the host holds is sound, and kept.
+            if (stream.heldRelease) {
+                ++transfer;
+                continue;
+            }
             stream.cushion.dropOutstanding(transfer->requestId);
             stream.ready.push_back({.requestId = transfer->requestId});
         }
@@ -1408,6 +1469,8 @@ void VirtioSoundDevice::releaseCushion(PlaybackStream& stream)
     std::vector<MediaCushion::Completion> all;
     stream.cushion.releaseAll(all);
     queueEarlyCompletions(stream, all);
+    if (stream.heldRelease)
+        timePacedTransfers(stream);
     if (aheadInSink(stream) == 0) {
         stream.cushion.flush();
         stream.sink->release();
