@@ -84,7 +84,8 @@ public enum HeldGPUFreezePolicy {
     /// listing.
     public static let commandLimit = Duration.seconds(5)
     public static let listingLimit = Duration.seconds(10)
-    /// How long the release waits for the thaw before the return goes on.
+    /// How long the wake key waits for the thaw of its release before it goes
+    /// without it (the thaw goes on).
     public static let thawWait = Duration.milliseconds(1500)
 
     public enum Refusal: Equatable, Sendable {
@@ -286,6 +287,11 @@ public struct HeldGPUFreezeBook: Equatable, Sendable {
     public mutating func forget() {
         self = HeldGPUFreezeBook()
     }
+}
+
+extension Duration {
+    /// The seconds of a duration, for a timer.
+    var timeInterval: TimeInterval { Double(components.seconds) + Double(components.attoseconds) / 1e18 }
 }
 
 /// What a thaw came to.

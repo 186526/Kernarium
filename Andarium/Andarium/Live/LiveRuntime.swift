@@ -1852,6 +1852,9 @@ final class LiveRuntime: RuntimeDriver {
     /// be asked.
     func makeHeldGPUFreezing() -> HeldGPUFreezeSession {
         let queue = statsQueue
+        // Read off the main actor with no hop to it: the main actor may be
+        // busy with an edge's own work when the freezer asks.
+        let askability = pause.askability
         return HeldGPUFreezeSession(
             shell: AdbGuestShell(operations: operations),
             readWaiters: {
@@ -1859,7 +1862,7 @@ final class LiveRuntime: RuntimeDriver {
                     queue.async { continuation.resume(returning: Self.gpuWaitersReading()) }
                 }
             },
-            guestCanBeAsked: { [weak self] in await MainActor.run { self?.pause.guestCanBeAsked ?? false } },
+            guestCanBeAsked: { askability.canBeAsked },
             log: { print($0) })
     }
 

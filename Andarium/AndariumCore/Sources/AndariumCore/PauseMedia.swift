@@ -83,10 +83,15 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// and it is paused): the waiters are read no more. What is frozen stays
     /// booked for the release.
     func stopWatchingHeldGPUWaiters()
-    /// The GPU was released and the guest can be asked something: thaws what
-    /// was frozen, and what an earlier release could not thaw. It waits
-    /// (bounded) for the thaw only when something is frozen.
-    func unfreezeHeldGPUWaiters()
+    /// A release ends the hold: nothing more is frozen for it. Says whether
+    /// anything may be frozen, which is whether a thaw is due. It asks the
+    /// guest nothing and returns at once.
+    func releaseHeldGPUWaiters() -> Bool
+    /// Thaws what the releases left frozen, off the main actor, and returns at
+    /// once. `done` runs on the main actor when the thaw is over, with the
+    /// number of processes that are still frozen (Android did not confirm
+    /// their thaw).
+    func thawHeldGPUWaiters(done: @escaping @MainActor (_ stillFrozen: Int) -> Void)
     /// The run ended or the guest restarted: what was frozen is forgotten.
     func forgetHeldGPUWaiters()
 }
@@ -96,7 +101,8 @@ extension MediaBackgroundEffects {
     // not about it) takes the defaults.
     public func watchHeldGPUWaiters() {}
     public func stopWatchingHeldGPUWaiters() {}
-    public func unfreezeHeldGPUWaiters() {}
+    public func releaseHeldGPUWaiters() -> Bool { false }
+    public func thawHeldGPUWaiters(done: @escaping @MainActor (_ stillFrozen: Int) -> Void) { done(0) }
     public func forgetHeldGPUWaiters() {}
 }
 

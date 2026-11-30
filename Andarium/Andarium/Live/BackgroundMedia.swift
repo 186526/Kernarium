@@ -358,24 +358,22 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         freezing?.endHold()
     }
 
-    func unfreezeHeldGPUWaiters() {
-        guard let session = freezing else { return }
+    func releaseHeldGPUWaiters() -> Bool {
         // No more freezes for this hold, whatever happens next; nothing frozen,
         // nothing to say to the guest.
-        guard session.release() else { return }
-        // The thaw comes before the wake key, so the return waits for it, for
-        // a bounded time: a guest that cannot be reached (or a thaw behind a
-        // freeze still in flight) does not hold the return. The thaw goes on
-        // by itself after the bound.
-        let finished = DispatchSemaphore(value: 0)
-        Task.detached(priority: .userInitiated) {
-            await session.unfreeze()
-            finished.signal()
+        freezing?.release() ?? false
+    }
+
+    func thawHeldGPUWaiters(done: @escaping @MainActor (Int) -> Void) {
+        guard let session = freezing else {
+            done(0)
+            return
         }
-        let (seconds, attoseconds) = HeldGPUFreezePolicy.thawWait.components
-        let bound = DispatchTimeInterval.milliseconds(Int(seconds * 1000 + attoseconds / 1_000_000_000_000_000))
-        if finished.wait(timeout: .now() + bound) == .timedOut {
-            print("Andarium: guest GPU waiters: the thaw is still running after the release")
+        // Off the main actor, which returns at once: the wake key waits for
+        // `done`, not the main actor for the guest.
+        Task.detached(priority: .userInitiated) {
+            let thaw = await session.unfreeze()
+            await MainActor.run { done(thaw.unconfirmed) }
         }
     }
 

@@ -56,9 +56,22 @@ private final class MediaFake: MediaBackgroundEffects {
     func setMediaSessionPaused(_ paused: Bool) {}
     func stopPictureInPicture() {}
     func dispatchMedia(_ op: AndroidMediaOp, package: String) {}
+    /// What the session would say at a release: something is frozen.
+    var waitersMayBeFrozen = true
+    /// The thaws the controller asked for and that are not over: the test
+    /// ends them, with how many processes Android left frozen.
+    var pendingThaws: [@MainActor (Int) -> Void] = []
+
     func watchHeldGPUWaiters() { log.calls.append("watch") }
     func stopWatchingHeldGPUWaiters() { log.calls.append("stop-watching") }
-    func unfreezeHeldGPUWaiters() { log.calls.append("unfreeze") }
+    func releaseHeldGPUWaiters() -> Bool {
+        log.calls.append("release-waiters")
+        return waitersMayBeFrozen
+    }
+    func thawHeldGPUWaiters(done: @escaping @MainActor (Int) -> Void) {
+        log.calls.append("thaw")
+        pendingThaws.append(done)
+    }
     func forgetHeldGPUWaiters() { log.calls.append("forget") }
 }
 
@@ -106,6 +119,9 @@ private final class ManualTimers: PauseTimers {
     }
 
     func keepScheduled(named name: String) -> any PauseTimerHandle { ManualHandle() }
+
+    /// The timers that wait to run.
+    var pendingCount: Int { entries.filter { !$0.handle.cancelled }.count }
 
     func advance(by seconds: Double) {
         let target = now + seconds
@@ -170,7 +186,15 @@ private struct Rig {
     }
 
     /// The calls that are the freezing's, in order.
-    var freezingCalls: [String] { calls.filter { ["watch", "stop-watching", "unfreeze", "forget"].contains($0) } }
+    var freezingCalls: [String] {
+        calls.filter { ["watch", "stop-watching", "release-waiters", "thaw", "forget"].contains($0) }
+    }
+
+    /// Android answers the oldest thaw the controller asked for.
+    func finishThaw(stillFrozen: Int = 0) {
+        guard !media.pendingThaws.isEmpty else { return }
+        media.pendingThaws.removeFirst()(stillFrozen)
+    }
     var touchedFreezing: Bool { !freezingCalls.isEmpty }
 
     func index(_ call: String) -> Int? { calls.firstIndex(of: call) }
@@ -188,30 +212,187 @@ struct HeldGPUFreezeControllerTests {
         #expect(rig.calls.filter { $0 == "watch" }.count == 1)
         let hold = try #require(rig.index("hold-when-idle"))
         #expect(try #require(rig.index("watch")) == hold + 1, "the watch did not follow the hold that waits for quiet")
-        #expect(!rig.calls.contains("unfreeze"), "something was thawed before any release")
+        #expect(!rig.calls.contains("thaw"), "something was thawed before any release")
     }
 
-    /// Red: the thaw comes after the wake key, or not right after the release.
-    @Test func theReleaseThawsAtOnceBeforeTheWakeKey() throws {
+    /// Red: the thaw is not started at the release, the wake key goes before
+    /// the thaw of that release is over, or the main actor is held for it.
+    @Test func theReleaseStartsTheThawAtOnceAndTheWakeKeyFollowsItsEnd() throws {
         let rig = try Rig()
         rig.leaveWhilePlaying()
         rig.clearCalls()
         rig.controller.willEnterForeground()
+        // The call returned: nothing waited for the guest. The hold ended at
+        // the release and the thaw began right after it.
         let release = try #require(rig.index("release"))
-        #expect(rig.index("unfreeze") == release + 1, "the thaw was not the very next thing after the release")
-        let key = try #require(rig.index("power-key"))
-        #expect(try #require(rig.index("unfreeze")) < key, "the wake key came before the thaw")
-        #expect(rig.calls.filter { $0 == "unfreeze" }.count == 1)
+        #expect(rig.index("release-waiters") == release + 1, "the hold did not end at the release: \(rig.calls)")
+        #expect(rig.index("thaw") == release + 2, "the thaw did not follow at once: \(rig.calls)")
+        #expect(!rig.calls.contains("power-key"), "the wake key went before the thaw was over: \(rig.calls)")
+        rig.finishThaw()
+        let key = try #require(rig.index("power-key"), "the wake key did not follow the end of the thaw")
+        #expect(key > (rig.index("thaw") ?? Int.max))
+        #expect(rig.calls.filter { $0 == "power-key" }.count == 1)
 
-        // A screen that something woke meanwhile is not pressed, and the thaw
-        // still follows the release at once, not the end of the return.
+        // A screen that something woke meanwhile is not pressed.
         let awake = try Rig()
         awake.leaveWhilePlaying()
         awake.media.display = true
         awake.clearCalls()
         awake.controller.willEnterForeground()
+        awake.finishThaw()
         #expect(!awake.calls.contains("power-key"))
-        #expect(awake.index("unfreeze") == (awake.index("release") ?? -2) + 1, "the thaw did not follow the release at once: \(awake.calls)")
+        #expect(awake.index("thaw") == (awake.index("release") ?? -3) + 2, "\(awake.calls)")
+    }
+
+    /// Red: a thaw that Android does not answer holds the wake key for longer
+    /// than its bound, or never lets it go; or the key goes twice.
+    @Test func aThawThatDoesNotAnswerHoldsTheKeyForItsBoundOnly() throws {
+        #expect(HeldGPUFreezePolicy.thawWait == .milliseconds(1500))
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        rig.timers.advance(by: 1.4)
+        #expect(!rig.calls.contains("power-key"), "the key went before the bound")
+        rig.timers.advance(by: 0.2)
+        #expect(rig.calls.filter { $0 == "power-key" }.count == 1, "the key did not go at the bound: \(rig.calls)")
+        // The thaw ends later: the key does not go again.
+        rig.finishThaw()
+        #expect(rig.calls.filter { $0 == "power-key" }.count == 1)
+    }
+
+    /// Red: with nothing frozen the wake key waits, or the guest is asked.
+    @Test func withNothingFrozenTheWakeKeyGoesAtOnceAsItDoesOnMain() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.media.waitersMayBeFrozen = false
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(!rig.calls.contains("thaw"), "the guest was asked with nothing frozen: \(rig.calls)")
+        let release = try #require(rig.index("release"))
+        let key = try #require(rig.index("power-key"), "the wake key did not go in the same step: \(rig.calls)")
+        #expect(key > release)
+        #expect(rig.timers.pendingCount == 0, "a timer waits for nothing: \(rig.calls)")
+    }
+
+    /// Red: the key that waits for a thaw is still waiting when the person
+    /// leaves again, and the sleep key comes before the wake key.
+    @Test func aKeyThatWaitsForTheThawGoesBeforeTheNextLeave() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.willEnterForeground()
+        #expect(rig.calls.filter { $0 == "power-key" }.count == 1, "only the sleep key of the first leave so far")
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        let keys = rig.calls.enumerated().filter { $0.element == "power-key" }.map(\.offset)
+        let watch = try #require(rig.index("watch"), "the second hold was not watched: \(rig.calls)")
+        #expect(keys.count == 2 && keys[0] < keys[1], "the wake key did not go before the sleep key: \(rig.calls)")
+        #expect(rig.media.display == false, "the screen was left on")
+        _ = watch
+    }
+
+    /// Red: the end of an earlier release's thaw, coming during the next hold,
+    /// ends that hold's watch; or the next release does not thaw again.
+    @Test func twoHoldsInQuickSuccessionEachGetTheirThaw() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.willEnterForeground()
+        rig.controller.didBecomeActive()
+        rig.controller.didEnterBackground()
+        #expect(rig.calls.filter { $0 == "watch" }.count == 2)
+        rig.clearCalls()
+        // The first thaw ends in the middle of the second hold.
+        rig.finishThaw()
+        #expect(rig.freezingCalls.isEmpty, "the end of the first thaw touched the second hold: \(rig.calls)")
+        rig.controller.willEnterForeground()
+        #expect(rig.freezingCalls == ["release-waiters", "thaw"], "\(rig.calls)")
+    }
+
+    /// Red: a release that comes while a thaw runs starts a second thaw beside
+    /// it, or is not thawed when the first ends.
+    @Test func aReleaseThatComesWhileAThawRunsIsThawedWhenItEnds() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.willEnterForeground()
+        rig.controller.didBecomeActive()
+        // The first thaw is still running when the person leaves and returns.
+        rig.controller.didEnterBackground()
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.freezingCalls == ["release-waiters"], "a second thaw ran beside the first: \(rig.calls)")
+        rig.finishThaw()
+        #expect(rig.calls.filter { $0 == "thaw" }.count == 1, "the second release was not thawed when the first ended: \(rig.calls)")
+        rig.finishThaw()
+        #expect(rig.media.pendingThaws.isEmpty)
+    }
+
+    /// Red: the thaw's bookkeeping (the key that waits) survives the end of the
+    /// run.
+    @Test func theEndOfTheRunDropsTheKeyThatWaits() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.willEnterForeground()
+        rig.controller.guestDidEnd()
+        rig.clearCalls()
+        rig.finishThaw()
+        rig.timers.advance(by: 20)
+        #expect(!rig.calls.contains("power-key"), "the wake key went into a run that ended: \(rig.calls)")
+        #expect(!rig.calls.contains("thaw"), "a thaw followed the end of the run: \(rig.calls)")
+    }
+
+    /// Red: the answer of an earlier run's thaw, coming after the run ended,
+    /// ends the next run's thaw and lets its wake key go; or a key that was
+    /// waiting at the run's end goes with the next run's thaw.
+    @Test func aLateAnswerOfAnEarlierRunTouchesNothingOfTheNext() throws {
+        // The wake key of the next run waits for its own thaw.
+        let waiting = try Rig()
+        waiting.leaveWhilePlaying()
+        waiting.controller.willEnterForeground()
+        waiting.controller.guestDidEnd()
+        waiting.controller.guestDidStart()
+        waiting.media.display = true
+        waiting.leaveWhilePlaying()
+        waiting.clearCalls()
+        waiting.controller.willEnterForeground()
+        #expect(waiting.calls.filter { $0 == "thaw" }.count == 1 && !waiting.calls.contains("power-key"))
+        waiting.finishThaw()  // the earlier run's thaw answers: the oldest
+        #expect(!waiting.calls.contains("power-key"), "an earlier run's answer let the next run's key go: \(waiting.calls)")
+        waiting.finishThaw()
+        #expect(waiting.calls.filter { $0 == "power-key" }.count == 1, "\(waiting.calls)")
+
+        // A key that waited at the run's end is not due in the next run.
+        let stale = try Rig()
+        stale.leaveWhilePlaying()
+        stale.controller.willEnterForeground()
+        stale.controller.guestDidEnd()
+        stale.controller.guestDidStart()
+        stale.media.display = true
+        stale.leaveWhilePlaying()
+        stale.media.display = true  // something woke the screen: no key is due
+        stale.clearCalls()
+        stale.controller.willEnterForeground()
+        stale.finishThaw()
+        stale.finishThaw()
+        #expect(!stale.calls.contains("power-key"), "a key left from the earlier run went: \(stale.calls)")
+    }
+
+    /// Red: the freezer asks the guest's state through a hop that the main
+    /// actor can hold, or reads a state that is not the machine's.
+    @Test func theAskabilityTheFreezerReadsIsTheMachinesAtEveryStep() throws {
+        let rig = try Rig()
+        let askability = rig.controller.askability
+        #expect(askability.canBeAsked == rig.controller.guestCanBeAsked && askability.canBeAsked)
+        rig.leaveWhilePlaying()
+        #expect(askability.canBeAsked == rig.controller.guestCanBeAsked && askability.canBeAsked, "a kept guest")
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: 120)
+        #expect(rig.controller.phase == .paused)
+        #expect(askability.canBeAsked == rig.controller.guestCanBeAsked && !askability.canBeAsked, "a paused guest")
+        rig.controller.willEnterForeground()
+        #expect(askability.canBeAsked == rig.controller.guestCanBeAsked && !askability.canBeAsked, "a resume under way")
+        rig.effects.pendingResume?()
+        #expect(askability.canBeAsked == rig.controller.guestCanBeAsked && askability.canBeAsked, "back in front")
     }
 
     /// Red: a call to the freezing in a run that never held its GPU for a
@@ -283,35 +464,16 @@ struct HeldGPUFreezeControllerTests {
         rig.clearCalls()
         rig.controller.willEnterForeground()
         #expect(rig.calls.contains("release") && rig.calls.contains("resume"))
-        #expect(!rig.calls.contains("unfreeze"), "the guest was asked while it was waking")
+        #expect(rig.calls.contains("release-waiters"), "the hold did not end at the release")
+        #expect(!rig.calls.contains("thaw"), "the guest was asked while it was waking")
         let finish = try #require(rig.effects.pendingResume)
         finish()
-        let thaw = try #require(rig.index("unfreeze"), "the thaw never came after the resume")
-        if let key = rig.index("power-key") { #expect(thaw < key, "the wake key came before the thaw") }
-        #expect(rig.calls.filter { $0 == "unfreeze" }.count == 1)
-    }
-
-    /// Red: the loop reads on after the media ended and the stay became a
-    /// paused one behind the held GPU, or the book is dropped with it.
-    @Test func theLoopEndsWhenTheMediaEndsAndTheStayIsPausedBehindTheHeldGPU() throws {
-        let rig = try Rig()
-        rig.leaveWhilePlaying()
-        rig.clearCalls()
-        rig.controller.audioEvent(.outputStopped)
-        rig.controller.audioEvent(.outputReleased)
-        rig.timers.advance(by: 120)
-        #expect(rig.controller.phase == .paused, "the guest was not paused")
-        #expect(rig.freezingCalls == ["stop-watching"], "the loop did not end once, and nothing else: \(rig.calls)")
-        // The book is kept: the release thaws, and the loop is not ended twice.
-        rig.clearCalls()
-        rig.controller.willEnterForeground()
-        rig.effects.pendingResume?()
-        #expect(rig.freezingCalls == ["unfreeze"], "\(rig.calls)")
-        // A stay that never lost its media does not end the loop before the release.
-        let playing = try Rig()
-        playing.leaveWhilePlaying()
-        playing.controller.willEnterForeground()
-        #expect(!playing.calls.contains("stop-watching"), "the loop ended with the media still kept: \(playing.calls)")
+        let thaw = try #require(rig.index("thaw"), "the thaw never came after the resume")
+        #expect(!rig.calls.contains("power-key"), "the wake key went before the thaw was over")
+        rig.finishThaw()
+        let key = try #require(rig.index("power-key"), "the wake key never followed the thaw")
+        #expect(thaw < key)
+        #expect(rig.calls.filter { $0 == "thaw" }.count == 1)
     }
 
     /// Red: the second release does not try again what the first could not
@@ -322,9 +484,11 @@ struct HeldGPUFreezeControllerTests {
             rig.leaveWhilePlaying()
             rig.controller.willEnterForeground()
             rig.controller.didBecomeActive()
+            rig.finishThaw()
         }
         #expect(rig.calls.filter { $0 == "watch" }.count == 3)
-        #expect(rig.calls.filter { $0 == "unfreeze" }.count == 3)
+        #expect(rig.calls.filter { $0 == "release-waiters" }.count == 3)
+        #expect(rig.calls.filter { $0 == "thaw" }.count == 3)
         // A return that follows a hold of a paused guest is a release too: it
         // asks again for what an earlier release could not thaw.
         rig.settings.mode = .pause
@@ -333,7 +497,7 @@ struct HeldGPUFreezeControllerTests {
         rig.controller.willEnterForeground()
         rig.effects.pendingResume?()
         #expect(!rig.calls.contains("watch"), "a hold of a paused guest was watched")
-        #expect(rig.calls.filter { $0 == "unfreeze" }.count == 1)
+        #expect(rig.calls.filter { $0 == "thaw" }.count == 1)
     }
 
     /// Red: the set kept at the end of a run, or a thaw sent to a guest that
@@ -345,7 +509,7 @@ struct HeldGPUFreezeControllerTests {
         ended.controller.guestDidEnd()
         #expect(ended.freezingCalls == ["forget"])
         ended.controller.willEnterForeground()
-        #expect(!ended.calls.contains("unfreeze"), "a thaw followed the end of the run")
+        #expect(!ended.calls.contains("thaw"), "a thaw followed the end of the run")
 
         let restarted = try Rig()
         restarted.leaveWhilePlaying()
@@ -354,7 +518,7 @@ struct HeldGPUFreezeControllerTests {
         #expect(restarted.freezingCalls == ["forget"])
         restarted.clearCalls()
         restarted.controller.willEnterForeground()
-        #expect(!restarted.calls.contains("unfreeze"), "a thaw followed the restart of the guest")
+        #expect(!restarted.calls.contains("thaw"), "a thaw followed the restart of the guest")
         // Forgotten once.
         restarted.controller.guestDidEnd()
         #expect(!restarted.calls.contains("forget"))
@@ -372,6 +536,7 @@ struct HeldGPUFreezeControllerTests {
         rig.clearCalls()
         rig.controller.windowDidStart()
         let release = try #require(rig.index("release"))
-        #expect(rig.index("unfreeze") == release + 1)
+        #expect(rig.index("release-waiters") == release + 1)
+        #expect(rig.index("thaw") == release + 2)
     }
 }
