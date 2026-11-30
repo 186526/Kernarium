@@ -903,10 +903,11 @@ the Virtio sound driver's minimum period to 5 ms for it. A second output,
 `deep_buffer`, serves the tracks that ask for a deep buffer (an AAudio stream
 or an AudioTrack in power-saving mode) through a 2048-frame HAL buffer (the
 40 ms nominal latency, rounded up to a power of two) and an ALSA ring of four
-such periods, about 170 ms, on the second playback substream of the Virtio
-sound device; FAST and flagless tracks and voice communication stay on the
-primary output (`audio.deep_buffer.media` is unset), and the command line
-raises the driver's buffer limit to 320 ms (route `p0005`). Each output reports
+such periods, about 170 ms, on whichever of the Virtio sound device's two
+playback substreams is free (they are taken in open order, so either output may
+hold the first); FAST and flagless tracks and voice communication stay on the
+primary output (`audio.deep_buffer.media` is unset), and the command line raises
+the driver's buffer limit to 320 ms (route `p0005`). Each output reports
 its position from its ALSA device, less the frames in the ring and the latency
 the host reports for its output (route `p0005`). The input's ALSA read alone
 paces its I/O thread, and the frames its client takes keep to real time: a read

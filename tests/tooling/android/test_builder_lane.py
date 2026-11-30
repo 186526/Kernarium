@@ -11444,10 +11444,10 @@ def verify_hal_selections(android_root: Path) -> None:
     if command_line.count("virtio_snd.pcm_period_ms_min=5") != 1:
         fail("boot command line does not lower the Virtio sound minimum period to 5 ms once")
 
-    # The deep-buffer output's ALSA ring is four periods of one 2048-frame HAL buffer, about
-    # 170 ms, and a later step up of its depth (an 80 ms buffer, 320 ms) is one HAL constant, so
-    # the driver's buffer limit already admits 320 ms. The limit bounds the substreams; the HAL asks for
-    # its sizes, so the primary output and the input keep theirs.
+    # The deep-buffer output's ALSA ring is four periods of one 2048-frame HAL buffer, 8192
+    # frames or about 170 ms, above the driver's default limit of 160 ms on a substream's
+    # buffer. The limit bounds the substreams; the HAL asks for its sizes, so the primary output
+    # and the input keep theirs.
     if command_line.count("virtio_snd.pcm_buffer_ms=320") != 1:
         fail("boot command line does not raise the Virtio sound buffer limit to 320 ms once")
 
