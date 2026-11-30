@@ -13,12 +13,13 @@ mix port to a stream by the stream's flags, and the module has none
 with DEEP_BUFFER.
 
 Declare a deep-buffer output, routed to the speaker beside the primary
-output, and report a 40 ms nominal latency for it. That is a 1920-frame
-buffer at 48 kHz, so the product's ALSA ring of four periods of one
-buffer each holds 160 ms. The stream is the primary module's own and
-writes straight to the same ALSA playback device, which the Virtio
-sound device offers once per output stream of the host, so that both
-outputs can play at once. The primary output keeps its 5 ms.
+output, and report a 40 ms nominal latency for it. The module rounds
+that buffer, 1920 frames at 48 kHz, up to 2048, so the product's ALSA
+ring of four periods of one buffer each holds 8192 frames, about 170
+ms. The stream is the primary module's own and writes straight to the
+same ALSA playback device, which the Virtio sound device offers once
+per output stream of the host, so that both outputs can play at once.
+The primary output keeps its 5 ms.
 ---
  audio/aidl/default/Configuration.cpp | 15 +++++++++++++++
  audio/aidl/default/ModulePrimary.cpp | 11 ++++++++++-
@@ -62,7 +63,7 @@ index 30c528c66a5f39bb369707ef621c1e2adda8baad..512aaeef4d9573947a6fac6d86b0f64f
          c.routes.push_back(createRoute({telephonyRxInDevice}, telephonyRxInMix));
          c.routes.push_back(createRoute({telephonyTxOutMix}, telephonyTxOutDevice));
 diff --git a/audio/aidl/default/ModulePrimary.cpp b/audio/aidl/default/ModulePrimary.cpp
-index 6e2f2e9e9f16e1933bf4b6dc74a42d2fb396b95f..c45255f7feac8372efb07a824d194d5d3766ebeb 100644
+index 6e2f2e9e9f16e1933bf4b6dc74a42d2fb396b95f..7fdddafe79df75179e6db58c0a4455a8670041ea 100644
 --- a/audio/aidl/default/ModulePrimary.cpp
 +++ b/audio/aidl/default/ModulePrimary.cpp
 @@ -30,6 +30,7 @@
@@ -77,9 +78,9 @@ index 6e2f2e9e9f16e1933bf4b6dc74a42d2fb396b95f..c45255f7feac8372efb07a824d194d5d
      static constexpr int32_t kOutputLatencyMs = 5;
      // 20 ms is 1024 frames @ 48 kHz, which keeps the input's 1024-frame periods.
      static constexpr int32_t kInputLatencyMs = 20;
-+    // 40 ms is 1920 frames @ 48 kHz: the deep-buffer output, which serves music that needs no
-+    // short path, rides out a stall of the host for as long as its ring of four such periods
-+    // holds sound, 160 ms.
++    // The deep-buffer output serves music that needs no short path. 40 ms is 1920 frames at
++    // 48 kHz, which calculateBufferSizeFramesForPcm rounds up to 2048: a ring of four such
++    // periods holds 8192 frames, about 170 ms, and rides out a stall of the host that long.
 +    static constexpr int32_t kDeepBufferLatencyMs = 40;
      if (hasMmapFlag(portConfig.flags.value())) return kLowLatencyMs;
 -    return portConfig.flags->getTag() == AudioIoFlags::input ? kInputLatencyMs : kOutputLatencyMs;
