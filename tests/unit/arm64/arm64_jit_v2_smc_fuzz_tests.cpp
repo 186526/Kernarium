@@ -282,6 +282,10 @@ struct Totals final {
 	/* The most instructions one warm run_block that entered a v2 unit
 	 * retired (see play()). */
 	std::uint64_t widest_dispatch{};
+	/* How many such blocks were measured, and how many retired more than a
+	 * node holds. */
+	std::uint64_t warm_blocks{};
+	std::uint64_t wide_blocks{};
 	V2Counts v2;
 };
 
@@ -319,10 +323,12 @@ void measure_warm_block(JitExecutor &executor, const Machine &machine,
 	cpu.registers[0] = mutation.x0 + pass;
 	cpu.registers[2] = mutation.iterations + 7 * pass;
 	const auto block = run(executor, machine, cpu, 1);
-	if (block.v2_counts.dispatches != 0)
-		totals.widest_dispatch = std::max<std::uint64_t>(
-			totals.widest_dispatch,
-			block.executed / block.v2_counts.dispatches);
+	if (block.v2_counts.dispatches == 0)
+		return;
+	const auto width = block.executed / block.v2_counts.dispatches;
+	totals.widest_dispatch = std::max<std::uint64_t>(totals.widest_dispatch, width);
+	++totals.warm_blocks;
+	totals.wide_blocks += width > node_capacity;
 }
 
 /* The whole script on one backend: the outcome after each mutation. */
@@ -456,10 +462,18 @@ void fuzz(const char *name, std::size_t mutations, std::uint64_t seed,
 	 * indirect hit that fell through to the miss, would make the same
 	 * counts of links and trains and retire no more than a node). */
 	std::printf("v2 smc fuzzer %s: widest dispatch %llu instructions, a node "
-		    "holds %zu words\n",
+		    "holds %zu words; %llu of %llu warm blocks are wider\n",
 		    name, static_cast<unsigned long long>(v2_totals.widest_dispatch),
-		    node_capacity);
+		    node_capacity,
+		    static_cast<unsigned long long>(v2_totals.wide_blocks),
+		    static_cast<unsigned long long>(v2_totals.warm_blocks));
 	require(v2_totals.widest_dispatch > node_capacity);
+	/* With tables that are not recycled every few runs, a warm block goes
+	 * through the links nearly always: a backend that hands a share of the
+	 * graph to legacy has a widest block (a loop between the units it keeps)
+	 * and few wide ones. */
+	require(recycles ||
+		v2_totals.wide_blocks * 10 >= v2_totals.warm_blocks * 9);
 	require(!recycles || (c.edge_pool_resets > 0 && c.unit_pool_resets > 0));
 }
 
