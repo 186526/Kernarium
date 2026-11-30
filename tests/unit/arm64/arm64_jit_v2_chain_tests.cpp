@@ -647,7 +647,11 @@ void an_entry_beyond_the_list_is_cleared_when_its_unit_is_retired()
 
 /* A flush of the whole address space names no range (a zero-length one): the
  * patches of the address space go, and the units run the code that is mapped
- * now, not the unit a patch still named. */
+ * now, not the unit a patch still named. The rule is held twice, by the legacy
+ * pass that re-epochs the context (which v2 then follows) and by v2's own
+ * check of the ranges it is given, over the same interval: the row is red
+ * when both are missing, and a mutant that removes either alone is
+ * equivalent. */
 void a_flush_of_the_whole_space_wipes_the_links_of_its_context()
 {
 	std::uint64_t final_x0[2]{};
