@@ -948,6 +948,27 @@ struct HeldGPUFreezeSessionTests {
         }
     }
 
+    /// Red: a records read that failed takes the tick's other waiters with it,
+    /// or decides the one that needed it.
+    @Test func aFailedServicesReadSetsOnlyTheForegroundWaitersAside() async {
+        let processes = [gpuProcess(), (UInt32(4170), "com.example.two", "u0a119", "cch", "")]
+        let harness = foregroundHarness(processes: processes)
+        let good = Harness.script(
+            processes: processes, playing: [], state: "TRNB", states: [4160: "FGS"],
+            hosts: hostsText(pid: 4160, name: chromeGpu.name, uid: chromeGpu.uid))
+        harness.shell.answer { command, nth in
+            if command == ServiceHosts.command, nth == 0 { throw ShellFailure() }
+            return try good(command, nth)
+        }
+        harness.hold([gpuWaiter, GPUWaiter(pid: 4170, command: "com.example.two")])
+        await harness.session.tick()
+        #expect(harness.freezeCommands == ["am freeze --sticky 4170"], "the plain waiter waited for the failed read")
+        #expect(await harness.session.counts.refusals == 0, "the failed read decided the foreground waiter")
+        await harness.session.tick()
+        #expect(harness.shell.count(of: ServiceHosts.command) == 2, "the foreground waiter was not read for again")
+        #expect(harness.freezeCommands == ["am freeze --sticky 4170", "am freeze --sticky 4160"])
+    }
+
     /// Red: records that are not understood freeze the waiter, are read again
     /// for it, or take the waiters that need no records with them.
     @Test func aServicesReadThatIsNotUnderstoodRefusesTheForegroundWaitersForTheHold() async {

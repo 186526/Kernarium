@@ -719,7 +719,10 @@ public actor HeldGPUFreezeSession {
         }
         if !candidates.isEmpty {
             switch await serviceHosts() {
-            case .failed: return
+            case .failed:
+                // Read again at the next tick; the other waiters are judged
+                // without it, as they were before the records were read.
+                judged.removeAll { candidates.contains($0) }
             case .unrecognized:
                 guard signals.isCurrent(generation) else { return }
                 refuseUnrecognized(candidates)
