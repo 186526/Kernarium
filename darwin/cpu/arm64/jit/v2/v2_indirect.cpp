@@ -24,31 +24,28 @@ IndirectTable::IndirectTable()
 {
 }
 
-std::uint16_t IndirectTable::tag_for(PatchTable::Context &context,
-				     unsigned needs) noexcept
+std::uint16_t IndirectTable::tag_for(PatchTable::Context &context) noexcept
 {
 	if (context.round != round_) {
-		context.tags = {};
+		context.tag = 0;
 		context.round = round_;
 	}
-	auto &tag = context.tags[needs & 7U];
-	if (tag != 0)
-		return tag;
+	if (context.tag != 0)
+		return context.tag;
 	if (next_tag_ > indirect_tag_limit) {
 		/* No tag is left: nothing the table holds may match again. */
 		clear();
 		++round_;
 		next_tag_ = 1;
-		context.tags = {};
 		context.round = round_;
 	}
-	tag = next_tag_++;
-	return tag;
+	context.tag = next_tag_++;
+	return context.tag;
 }
 
 void IndirectTable::drop_tags(PatchTable::Context &context) noexcept
 {
-	context.tags = {};
+	context.tag = 0;
 	context.round = 0;
 }
 

@@ -112,6 +112,18 @@ static_assert(static_cast<int>(Event::continued) == 0);
 inline constexpr unsigned charge_words = 2;
 inline constexpr std::uint64_t charge_bytes = 4U * charge_words;
 
+/* A unit that holds SIMD&FP words (UnitBuilder::reserve_entry_test) follows
+ * its charge with `ldr w27, [sp, #UML_V2_SLOT_FLAGS]` and a `tbz` of the bit
+ * of the flag it needs, which leaves for the budget exit when the dispatch did
+ * not set it up. A unit that computes in floating point tests the native
+ * flag, which is set only with the vectors', and the others test the
+ * vectors'. A link or an indirect hit to the unit tests nothing. */
+inline constexpr unsigned entry_test_words = 2;
+inline constexpr unsigned vectors_flag_bit = 0;
+inline constexpr unsigned native_fp_flag_bit = 1;
+static_assert((1U << vectors_flag_bit) == UML_V2_FLAG_VECTORS);
+static_assert((1U << native_fp_flag_bit) == UML_V2_FLAG_NATIVE_FP);
+
 /* The budget of a dispatch, and the instructions a dispatch may retire in all
  * (jit_runtime_contract.hpp). A unit is at most 64 instructions, so the first
  * unit's charge can never fail and every dispatch makes progress. */

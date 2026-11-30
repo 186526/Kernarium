@@ -14,6 +14,7 @@
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <cstdint>
 #include <initializer_list>
@@ -514,7 +515,10 @@ public:
 		require(unit.ok());
 		const auto installed = v2::install(arena, unit.words(), unit.fixups());
 		require(installed.status == v2::InstallStatus::installed);
-		context.flags = unit.uses_vectors() ? UML_V2_FLAG_VECTORS : 0;
+		/* The flags a dispatch of the unit sets up: its entry test
+		 * leaves for the budget exit without them. */
+		context.flags = (unit.uses_vectors() ? UML_V2_FLAG_VECTORS : 0) |
+				(unit.uses_fp_environment() ? UML_V2_FLAG_NATIVE_FP : 0);
 		const auto result = uml_arm64_jit_v2_enter(
 			&cpu, tlb.get(), installed.code, v2::dispatch_budget,
 			v2::dispatch_budget, &context);
@@ -962,9 +966,155 @@ void an_isb_leaves_at_the_next_instruction_when_the_code_changed()
 
 } // namespace
 
+/* The test of what the dispatch set up that follows a unit's charge: a unit
+ * that holds SIMD&FP words keeps the two words after the charge for it, and
+ * tests the vectors' flag, or the native FP flag where it computes in
+ * floating point. Another unit has no such words. */
+void a_unit_that_holds_simd_or_fp_words_tests_the_dispatch_flags_at_its_entry()
+{
+	struct Case final {
+		std::uint32_t word;
+		/* The bit tested (the vectors 0, the native FP environment 1), or
+		 * -1 for no test. */
+		int bit;
+		const char *what;
+	};
+	const std::array cases{
+		Case{0x9100'0400U, -1, "add x0, x0, #1"},
+		Case{0xf940'0020U, -1, "ldr x0, [x1]"},
+		Case{0xf980'0000U, -1, "prfm pldl1keep, [x0]"},
+		Case{0xd503'201fU, -1, "nop"},
+		Case{0x1400'0004U, -1, "b .+16"},
+		Case{0x1e61'2800U, 1, "fadd d0, d0, d1"},
+		Case{0x4ea1'1c20U, 1, "mov v0.16b, v1.16b"},
+		Case{0x9e62'0000U, 1, "scvtf d0, x0"},
+		Case{0x9e66'0000U, 1, "fmov x0, d0"},
+		Case{0x1e61'2000U, 1, "fcmp d0, d1"},
+		Case{0x3dc0'0000U, 0, "ldr q0, [x0]"},
+		Case{0x3d80'0000U, 0, "str q0, [x0]"},
+		Case{0x6d40'0400U, 0, "ldp d0, d1, [x0]"},
+		Case{0x4c40'7000U, 0, "ld1 {v0.16b}, [x0]"},
+		Case{0x5c00'0000U, 0, "ldr s0, .+0"},
+		Case{0xd53b'4400U, 0, "mrs x0, fpcr"},
+		Case{0xd53b'4420U, 1, "mrs x0, fpsr"},
+		Case{0xd51b'4420U, 1, "msr fpsr, x0"},
+	};
+	const auto test_word = v2::encode::load_w(v2::scratch1, 31, UML_V2_SLOT_FLAGS);
+	for (const auto &item : cases) {
+		const std::array<std::uint32_t, 1> words{item.word};
+		v2::UnitBuilder unit{unit_pc, 1};
+		v2::lower_unit(unit, words);
+		if (!unit.ok())
+			std::fprintf(stderr, "not placed: %s\n", item.what);
+		require(unit.ok());
+		if (unit.uses_vectors() != (item.bit >= 0) ||
+		    unit.uses_fp_environment() != (item.bit == 1))
+			std::fprintf(stderr, "needs of %s: vectors %d environment %d\n",
+				     item.what, unit.uses_vectors(),
+				     unit.uses_fp_environment());
+		require(unit.uses_vectors() == (item.bit >= 0));
+		require(unit.uses_fp_environment() == (item.bit == 1));
+		const auto code = unit.words();
+		if (item.bit < 0) {
+			require(code[2] != test_word);
+			continue;
+		}
+		if (code[2] != test_word ||
+		    code[3] != v2::encode::test_bit_zero_w(
+				       v2::scratch1, static_cast<unsigned>(item.bit)))
+			std::fprintf(stderr, "no entry test: %s\n", item.what);
+		require(code[2] == test_word);
+		require(code[3] == v2::encode::test_bit_zero_w(
+					   v2::scratch1,
+					   static_cast<unsigned>(item.bit)));
+	}
+}
+
+/* Every word v2 lowers is placed: the pre-scan that keeps the words of the
+ * entry's test covers each SIMD&FP word whose lowering holds the vectors, so a
+ * unit is never refused for lacking them. A sweep of the classes that hold
+ * them (data processing, loads and stores, the FPCR and FPSR moves) over
+ * random words, with the unit that holds the vectors carrying the test. */
+void every_word_v2_lowers_is_placed_with_the_test_it_needs()
+{
+	std::uint64_t seed = 0x2545'f491'4f6c'dd1dULL;
+	const auto next = [&seed] {
+		seed ^= seed << 13;
+		seed ^= seed >> 7;
+		seed ^= seed << 17;
+		return static_cast<std::uint32_t>(seed >> 16);
+	};
+	const auto test_word = v2::encode::load_w(v2::scratch1, 31, UML_V2_SLOT_FLAGS);
+	v2::UnitBuilder unit;
+	std::size_t placed = 0;
+	std::size_t with_test = 0;
+	for (unsigned count = 0; count < 1'500'000; ++count) {
+		const auto random = next();
+		std::uint32_t word = random;
+		switch (count % 3) {
+		case 0:
+			word |= 0x0e00'0000U;
+			break;
+		case 1:
+			word = (word | 0x0c00'0000U) & ~0x0200'0000U;
+			break;
+		default:
+			word = 0xd51b'4400U | ((random & 1U) << 21U) | (random & 0x3fU);
+			break;
+		}
+		const std::array<std::uint32_t, 1> words{word};
+		if (v2::unit_length(words) != 1)
+			continue;
+		unit.reset(unit_pc, 1);
+		v2::lower_unit(unit, words);
+		if (!unit.ok()) {
+			std::fprintf(stderr, "lowered but not placed: %08x\n", word);
+			require(unit.ok());
+		}
+		++placed;
+		if (unit.uses_vectors()) {
+			require(unit.words()[2] == test_word);
+			++with_test;
+		}
+	}
+	require(placed > 100'000 && with_test > 100'000);
+}
+
+/* The builder: a unit that holds the vectors without the words for their test
+ * is not placed (nothing could test it), the words a unit that holds none keeps
+ * stay NOPs, and the words are reserved once, right after the charge. */
+void a_unit_that_holds_the_vectors_needs_the_words_for_the_test()
+{
+	v2::UnitBuilder lacking{unit_pc, 1};
+	lacking.note_vectors();
+	lacking.emit(v2::encode::nop);
+	lacking.finish();
+	require(!lacking.ok());
+
+	v2::UnitBuilder spare{unit_pc, 1};
+	spare.reserve_entry_test();
+	spare.emit(v2::encode::nop);
+	spare.finish();
+	require(spare.ok() && spare.words()[2] == v2::encode::nop &&
+		spare.words()[3] == v2::encode::nop);
+
+	v2::UnitBuilder late{unit_pc, 1};
+	late.emit(v2::encode::nop);
+	late.reserve_entry_test();
+	require(!late.ok());
+
+	v2::UnitBuilder twice{unit_pc, 1};
+	twice.reserve_entry_test();
+	twice.reserve_entry_test();
+	require(!twice.ok());
+}
+
 int main()
 {
 	require(jit_available() == 1);
+	a_unit_that_holds_simd_or_fp_words_tests_the_dispatch_flags_at_its_entry();
+	a_unit_that_holds_the_vectors_needs_the_words_for_the_test();
+	every_word_v2_lowers_is_placed_with_the_test_it_needs();
 	these_words_are_lowered();
 	these_words_are_left_to_the_legacy_backend();
 	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();

@@ -56,9 +56,6 @@ struct UnitInfo final {
 	/* The bytes of guest code the unit was made from, from the address its
 	 * key names: what a change to guest code has to touch to retire it. */
 	std::uint16_t span_bytes{};
-	/* What a dispatch of the unit sets up (JitLinkCapability bits): a unit is
-	 * linked to only from a unit that sets up everything it needs. */
-	std::uint8_t needs{};
 	/* Only a dispatch may enter the unit: it restores guest state from
 	 * CpuState on a path out, which a link or an indirect hit does not
 	 * leave current. */
@@ -85,9 +82,8 @@ enum class LinkOutcome : std::uint8_t {
 	/* The source or the target is not a valid unit of the epoch, or the
 	 * site is not a word of the source that stands unlinked. */
 	not_linkable,
-	/* The target needs something the source does not set up, or is of
-	 * another mode. */
-	requirements,
+	/* The target is of another mode than the source. */
+	other_mode,
 	/* The target is entered from the dispatcher only. */
 	dispatch_only,
 	/* The target is out of the reach of `b`. */
@@ -136,7 +132,6 @@ public:
 	/* The unit whose code holds `address`, or none. */
 	[[nodiscard]] UnitId unit_containing(const void *address) const noexcept;
 	[[nodiscard]] const void *entry_of(UnitId unit) const noexcept;
-	[[nodiscard]] std::uint8_t needs_of(UnitId unit) const noexcept;
 	[[nodiscard]] bool dispatch_only(UnitId unit) const noexcept;
 	[[nodiscard]] bool dead(UnitId unit) const noexcept;
 	/* Whether the unit is a link target in `epoch`. */
@@ -183,10 +178,9 @@ public:
 		 * for, and the guest code changes it was brought to. */
 		std::uint64_t owner_epoch{};
 		std::uint64_t code_changes{};
-		/* The tags of the context in the indirect table, one for each set
-		 * of requirements a dispatch can set up, counted from one (zero:
-		 * none drawn), and the round of tags they were drawn in. */
-		std::array<std::uint16_t, 8> tags{};
+		/* The tag of the context in the indirect table, counted from one
+		 * (zero: none drawn), and the round of tags it was drawn in. */
+		std::uint16_t tag{};
 		std::uint32_t round{};
 		UnitId head{};
 	};
@@ -215,7 +209,6 @@ private:
 		std::uint32_t next_active;
 		std::uint32_t code_bytes;
 		std::uint16_t span_bytes;
-		std::uint8_t needs;
 		std::uint8_t context;
 		bool dead;
 		bool dispatch_only;

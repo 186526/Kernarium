@@ -17,10 +17,10 @@ namespace uml::cpu::arm64::jit::v2 {
  *
  * An entry's key is the target with the tag of the dispatch, so one table
  * serves every link context of the executor: the tag names the context (its
- * address space and epoch), the set of requirements the dispatch sets up (an
- * entry names a unit that needs no more than that) and the translation mode.
- * A cleared entry is zero, which no key equals: a tag is never zero. A target
- * with a bit above 47 never names an entry.
+ * address space and epoch) and the translation mode. What a unit needs of its
+ * dispatch (the vectors, the FP environment) is no part of it: the unit tests
+ * that at its entry. A cleared entry is zero, which no key equals: a tag is
+ * never zero. A target with a bit above 47 never names an entry.
  *
  * The dispatcher trains an entry when an indirect branch missed and the unit
  * it went to has been found or compiled. The entry's owner is that unit: a
@@ -62,13 +62,12 @@ public:
 		return entries_.get();
 	}
 
-	/* The tag of `context` for a dispatch that sets up `needs`, drawn from
-	 * the counter when the context has none. A counter that has run out
-	 * clears the table whole and begins a new round, which gives every
-	 * context a fresh tag when it is next asked. */
-	[[nodiscard]] std::uint16_t tag_for(PatchTable::Context &context,
-					    unsigned needs) noexcept;
-	/* Forgets the tags of a context a wipe emptied. */
+	/* The tag of `context`, drawn from the counter when the context has
+	 * none. A counter that has run out clears the table whole and begins a
+	 * new round, which gives every context a fresh tag when it is next
+	 * asked. */
+	[[nodiscard]] std::uint16_t tag_for(PatchTable::Context &context) noexcept;
+	/* Forgets the tag of a context a wipe emptied. */
 	static void drop_tags(PatchTable::Context &context) noexcept;
 
 	/* Names `host_entry` for `target` under `tag_bits`, owned by `owner`.

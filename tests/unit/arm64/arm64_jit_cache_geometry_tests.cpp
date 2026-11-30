@@ -794,9 +794,9 @@ void a_tight_cap_is_pinned_in_bytes()
 	require(legacy.total_bytes() == 33'551'896U &&
 			legacy.arena_bytes == 22'085'632U && legacy.block_links == 55'214U,
 		"the legacy geometry of the tight cap moved");
-	require(v2_geometry.arena_bytes == 11'281'631U &&
-			v2_geometry.block_links == 7'051U && tables.units == 50'364U &&
-			tables.edges == 100'728U &&
+	require(v2_geometry.arena_bytes == 11'282'015U &&
+			v2_geometry.block_links == 7'051U && tables.units == 50'366U &&
+			tables.edges == 100'732U &&
 			arm64::jit_v2_total_bytes(v2_geometry) == 33'551'864U,
 		"the v2 geometry of the tight cap moved");
 }

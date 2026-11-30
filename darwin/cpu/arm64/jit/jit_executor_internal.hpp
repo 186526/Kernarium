@@ -579,6 +579,11 @@ private:
 #if UML_JIT_MEASUREMENT
   /* The counters of a phone measurement build (jit_measurement.hpp). */
   JitMeasurement measurement_{};
+  /* Where the last v2 run left with no link site and no indirect miss, and
+   * the flags it ran with: the next dispatch at that PC of a unit that needs
+   * more than those flags counts as a guard exit. */
+  std::uint64_t measured_exit_pc_{~std::uint64_t{0}};
+  std::uint64_t measured_exit_flags_{};
 #endif
 };
 

@@ -104,6 +104,8 @@ struct Step final {
 	std::uint64_t pc{};
 	std::uint64_t dispatches{};
 	V2Counts counts;
+	/* The guest's state after the run. */
+	arm64::CpuState cpu{};
 };
 
 /* One run of a program from `pc` in a fresh x0, as the engine's loop runs
@@ -119,6 +121,7 @@ struct Step final {
 	out.pc = cpu.pc;
 	out.dispatches = result.v2_counts.dispatches;
 	out.counts = result.v2_counts;
+	out.cpu = cpu;
 	return out;
 }
 
@@ -128,6 +131,18 @@ void require_same_step(const Step &legacy, const Step &v2)
 	require(v2.executed == legacy.executed);
 	require(v2.x0 == legacy.x0);
 	require(v2.pc == legacy.pc);
+}
+
+/* The registers, the flags, the FP environment and the vectors the runs left. */
+void require_same_state(const Step &legacy, const Step &v2)
+{
+	require(v2.cpu.registers == legacy.cpu.registers);
+	require(v2.cpu.sp == legacy.cpu.sp);
+	require(v2.cpu.nzcv == legacy.cpu.nzcv);
+	require(v2.cpu.fpcr == legacy.cpu.fpcr);
+	require(v2.cpu.fpsr == legacy.cpu.fpsr);
+	require(std::memcmp(v2.cpu.vectors.data(), legacy.cpu.vectors.data(),
+			    sizeof(v2.cpu.vectors)) == 0);
 }
 
 /* Three units on three pages, each ending at a direct branch: the words add
@@ -318,37 +333,127 @@ void a_unit_on_a_changed_page_with_its_own_words_unchanged_is_recompiled()
 	require(script[1][3].dispatches == 1 && script[1][3].x0 == 7);
 }
 
-/* A unit that needs more than the unit before it sets up (here the guest's
- * vector file, which a unit with an FP word holds in registers) is not linked
- * to from it; the unit after it, which needs nothing, is. */
-void a_unit_is_not_linked_from_a_unit_that_sets_up_less_than_it_needs()
+/* A unit that needs the guest's vector file and FP environment (here an FP
+ * word) is linked to from a unit that sets up neither, as any other is: it
+ * tests what its dispatch set up at its entry. Entered from the integer unit
+ * it leaves before it ran anything, refunding its charge, and the dispatcher
+ * enters it again with what it needs; the unit after it, entered from it, runs
+ * in the same dispatch. The run is the legacy backend's to the instruction:
+ * the count, the PC and the state, vectors included. */
+void a_unit_that_needs_the_fp_state_is_linked_and_leaves_at_its_entry_without_it()
 {
-	constexpr std::uint32_t fadd_d0_d0_d1 = 0x1e61'2800U;
+	constexpr std::uint32_t fadd_d0_d2_d1 = 0x1e61'2840U;
 	Image image;
 	image.put(0, {add_x0(1), branch_to(at(4), at(page))});
-	image.put(page, {fadd_d0_d0_d1, branch_to(at(page + 4), at(page_two))});
+	image.put(page, {fadd_d0_d2_d1, branch_to(at(page + 4), at(page_two))});
 	image.put(page_two, {add_x0(4), svc});
-	Step script[2][2];
+	Step script[2][3];
 	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
 		Machine machine{next_generation++, image.words, data_pages, true, 3};
 		auto executor = make_executor(backend);
 		const auto index = backend == JitBackend::v2 ? 1 : 0;
 		for (auto &entry : script[index]) {
-			auto cpu = from_start();
-			fill_vectors(cpu);
+			/* Round toward plus infinity: the sum is inexact. */
+			auto cpu = fp_state(0x0040'0000U);
+			cpu.registers[0] = 0;
 			entry = step(executor, machine, cpu);
 		}
 	}
-	for (int index = 0; index < 2; ++index)
+	for (int index = 0; index < 3; ++index) {
 		require_same_step(script[0][index], script[1][index]);
-	/* The first run passed both sites; the link of the second was refused
-	 * for the requirements, and the one of the third was made. */
+		require_same_state(script[0][index], script[1][index]);
+	}
+	/* The three units' five instructions and the system call. */
+	require(script[1][0].x0 == 5 && script[1][0].executed == 6);
+	/* The first run passed both sites and made both links: the dispatcher
+	 * entered each unit with what it needs. */
 	require(script[1][0].counts.link_site_exits == 2 &&
-		script[1][0].counts.links == 1 &&
-		script[1][0].counts.link_refusals == 1);
-	/* The second run entered the FP unit by a dispatch and went on to the
-	 * unit after it in the same one: two dispatches for three units. */
-	require(script[1][1].dispatches == 2);
+		script[1][0].counts.links == 2 &&
+		script[1][0].counts.link_refusals == 0 &&
+		script[1][0].dispatches == 3);
+	/* The next runs entered the first unit alone, went through the link to
+	 * the FP unit, which left at its entry (nothing retired), and the
+	 * dispatcher entered it: the two dispatches carry the three units. */
+	for (int run = 1; run < 3; ++run)
+		require(script[1][run].dispatches == 2 &&
+			script[1][run].counts.links == 0 &&
+			script[1][run].counts.link_refusals == 0);
+}
+
+/* A chain through an integer unit, entered by a dispatch that set up the
+ * vectors, reaches the vector unit after it in the same dispatch: the units
+ * are linked and the unit that needs the vectors finds them set up. */
+void a_chain_with_the_vectors_links_through_an_integer_unit_into_a_vector_unit()
+{
+	constexpr std::uint32_t fadd_d0_d2_d1 = 0x1e61'2840U;
+	constexpr std::uint32_t fadd_d4_d2_d1 = 0x1e61'2844U;
+	Image image;
+	image.put(0, {fadd_d0_d2_d1, branch_to(at(4), at(page))});
+	image.put(page, {add_x0(1), branch_to(at(page + 4), at(page_two))});
+	image.put(page_two, {fadd_d4_d2_d1, svc});
+	Step cold[2];
+	Step warm[2];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 3};
+		auto executor = make_executor(backend);
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		for (auto *out : {&cold[index], &warm[index]}) {
+			auto cpu = fp_state(0x0040'0000U);
+			cpu.registers[0] = 0;
+			*out = step(executor, machine, cpu);
+		}
+	}
+	for (int index = 0; index < 2; ++index) {
+		require_same_step(index == 0 ? cold[0] : warm[0],
+				  index == 0 ? cold[1] : warm[1]);
+		require_same_state(index == 0 ? cold[0] : warm[0],
+				   index == 0 ? cold[1] : warm[1]);
+	}
+	require(cold[1].counts.links == 2 && cold[1].counts.link_refusals == 0);
+	/* One dispatch for the three units, and nothing more to link. */
+	require(warm[1].event == Event::system_call && warm[1].x0 == 1);
+	require(warm[1].dispatches == 1 && warm[1].counts.links == 0 &&
+		warm[1].counts.link_refusals == 0);
+}
+
+/* A unit that computes natively in floating point, entered through a link
+ * from a unit that only holds the vectors (a vector load: the dispatch set up
+ * the vectors alone), leaves at its entry: it runs only where the guest's FP
+ * environment is live in the host, which the dispatcher then sets up. Run
+ * under the vectors alone it would add in the host's rounding, not the
+ * guest's. */
+void a_native_fp_unit_entered_from_a_vectors_only_dispatch_leaves_at_its_entry()
+{
+	constexpr std::uint32_t ldr_q4_x1 = 0x3dc0'0024U;
+	constexpr std::uint32_t fadd_d0_d2_d1 = 0x1e61'2840U;
+	Image image;
+	image.put(0, {ldr_q4_x1, branch_to(at(4), at(page))});
+	image.put(page, {fadd_d0_d2_d1, svc});
+	Step script[2][3];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 2};
+		auto executor = make_executor(backend);
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		for (auto &entry : script[index]) {
+			/* Round toward plus infinity: 1.0 plus the smallest
+			 * denormal is the next double after 1.0. */
+			auto cpu = fp_state(0x0040'0000U);
+			entry = step(executor, machine, cpu);
+		}
+	}
+	for (int index = 0; index < 3; ++index) {
+		require_same_step(script[0][index], script[1][index]);
+		require_same_state(script[0][index], script[1][index]);
+	}
+	std::uint64_t sum = 0;
+	std::memcpy(&sum, script[1][2].cpu.vectors[0].bytes.data(), sizeof(sum));
+	require(sum == 0x3ff0'0000'0000'0001ULL);
+	require(script[1][0].counts.links == 1);
+	/* Each later run was two dispatches: the vector load, and the FP unit the
+	 * dispatcher entered after it left at its entry. */
+	for (int run = 1; run < 3; ++run)
+		require(script[1][run].dispatches == 2 &&
+			script[1][run].counts.links == 0);
 }
 
 /* CBNZ Xrt, to. */
@@ -357,6 +462,50 @@ void a_unit_is_not_linked_from_a_unit_that_sets_up_less_than_it_needs()
 {
 	return 0xb500'0000U |
 	       ((static_cast<std::uint32_t>((to - from) / 4U) & 0x7ffffU) << 5U) | rt;
+}
+
+/* A loop in two units, the second of which holds FP words after the loop's
+ * exit (as a superblock takes on what follows a loop's exit): the units are
+ * linked to each other, and a run of three thousand iterations, more than two
+ * dispatches of 4,096 instructions, takes a handful of dispatches, where a
+ * link refused for what the exit's words need sent every iteration through the
+ * dispatcher. */
+void a_loop_whose_unit_holds_fp_words_after_its_exit_is_linked()
+{
+	constexpr std::uint32_t sub_x2_one = 0xd100'0442U;
+	constexpr std::uint32_t scvtf_d0_x2 = 0x9e62'0040U;
+	Image image;
+	/* P: add, b L.  L: sub, cbnz P, scvtf (the loop's exit), then the call. */
+	image.put(0, {add_x0(1), branch_to(at(4), at(page))});
+	image.put(page, {sub_x2_one,
+			 compare_branch_nonzero(2, at(page + 4), at(0)),
+			 scvtf_d0_x2, svc});
+	Step cold[2];
+	Step warm[2];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 2};
+		auto executor = make_executor(backend);
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		for (auto *out : {&cold[index], &warm[index]}) {
+			auto cpu = fp_state(0);
+			cpu.registers[0] = 0;
+			cpu.registers[2] = 3000;
+			*out = step(executor, machine, cpu);
+		}
+	}
+	for (int index = 0; index < 2; ++index) {
+		require_same_step(index == 0 ? cold[0] : warm[0],
+				  index == 0 ? cold[1] : warm[1]);
+		require_same_state(index == 0 ? cold[0] : warm[0],
+				   index == 0 ? cold[1] : warm[1]);
+	}
+	require(warm[1].event == Event::system_call && warm[1].x0 == 3000);
+	/* 4 instructions a pass, then the exit's two: 12,002 in all, over three
+	 * dispatches of 4,096, with a guard exit after each. */
+	require(warm[1].executed == 12'002);
+	require(cold[1].counts.link_refusals == 0 &&
+		warm[1].counts.link_refusals == 0);
+	require(warm[1].dispatches <= 8);
 }
 
 /* A unit with no store is linked to one that has them: the dispatch holds the
@@ -831,11 +980,13 @@ void a_whole_space_publication_between_the_two_history_reads_wipes_the_links()
 	require(final_x0[0] == 9 && final_x0[1] == final_x0[0]);
 }
 
-/* An indirect entry is trained only for a dispatch that sets up everything
- * the target needs: a unit of vector words reached by a register branch from
- * a unit that loads no vectors misses every time (a hit would enter it with
- * the host's vector registers as the last run left them, not the guest's). */
-void an_indirect_target_that_needs_the_vectors_is_not_trained_by_a_unit_that_loads_none()
+/* An indirect entry is trained for any target but one only a dispatch may
+ * enter: a unit of vector words reached by a register branch from a unit that
+ * loads no vectors misses the first time and is a hit after it, and the hit
+ * leaves at the unit's entry (it tests what its dispatch set up, and the
+ * dispatcher enters it again with the vectors loaded), so it never runs with
+ * the host's vector registers as the last run left them, not the guest's. */
+void an_indirect_target_that_needs_the_vectors_is_trained_and_leaves_at_its_entry_without_them()
 {
 	constexpr std::uint32_t add_v0_4s_v1_v2 = 0x4ea2'8420U;
 	Image image;
@@ -855,10 +1006,52 @@ void an_indirect_target_that_needs_the_vectors_is_not_trained_by_a_unit_that_loa
 	}
 	for (int pass = 0; pass < 3; ++pass) {
 		require_same(runs[0][pass], runs[1][pass]);
-		/* Every run missed, and none trained the vector unit. */
-		require(runs[1][pass].v2_counts.indirect_misses >= 1);
-		require(runs[1][pass].v2_counts.indirect_trains == 0);
+		if (pass == 0) {
+			/* The first run missed and trained the vector unit. */
+			require(runs[1][pass].v2_counts.indirect_misses >= 1);
+			require(runs[1][pass].v2_counts.indirect_trains >= 1);
+		} else {
+			/* The others were hits that left at the unit's entry: the
+			 * integer unit, then the vector unit by a dispatch. */
+			require(runs[1][pass].v2_counts.indirect_misses == 0);
+			require(runs[1][pass].v2_counts.dispatches == 2);
+		}
 	}
+}
+
+/* An entry trained by a dispatch that set up nothing is a hit for one that set
+ * up the vectors and the FP environment: the keys of an executor's context do
+ * not carry what a dispatch sets up. */
+void an_indirect_entry_trained_by_one_dispatch_is_a_hit_for_another_that_set_up_more()
+{
+	constexpr std::uint32_t fadd_d0_d2_d1 = 0x1e61'2840U;
+	Image image;
+	/* X: adr x16, T, br x16.  Y: fadd, adr x16, T, br x16.  T: add, svc. */
+	image.put(0, {adr(16, at(0), at(2 * page)), branch_register(16)});
+	image.put(page, {fadd_d0_d2_d1, adr(16, at(page + 4), at(2 * page)),
+			 branch_register(16)});
+	image.put(2 * page, {add_x0(4), svc});
+	Step runs[2][3];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 3};
+		auto executor = make_executor(backend);
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		unsigned pass = 0;
+		for (const auto start : {code_base, code_base + page, code_base + page}) {
+			auto cpu = fp_state(0);
+			cpu.pc = start;
+			runs[index][pass++] = step(executor, machine, cpu);
+		}
+	}
+	for (int pass = 0; pass < 3; ++pass) {
+		require_same_step(runs[0][pass], runs[1][pass]);
+		require_same_state(runs[0][pass], runs[1][pass]);
+	}
+	/* X trained T. Y's dispatch set up more, and its indirect branch hit. */
+	require(runs[1][0].counts.indirect_trains == 1);
+	require(runs[1][1].counts.indirect_misses == 0);
+	require(runs[1][2].counts.indirect_misses == 0 &&
+		runs[1][2].dispatches == 1);
 }
 
 /* The address spaces of an executor beyond its link contexts (64) take
@@ -1126,7 +1319,10 @@ int main(int argc, char **argv)
 	ROW(a_pool_of_one_edge_refuses_the_second_link_and_the_dispatcher_resets);
 	ROW(a_changed_target_is_recompiled_and_its_source_unlinked);
 	ROW(a_unit_on_a_changed_page_with_its_own_words_unchanged_is_recompiled);
-	ROW(a_unit_is_not_linked_from_a_unit_that_sets_up_less_than_it_needs);
+	ROW(a_unit_that_needs_the_fp_state_is_linked_and_leaves_at_its_entry_without_it);
+	ROW(a_chain_with_the_vectors_links_through_an_integer_unit_into_a_vector_unit);
+	ROW(a_native_fp_unit_entered_from_a_vectors_only_dispatch_leaves_at_its_entry);
+	ROW(a_loop_whose_unit_holds_fp_words_after_its_exit_is_linked);
 	ROW(a_store_free_unit_is_linked_to_a_unit_that_stores);
 	ROW(a_store_free_unit_trains_an_indirect_target_that_stores);
 	ROW(a_site_is_not_linked_to_a_unit_of_another_mode);
@@ -1142,7 +1338,8 @@ int main(int argc, char **argv)
 	ROW(a_run_with_a_side_exit_is_not_entered_with_the_flags_the_caller_set);
 	ROW(a_flush_of_the_whole_space_wipes_the_links_of_its_context);
 	ROW(a_whole_space_publication_between_the_two_history_reads_wipes_the_links);
-	ROW(an_indirect_target_that_needs_the_vectors_is_not_trained_by_a_unit_that_loads_none);
+	ROW(an_indirect_target_that_needs_the_vectors_is_trained_and_leaves_at_its_entry_without_them);
+	ROW(an_indirect_entry_trained_by_one_dispatch_is_a_hit_for_another_that_set_up_more);
 	ROW(a_displaced_owners_patches_are_gone_before_it_runs_again);
 	ROW(a_displaced_owner_returning_does_not_make_a_unit_list_loop);
 	if (rows_run == 0) {

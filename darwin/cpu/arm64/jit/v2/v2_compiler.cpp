@@ -8,6 +8,7 @@
 #include "cpu/arm64/jit/v2/v2_system.hpp"
 #include "cpu/host_capabilities.hpp"
 
+#include <algorithm>
 #include <array>
 #include <optional>
 
@@ -567,6 +568,19 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 	return targets;
 }
 
+/* Whether `word` may be one whose lowering holds the guest's vectors or its
+ * FP environment (UnitBuilder::note_vectors, note_fp_environment): Advanced
+ * SIMD and floating-point data processing, SIMD&FP loads and stores, and the
+ * moves of FPCR and FPSR. A unit with such a word keeps the words of the
+ * entry's test; a unit whose lowering finds one that this missed is not
+ * placed (UnitBuilder::finish). */
+[[nodiscard]] constexpr bool may_need_fp(std::uint32_t word) noexcept
+{
+	return ((word >> 25) & 7U) == 7U ||
+	       (((word >> 25) & 5U) == 4U && (word & (1U << 26)) != 0U) ||
+	       (word & 0xffdf'ffc0U) == 0xd51b'4400U;
+}
+
 } // namespace
 
 bool lowers(std::uint32_t word) noexcept
@@ -616,6 +630,10 @@ void lower_unit(UnitBuilder &unit,
 		unit.fail();
 		return;
 	}
+	/* The test of the dispatch's FP setup follows the charge, in a unit
+	 * that may need it. */
+	if (std::any_of(words.begin(), words.end(), may_need_fp))
+		unit.reserve_entry_test();
 	if (const auto run = decode_exclusive_run(words);
 	    run && run->length == words.size()) {
 		lower_exclusive_run(unit, words, *run);

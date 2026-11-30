@@ -150,17 +150,11 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     return nullptr;
   }
   register_sites(v2_context_->sites, unit, installed.code);
-  /* What a dispatch sets up that the unit needs, which a link to it checks
-   * against the source's: the floating-point state and environment. The
-   * store publication is no need: every dispatch holds it (run_v2_block). */
-  const auto needs = link_state_requirements(unit.uses_vectors(),
-                                             unit.uses_fp_environment());
   const auto id = links.patches.add_unit(
       {.key = key,
        .entry = installed.code,
        .code_bytes = static_cast<std::uint32_t>(unit.words().size_bytes()),
        .span_bytes = static_cast<std::uint16_t>(4U * length),
-       .needs = needs,
        .dispatch_only = unit.restores_entry_state()});
   if (id == v2::no_unit) {
     /* An arena that was reset without the cache (it never is): start over. */
@@ -358,7 +352,6 @@ void JitExecutor::Implementation::v2_prepare_entry(
   auto &context = links.patches.context(index);
   const auto unit = static_cast<v2::UnitId>(block.internal_entry);
   const bool listed = links.patches.activate(unit, index, context.epoch);
-  const auto needs = links.patches.needs_of(unit);
   const auto pending = links.pending;
   links.pending = {};
   /* The exit is the one this run is for: the same vCPU, address space and
@@ -391,9 +384,9 @@ void JitExecutor::Implementation::v2_prepare_entry(
          * dispatch, before any unit is entered. */
         links.reset_pending = true;
         break;
-      case v2::LinkOutcome::requirements:
+      case v2::LinkOutcome::other_mode:
 #if UML_JIT_MEASUREMENT
-        ++measurement_.v2_link_refusals_requirements;
+        ++measurement_.v2_link_refusals_mode;
 #endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_link_refusals;
@@ -419,8 +412,9 @@ void JitExecutor::Implementation::v2_prepare_entry(
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       ++cache_validation_diagnostics_.v2_indirect_misses;
 #endif
-      /* The entry is for a dispatch that sets up what the unit needs. */
-      if (!links.patches.dispatch_only(unit) && (needs & ~pending.setup) == 0U &&
+      /* Any unit but one that only a dispatch may enter: the unit tests
+       * what it needs of the dispatch at its own entry. */
+      if (!links.patches.dispatch_only(unit) &&
           links.indirect.train(translation_key_pc(block_key),
                                pending.tag_bits,
                                links.patches.entry_of(unit), unit)) {
@@ -430,9 +424,8 @@ void JitExecutor::Implementation::v2_prepare_entry(
       }
     }
   }
-  links.setup = needs;
-  links.tag_bits = v2::indirect_tag_bits(
-      links.indirect.tag_for(context, needs), translation_key_mode(block.key));
+  links.tag_bits = v2::indirect_tag_bits(links.indirect.tag_for(context),
+                                         translation_key_mode(block.key));
   v2_context_->itab = links.indirect.entries();
   v2_context_->tag = links.tag_bits;
 }
@@ -460,7 +453,6 @@ void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
       .code_changes = code_changes,
       .epoch = links.patches.context(index).epoch,
       .context = index,
-      .setup = links.setup,
       .tag_bits = links.tag_bits,
   };
   /* A site no unit holds is nothing to link. */
@@ -473,7 +465,10 @@ void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
  * q0-q31, which the trampoline loads from CpuState: the lazily loaded image
  * is made current first, and the guest's FP environment is live in the
  * host's registers where the unit computes in floating point, as a legacy
- * block's is (the dispatch's restore commits it at the end of the run). */
+ * block's is (the dispatch's restore commits it at the end of the run). The
+ * flags say which of the two the dispatch set up: a unit entered by a link or
+ * an indirect hit tests them at its entry, and leaves before it ran anything
+ * when they are not what it needs. */
 void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
                                                       const CompiledBlock &block) {
   v2_context_->flags = 0;
@@ -481,8 +476,10 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
     return;
   cpu.access_fp_state();
   v2_context_->flags = UML_V2_FLAG_VECTORS;
-  if (block.native_fp)
+  if (block.native_fp) {
     activate_native_fp_environment(cpu);
+    v2_context_->flags |= UML_V2_FLAG_NATIVE_FP;
+  }
 }
 
 [[nodiscard]] Event JitExecutor::Implementation::enter_v2_unit(
@@ -494,6 +491,16 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 #endif
 #if UML_JIT_MEASUREMENT
   ++measurement_.v2_dispatches;
+  /* The run before left at this PC with nothing to link, and the unit needs
+   * more than that run set up: a unit it entered left at its entry. */
+  {
+    const std::uint64_t needs =
+        (block.accesses_fp_state ? std::uint64_t{UML_V2_FLAG_VECTORS} : 0U) |
+        (block.native_fp ? std::uint64_t{UML_V2_FLAG_NATIVE_FP} : 0U);
+    if (measured_exit_pc_ == cpu.pc && (needs & ~measured_exit_flags_) != 0U)
+      ++measurement_.v2_guard_exits;
+    measured_exit_pc_ = ~std::uint64_t{0};
+  }
 #endif
   const auto *code = reinterpret_cast<const void *>(callable_address(
       reinterpret_cast<const void *>(block.function)));
@@ -531,6 +538,16 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   debug_check_host_streaming_state(host_capabilities_);
   const auto [event, retired] = unpack_jit_result(result);
   executed = retired;
+#if UML_JIT_MEASUREMENT
+  /* An exit that is no link site, indirect miss or charge that failed (a
+   * run whose budget is spent retired nearly all of it). */
+  if (event == Event::continued && v2_context_->site == nullptr &&
+      v2_context_->indirect_miss == 0U &&
+      retired + v2::maximum_unit_instructions <= maximum_chain_instructions) {
+    measured_exit_pc_ = cpu.pc;
+    measured_exit_flags_ = v2_context_->flags;
+  }
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   cache_validation_diagnostics_.v2_retired += retired;
   if (entered_superblock)

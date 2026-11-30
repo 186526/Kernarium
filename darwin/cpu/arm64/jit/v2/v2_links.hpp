@@ -33,8 +33,7 @@ struct PendingLink final {
 	std::uint64_t code_changes{};
 	std::uint64_t epoch{};
 	unsigned context{};
-	/* What the dispatch that led here set up, and its tag. */
-	std::uint8_t setup{};
+	/* The tag of the dispatch that led here. */
 	std::uint64_t tag_bits{};
 };
 
@@ -60,8 +59,7 @@ struct LinkState final {
 	/* Whether the dispatcher makes links and trains the table (a diagnostics
 	 * executor may run units unlinked). */
 	bool enabled{true};
-	/* The tag and requirements of the dispatch that is running. */
-	std::uint8_t setup{};
+	/* The tag of the dispatch that is running. */
 	std::uint64_t tag_bits{};
 
 	/* The word writer of the link table: the arena's, which gives the word
@@ -86,7 +84,6 @@ struct LinkState final {
 		indirect.clear();
 		pending = {};
 		reset_pending = false;
-		setup = 0;
 		tag_bits = 0;
 	}
 };

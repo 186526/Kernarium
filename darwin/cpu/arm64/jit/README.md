@@ -192,8 +192,13 @@ run, split at a back-edge's target; the helper runs its first access alone and
 the unit leaves), and SP's alignment is tested once on each path through a
 unit. The dispatcher
 links a unit's direct exits to the units they lead to, patching only `nop` to
-`b` words through the arena's writer; an indirect branch probes a table of
-targets keyed by address space, mode and requirements; a change to guest code
+`b` words through the arena's writer, to a unit of the same mode; an indirect
+branch probes a table of targets keyed by address space and mode; a unit that
+holds SIMD&FP words tests at its entry that its dispatch set up the guest's
+vectors and, where it computes in floating point, its FP environment, and
+leaves before it ran anything when it did not, so a link or an indirect hit
+may enter it from a unit that set up less and the dispatcher enters it again;
+a change to guest code
 retires the units it touches and takes back the links to them; a full table
 of units recycles the cache when the next unit is compiled, and a full table
 of links at the next dispatch, each before any unit is entered. A
@@ -283,7 +288,8 @@ into the executor a product links: counters of the guest instructions each
 path retires (v2 units, legacy blocks, the ahead-of-time series and its
 steps), the cost of compiling on each backend, how often each table
 recycled the cache, and the links v2 made and refused (by whether the
-target needs more than the source sets up), with a reporter that writes their sum over the process's
+target is of another mode), the indirect misses and the (estimated) exits at
+a unit's entry test, with a reporter that writes their sum over the process's
 executors to stderr as one `JITMEAS` line every ten seconds and at exit. It
 is the build for a phone measurement and holds no test hook.
 `scripts/check-no-aot-diagnostics.py` refuses it in every package that does
