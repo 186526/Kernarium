@@ -10,10 +10,14 @@ import Testing
 /// What `dumpsys activity lru` prints of a few processes: Chrome's GPU service
 /// (a client of an activity, no activities of its own), the browser (activities),
 /// a persistent app service, and the system's.
-private func lruText(_ entries: [(pid: UInt32, name: String, uid: String, label: String, act: String)]) -> String {
+private func lruText(
+    _ entries: [(pid: UInt32, name: String, uid: String, label: String, act: String)], state: String = "TRNB",
+    states: [UInt32: String] = [:]
+) -> String {
     let lines = entries.map { entry in
         let suffix = entry.act.isEmpty ? "" : " act:\(entry.act)"
-        return "  #\(entry.pid % 90): \(entry.label) TRNB -------TI \(entry.pid):\(entry.name)/\(entry.uid)\(suffix)"
+        let state = states[entry.pid] ?? state
+        return "  #\(entry.pid % 90): \(entry.label) \(state) -------TI \(entry.pid):\(entry.name)/\(entry.uid)\(suffix)"
     }
     // The launcher is in every list the guest prints, with the activities it hosts.
     let launcher = "  #98: home     HOME --------I 1559:org.lineageos.setupwizard/1000 act:activities|recents"
@@ -34,6 +38,36 @@ private func command(of name: String) -> String { String(name.suffix(15)) }
 
 /// `command(of:)` where a closure's own `command` hides it.
 private func kernelCommand(of name: String) -> String { command(of: name) }
+
+/// One process as `ServiceHosts.command` prints it: its record, its line of the
+/// importance section, and the line that names where its importance comes from.
+private func hostsText(
+    pid: UInt32, name: String, uid: String, types: String = "0x200", flagged: Bool? = nil,
+    source: String? = "4100:com.android.chrome/u0a126"
+) -> String {
+    var lines = [
+        "  *APP* UID 10126 ProcessRecord{4a1c2d3 \(pid):\(name)/\(uid)}",
+        "    currentHostingComponentTypes=\(types) historicalHostingComponentTypes=0x220",
+    ]
+    if let flagged { lines.append("    mHasForegroundServices=\(flagged) forcingToImportant=null") }
+    lines.append("    Proc #24: prcp     F/ /FGS  ---NFUATI  t: 0 \(pid):\(name)/\(uid) (service)")
+    if let source { lines.append("        com.android.chrome/.Service<=Proc{\(source)}") }
+    return lines.joined(separator: "\n")
+}
+
+/// Chrome's GPU process while the browser plays, as the phone's own
+/// `dumpsys activity lru` printed it (the browser's own process and its
+/// sandboxed renderer are "FGS" too).
+private let chromeGpuForegroundLine =
+    "  #24: prcp     FGS  ---NFUATI 2317:com.android.chrome:privileged_process0/u0a128 act:client"
+
+/// What the guest prints of that process in the services' records. INFERRED
+/// from the records of other bound services (a hosting type 0x200, no
+/// foreground-services line, an importance that comes from the browser's own
+/// process of the same uid); the phone stay confirms it.
+private let chromeGpuForegroundHosts = hostsText(
+    pid: 2317, name: "com.android.chrome:privileged_process0", uid: "u0a128",
+    source: "2256:com.android.chrome/u0a128")
 
 private func playerLine(pid: UInt32, state: String, uid: UInt32 = 10129) -> String {
     "  AudioPlaybackConfiguration piid:71 deviceIds:[] type:android.media.AudioTrack u/pid:\(uid)/\(pid) state:\(state) attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x0 tags= bundle=null sessionId:0 mutedState:none"
@@ -136,7 +170,7 @@ private final class Harness: @unchecked Sendable {
     let canAsk = AskBox()
 
     init(processes: [(pid: UInt32, name: String, uid: String, label: String, act: String)] = [gpuProcess()],
-         playing: [UInt32] = []) {
+         playing: [UInt32] = [], state: String = "TRNB", states: [UInt32: String] = [:], hosts: String = "") {
         let box = waiters
         let canAsk = canAsk
         let sink = LogSink()
@@ -144,7 +178,7 @@ private final class Harness: @unchecked Sendable {
             shell: shell, readWaiters: { box.read() }, guestCanBeAsked: { canAsk.value },
             wait: { _ in try? await Task.sleep(for: .milliseconds(20)) }, log: { sink.add($0) })
         self.sink = sink
-        shell.answer(Self.script(processes: processes, playing: playing))
+        shell.answer(Self.script(processes: processes, playing: playing, state: state, states: states, hosts: hosts))
     }
 
     private let sink: LogSink
@@ -168,12 +202,17 @@ private final class Harness: @unchecked Sendable {
     }
 
     static func script(
-        processes: [(pid: UInt32, name: String, uid: String, label: String, act: String)], playing: [UInt32]
+        processes: [(pid: UInt32, name: String, uid: String, label: String, act: String)], playing: [UInt32],
+        state: String = "TRNB", states: [UInt32: String] = [:], hosts: String = ""
     ) -> ScriptedShell.Script {
-        let listing = lruText(processes)
+        let listing = lruText(processes, state: state, states: states)
         let players = audioDump(playing.map { playerLine(pid: $0, state: "started") })
         return { command, _ in
             if command == AndroidProcessList.command { return GuestShellOutput(text: listing, exitCode: 0) }
+            if command == ServiceHosts.command {
+                // The filter's status: 1 when it kept no line.
+                return GuestShellOutput(text: hosts, exitCode: hosts.isEmpty ? 1 : 0)
+            }
             if command == AudioPlaybackList.command { return GuestShellOutput(text: players, exitCode: 0) }
             if command.hasPrefix("cat /proc/"), command.hasSuffix("/comm"),
                 let pid = UInt32(command.dropFirst("cat /proc/".count).dropLast("/comm".count))
@@ -340,28 +379,45 @@ struct HeldGPUFreezePolicyTests {
         #expect(verdict(processes: [gpuProcess(act: "client")]) == .freeze)
     }
 
-    /// Red: a process that runs a foreground service, or is bound to one, is
-    /// frozen with its notification up and its work stopped. The lines are the
-    /// guest's own (the first two as `dumpsys activity lru` prints them for
-    /// Android's extension services and for the music player's service); the
-    /// third is the player's line with its activities taken away.
-    @Test func aForegroundServiceIsNeverFrozen() {
+    /// Red: a process that runs a foreground service of its own, or whose
+    /// foreground comes from another app's or the system's, is frozen with its
+    /// notification up and its work stopped; so is one whose record the guest
+    /// did not give. The lines are the guest's own as `dumpsys activity lru`
+    /// prints them for Android's extension services and for the music player's
+    /// service; their records are shaped after the guest's.
+    @Test func aForegroundServiceIsNeverFrozen() throws {
         let lines = [
-            ("  #21: vis      BFGS ---NFUATI 2139:android.ext.services/u0a115", "android.ext.services"),
-            ("  #36: fg   +50 FGS  ---NFUATI 2222:org.lineageos.twelve/u0a84", "org.lineageos.twelve"),
+            (
+                "  #21: vis      BFGS ---NFUATI 2139:android.ext.services/u0a115", "android.ext.services",
+                hostsText(
+                    pid: 2139, name: "android.ext.services", uid: "u0a115", types: "0x200", source: "585:system/1000"),
+                HeldGPUFreezePolicy.Refusal.foregroundThroughAnother
+            ),
+            (
+                "  #36: fg   +50 FGS  ---NFUATI 2222:org.lineageos.twelve/u0a84", "org.lineageos.twelve",
+                hostsText(
+                    pid: 2222, name: "org.lineageos.twelve", uid: "u0a84", types: "0x100", flagged: true,
+                    source: "2230:org.lineageos.twelve/u0a84"),
+                HeldGPUFreezePolicy.Refusal.foregroundService
+            ),
         ]
-        for (line, name) in lines {
+        for (line, name, dump, refusal) in lines {
             let processes = AndroidProcessList.parse(line)
-            let process = try! #require(processes.first)
+            let process = try #require(processes.first)
             #expect(process.isForegroundService, "\(line)")
             let waiter = GPUWaiter(pid: process.pid, command: command(of: name))
-            #expect(HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: []) == .refuse(.foregroundService), "\(line)")
+            let hosts = ServiceHosts.parse(dump)
+            #expect(
+                HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: [], hosts: hosts) == .refuse(refusal),
+                "\(line)")
+            // No records, or none for the process: nothing says the foreground
+            // is not its own.
+            #expect(
+                HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: [], hosts: nil)
+                    == .refuse(.foregroundService), "\(line) with no records")
         }
         // Every other state the guest lists stays eligible, whatever its
-        // label: Chrome's GPU service is a bound service of the browser, and
-        // only these two states say a foreground service is involved. (The
-        // lines below are shaped after the guest's, with the name of that
-        // service; its own line is read on the device, not taken from a log.)
+        // label: only these two states say a foreground service is involved.
         for label in ["fg", "vis", "prcp", "prcl", "cch", "svc"] {
             for state in ["TOP", "BTOP", "IMPF", "IMPB", "TRNB", "SVC", "RCVR", "HEAVY", "BACK", "LAST", "CAC", "CACC", "CEM", "HOME", "PER"] {
                 let line = "  #12: \(label)      \(state) ---------- 4160:com.android.chrome:privileged_process0/u0a126 act:client"
@@ -369,8 +425,90 @@ struct HeldGPUFreezePolicyTests {
                 #expect(processes.first?.isForegroundService == false, "\(label) \(state)")
                 let verdict = HeldGPUFreezePolicy.verdict(for: gpuWaiter, processes: processes, playing: [])
                 #expect(verdict == .freeze, "a service process labelled \(label) in state \(state): \(verdict)")
+                #expect(!HeldGPUFreezePolicy.needsServiceHosts(for: gpuWaiter, processes: processes, playing: []))
             }
         }
+    }
+
+    /// Red: Chrome's GPU process, foreground only because the browser's own
+    /// service binds it, is refused with the browser's foreground service, or
+    /// frozen without the records that say so.
+    @Test func aGpuProcessThatIsForegroundOnlyThroughItsBrowserIsFrozen() throws {
+        let waiter = GPUWaiter(pid: 2317, command: chromeGpuCommand)
+        for line in [chromeGpuForegroundLine, chromeGpuForegroundLine.replacingOccurrences(of: "FGS", with: "BFGS")] {
+            let processes = AndroidProcessList.parse(line)
+            #expect(HeldGPUFreezePolicy.needsServiceHosts(for: waiter, processes: processes, playing: []))
+            let hosts = ServiceHosts.parse(chromeGpuForegroundHosts)
+            #expect(HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: [], hosts: hosts) == .freeze, "\(line)")
+            #expect(
+                HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: [], hosts: nil) == .refuse(.foregroundService),
+                "frozen without the records: \(line)")
+        }
+    }
+
+    /// Red: a process with a foreground service of its own is frozen because
+    /// its importance comes from its own app: either marker refuses it.
+    @Test func aProcessWithItsOwnForegroundServiceIsRefusedByEitherMarker() throws {
+        let line = "  #11: prcp     FGS  ---NFU-TI 1773:org.lineageos.etar/u0a77"
+        let processes = AndroidProcessList.parse(line)
+        let waiter = GPUWaiter(pid: 1773, command: command(of: "org.lineageos.etar"))
+        func verdict(_ types: String, flagged: Bool?) -> HeldGPUFreezePolicy.Verdict {
+            let dump = hostsText(
+                pid: 1773, name: "org.lineageos.etar", uid: "u0a77", types: types, flagged: flagged,
+                source: "1800:org.lineageos.etar/u0a77")
+            return HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: [], hosts: ServiceHosts.parse(dump))
+        }
+        #expect(verdict("0x100", flagged: nil) == .refuse(.foregroundService), "the hosting bit alone")
+        #expect(verdict("0x200", flagged: true) == .refuse(.foregroundService), "the foreground-services line alone")
+        #expect(verdict("0x300", flagged: true) == .refuse(.foregroundService), "both")
+        // Neither marker, and an importance from its own app: frozen.
+        #expect(verdict("0x200", flagged: false) == .freeze)
+        #expect(verdict("0x200", flagged: nil) == .freeze)
+    }
+
+    /// Red: an importance that comes from the system, from another app, from
+    /// nothing the records name or from the process itself is taken for the
+    /// app's own.
+    @Test func aForegroundThatDoesNotComeFromItsOwnAppIsRefused() throws {
+        let processes = AndroidProcessList.parse(chromeGpuForegroundLine)
+        let waiter = GPUWaiter(pid: 2317, command: chromeGpuCommand)
+        func verdict(source: String?) -> HeldGPUFreezePolicy.Verdict {
+            let dump = hostsText(
+                pid: 2317, name: "com.android.chrome:privileged_process0", uid: "u0a128", source: source)
+            return HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: [], hosts: ServiceHosts.parse(dump))
+        }
+        #expect(verdict(source: "585:system/1000") == .refuse(.foregroundThroughAnother), "the system's process")
+        #expect(verdict(source: "2300:com.example.other/u0a77") == .refuse(.foregroundThroughAnother), "another app's process")
+        #expect(verdict(source: nil) == .refuse(.foregroundService), "no source line")
+        #expect(verdict(source: "2317:com.android.chrome:privileged_process0/u0a128") == .refuse(.foregroundService), "the process itself")
+        #expect(verdict(source: "2256:com.android.chrome/u0a128") == .freeze, "the app's own other process")
+        // The records of other processes only, or none the parser knows.
+        let others = ServiceHosts.parse(hostsText(pid: 2300, name: "com.example.other", uid: "u0a77"))
+        #expect(
+            HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: [], hosts: others) == .refuse(.foregroundService),
+            "a record the guest did not give")
+        #expect(
+            HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: [], hosts: [:]) == .refuse(.foregroundService))
+    }
+
+    /// Red: a foreground service is freed of the other conditions: sound, the
+    /// activities of its own, or a pid that is another process now.
+    @Test func theOtherRulesStillRefuseAForegroundService() throws {
+        let waiter = GPUWaiter(pid: 2317, command: chromeGpuCommand)
+        let hosts = ServiceHosts.parse(chromeGpuForegroundHosts)
+        let activities = AndroidProcessList.parse(
+            chromeGpuForegroundLine.replacingOccurrences(of: "act:client", with: "act:activities|recents"))
+        #expect(
+            HeldGPUFreezePolicy.verdict(for: waiter, processes: activities, playing: [], hosts: hosts) == .refuse(.hostsActivities))
+        #expect(!HeldGPUFreezePolicy.needsServiceHosts(for: waiter, processes: activities, playing: []), "read for a refused process")
+        let processes = AndroidProcessList.parse(chromeGpuForegroundLine)
+        #expect(
+            HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: [2317], hosts: hosts) == .refuse(.playsSound))
+        #expect(!HeldGPUFreezePolicy.needsServiceHosts(for: waiter, processes: processes, playing: [2317]))
+        let reused = GPUWaiter(pid: 2317, command: "other.process")
+        #expect(
+            HeldGPUFreezePolicy.verdict(for: reused, processes: processes, playing: [], hosts: hosts) == .refuse(.anotherProcess))
+        #expect(!HeldGPUFreezePolicy.needsServiceHosts(for: reused, processes: processes, playing: []))
     }
 
     /// Red: a pid the guest reused (another name) frozen, or a name compared
@@ -718,6 +856,125 @@ struct HeldGPUFreezeSessionTests {
             let thaw = await session.unfreeze()
             #expect(thaw.thawed == (landing.hasPrefix("am freeze") ? 1 : 0), "\(landing): \(harness.shell.commands)")
         }
+    }
+
+    private func foregroundHarness(
+        processes: [(pid: UInt32, name: String, uid: String, label: String, act: String)] = [gpuProcess()],
+        playing: [UInt32] = [], states: [UInt32: String] = [4160: "FGS"], hosts: String? = nil
+    ) -> Harness {
+        let dump = hosts ?? hostsText(pid: 4160, name: chromeGpu.name, uid: chromeGpu.uid)
+        return Harness(processes: processes, playing: playing, states: states, hosts: dump)
+    }
+
+    /// Red: the services' records read at every tick, or not read for a
+    /// foreground service, which is then frozen and thawed like any other.
+    @Test func aTickWithAForegroundCandidateReadsTheServicesOnceAndFreezesIt() async {
+        let harness = foregroundHarness()
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        #expect(harness.shell.count(of: ServiceHosts.command) == 1, "\(harness.shell.commands)")
+        #expect(harness.freezeCommands == ["am freeze --sticky 4160"])
+        // The waiter is decided: nothing is asked of the guest again.
+        let asked = harness.shell.commands.count
+        await harness.session.tick()
+        await harness.session.tick()
+        #expect(harness.shell.commands.count == asked, "a decided waiter was asked about again")
+        let thaw = await harness.thaw()
+        #expect(thaw.thawed == 1 && harness.unfreezeCommands == ["am unfreeze 4160"])
+    }
+
+    /// Red: the records read in a tick that has no foreground service to
+    /// judge: none, or only waiters that another rule refuses first.
+    @Test func noServicesAreReadWithoutAForegroundCandidate() async {
+        let plain = Harness()
+        plain.hold([gpuWaiter])
+        await plain.session.tick()
+        #expect(plain.shell.count(of: ServiceHosts.command) == 0 && plain.freezeCommands == ["am freeze --sticky 4160"])
+        let activities = foregroundHarness(processes: [gpuProcess(act: "activities|recents")])
+        activities.hold([gpuWaiter])
+        await activities.session.tick()
+        #expect(activities.shell.count(of: ServiceHosts.command) == 0 && activities.freezeCommands.isEmpty, "a process with activities")
+        let sound = foregroundHarness(playing: [4160])
+        sound.hold([gpuWaiter])
+        await sound.session.tick()
+        #expect(sound.shell.count(of: ServiceHosts.command) == 0 && sound.freezeCommands.isEmpty, "a process that plays")
+    }
+
+    /// Red: a read that failed decides the waiter, or is not read again.
+    @Test func aServicesReadThatFailsIsReadAgainAtTheNextTick() async {
+        for failure in [nil, GuestShellOutput(text: "", exitCode: 2)] {
+            let harness = foregroundHarness()
+            let good = Harness.script(
+                processes: [gpuProcess()], playing: [], state: "TRNB", states: [4160: "FGS"],
+                hosts: hostsText(pid: 4160, name: chromeGpu.name, uid: chromeGpu.uid))
+            harness.shell.answer { command, nth in
+                if command == ServiceHosts.command, nth == 0 {
+                    if let failure { return failure }
+                    throw ShellFailure()
+                }
+                return try good(command, nth)
+            }
+            harness.hold([gpuWaiter])
+            await harness.session.tick()
+            #expect(harness.freezeCommands.isEmpty, "frozen without the records")
+            #expect(await harness.session.counts.refusals == 0, "a failed read decided the waiter")
+            await harness.session.tick()
+            #expect(harness.shell.count(of: ServiceHosts.command) == 2)
+            #expect(harness.freezeCommands == ["am freeze --sticky 4160"], "the waiter was not frozen at the next tick")
+        }
+    }
+
+    /// Red: records that are not understood freeze the waiter, are read again
+    /// for it, or take the waiters that need no records with them.
+    @Test func aServicesReadThatIsNotUnderstoodRefusesTheForegroundWaitersForTheHold() async {
+        let processes = [gpuProcess(), (UInt32(4170), "com.example.two", "u0a119", "cch", "")]
+        let harness = foregroundHarness(processes: processes, hosts: "")
+        harness.hold([gpuWaiter, GPUWaiter(pid: 4170, command: "com.example.two")])
+        await harness.session.tick()
+        #expect(harness.freezeCommands == ["am freeze --sticky 4170"], "the foreground waiter was frozen, or the other one was not")
+        #expect(await harness.session.counts.refusals == 1)
+        await harness.session.tick()
+        await harness.session.tick()
+        #expect(harness.shell.count(of: ServiceHosts.command) == 1, "the records were read again for a refused waiter")
+        #expect(harness.freezeCommands == ["am freeze --sticky 4170"])
+        #expect(harness.logged.contains { $0.contains("not in a format the policy knows (1)") }, "\(harness.logged)")
+    }
+
+    /// Red: a release that lands while the records are read leaves the tick
+    /// to go on with the waiter: its comm is read, or it is frozen.
+    @Test func aReleaseDuringTheServicesReadEndsTheTick() async {
+        let harness = foregroundHarness()
+        let gate = harness.shell.hold(ServiceHosts.command)
+        harness.hold([gpuWaiter])
+        let ticking = Task { await harness.session.tick() }
+        await gate.callerHasCome()
+        harness.session.release()
+        await gate.open()
+        await ticking.value
+        #expect(harness.shell.commands.last == ServiceHosts.command, "a command followed the release: \(harness.shell.commands)")
+        #expect(!harness.session.mayHaveFrozen)
+    }
+
+    /// Red: the log counts the two refusals of a foreground service as one.
+    @Test func theLogTellsTheTwoForegroundRefusalsApart() async {
+        let processes = [
+            (UInt32(4170), "android.ext.services", "u0a115", "vis", ""),
+            (UInt32(4180), "org.lineageos.twelve", "u0a84", "fg", ""),
+        ]
+        let dump = [
+            hostsText(pid: 4170, name: "android.ext.services", uid: "u0a115", source: "585:system/1000"),
+            hostsText(pid: 4180, name: "org.lineageos.twelve", uid: "u0a84", types: "0x100", flagged: true, source: nil),
+        ].joined(separator: "\n")
+        let harness = Harness(processes: processes, states: [4170: "BFGS", 4180: "FGS"], hosts: dump)
+        harness.hold([
+            GPUWaiter(pid: 4170, command: command(of: "android.ext.services")),
+            GPUWaiter(pid: 4180, command: command(of: "org.lineageos.twelve")),
+        ])
+        await harness.session.tick()
+        #expect(harness.freezeCommands.isEmpty)
+        #expect(
+            harness.logged.contains { $0.contains("2 refused by the policy (1 with a foreground service, 1 foreground through another app)") },
+            "\(harness.logged)")
     }
 
     /// Red: the thaw of an earlier release, started late, ends the watch of a

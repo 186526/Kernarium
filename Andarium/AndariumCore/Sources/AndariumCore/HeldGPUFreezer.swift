@@ -210,9 +210,10 @@ public enum ServiceHosts {
 /// freezer stops such a process without the watchdog's clock running, and the
 /// app thaws it when the GPU is released. Only a process that can be frozen
 /// without the person or the media noticing is: it is an app's, not persistent,
-/// hosts no activity, plays no sound, runs no foreground service and is bound
-/// to none, and is still the process the runtime named (a pid the guest reused
-/// is another process).
+/// hosts no activity, plays no sound, runs no foreground service of its own
+/// (one that is foreground only through a service of its own app that is bound
+/// to it may be frozen), and is still the process the runtime named (a pid the
+/// guest reused is another process).
 public enum HeldGPUFreezePolicy {
     /// The most processes frozen in one hold.
     public static let freezesPerHold = 8
@@ -239,8 +240,12 @@ public enum HeldGPUFreezePolicy {
         /// Not an app's process: the system's, or the shell's.
         case notAnApp
         case persistent
-        /// Runs a foreground service, or is bound to one.
+        /// Runs a foreground service of its own, or is foreground through a
+        /// service whose record the guest did not give.
         case foregroundService
+        /// Foreground only because a process of another app, or the system,
+        /// runs a foreground service that is bound to it.
+        case foregroundThroughAnother
         case hostsActivities
         /// Its `act:` field is one the parser does not know.
         case activitiesUnknown
@@ -269,20 +274,55 @@ public enum HeldGPUFreezePolicy {
         return name.suffix(15) == wanted[...]
     }
 
-    /// Whether to freeze `waiter`: every condition holds, in the order of the
-    /// cheapest to read.
-    public static func verdict(
-        for waiter: GPUWaiter, processes: [AndroidProcess], playing: Set<UInt32>
-    ) -> Verdict {
+    /// How far a waiter gets through the conditions that need nothing but the
+    /// two listings.
+    private enum Screened {
+        case refuse(Refusal)
+        /// Not a foreground service: nothing more to read.
+        case freeze
+        /// "FGS" or "BFGS": it is frozen only when the services' records say
+        /// the foreground is not its own.
+        case foreground(AndroidProcess)
+    }
+
+    private static func screen(for waiter: GPUWaiter, processes: [AndroidProcess], playing: Set<UInt32>) -> Screened {
         guard let process = processes.first(where: { $0.pid == waiter.pid }) else { return .refuse(.notListed) }
         guard commandMatches(command: waiter.command, processName: process.name) else { return .refuse(.anotherProcess) }
         guard isApp(process) else { return .refuse(.notAnApp) }
         guard !process.isPersistent else { return .refuse(.persistent) }
-        guard !process.isForegroundService else { return .refuse(.foregroundService) }
         guard !process.activitiesUnknown else { return .refuse(.activitiesUnknown) }
         guard !process.hostsActivities else { return .refuse(.hostsActivities) }
         guard !playing.contains(process.pid) else { return .refuse(.playsSound) }
-        return .freeze
+        return process.isForegroundService ? .foreground(process) : .freeze
+    }
+
+    /// Whether the waiter passes every condition but the last, which needs the
+    /// services' records: the guest is asked for them only then.
+    public static func needsServiceHosts(for waiter: GPUWaiter, processes: [AndroidProcess], playing: Set<UInt32>) -> Bool {
+        if case .foreground = screen(for: waiter, processes: processes, playing: playing) { return true }
+        return false
+    }
+
+    /// Whether to freeze `waiter`: every condition holds, in the order of the
+    /// cheapest to read. A foreground service is frozen only when its record is
+    /// known, it runs no foreground service of its own, and its importance
+    /// comes from another process of its own app; anything else the guest did
+    /// not say is refused.
+    public static func verdict(
+        for waiter: GPUWaiter, processes: [AndroidProcess], playing: Set<UInt32>,
+        hosts: [UInt32: ServiceHosts.Host]? = nil
+    ) -> Verdict {
+        switch screen(for: waiter, processes: processes, playing: playing) {
+        case .refuse(let refusal):
+            return .refuse(refusal)
+        case .freeze:
+            return .freeze
+        case .foreground(let process):
+            guard let host = hosts?[process.pid], !host.runsForegroundService,
+                let source = host.source, source.pid != process.pid
+            else { return .refuse(.foregroundService) }
+            return source.uid == process.uid ? .freeze : .refuse(.foregroundThroughAnother)
+        }
     }
 
     /// The commands are made of the pid, a number, and nothing the guest says.
@@ -638,13 +678,36 @@ public actor HeldGPUFreezeSession {
         case .value(let value): playing = value
         }
         guard signals.isCurrent(generation) else { return }
+        // The services' records are read once, and only when a waiter passed
+        // everything else and is a foreground service: a failed read is read
+        // again next time, and one that is not understood refuses those waiters.
+        var judged = fresh
+        var hosts: [UInt32: ServiceHosts.Host]?
+        let candidates = judged.filter {
+            HeldGPUFreezePolicy.needsServiceHosts(for: $0, processes: processes, playing: playing)
+        }
+        if !candidates.isEmpty {
+            switch await serviceHosts() {
+            case .failed: return
+            case .unrecognized:
+                guard signals.isCurrent(generation) else { return }
+                refuseUnrecognized(candidates)
+                judged.removeAll { candidates.contains($0) }
+            case .value(let value): hosts = value
+            }
+            guard signals.isCurrent(generation) else { return }
+        }
         var frozenNow = 0
         var refusedNow = 0
-        for waiter in fresh {
-            switch HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: playing) {
-            case .refuse:
+        var foregroundNow = 0
+        var borrowedNow = 0
+        for waiter in judged {
+            switch HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: playing, hosts: hosts) {
+            case .refuse(let refusal):
                 book.refuse(waiter)
                 refusedNow += 1
+                if refusal == .foregroundService { foregroundNow += 1 }
+                if refusal == .foregroundThroughAnother { borrowedNow += 1 }
             case .freeze:
                 guard book.freezeRoom > 0 else {
                     book.refuse(waiter)
@@ -678,7 +741,9 @@ public actor HeldGPUFreezeSession {
                 frozenNow += 1
             }
         }
-        log("Andarium: guest GPU waiters: \(frozenNow) frozen, \(refusedNow) refused by the policy (\(book.counts.freezes) confirmed, \(book.counts.unconfirmedFreezes) unconfirmed in this run)")
+        let foreground = foregroundNow + borrowedNow == 0
+            ? "" : " (\(foregroundNow) with a foreground service, \(borrowedNow) foreground through another app)"
+        log("Andarium: guest GPU waiters: \(frozenNow) frozen, \(refusedNow) refused by the policy\(foreground) (\(book.counts.freezes) confirmed, \(book.counts.unconfirmedFreezes) unconfirmed in this run)")
     }
 
     private var currentGeneration: Int { signals.currentGeneration }
@@ -705,6 +770,16 @@ public actor HeldGPUFreezeSession {
         else { return .failed }
         guard AndroidProcessList.isRecognized(output.text) else { return .unrecognized }
         return .value(AndroidProcessList.parse(output.text))
+    }
+
+    /// The filter's status again: 1 says it kept no line at all, which a dump
+    /// of the activity manager's processes never is.
+    private func serviceHosts() async -> Listing<[UInt32: ServiceHosts.Host]> {
+        guard let output = try? await shell.run(ServiceHosts.command, limit: HeldGPUFreezePolicy.listingLimit),
+            output.exitCode == 0 || output.exitCode == 1
+        else { return .failed }
+        guard let hosts = ServiceHosts.parse(output.text) else { return .unrecognized }
+        return .value(hosts)
     }
 
     /// A pipeline's status is the filter's: 1 says it kept no line at all,

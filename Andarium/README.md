@@ -840,8 +840,10 @@ address space holds, so this is a fallback.
   another session or run became current while it waited; a card that waits to be
   taken away or replaced keeps the run it was shown for. While the GPU is held
   for a guest that keeps running, the app processes with a GPU request waiting
-  that have no activity, no sound, no foreground service and are not
-  persistent are frozen with Android's freezer, and thawed at every release
+  that have no activity, no sound, no foreground service of their own and are
+  not persistent (a process that is foreground only through its own app's
+  bound service, as Chrome's GPU process is while the browser plays, may be
+  frozen) are frozen with Android's freezer, and thawed at every release
   and again while the application is in front if Android did not
   (`HeldGPUFreezeSession`). The guest pauses once the
   media has ended, or once the guest has not told its session for 40 s (a read
