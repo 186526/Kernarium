@@ -75,6 +75,30 @@ struct NowPlayingPlanTests {
         #expect(plan(musicSession(), sounding: false) == nil)
     }
 
+    // MARK: Whether the card says paused
+
+    /// `showsPaused` is the card's own verdict: a card that shows and says
+    /// paused, and none else.
+    @Test func theCardSaysPausedExactlyWhenItShowsAndIsNotPlaying() throws {
+        var paused = MediaState()
+        paused.update(session: musicSession(), at: 100)
+        paused.apply(.outputStarted, at: 100)
+        paused.update(session: musicSession(state: AndroidPlayback.paused), at: 200)
+        #expect(NowPlayingPlan.showsPaused(state: paused, mode: .media, now: 201))
+        #expect(NowPlayingPlan.make(state: paused, mode: .media, now: 201)?.playback == .paused)
+        // Not in the Pause mode, and not once the card has gone.
+        #expect(!NowPlayingPlan.showsPaused(state: paused, mode: .pause, now: 201))
+        #expect(!NowPlayingPlan.showsPaused(state: paused, mode: .media, now: 200 + 601))
+        // A session that plays, a session that was never heard, and none.
+        #expect(!NowPlayingPlan.showsPaused(state: mediaState(musicSession(), at: 100), mode: .media, now: 101))
+        #expect(!NowPlayingPlan.showsPaused(state: mediaState(musicSession(), sounding: false), mode: .media, now: 101))
+        #expect(!NowPlayingPlan.showsPaused(state: MediaState(), mode: .media, now: 101))
+        // A session that says playing while no sound reaches the output.
+        var silent = mediaState(musicSession(), at: 100)
+        silent.apply(.outputStopped, at: 110)
+        #expect(NowPlayingPlan.showsPaused(state: silent, mode: .media, now: 200))
+    }
+
     @Test func theCardCarriesThePositionByAndroidsClockAndRewindsBackwards() throws {
         var state = MediaState()
         let session = musicSession(
@@ -213,6 +237,73 @@ struct NowPlayingPlanTests {
         // A playing session that offers only play has nothing either.
         #expect(op(.togglePlayPause, musicSession(actions: [.play])) == nil)
         #expect(op(.togglePlayPause, musicSession(actions: [.play]), sounding: false) == .play)
+    }
+
+    @Test func aToggleThatFollowsAToggleDoesNotAskForTheSameThingFromAStaleState() {
+        // The session plays; the first Toggle asks for the Pause, and the guest
+        // has not said so yet when the second comes.
+        var state = mediaState(musicSession(state: 3), sounding: true, at: 100)
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: state, now: 100) == .pause)
+        state.commandSent(.pause, at: 100)
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: state, now: 100.4) == .play)
+        state.commandSent(.play, at: 100.4)
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: state, now: 100.8) == .pause)
+        // The card still says what the output says.
+        let card = NowPlayingPlan.make(state: state, mode: .media, now: 100.8)
+        #expect(card?.playback == .playing)
+    }
+
+    @Test func aToggleAfterAPlayThatTheGuestHasNotHeardYetPauses() {
+        var state = mediaState(musicSession(state: 2), sounding: false, at: 100)
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: state, now: 100) == .play)
+        state.commandSent(.play, at: 100)
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: state, now: 100.3) == .pause)
+        // The guest answers that it plays, and the sound has not reached the
+        // output: the Play still stands.
+        state.update(session: musicSession(state: 3, title: "Tone 2"), at: 100.5)
+        #expect(!state.isPlayingNow(at: 100.5))
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: state, now: 100.6) == .pause)
+    }
+
+    @Test func aToggleDecidesFromTheStateAgainOnceTheGuestSaysOtherwiseOrTheBoundPasses() {
+        var state = mediaState(musicSession(state: 3), sounding: true, at: 100)
+        state.commandSent(.pause, at: 100)
+        // The guest paused, and the sound is still on the output for a while:
+        // the Pause stands, and the Toggle is a Play.
+        state.update(session: musicSession(state: 2), at: 100.4)
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: state, now: 100.5) == .play)
+        // The person plays in Android's own app: the Pause is no longer what
+        // the session will do.
+        state.update(session: musicSession(state: 3, title: "Tone 2"), at: 101)
+        state.apply(.outputStarted, at: 101)
+        #expect(state.transport == nil)
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: state, now: 101.1) == .pause)
+        // A command that nothing answers stands for its bound only.
+        var unanswered = mediaState(musicSession(state: 3), sounding: true, at: 200)
+        unanswered.commandSent(.pause, at: 200)
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: unanswered, now: 200 + MediaState.commandBound) == .play)
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: unanswered, now: 200 + MediaState.commandBound + 0.01) == .pause)
+        // A read that returns what the host already held answers nothing.
+        let held = musicSession(state: 3, source: .bridge, frame: 7)
+        var reread = mediaState(held, sounding: true, at: 300)
+        reread.commandSent(.pause, at: 300)
+        reread.update(session: held, at: 301)
+        #expect(NowPlayingPlan.op(for: .togglePlayPause, state: reread, now: 301.1) == .play)
+    }
+
+    @Test func onlyAPlayOrAPauseSaysWhatTheSessionWillDo() {
+        var state = mediaState(musicSession(state: 3), sounding: true, at: 100)
+        for op in [AndroidMediaOp.next, .previous, .fastForward, .rewind, .stop, .seek(positionMs: 5)] {
+            state.commandSent(op, at: 100)
+            #expect(state.transport == nil)
+        }
+        // A new guest run has no word of the last one's.
+        state.commandSent(.pause, at: 100)
+        state.quiesced(at: 101)
+        #expect(state.transport == nil)
+        state.commandSent(.pause, at: 102)
+        state.reset()
+        #expect(state.transport == nil)
     }
 
     @Test func aRelativeSkipIsResolvedAtTheTimeOfTheCommand() {

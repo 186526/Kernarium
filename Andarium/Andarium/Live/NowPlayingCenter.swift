@@ -68,10 +68,9 @@ final class NowPlayingCenter {
     private let sink: any NowPlayingInfoSink
     private let surface: any RemoteCommandSurface
     private let apps: any MediaAppLookup
-    /// The least time between two writes to iOS's Now Playing display: a guest
-    /// that changes its media at will gets no more writes than this allows, and
-    /// the last state it left is the one that is shown.
-    static let minimumInterval = 1.0
+    /// The least time between two writes to iOS's Now Playing display
+    /// (`NowPlayingPublication.minimumInterval`).
+    static let minimumInterval = NowPlayingPublication.minimumInterval
 
     private var publication = NowPlayingPublication()
     private var shown: NowPlayingPlan?
@@ -175,11 +174,12 @@ final class NowPlayingCenter {
         }
         // A change that comes inside the interval waits for its end and is
         // decided again then: every state in between is skipped, and the last
-        // one is shown.
+        // one is shown. A change of playing and paused waits for a quarter of
+        // a second at most.
         let takesCardAway = plan == nil && shown != nil
-        if let lastWrite, now - lastWrite < Self.minimumInterval, takesCardAway || publication.wouldPublish(plan, now: now) {
+        if let wait = publication.wait(for: plan, shown: shown, lastWrite: lastWrite, now: now) {
             deferred?.cancel()
-            deferred = timers.schedule(after: Self.minimumInterval - max(now - lastWrite, 0) + 0.01) { [weak self] in
+            deferred = timers.schedule(after: wait + 0.01) { [weak self] in
                 self?.deferred = nil
                 self?.refresh?()
             }
@@ -201,6 +201,7 @@ final class NowPlayingCenter {
         surface.enable(plan.commands)
         sink.info = Self.info(for: plan, artwork: artwork(for: plan))
         sink.state = plan.playback == .playing ? .playing : .paused
+        print("Andarium: Now Playing \(plan.playback == .playing ? "playing" : "paused") (rate \(plan.rate))")
     }
 
     /// Takes the card away, and asks no more commands of iOS.

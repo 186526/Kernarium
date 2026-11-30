@@ -192,6 +192,16 @@ public:
         std::uint32_t layerStride,
         const Box& box,
         std::uint64_t offset) noexcept;
+    /* A transfer to the host of a resource whose bytes the caller holds, as the
+     * guest's backing held them at the transfer's `offset`. */
+    [[nodiscard]] int transferResourceFromBytes(
+        std::uint32_t resourceId,
+        std::uint32_t contextId,
+        std::uint32_t level,
+        std::uint32_t stride,
+        std::uint32_t layerStride,
+        const Box& box,
+        std::span<const std::uint8_t> bytes) noexcept;
     [[nodiscard]] int readResourceRectangle(
         std::uint32_t resourceId,
         std::span<std::uint8_t> destination,

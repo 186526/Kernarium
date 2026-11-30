@@ -143,17 +143,37 @@ struct MediaChannelCoreTests {
         #expect(schedule.readFinished(now: 101.2) == .none)
     }
 
-    @Test func aSourceThatSaysItChangedIsReadWhetherOrNotSoundPlaysOneReadAtATimeAndNotWithinTheGap() {
+    @Test func aSourceThatSaysItChangedIsReadWhetherOrNotSoundPlaysOneReadAtATime() {
         var schedule = MediaReadScheduler()
         #expect(schedule.sourceChanged(now: 100) == .read)
-        // One more for what arrived meanwhile, after the gap, and no interval timer: no stream plays.
+        // One more for what arrived meanwhile, the moment the read returns, and
+        // no interval timer: no stream plays.
         #expect(schedule.sourceChanged(now: 100.1) == .none)
-        let gap = wait(schedule.readFinished(now: 100.25))
-        #expect(gap != nil && abs(gap! - (MediaReadScheduler.minimumGap - 0.25)) < 1e-9)
-        #expect(schedule.timerFired(now: 101) == .read)
-        #expect(schedule.readFinished(now: 101.1) == .none)
-        // A change once the gap has passed is read at once.
-        #expect(schedule.sourceChanged(now: 105) == .read)
+        #expect(schedule.readFinished(now: 100.25) == .read)
+        #expect(schedule.readFinished(now: 100.3) == .none)
+        // A change is read at once, whatever the gap since the last read.
+        #expect(schedule.sourceChanged(now: 100.4) == .read)
+    }
+
+    @Test func aChangeTheSourcePushesIsNotHeldForTheGapOfTheReadsThatAreAsked() {
+        // The recording: the stream starts, the read returns, and the guest's
+        // Pause arrives as a frame 0.1 s later. It used to wait 0.9 s.
+        var schedule = MediaReadScheduler()
+        #expect(schedule.audio(.outputStarted, now: 10) == .read)
+        #expect(schedule.readFinished(now: 10.01) == .arm(after: 10))
+        #expect(schedule.sourceChanged(now: 10.1) == .read)
+        #expect(schedule.readFinished(now: 10.11) == .arm(after: 10))
+        // A change that waits behind an asked read is read when it returns.
+        #expect(schedule.timerFired(now: 20.11) == .read)
+        #expect(schedule.sourceChanged(now: 20.2) == .none)
+        #expect(schedule.readFinished(now: 20.3) == .read)
+        // It takes the place of the read that waited for the gap.
+        var waiting = MediaReadScheduler()
+        _ = waiting.audio(.outputStarted, now: 30)
+        _ = waiting.readFinished(now: 30.01)
+        #expect(wait(waiting.audio(.outputStopped, now: 30.2)) != nil)
+        #expect(waiting.sourceChanged(now: 30.3) == .read)
+        #expect(waiting.readFinished(now: 30.31) == .none)
     }
 
     @Test func aNewRunForgetsEverything() {
@@ -211,6 +231,36 @@ struct MediaChannelCoreTests {
         // periodic one while the stream runs adds none inside the gap).
         #expect(reads <= 11)
         #expect(reads >= 9)
+    }
+
+    @Test func theGapStillHoldsTheReadsThatAreAskedAfterAPushedOne() {
+        var schedule = MediaReadScheduler()
+        _ = schedule.audio(.outputStarted, now: 100)
+        _ = schedule.readFinished(now: 100.1)
+        #expect(schedule.sourceChanged(now: 100.2) == .read)
+        _ = schedule.readFinished(now: 100.21)
+        // The pushed read did not start a gap of its own: the asked read waits
+        // for the gap of the asked one before it.
+        #expect(abs((wait(schedule.audio(.outputStopped, now: 100.5)) ?? -1) - 0.5) < 1e-9)
+    }
+
+    @Test func aSourceThatPushesAtTheModelsRateIsReadOncePerFrameAndNeverTwiceAtOnce() {
+        // The model applies four frames a second, and a read is in flight at
+        // most once: the reads are the frames and the one that waited.
+        var schedule = MediaReadScheduler()
+        var reads = 0
+        var open = 0
+        var maxOpen = 0
+        for step in 0..<40 {
+            let now = 100 + Double(step) * 0.25
+            if schedule.sourceChanged(now: now) == .read { reads += 1; open += 1; maxOpen = max(maxOpen, open) }
+            // Every other read returns after the next frame.
+            if step.isMultiple(of: 2), open > 0 {
+                open -= 1
+                if schedule.readFinished(now: now + 0.1) == .read { reads += 1; open += 1; maxOpen = max(maxOpen, open) }
+            }
+        }
+        #expect(maxOpen == 1 && reads <= 41)
     }
 
     @Test func theTriggerThatArrivedInsideTheGapIsNotLostWhenTheTimerReplacesIt() {

@@ -526,6 +526,8 @@ public final class PauseController {
             media?.effects.setMicrophoneClosed(closed)
         case .setAudio(let mode):
             media?.effects.setAudioBackground(mode)
+        case .setMediaPaused(let paused):
+            media?.effects.setMediaSessionPaused(paused)
         case .dispatch(let op, let package):
             media?.effects.dispatchMedia(op, package: package)
         case .stopWindow:

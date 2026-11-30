@@ -97,7 +97,8 @@ a callback; the runtime API keeps it for an application that wants the reports.
 ## Audio background and activity
 
 The runtime API tells the guest's sound how to behave while the application is
-not in front (`set_audio_background`, runtime API 47: front, paused or media)
+not in front (`set_audio_background`, runtime API 47: front, paused or media),
+whether the media session it keeps is paused (`set_audio_media_paused`, runtime API 55),
 and reports what the sound does (`set_audio_activity_callback`, runtime API 47):
 the stream's start, stop and release, a minute of digital silence and the sound
 that ends it. `get_audio_activity` reads the state those events leave, as one

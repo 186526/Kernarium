@@ -13,16 +13,22 @@
         }
       },
       {
-        "id": "bluetooth-le",
-        "title": "Bluetooth LE",
-        "text": "Android apps can now use Bluetooth LE devices that need no pairing while Andarium is on screen. Turn on Bluetooth LE under Capabilities on Home.",
-        "symbol": "dot.radiowaves.left.and.right"
-      },
-      {
         "id": "jit",
         "title": "JIT",
         "text": "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. Android also starts and opens apps much faster with JIT than before.",
         "symbol": "bolt.fill"
+      },
+      {
+        "id": "keep-media-playing",
+        "title": "Keep media playing",
+        "text": "Music and podcasts now keep playing after you leave Andarium, with controls on the Lock Screen and in Control Center. It is the default choice under Background on Home.",
+        "symbol": "music.note"
+      },
+      {
+        "id": "picture-in-picture",
+        "title": "Picture in Picture",
+        "text": "On iPhone and iPad, Android can now keep running in a small window while you use other apps. Choose Picture in Picture under Background on Home.",
+        "symbol": "pip.fill"
       },
       {
         "id": "send-feedback",

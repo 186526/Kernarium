@@ -96,6 +96,10 @@ private final class MediaFake: MediaBackgroundEffects {
     func setAudioBackground(_ mode: AudioBackground) {
         log.calls.append("audio(\(["front", "paused", "media"][mode.rawValue]))")
     }
+    /// Every word the output was told about the media session's pause, in
+    /// order (not in the log, which the flows assert as a whole).
+    var mediaPausedWords: [Bool] = []
+    func setMediaSessionPaused(_ paused: Bool) { mediaPausedWords.append(paused) }
     func stopPictureInPicture() { log.calls.append("stop-window") }
     /// Every package a command was sent to, in order.
     var dispatchedTo: [String] = []
@@ -440,9 +444,8 @@ struct PauseMediaEdgeTests {
         #expect(rig.calls == plainPause)
     }
 
-    /// The modes are not available unless the launch says so
-    /// (`BackgroundModeAvailability`): a guest that stores each of the three
-    /// choices has Pause in force, pauses at the edge whatever plays, and no
+    /// A launch can turn the modes off (`BackgroundModeAvailability`): a guest
+    /// that stores each of the three choices has Pause in force, pauses at the edge whatever plays, and no
     /// Now Playing card is planned for what Android shows.
     @Test func withTheModesOffAGuestThatStoresAnyChoicePausesAndShowsNoCard() throws {
         let offer = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .off)
@@ -1329,6 +1332,281 @@ struct PauseMediaGraceTests {
 /// A guest that runs behind the screen is throttled only while no sound
 /// reaches the output: the sound path has about 20 ms of slack, which vCPUs at
 /// background priority do not keep.
+// MARK: The word that the media session is paused
+
+/// The output is told that the kept card says paused (it rests its engine for
+/// the guest's silence), after the guest's own answer and in the media mode
+/// only.
+@MainActor
+struct PauseMediaRestWordTests {
+    @Test func aSessionThatPlaysIsToldNothing() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.timers.advance(by: 30)
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+
+    @Test func theGuestsAnswerThatItPausedTellsTheOutputOnce() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords == [true])
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused, positionMs: 2_000))
+        rig.timers.advance(by: 5)
+        #expect(rig.media.mediaPausedWords == [true])
+    }
+
+    @Test func aTapAloneTellsTheOutputNothing() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.remoteCommand(.pause)
+        #expect(rig.calls.contains("dispatch(pause)"))
+        #expect(rig.media.mediaPausedWords.isEmpty)
+        // The guest's word follows, and the output hears it then.
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords == [true])
+    }
+
+    @Test func theGuestPlayingAgainWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.playing))
+        rig.controller.audioEvent(.outputStarted)
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aSessionThatEndsWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.mediaSessionDidChange(nil)
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func theQuiesceWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.timers.advance(by: 11)
+        #expect(rig.controller.phase == .paused)
+        #expect(rig.calls.contains("audio(paused)"))
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func theReturnToTheFrontWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.willEnterForeground()
+        #expect(rig.calls.contains("audio(front)"))
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aGuestThatRestartsWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.guestDidRestart()
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aGuestThatEndsWithdrawsIt() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.guestDidEnd()
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func aPausedSessionInTheFrontIsToldNothing() throws {
+        let rig = try Rig()
+        rig.play()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+
+    /// With the background modes off (`BackgroundModeAvailability.off`) the
+    /// mode in force is Pause for every stored choice: no card is planned (and
+    /// the plan carries the remote commands, so none is enabled), no remote
+    /// command reaches Android, and the output is never told the session is
+    /// paused, exactly as for a guest that stores Pause.
+    @Test func withTheModesOffThereIsNoCardNoRemoteCommandAndNoLevel() throws {
+        let offer = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .off)
+        for stored in BackgroundMode.allCases {
+            let inForce = offer.effective(stored)
+            let rig = try Rig(mode: inForce)
+            rig.play()
+            rig.controller.didEnterBackground()
+            rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+            rig.timers.advance(by: 30)
+            let state = rig.controller.mediaState
+            #expect(NowPlayingPlan.make(state: state, mode: inForce, now: rig.timers.now) == nil, "\(stored)")
+            #expect(!NowPlayingPlan.showsPaused(state: state, mode: inForce, now: rig.timers.now), "\(stored)")
+            rig.clearCalls()
+            for command in [RemoteCommand.play, .pause, .togglePlayPause, .nextTrack] {
+                rig.controller.remoteCommand(command)
+            }
+            #expect(!rig.calls.contains { $0.hasPrefix("dispatch") }, "\(stored)")
+            #expect(rig.media.mediaPausedWords.isEmpty, "\(stored)")
+        }
+        // The same walk with the modes on tells the output, so that the rows
+        // above prove the switch and not the rig.
+        let on = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .on)
+        let rig = try Rig(mode: on.effective(.media))
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords == [true])
+    }
+
+    /// A session that says it plays while its sound is silent (a long quiet
+    /// passage, a track gap) is not one that paused: the card may say paused
+    /// for it, the output is told nothing and keeps playing its silence.
+    @Test func aPlayingSessionsLongSilentPassageIsToldNothing() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession())
+        rig.controller.audioEvent(.silence)
+        rig.timers.advance(by: 120)
+        #expect(rig.media.mediaPausedWords.isEmpty)
+        rig.controller.mediaSessionDidChange(musicSession(positionMs: 90_000))
+        rig.timers.advance(by: 120)
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+
+    /// The application ends: the output is told the rest is over, and what the
+    /// guest says after the quiesce does not begin one again.
+    @Test func theQuiesceAtTerminationWithdrawsItAndItStaysWithdrawn() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords == [true])
+        rig.controller.willTerminate()
+        #expect(rig.media.mediaPausedWords == [true, false])
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused, positionMs: 5_000))
+        rig.timers.advance(by: 30)
+        #expect(rig.media.mediaPausedWords == [true, false])
+    }
+
+    @Test func thePauseModeTellsNothing() throws {
+        let rig = try Rig(mode: .pause)
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+}
+
+/// What the person asked of the session stands for the next Toggle until the
+/// guest answers or the bound passes: a frame that only carries news of the
+/// state the host saw does not drop it, and a Play that waits in a wake counts.
+@MainActor
+struct PauseMediaToggleIntentTests {
+    @Test func aNewFrameOfThePlayingSessionBetweenTwoTogglesDoesNotAskForThePauseTwice() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        // Android has not obeyed yet: a title and a position of the session
+        // that still says playing.
+        rig.controller.mediaSessionDidChange(musicSession(title: "Next", positionMs: 2_500))
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(play)"])
+    }
+
+    @Test func aReReadOfTheHeldFrameBetweenTwoTogglesDoesNotAskForThePauseTwice() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(source: .bridge, frame: 1))
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.controller.mediaSessionDidChange(musicSession(source: .bridge, frame: 1))
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(play)"])
+    }
+
+    @Test func aFrameThatAnswersThePauseAndThenContradictsItFollowsTheSession() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        // The person plays in Android's own app right after: the next Toggle
+        // pauses.
+        rig.controller.mediaSessionDidChange(musicSession(positionMs: 3_000))
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls.filter { $0.hasPrefix("dispatch") } == ["dispatch(pause)", "dispatch(pause)"])
+    }
+
+    @Test func aFrameOfAnotherSessionEndsTheIntent() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.controller.mediaSessionDidChange(musicSession(package: "com.example.other"))
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.media.dispatchedTo.suffix(2) == ["com.example.music", "com.example.other"])
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(pause)"])
+    }
+
+    @Test func theBoundStillEndsAnIntentThatNothingAnswered() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.controller.mediaSessionDidChange(musicSession(title: "Next"))
+        rig.timers.advance(by: MediaState.commandBound + 0.1)
+        rig.controller.remoteCommand(.togglePlayPause)
+        #expect(rig.calls == ["dispatch(pause)", "dispatch(pause)"])
+    }
+
+    /// The guest is paused behind the edge: the first Toggle wakes it with a
+    /// Play that waits for the resume.
+    private func wakeByAToggle(_ rig: Rig, actions: MediaActions = [.play, .pause, .skipToNext]) {
+        rig.leaveWhilePlaying()
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused, actions: actions))
+        rig.timers.advance(by: 11)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.togglePlayPause)
+    }
+
+    @Test func twoTogglesDuringAWakeAreAPlayAndAPauseThatCancelsIt() throws {
+        let rig = try Rig()
+        wakeByAToggle(rig)
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.effects.pendingResume?()
+        #expect(!rig.calls.contains("dispatch(play)"))
+        #expect(rig.controller.phase == .paused)
+    }
+
+    @Test func threeTogglesDuringAWakeSendOnePlay() throws {
+        let rig = try Rig()
+        wakeByAToggle(rig)
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+    }
+
+    @Test func aStopThatCancelsTheWakesPlayCountsAsAskedForTheNextToggle() throws {
+        let rig = try Rig()
+        wakeByAToggle(rig, actions: [.play, .pause, .stop, .skipToNext])
+        rig.controller.remoteCommand(.stop)
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+    }
+
+    @Test func aSecondToggleOfASessionThatOffersNoPauseLeavesTheWakesPlayAlone() throws {
+        let rig = try Rig()
+        wakeByAToggle(rig, actions: [.play, .skipToNext])
+        rig.controller.remoteCommand(.togglePlayPause)
+        rig.effects.pendingResume?()
+        #expect(rig.calls.filter { $0 == "dispatch(play)" }.count == 1)
+    }
+}
+
 @MainActor
 struct PauseMediaThrottleTests {
     @Test func aGuestThatPlaysKeepsFullSpeedBehindTheEdgeAndAfterEverySessionFrame() throws {
@@ -1582,7 +1860,10 @@ struct PauseMediaRemoteTests {
         let dispatched = rig.calls.filter { $0.hasPrefix("dispatch") }
         #expect(Array(dispatched.prefix(3)) == ["dispatch(play)", "dispatch(next)", "dispatch(previous)"])
         #expect(dispatched.count == 4)
-        // Once the guest is back a command goes straight on.
+        // Once the guest is back a command goes straight on. The Play that
+        // went out stands for its bound as what the session will do, so the
+        // Toggle comes after it.
+        rig.timers.advance(by: MediaState.commandBound + 0.5)
         rig.clearCalls()
         rig.controller.remoteCommand(.togglePlayPause)
         #expect(rig.calls == ["dispatch(play)"])

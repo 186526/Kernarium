@@ -11,6 +11,15 @@ public struct NowPlayingPublication: Equatable, Sendable {
     /// How far a position may be from the last one's extrapolation before it
     /// is a change, in seconds.
     public static let positionTolerance = 1.5
+    /// The least time between two writes to iOS's Now Playing display: a guest
+    /// that changes its media at will gets no more writes than this allows, and
+    /// the last state it left is the one that is shown.
+    public static let minimumInterval = 1.0
+    /// The least time between two writes of a change from playing to paused or
+    /// back. The glyph and the sound are what the person is watching, so this
+    /// change is not held for the interval; the model applies four frames a
+    /// second at most, which is what this repeats.
+    public static let flipInterval = 0.25
 
     private var last: NowPlayingPlan?
     private var lastAt = 0.0
@@ -24,6 +33,20 @@ public struct NowPlayingPublication: Equatable, Sendable {
         last = plan
         lastAt = now
         return true
+    }
+
+    /// How long from `now` the owner must wait before it writes `plan` (nil:
+    /// no card) over `shown`, which it wrote at `lastWrite`; nil when it may
+    /// write now or has nothing to write. A change inside the interval waits for
+    /// its end, and the state that is true then is the one written; a change of
+    /// playing and paused waits only for `flipInterval`.
+    public func wait(for plan: NowPlayingPlan?, shown: NowPlayingPlan?, lastWrite: Double?, now: Double) -> Double? {
+        guard let lastWrite else { return nil }
+        let takesCardAway = plan == nil && shown != nil
+        guard takesCardAway || wouldPublish(plan, now: now) else { return nil }
+        let flips = plan != nil && shown != nil && plan?.playback != shown?.playback
+        let remaining = (flips ? Self.flipInterval : Self.minimumInterval) - max(now - lastWrite, 0)
+        return remaining > 0 ? remaining : nil
     }
 
     /// Whether `shouldPublish` would say yes, without remembering the plan.

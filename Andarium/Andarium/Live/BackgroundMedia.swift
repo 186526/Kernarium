@@ -329,6 +329,11 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         print("Andarium: guest sound \(mode) (\(result))")
     }
 
+    func setMediaSessionPaused(_ paused: Bool) {
+        let result = kernarium_runtime_loader_set_audio_media_paused(paused ? 1 : 0)
+        if result != 0 { print("Andarium: guest sound could not be told the media session is \(paused ? "paused" : "playing") (\(result))") }
+    }
+
     func stopPictureInPicture() {
         stopWindow()
     }

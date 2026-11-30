@@ -99,17 +99,33 @@ struct LaunchEnvironmentTests {
         #expect(AppEntry.isPersonsLaunch(overrides: overrides, environment: environment))
     }
 
-    @Test func theBackgroundModesAreAvailableOnlyWhenTheLaunchSaysOn() {
+    @Test func theBackgroundModesAreOfferedUnlessTheLaunchSaysOff() {
         #expect(BackgroundModesLaunch.environmentName == "ANDARIUM_BACKGROUND_MODES")
-        #expect(BackgroundModesLaunch.availability(in: [:]) == .off)
-        #expect(BackgroundModesLaunch.availability(in: ["ANDARIUM_BACKGROUND_MODES": "on"]) == .on)
-        for other in ["", "1", "true", "ON", "off", "0", "on "] {
-            #expect(BackgroundModesLaunch.availability(in: ["ANDARIUM_BACKGROUND_MODES": other]) == .off, "\(other)")
+        #expect(BackgroundModesLaunch.availability(in: [:]) == .on)
+        #expect(BackgroundModesLaunch.availability(in: ["ANDARIUM_BACKGROUND_MODES": "off"]) == .off)
+        for other in ["", "1", "true", "on", "OFF", "0", "off "] {
+            #expect(BackgroundModesLaunch.availability(in: ["ANDARIUM_BACKGROUND_MODES": other]) == .on, "\(other)")
         }
     }
 
+    @Test func bluetoothLEIsAvailableOnlyWhenTheLaunchSaysOn() {
+        #expect(BluetoothLELaunch.environmentName == "ANDARIUM_BLUETOOTH_LE")
+        #expect(BluetoothLELaunch.availability(in: [:]) == .off)
+        #expect(BluetoothLELaunch.availability(in: ["ANDARIUM_BLUETOOTH_LE": "on"]) == .on)
+        for other in ["", "1", "true", "ON", "off", "0", "on "] {
+            #expect(BluetoothLELaunch.availability(in: ["ANDARIUM_BLUETOOTH_LE": other]) == .off, "\(other)")
+        }
+        // The report's own setting names a period and does not make the feature available.
+        #expect(BluetoothLELaunch.availability(in: ["ANDARIUM_BLUETOOTH_REPORT_SECONDS": "30"]) == .off)
+    }
+
+    @Test func aLaunchThatOnlyStatesBluetoothLEIsStillThePersonsLaunch() {
+        let environment = ["ANDARIUM_BLUETOOTH_LE": "on"]
+        #expect(AppEntry.isPersonsLaunch(overrides: LaunchOverrides(), environment: environment))
+    }
+
     @Test func aLaunchThatOnlyStatesTheBackgroundModesIsStillThePersonsLaunch() {
-        let environment = ["ANDARIUM_BACKGROUND_MODES": "on"]
+        let environment = ["ANDARIUM_BACKGROUND_MODES": "off"]
         #expect(AppEntry.isPersonsLaunch(overrides: LaunchOverrides(), environment: environment))
     }
 
@@ -118,7 +134,7 @@ struct LaunchEnvironmentTests {
     /// launch puts the hub's cache beside that guest, which the rows that
     /// replace the hub take turns over (`AndroidAppsHubLock`).
     @MainActor
-    @Test func theModelOfALaunchOffersTheModesOnlyWhenTheLaunchStatesThem() async {
+    @Test func theModelOfALaunchOffersTheModesUnlessTheLaunchTurnsThemOff() async {
         await AndroidAppsHubLock.shared.acquire()
         let name = "launch-environment-modes"
         defer {
@@ -130,17 +146,46 @@ struct LaunchEnvironmentTests {
         let entry = AppEntry(overrides: isolated)
         // The launch of a person, and of a harness that says nothing of them.
         for environment in [[:], ["ANDARIUM_HAPTICS": "0"], ["ANDARIUM_BACKGROUND_MODES": "1"]] as [[String: String]] {
-            let model = entry.makeModel(environment: environment)
-            #expect(model.backgroundModes == .off, "\(environment)")
-            #expect(model.backgroundOffer.modes == [.pause], "\(environment)")
+            #expect(entry.makeModel(environment: environment).backgroundModes == .on, "\(environment)")
         }
-        let stated = entry.makeModel(environment: ["ANDARIUM_BACKGROUND_MODES": "on"])
-        #expect(stated.backgroundModes == .on)
+        let off = entry.makeModel(environment: ["ANDARIUM_BACKGROUND_MODES": "off"])
+        #expect(off.backgroundModes == .off)
+        #expect(off.backgroundOffer.modes == [.pause])
         // The probe's model is made apart from the ordinary one's.
-        #expect(entry.makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1"]).backgroundModes == .off)
+        #expect(entry.makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1"]).backgroundModes == .on)
         #expect(
-            entry.makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1", "ANDARIUM_BACKGROUND_MODES": "on"])
-                .backgroundModes == .on)
+            entry.makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1", "ANDARIUM_BACKGROUND_MODES": "off"])
+                .backgroundModes == .off)
+    }
+
+    /// The models are made over an isolated guest of their own, as the row above's are, so that none opens the
+    /// ordinary guest or consumes its pause marker.
+    @MainActor
+    @Test func theModelOfALaunchOffersBluetoothLEOnlyWhenTheLaunchStatesIt() async {
+        await AndroidAppsHubLock.shared.acquire()
+        let name = "launch-environment-bluetooth-le"
+        defer {
+            try? FileManager.default.removeItem(at: AppEntry.guestDirectory(instance: name))
+            Task { await AndroidAppsHubLock.shared.release() }
+        }
+        var isolated = LaunchOverrides()
+        isolated.instance = name
+        let entry = AppEntry(overrides: isolated)
+        // The launch of a person, and of a harness that says nothing of it.
+        for environment in [[:], ["ANDARIUM_HAPTICS": "0"], ["ANDARIUM_BLUETOOTH_LE": "1"]] as [[String: String]] {
+            let model = entry.makeModel(environment: environment)
+            #expect(model.bluetoothLE == .off, "\(environment)")
+            #expect(!model.bluetoothOffered, "\(environment)")
+            // Core Bluetooth is not read at all: no controller, so iOS is never asked.
+            #expect(model.bluetooth == nil, "\(environment)")
+        }
+        let stated = entry.makeModel(environment: ["ANDARIUM_BLUETOOTH_LE": "on"])
+        #expect(stated.bluetoothLE == .on)
+        #expect(stated.bluetooth != nil)
+        // The probe's model is made apart from the ordinary one's.
+        #expect(entry.makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1"]).bluetoothLE == .off)
+        #expect(
+            entry.makeModel(environment: ["ANDARIUM_INPUT_PROBE": "1", "ANDARIUM_BLUETOOTH_LE": "on"]).bluetoothLE == .on)
     }
 
     #if ANDARIUM_BLUETOOTH && DEBUG
