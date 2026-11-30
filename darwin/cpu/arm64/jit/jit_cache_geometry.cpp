@@ -66,21 +66,16 @@ constexpr std::size_t maximum_tracked_store_bytes = 32U * 1024U * 1024U;
 constexpr std::size_t direct_link_record_budget_stride = 400U;
 
 /* The v2 backend's tables are sized from the code arena: a unit for each
- * v2_unit_budget_stride bytes of it (a unit's words, with its exits and
- * stubs, are about this long), and v2_edges_per_unit_x2 halves of a link for
- * each unit (a unit has at most two exits that link, and most link one). The
+ * v2_unit_budget_stride bytes of it (a superblock's words, with its exits and
+ * stubs, are about 200 bytes on average, so the table of units holds the
+ * arena's units when it is nine tenths full), and v2_edges_per_unit_x2 halves
+ * of a link for each unit (a unit has up to seven exits that link, and the
+ * ones a run takes average about one and a quarter). The
  * legacy records the executor keeps are for the blocks the legacy backend
  * still compiles, a fraction of what an all-legacy executor needs. */
-constexpr std::size_t v2_unit_budget_stride = 320U;
-constexpr std::size_t v2_edges_per_unit_x2 = 3U;
+constexpr std::size_t v2_unit_budget_stride = 224U;
+constexpr std::size_t v2_edges_per_unit_x2 = 4U;
 constexpr std::size_t v2_legacy_record_divisor = 4U;
-/* The saved guest words of v2: its units are short (about five instructions
- * on a boot of Android 17, and the legacy blocks it leaves are longer), so the
- * arena that holds the words of the sets' worth of blocks runs out before the
- * unit table does, and a unit without them cannot be revalidated or tracked.
- * It is sized from the units instead, eight words to each, and the sets' own
- * size where that is more. */
-constexpr std::size_t v2_saved_word_bytes_per_unit = 32U;
 
 /* Darwin supports 4 KiB and 16 KiB host pages. Charging every mapping at the
  * larger granule plus one granule of VM/allocation metadata keeps the policy
@@ -189,8 +184,7 @@ bool JitCacheGeometry::valid() const noexcept
 
 std::size_t JitCacheGeometry::saved_guest_word_bytes() const noexcept
 {
-	return saved_word_bytes != 0 ? saved_word_bytes
-				     : cache_sets * saved_guest_word_bytes_per_set;
+	return cache_sets * saved_guest_word_bytes_per_set;
 }
 
 std::size_t JitCacheGeometry::total_bytes() const noexcept
@@ -237,7 +231,6 @@ JitV2Tables jit_v2_tables(std::size_t arena_bytes) noexcept
 		arena_bytes / v2_unit_budget_stride,
 		::uml::cpu::arm64::jit::v2::maximum_unit_instructions);
 	tables.edges = (tables.units * v2_edges_per_unit_x2 + 1U) / 2U;
-	tables.sites = ::uml::cpu::arm64::jit::v2::site_capacity(arena_bytes);
 	return tables;
 }
 
@@ -253,10 +246,13 @@ std::size_t jit_v2_total_bytes(const JitCacheGeometry &geometry) noexcept
 			allocation_bytes(tables.units, tables.edges));
 	checked_add(total, ::uml::cpu::arm64::jit::v2::IndirectTable::
 			allocation_bytes());
-	/* The runtime context is one allocation, and the table of the stubs'
-	 * records is another, which is charged at its capacity. */
+	/* The context the units reach through the frame is one allocation (the
+	 * builder the compiles lower into among its members), and the table of
+	 * the cold stubs' records another, which holds at most site_capacity of
+	 * them and is grown up to that. */
 	checked_add(total, sizeof(::uml::cpu::arm64::jit::v2::RuntimeContext));
-	checked_add_product(total, tables.sites,
+	checked_add_product(total,
+		::uml::cpu::arm64::jit::v2::site_capacity(geometry.arena_bytes),
 		sizeof(::uml::cpu::arm64::jit::v2::MemSite));
 	checked_add(total, 9U * allocation_allowance);
 	return total;
@@ -269,9 +265,6 @@ JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 	const auto with_arena = [&](std::size_t arena) noexcept {
 		auto geometry = legacy;
 		geometry.arena_bytes = arena;
-		geometry.saved_word_bytes = std::max(
-			legacy.saved_guest_word_bytes(),
-			jit_v2_tables(arena).units * v2_saved_word_bytes_per_unit);
 		geometry.block_links = std::max<std::size_t>(
 			minimum_arena_bytes / direct_link_record_budget_stride,
 			arena / (direct_link_record_budget_stride *

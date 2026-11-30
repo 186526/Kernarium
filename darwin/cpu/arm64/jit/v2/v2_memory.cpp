@@ -6,6 +6,7 @@
 #include "cpu/host_capabilities.hpp"
 #include "memory/tlb.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 
@@ -558,8 +559,10 @@ void lower_ordered(UnitBuilder &unit, std::uint32_t word,
 			    form.ordering == Ordering::compare_swap;
 	const bool write = form.ordering != Ordering::load;
 	std::uint16_t sp_branch = no_word;
-	if (sp_base)
+	if (sp_base && !unit.sp_proven()) {
 		sp_branch = static_cast<std::uint16_t>(emit_sp_check(unit));
+		unit.prove_sp();
+	}
 	const auto base = address_register(unit, form.rn, t0);
 	emit_address(unit, base, form.displacement);
 	/* An atomic through SP has the SP check alone (SP is 16-byte aligned
@@ -685,10 +688,13 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 	if (form.vector)
 		unit.note_vectors();
 
-	/* SP is checked before anything else of the access is observed. */
+	/* SP is checked before anything else of the access is observed, once for
+	 * the accesses through it that nothing has changed it between. */
 	std::uint16_t sp_branch = no_word;
-	if (sp_base)
+	if (sp_base && !unit.sp_proven()) {
 		sp_branch = static_cast<std::uint16_t>(emit_sp_check(unit));
+		unit.prove_sp();
+	}
 
 	/* scratch0 = the address. `whole` says that the address proof covers
 	 * the whole transfer, so that the probe need not look at its last byte:
@@ -785,10 +791,197 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 				     : Helper::memory;
 	site.write = write;
 	site.sp_base = sp_base;
-	site.span = static_cast<std::uint8_t>(span);
+	site.span = static_cast<std::uint16_t>(span);
 	unit.add_site(miss_branch, sp_branch, site);
 	if (write)
 		unit.note_store(index);
+}
+
+namespace {
+
+/* One access of a run, in the form a run holds: no writeback, no register
+ * offset, no literal, none of the ordered or atomic or structure forms. */
+[[nodiscard]] bool run_form(const MemoryForm &form) noexcept
+{
+	return form.mode == MemoryForm::Mode::offset && !form.zero_block &&
+	       !form.structure && form.ordering == MemoryForm::Ordering::none;
+}
+
+[[nodiscard]] constexpr std::int64_t access_span(const MemoryForm &form) noexcept
+{
+	return form.pair ? 2 * std::int64_t{form.bytes} : std::int64_t{form.bytes};
+}
+
+/* Whether the host has a word for the access at `offset` from the address in
+ * a register: a pair's immediate holds -64 to 63 of its register size, and a
+ * single's the scaled offset up to 4095 of its size or the unscaled one up to
+ * 255 (the offsets here are not negative). */
+[[nodiscard]] constexpr bool run_offset_encodes(const MemoryForm &form,
+						std::int64_t offset) noexcept
+{
+	const std::int64_t size = form.bytes;
+	if (form.pair)
+		return offset % size == 0 && offset / size <= 63;
+	return (offset % size == 0 && offset / size <= 4095) || offset <= 255;
+}
+
+/* LDR/STR x[rt] at [x[scratch0], #offset] with the size and opcode of the
+ * guest's word: the scaled form where the offset is a multiple of the size,
+ * else the unscaled one. */
+[[nodiscard]] constexpr std::uint32_t offset_access(std::uint32_t bits,
+						    unsigned rt, bool vector,
+						    std::int64_t offset,
+						    unsigned size) noexcept
+{
+	const std::uint32_t common = (vector ? 0x0400'0000U : 0U) |
+				     (bits & 0xc0c0'0000U) | (t0 << 5U) | rt;
+	if (offset % size == 0 && offset / size <= 4095)
+		return 0x3900'0000U | common |
+		       (static_cast<std::uint32_t>(offset / size) << 10U);
+	return 0x3800'0000U | common |
+	       (static_cast<std::uint32_t>(offset) << 12U);
+}
+
+/* LDP/STP x[rt], x[rt2], [x[scratch0], #offset]. */
+[[nodiscard]] constexpr std::uint32_t pair_offset_access(
+	std::uint32_t bits, unsigned rt, unsigned rt2, bool vector,
+	std::int64_t offset, unsigned size) noexcept
+{
+	return 0x2900'0000U | (vector ? 0x0400'0000U : 0U) |
+	       (bits & 0xc040'0000U) |
+	       ((static_cast<std::uint32_t>(offset / size) & 0x7fU) << 15U) |
+	       (rt2 << 10U) | (t0 << 5U) | rt;
+}
+
+} // namespace
+
+std::size_t run_length(std::span<const RunMember> members) noexcept
+{
+	if (members.size() < 2 || !run_form(members[0].form))
+		return 1;
+	const auto &first = members[0].form;
+	const auto limit = std::min(members.size(), maximum_run);
+	std::int64_t low = first.displacement;
+	std::int64_t high = low + access_span(first);
+	std::size_t count = 0;
+	for (std::size_t index = 0; index < limit; ++index) {
+		const auto &form = members[index].form;
+		if (!run_form(form) || form.rn != first.rn || form.load != first.load)
+			break;
+		/* A load into the base would move the address of the accesses
+		 * after it, which the run computes once. */
+		if (form.load && !form.vector && form.rn != 31U &&
+		    (form.rt == form.rn || (form.pair && form.rt2 == form.rn)))
+			break;
+		const std::int64_t begin = form.displacement;
+		const auto new_low = std::min(low, begin);
+		const auto new_high = std::max(high, begin + access_span(form));
+		if (new_high - new_low > 4096)
+			break;
+		bool encodes = true;
+		for (std::size_t other = 0; other <= index && encodes; ++other)
+			encodes = run_offset_encodes(
+				members[other].form,
+				std::int64_t{members[other].form.displacement} - new_low);
+		if (!encodes)
+			break;
+		low = new_low;
+		high = new_high;
+		count = index + 1;
+	}
+	return count;
+}
+
+void lower_run(UnitBuilder &unit, std::span<const RunMember> members) noexcept
+{
+	if (members.size() < 2 || members.size() > maximum_run) {
+		unit.fail();
+		return;
+	}
+	const auto &first = members[0].form;
+	const bool sp_base = first.rn == 31U;
+	const bool write = !first.load;
+	std::int64_t low = first.displacement;
+	std::int64_t high = low + access_span(first);
+	for (const auto &member : members) {
+		low = std::min<std::int64_t>(low, member.form.displacement);
+		high = std::max<std::int64_t>(
+			high, member.form.displacement + access_span(member.form));
+		if (member.form.vector)
+			unit.note_vectors();
+	}
+	const auto span = static_cast<unsigned>(high - low);
+	std::uint16_t sp_branch = no_word;
+	if (sp_base && !unit.sp_proven()) {
+		sp_branch = static_cast<std::uint16_t>(emit_sp_check(unit));
+		unit.prove_sp();
+	}
+	const auto base = address_register(unit, first.rn, t0);
+	emit_address(unit, base, low);
+	/* An SP base is 16-byte aligned here, so a span inside one of its
+	 * 16-byte blocks is inside one page. */
+	const bool whole =
+		span == 1U ||
+		(sp_base && (static_cast<std::uint64_t>(low) & 15U) + span <= 16U);
+	const auto miss_branch =
+		static_cast<std::uint16_t>(emit_probe(unit, write, span, whole));
+	const auto resume = static_cast<std::uint16_t>(unit.here());
+	unit.emit(encode::add_shifted(t0, t0, t2, 0));
+	for (const auto &member : members) {
+		const auto &form = member.form;
+		const std::int64_t offset = std::int64_t{form.displacement} - low;
+		if (!run_offset_encodes(form, offset)) {
+			unit.fail();
+			return;
+		}
+		if (form.pair) {
+			unsigned one = form.rt;
+			unsigned two = form.rt2;
+			if (!form.vector) {
+				if (form.load) {
+					one = data_destination(form.rt, t1);
+					two = data_destination(form.rt2, t2);
+				} else {
+					one = data_source(unit, form.rt, t1);
+					two = data_source(unit, form.rt2, t2);
+				}
+			}
+			unit.emit(pair_offset_access(form.access, one, two, form.vector,
+						     offset, form.bytes));
+			if (form.load && !form.vector) {
+				if (is_virtual(form.rt))
+					unit.store_guest(t1, form.rt);
+				if (is_virtual(form.rt2))
+					unit.store_guest(t2, form.rt2);
+			}
+		} else if (form.vector) {
+			unit.emit(offset_access(form.access, form.rt, true, offset,
+						form.bytes));
+		} else if (form.load) {
+			unit.emit(offset_access(form.access,
+						data_destination(form.rt, t1), false,
+						offset, form.bytes));
+			if (is_virtual(form.rt))
+				unit.store_guest(t1, form.rt);
+		} else {
+			unit.emit(offset_access(form.access,
+						data_source(unit, form.rt, t1), false,
+						offset, form.bytes));
+		}
+		if (write)
+			unit.note_store(member.index);
+	}
+	/* What the helper runs is the first access alone, and the unit leaves
+	 * after it: the others run in the unit that begins at the next. */
+	SiteRecord site;
+	site.resume_word = resume;
+	site.instruction = members[0].word;
+	site.index = static_cast<std::uint8_t>(members[0].index);
+	site.helper = first.pair ? Helper::pair : Helper::memory;
+	site.write = write;
+	site.sp_base = sp_base;
+	site.span = static_cast<std::uint16_t>(span);
+	unit.add_site(miss_branch, sp_branch, site);
 }
 
 } // namespace uml::cpu::arm64::jit::v2

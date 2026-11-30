@@ -1161,6 +1161,13 @@ struct V2Counts final {
   std::uint64_t indirect_misses{};
   std::uint64_t indirect_trains{};
   std::uint64_t units_retired{};
+  /* The units compiled that hold a conditional branch that does not end them
+   * (superblocks), the entries into them, and the guest instructions retired
+   * by the entries of every unit and by those. */
+  std::uint64_t superblock_units{};
+  std::uint64_t superblock_entries{};
+  std::uint64_t retired{};
+  std::uint64_t superblock_retired{};
 
   /* Whether the handoffs these counts hold are the executor's design for a
    * case entered in the state `entry`: an SME mode, which the executor
@@ -1206,7 +1213,11 @@ struct V2Counts final {
             link_refusals - before.link_refusals,
             indirect_misses - before.indirect_misses,
             indirect_trains - before.indirect_trains,
-            units_retired - before.units_retired};
+            units_retired - before.units_retired,
+            superblock_units - before.superblock_units,
+            superblock_entries - before.superblock_entries,
+            retired - before.retired,
+            superblock_retired - before.superblock_retired};
   }
   V2Counts &operator+=(const V2Counts &other) noexcept {
     units_compiled += other.units_compiled;
@@ -1233,6 +1244,10 @@ struct V2Counts final {
     indirect_misses += other.indirect_misses;
     indirect_trains += other.indirect_trains;
     units_retired += other.units_retired;
+    superblock_units += other.superblock_units;
+    superblock_entries += other.superblock_entries;
+    retired += other.retired;
+    superblock_retired += other.superblock_retired;
     return *this;
   }
 };
@@ -1349,7 +1364,11 @@ public:
               seen.v2_link_refusals,
               seen.v2_indirect_misses,
               seen.v2_indirect_trains,
-              seen.v2_units_retired};
+              seen.v2_units_retired,
+              seen.v2_superblock_units,
+              seen.v2_superblock_entries,
+              seen.v2_retired,
+              seen.v2_superblock_retired};
     }
 #endif
     return {};
@@ -3432,6 +3451,22 @@ int main(int argc, char **argv) {
                   seen.links_made, seen.link_site_exits, seen.link_refusals,
                   seen.indirect_misses, seen.indirect_trains,
                   seen.units_retired);
+      std::printf("jit-v2 lane, superblocks counted by its executor: "
+                  "superblock-units-compiled=%" PRIu64
+                  " superblock-units-entered=%" PRIu64
+                  " (%.2f%% of units entered)"
+                  " guest-instructions-retired=%" PRIu64
+                  " by-superblocks=%" PRIu64 " (%.2f%%)\n",
+                  seen.superblock_units, seen.superblock_entries,
+                  seen.units_entered == 0
+                      ? 0.0
+                      : 100.0 * static_cast<double>(seen.superblock_entries) /
+                            static_cast<double>(seen.units_entered),
+                  seen.retired, seen.superblock_retired,
+                  seen.retired == 0
+                      ? 0.0
+                      : 100.0 * static_cast<double>(seen.superblock_retired) /
+                            static_cast<double>(seen.retired));
     }
     if (!counts.gadgets_missing_features.empty()) {
       std::printf("gadgets host-feature skips:");

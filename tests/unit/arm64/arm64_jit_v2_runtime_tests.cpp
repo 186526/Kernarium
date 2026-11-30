@@ -214,6 +214,15 @@ void the_exit_table_gives_each_exit_its_resume_and_refund()
 			length - index);
 		require(v2::exit_resume_pc(ExitKind::deferred_exclusive, unit_pc,
 					   index, 0) == pc);
+		/* A back-edge the budget could not pay for, named by the
+		 * instruction it goes back to: that instruction, with everything
+		 * from it on refunded (the branch itself retired, and the charge
+		 * took the instructions from the target to it again). */
+		require(v2::exit_row(ExitKind::back_edge).event == Event::continued);
+		require(v2::exit_refund(ExitKind::back_edge, length, index) ==
+			length - index);
+		require(v2::exit_resume_pc(ExitKind::back_edge, unit_pc, index, 0) ==
+			pc);
 	}
 	/* The charge that fails: the unit's start, nothing run, all refunded. */
 	require(v2::exit_refund(ExitKind::budget, length, 0) == length);
@@ -316,6 +325,9 @@ void each_exit_reports_what_its_row_says()
 		/* An exclusive left to the dispatcher: the word itself, not run. */
 		Row{ExitKind::deferred_exclusive, Event::continued,
 		    Resumes::the_word, false},
+		/* A back-edge that the budget could not pay: the instruction it
+		 * goes back to, which the unit's exit names by its index. */
+		Row{ExitKind::back_edge, Event::continued, Resumes::the_word, false},
 	};
 	Fixture fixture;
 	constexpr std::uint32_t length = 5;
@@ -603,6 +615,124 @@ void an_aot_step_at_an_indirect_hit_returns_at_the_target()
 	const auto missed = fixture.run(code, cpu);
 	require(missed.event == Event::continued && missed.retired == 1 &&
 		cpu.pc == target_pc && fixture.context.indirect_miss != 0);
+}
+
+/* A unit of five words with a back-edge, lowered as the compiler does:
+ * add x1; L: add x0; cbnz x3, L; add x2; add x2. */
+constexpr std::uint32_t add_x1_one = 0x9100'0421U;
+constexpr std::uint32_t add_x2_one = 0x9100'0442U;
+constexpr std::uint32_t cbnz_x3_back_one = 0xb5ff'ffe3U;  // cbnz x3, .-4
+
+[[nodiscard]] const void *install_back_edge_unit(Fixture &fixture)
+{
+	const std::array<std::uint32_t, 5> words{add_x1_one, add_x0_one,
+						 cbnz_x3_back_one, add_x2_one,
+						 add_x2_one};
+	UnitBuilder unit{unit_pc, 5};
+	v2::lower_unit(unit, words);
+	return install_lowered(fixture, unit);
+}
+
+/* A back-edge at j to t charges the instructions from t to j again; when
+ * that charge empties the budget the unit leaves at t with the branch
+ * retired and everything after t refunded (the design's L=5 case: a budget of
+ * five takes the branch of the first pass, and leaves with three retired at
+ * the second instruction). A budget that pays for passes runs them, and the
+ * unit never retires more than it was given. */
+void a_back_edge_the_budget_cannot_pay_resumes_at_its_target()
+{
+	Fixture fixture;
+	const auto *code = install_back_edge_unit(fixture);
+	CpuState taken{};
+	taken.registers[3] = 1;
+	for (std::int64_t budget = 5; budget <= 14; ++budget) {
+		auto cpu = taken;
+		const auto outcome = fixture.run(code, cpu, budget);
+		/* The charge fails at the k-th taken back-edge: the passes paid
+		 * for, and the one the exit refunds. */
+		const auto passes = (budget - 5) / 2 + 1;
+		require(outcome.event == Event::continued);
+		require(outcome.retired == static_cast<std::size_t>(1 + 2 * passes));
+		require(outcome.retired <= static_cast<std::size_t>(budget));
+		require(cpu.pc == unit_pc + 4);
+		require(cpu.registers[0] == static_cast<std::uint64_t>(passes));
+		require(cpu.registers[1] == 1 && cpu.registers[2] == 0);
+	}
+	/* Not taken: the unit runs its five and leaves at its end. */
+	CpuState fallen{};
+	const auto outcome = fixture.run(code, fallen, 5);
+	require(outcome.event == Event::continued && outcome.retired == 5);
+	require(fallen.pc == unit_pc + 20 && fallen.registers[0] == 1 &&
+		fallen.registers[2] == 2);
+}
+
+/* A loop in a unit runs without the dispatcher while the budget pays, and the
+ * count it retires is the instructions it ran: a counted loop of three words
+ * and a tail, whatever the iterations. */
+void a_back_edge_loop_retires_every_pass_exactly()
+{
+	Fixture fixture;
+	/* L: sub x3, x3, #1; add x0; cbnz x3, L; add x2 */
+	const std::array<std::uint32_t, 4> words{0xd100'0463U, add_x0_one,
+						 0xb5ff'ffc3U, add_x2_one};
+	UnitBuilder unit{unit_pc, 4};
+	v2::lower_unit(unit, words);
+	const auto *code = install_lowered(fixture, unit);
+	for (const std::uint64_t count : {1U, 2U, 7U, 100U, 1000U}) {
+		CpuState cpu{};
+		cpu.registers[3] = count;
+		const auto outcome = fixture.run(code, cpu);
+		require(outcome.event == Event::continued);
+		require(outcome.retired == 3 * count + 1);
+		require(cpu.registers[0] == count && cpu.registers[2] == 1);
+		require(cpu.pc == unit_pc + 16);
+	}
+	/* More passes than a dispatch pays for: the unit leaves at its head
+	 * with at most the dispatch's budget retired, and the guest has run
+	 * exactly what the retired count says. */
+	CpuState cpu{};
+	cpu.registers[3] = 100000;
+	const auto outcome = fixture.run(code, cpu);
+	require(outcome.event == Event::continued);
+	require(outcome.retired <= static_cast<std::size_t>(v2::dispatch_budget));
+	require(outcome.retired > static_cast<std::size_t>(v2::dispatch_budget) - 64);
+	require(cpu.pc == unit_pc && cpu.registers[2] == 0);
+	require(cpu.registers[3] + cpu.registers[0] == 100000);
+	require(outcome.retired == 3 * cpu.registers[0]);
+}
+
+/* The AOT step through a unit with a back-edge: a taken back-edge returns at
+ * its head with the instructions up to and including the branch retired, and
+ * the step does not run a second pass. */
+void an_aot_step_with_a_taken_back_edge_returns_at_its_head()
+{
+	Fixture fixture;
+	const auto *code = install_back_edge_unit(fixture);
+	CpuState taken{};
+	taken.registers[3] = 1;
+	auto cpu = taken;
+	auto step = unpack(v2::enter(cpu, *fixture.tlb, fixture.context, code, 5, true));
+	require(step.event == Event::continued && step.retired == 3);
+	require(cpu.pc == unit_pc + 4 && cpu.registers[0] == 1 &&
+		cpu.registers[1] == 1 && cpu.registers[2] == 0);
+	/* Entered again at the head: the same branch, the same count. */
+	step = unpack(v2::enter(cpu, *fixture.tlb, fixture.context, code, 5, true));
+	require(step.retired == 3);
+	/* Not taken, the step runs to the unit's end. */
+	CpuState fallen{};
+	cpu = fallen;
+	step = unpack(v2::enter(cpu, *fixture.tlb, fixture.context, code, 5, true));
+	require(step.retired == 5 && cpu.pc == unit_pc + 20);
+	/* A back-edge to the unit's first word: L: add x0; cbnz x3, L; add x2. */
+	const std::array<std::uint32_t, 3> words{add_x0_one, 0xb5ff'ffe3U,
+						 add_x2_one};
+	UnitBuilder head{unit_pc, 3};
+	v2::lower_unit(head, words);
+	const auto *looped = install_lowered(fixture, head);
+	cpu = taken;
+	step = unpack(v2::enter(cpu, *fixture.tlb, fixture.context, looped, 3, true));
+	require(step.event == Event::continued && step.retired == 2);
+	require(cpu.pc == unit_pc && cpu.registers[0] == 1);
 }
 
 /* One call from translated code into the host, the way a later step's slow
@@ -1160,9 +1290,9 @@ void a_site_table_refuses_what_would_pass_its_capacity()
 	require(table.size() == 0);
 	require(table.reserve_more(4));
 	require(!table.reserve_more(5));
-	/* An arena's capacity is one record to 96 bytes, and a unit's worth at
+	/* An arena's capacity is one record to 48 bytes, and a unit's worth at
 	 * the least. */
-	require(v2::site_capacity(16 * 1024) == 170);
+	require(v2::site_capacity(16 * 1024) == 341);
 	require(v2::site_capacity(1024) == v2::maximum_unit_instructions);
 }
 
@@ -1613,6 +1743,9 @@ int main(int argc, char **argv)
 	ROW(an_aot_step_taken_to_a_linked_svc_returns_at_the_target);
 	ROW(an_aot_step_at_a_linked_end_returns_at_the_target);
 	ROW(an_aot_step_at_an_indirect_hit_returns_at_the_target);
+	ROW(a_back_edge_the_budget_cannot_pay_resumes_at_its_target);
+	ROW(a_back_edge_loop_retires_every_pass_exactly);
+	ROW(an_aot_step_with_a_taken_back_edge_returns_at_its_head);
 	ROW(a_host_unwinder_walks_through_a_unit_by_its_frame_record);
 	ROW(a_signal_inside_a_unit_sees_the_frame_record);
 	ROW(a_unit_in_a_later_slab_exits_through_its_own_thunk);

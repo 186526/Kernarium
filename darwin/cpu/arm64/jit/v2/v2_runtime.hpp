@@ -46,7 +46,7 @@ struct MemSite final {
 	/* Whether the access writes, and how many bytes from the address it
 	 * covers (a pair's two registers included). */
 	bool write{};
-	std::uint8_t span{};
+	std::uint16_t span{};
 	/* The alignment its address needs for the translation to serve it: an
 	 * ordered or atomic access that is not aligned is the helper's, which
 	 * raises its alignment fault, whatever the page holds. */
@@ -59,14 +59,12 @@ struct MemSite final {
 static_assert(offsetof(MemSite, pc) == UML_V2_SITE_PC);
 static_assert(offsetof(MemSite, refund) == UML_V2_SITE_REFUND);
 
-/* The sites an arena of `arena_bytes` may have records for: one for each 96
- * bytes, and the sites of one unit at the least. The table is charged to the
- * executor's budget at this capacity (jit_v2_total_bytes), so it cannot grow
- * beyond it. A boot of Android 17 fills the unit table of an arena at about
- * 1.8 sites a unit (one unit to 320 bytes of arena), so 96 bytes is a bit
- * under twice what it holds. A table at its capacity refuses the next unit,
- * which the legacy backend then compiles. */
-inline constexpr std::size_t site_bytes_per_record = 96;
+/* The sites an arena of `arena_bytes` may have records for: one for each 48
+ * bytes (an access takes at least 36: its probe, the access and its stub),
+ * and the sites of one unit at the least. A table at its capacity refuses the
+ * next unit, which the legacy backend then compiles, so that the records stay
+ * within about the arena's size in memory. */
+inline constexpr std::size_t site_bytes_per_record = 48;
 
 [[nodiscard]] constexpr std::size_t site_capacity(
 	std::size_t arena_bytes) noexcept

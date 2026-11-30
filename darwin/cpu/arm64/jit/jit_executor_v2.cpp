@@ -110,6 +110,9 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_unit_pool_resets;
 #endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.v2_unit_pool_resets;
+#endif
     clear_cache();
     arena_.reset();
   }
@@ -126,6 +129,9 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     /* The cache's recycling, as a full arena takes the legacy backend's. */
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.arena_resets;
+#endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.arena_resets;
 #endif
     clear_cache();
     arena_.reset();
@@ -160,16 +166,26 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   if (links.patches.units() > cache_validation_diagnostics_.v2_unit_high_water)
     cache_validation_diagnostics_.v2_unit_high_water = links.patches.units();
+  if (v2_unit_kinds_.size() <= id)
+    v2_unit_kinds_.resize(static_cast<std::size_t>(id) + 1U);
   if (!unit.sites().empty())
-    v2_memory_unit_code_.insert(reinterpret_cast<std::uintptr_t>(installed.code));
+    v2_unit_kinds_[id] |= v2_unit_memory;
   ++cache_validation_diagnostics_.v2_units;
   if (v2::decode_exclusive_run(fetched.first(length))) {
     ++cache_validation_diagnostics_.v2_exclusive_runs;
-    v2_exclusive_run_code_.insert(
-        reinterpret_cast<std::uintptr_t>(installed.code));
+    v2_unit_kinds_[id] |= v2_unit_exclusive_run;
+  }
+  if (unit.superblock()) {
+    ++cache_validation_diagnostics_.v2_superblock_units;
+    v2_unit_kinds_[id] |= v2_unit_superblock;
   }
   cache_validation_diagnostics_.v2_guest_instructions += length;
   cache_validation_diagnostics_.v2_words += unit.words().size();
+#endif
+#if UML_JIT_MEASUREMENT
+  ++measurement_.v2_units;
+  measurement_.v2_guest_instructions += length;
+  measurement_.v2_words += unit.words().size();
 #endif
   /* A store of the unit is a direct store of its block: it is published
    * (run_v2_block), and tracked while a reservation is held. */
@@ -192,6 +208,9 @@ void JitExecutor::Implementation::v2_prepare_dispatch(
      * dispatcher is where the cache and the arena are recycled. */
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_edge_pool_resets;
+#endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.v2_edge_pool_resets;
 #endif
     clear_cache();
     arena_.reset();
@@ -351,6 +370,9 @@ void JitExecutor::Implementation::v2_prepare_entry(
       switch (links.patches.link(writer, pending.source, pending.site, unit,
                                  context.epoch)) {
       case v2::LinkOutcome::linked:
+#if UML_JIT_MEASUREMENT
+        ++measurement_.v2_links_made;
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_links_made;
         if (links.patches.edges() >
@@ -364,11 +386,21 @@ void JitExecutor::Implementation::v2_prepare_entry(
          * dispatch, before any unit is entered. */
         links.reset_pending = true;
         break;
-      case v2::LinkOutcome::not_linkable:
       case v2::LinkOutcome::requirements:
+#if UML_JIT_MEASUREMENT
+        ++measurement_.v2_link_refusals_requirements;
+#endif
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+        ++cache_validation_diagnostics_.v2_link_refusals;
+#endif
+        break;
+      case v2::LinkOutcome::not_linkable:
       case v2::LinkOutcome::dispatch_only:
       case v2::LinkOutcome::out_of_reach:
       case v2::LinkOutcome::write_failed:
+#if UML_JIT_MEASUREMENT
+        ++measurement_.v2_link_refusals_other;
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_link_refusals;
 #endif
@@ -376,6 +408,9 @@ void JitExecutor::Implementation::v2_prepare_entry(
       }
     }
     if (pending.indirect) {
+#if UML_JIT_MEASUREMENT
+      ++measurement_.v2_indirect_misses;
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       ++cache_validation_diagnostics_.v2_indirect_misses;
 #endif
@@ -452,6 +487,9 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   count_dispatch();
   ++cache_validation_diagnostics_.v2_dispatches;
 #endif
+#if UML_JIT_MEASUREMENT
+  ++measurement_.v2_dispatches;
+#endif
   const auto *code = reinterpret_cast<const void *>(callable_address(
       reinterpret_cast<const void *>(block.function)));
   prepare_v2_fp_state(cpu, block);
@@ -459,12 +497,21 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   v2_context_->site = nullptr;
   v2_context_->indirect_miss = 0;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
+  bool entered_superblock = false;
   if (v2_context_->entries.refill != &counting_refill)
     v2_context_->entries = {&counting_refill, &counting_terminal};
-  cache_validation_diagnostics_.v2_memory_units +=
-      v2_memory_unit_code_.contains(reinterpret_cast<std::uintptr_t>(code));
-  cache_validation_diagnostics_.v2_exclusive_run_entries +=
-      v2_exclusive_run_code_.contains(reinterpret_cast<std::uintptr_t>(code));
+  {
+    const auto id = static_cast<std::size_t>(block.internal_entry);
+    const auto kinds = id < v2_unit_kinds_.size() ? v2_unit_kinds_[id]
+                                                  : std::uint8_t{};
+    cache_validation_diagnostics_.v2_memory_units +=
+        (kinds & v2_unit_memory) != 0U;
+    cache_validation_diagnostics_.v2_exclusive_run_entries +=
+        (kinds & v2_unit_exclusive_run) != 0U;
+    cache_validation_diagnostics_.v2_superblock_entries +=
+        (kinds & v2_unit_superblock) != 0U;
+    entered_superblock = (kinds & v2_unit_superblock) != 0U;
+  }
   counting = &cache_validation_diagnostics_;
 #endif
   /* The AOT step never chains and runs only what the unit holds. */
@@ -476,6 +523,11 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   debug_check_host_streaming_state(host_capabilities_);
   const auto [event, retired] = unpack_jit_result(result);
   executed = retired;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  cache_validation_diagnostics_.v2_retired += retired;
+  if (entered_superblock)
+    cache_validation_diagnostics_.v2_superblock_retired += retired;
+#endif
   if (event == Event::memory_fault)
     tlb_.discard(tlb_.fault_address);
   /* An atomic left to the dispatcher has not run: its own run reconciles. */
@@ -528,6 +580,52 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   return event;
 }
 
+[[nodiscard]] JitFunction JitExecutor::Implementation::tracked_store_function_v2(
+    CompiledBlock &block, StaticGuestMemory &memory) {
+  if (block.tracked_function != nullptr)
+    return block.tracked_function;
+  if (block.saved_guest_words == nullptr)
+    return nullptr;
+
+  std::array<std::uint32_t, maximum_block_instructions> instructions{};
+  for (std::size_t index = 0; index < block.instruction_count; ++index) {
+    if (!memory.fetch(
+            translation_key_pc(block.key) + index * sizeof(std::uint32_t),
+            std::as_writable_bytes(std::span{&instructions[index], 1})))
+      return nullptr;
+  }
+  if (!holds_saved_words(block, std::as_bytes(std::span{instructions}.first(
+                                    block.instruction_count))))
+    return nullptr;
+  compile_arena_.reset();
+  JitCompiler compiler{nullptr, nullptr, true, nullptr, &compile_arena_};
+  compiler.set_translation_mode(translation_key_mode(block.key));
+  const auto compiled = compiler.compile(
+      translation_key_pc(block.key),
+      std::span{instructions}.first(block.instruction_count));
+  /* The variant is a prefix of the unit, whose stores are the unit's own up
+   * to the prefix's end. */
+  const auto prefix = compiled.guest_instructions;
+  const auto prefix_mask = prefix >= 64U ? ~std::uint64_t{0}
+                                         : (std::uint64_t{1} << prefix) - 1U;
+  if (compiled.words.empty() || prefix == 0U ||
+      prefix > block.instruction_count ||
+      !valid_link_state_metadata(compiled.accesses_fp_state,
+                                 compiled.native_fp) ||
+      compiled.direct_memory_write_mask !=
+          (block.direct_memory_write_mask & prefix_mask))
+    return nullptr;
+  auto *code = tracked_store_arena_.store(compiled.words);
+  if (code == nullptr) {
+    clear_tracked_store_cache();
+    code = tracked_store_arena_.store(compiled.words);
+    if (code == nullptr)
+      return nullptr;
+  }
+  block.tracked_function = sign_jit_function<JitFunction>(code);
+  return block.tracked_function;
+}
+
 [[nodiscard]] Event JitExecutor::Implementation::run_v2_block(
     CpuState &cpu, StaticGuestMemory &memory, const ThreadCells &cells,
     CompiledBlock &block, unsigned long generation, std::uint64_t code_changes,
@@ -548,7 +646,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
       event = enter_v2_unit(cpu, block, generation, code_changes, one_block,
                             executed);
     } else {
-      const auto tracked = tracked_store_function(block, memory);
+      const auto tracked = tracked_store_function_v2(block, memory);
       if (tracked == nullptr)
         tracked_unavailable = true;
       else

@@ -306,6 +306,10 @@ void add(V2Counts &sum, const V2Counts &counts)
 	sum.link_wipes += counts.link_wipes;
 	sum.retired_lookups += counts.retired_lookups;
 	sum.indirect_clears += counts.indirect_clears;
+	sum.superblock_units += counts.superblock_units;
+	sum.superblock_entries += counts.superblock_entries;
+	sum.retired += counts.retired;
+	sum.superblock_retired += counts.superblock_retired;
 }
 
 /* One run_block of a warm pass, from the pass's own start: the program is
@@ -432,7 +436,9 @@ void fuzz(const char *name, std::size_t mutations, std::uint64_t seed,
 		    "indirect-misses=%llu indirect-trains=%llu "
 		    "indirect-entries-cleared=%llu ranged-passes=%llu "
 		    "units-retired=%llu retired-lookups=%llu link-wipes=%llu "
-		    "edge-pool-resets=%llu unit-pool-resets=%llu\n",
+		    "edge-pool-resets=%llu unit-pool-resets=%llu "
+		    "superblock-units=%llu superblock-entries=%llu "
+		    "superblock-retired=%llu\n",
 		    name, static_cast<unsigned long long>(v2_totals.mutations),
 		    static_cast<unsigned long long>(v2_totals.runs),
 		    static_cast<unsigned long long>(v2_totals.retired),
@@ -449,7 +455,14 @@ void fuzz(const char *name, std::size_t mutations, std::uint64_t seed,
 		    static_cast<unsigned long long>(c.retired_lookups),
 		    static_cast<unsigned long long>(c.link_wipes),
 		    static_cast<unsigned long long>(c.edge_pool_resets),
-		    static_cast<unsigned long long>(c.unit_pool_resets));
+		    static_cast<unsigned long long>(c.unit_pool_resets),
+		    static_cast<unsigned long long>(c.superblock_units),
+		    static_cast<unsigned long long>(c.superblock_entries),
+		    static_cast<unsigned long long>(c.superblock_retired));
+	/* Every node holds a conditional branch that does not end it (the
+	 * count-down's exit), so the fuzzer's units are superblocks: the links
+	 * it fuzzes are the ones between them. */
+	require(c.superblock_units > 0 && c.superblock_entries > 0);
 	/* The fuzzer is a fuzzer of the links: they were made, trained, retired
 	 * and wiped in the run, and the legacy backend ran none of it. */
 	require(c.links > 0 && c.indirect_trains > 0 && c.units_retired > 0 &&

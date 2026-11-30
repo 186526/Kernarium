@@ -37,10 +37,6 @@ struct JitCacheGeometry final {
 	std::size_t indirect_links{};
 	std::size_t arena_bytes{};
 	std::size_t tracked_store_arena_bytes{};
-	/* The saved-word arena's size where it is not that of the sets (zero):
-	 * the v2 geometry sizes it from its unit capacity
-	 * (rebalance_jit_cache_geometry_for_v2). */
-	std::size_t saved_word_bytes{};
 
 	[[nodiscard]] bool operator==(const JitCacheGeometry &) const noexcept =
 		default;
@@ -48,8 +44,7 @@ struct JitCacheGeometry final {
 	/* The saved-word arena: the guest words each cached block keeps to be
 	 * validated exactly after an unrelated code change. It holds the words
 	 * of the blocks translated since the cache was last cleared, so it
-	 * scales with the cache's sets, not with their ways (or with the v2
-	 * units, which are short). */
+	 * scales with the cache's sets, not with their ways. */
 	[[nodiscard]] std::size_t saved_guest_word_bytes() const noexcept;
 	[[nodiscard]] std::size_t total_bytes() const noexcept;
 	/* The executable memory one executor of this geometry keeps: its code,
@@ -151,13 +146,12 @@ minimum_jit_cache_budget_per_executor() noexcept;
 [[nodiscard]] std::size_t
 minimum_jit_cache_budget(unsigned executors) noexcept;
 
-/* The v2 backend's tables of units, of links between them and of the records
- * of its memory-access stubs, which it keeps in proportion to its code arena;
- * its table of indirect targets is a fixed size. */
+/* The v2 backend's tables of units and of links between them, which it keeps
+ * in proportion to its code arena; its table of indirect targets is a fixed
+ * size. */
 struct JitV2Tables final {
 	std::size_t units{};
 	std::size_t edges{};
-	std::size_t sites{};
 };
 [[nodiscard]] JitV2Tables jit_v2_tables(std::size_t arena_bytes) noexcept;
 
@@ -170,10 +164,10 @@ struct JitV2Tables final {
 /* The geometry of an executor of the v2 backend, from the legacy geometry of
  * the same budget: the same total bytes at most (jit_v2_total_bytes), with the
  * v2 tables and context paid for out of the code arena and the legacy link
- * records, which the legacy blocks that remain need less of. A budget that does not fund the
- * tables beside the smallest arena has no v2 geometry (the result is not
- * valid): the executor of such a budget runs the legacy backend, which needs
- * none. */
+ * records, which the legacy blocks that remain need less of. A budget that
+ * does not fund the tables beside the smallest arena has no v2 geometry (the
+ * result is not valid): the executor of such a budget runs the legacy
+ * backend, which needs none. */
 [[nodiscard]] JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 	const JitCacheGeometry &legacy) noexcept;
 

@@ -121,9 +121,15 @@ JitExecutor::Implementation::Implementation(
   indirect_link_diagnostics_.table_capacity = indirect_links_.capacity();
 #endif
   register_jit_store_participant(store_participant_);
+#if UML_JIT_MEASUREMENT
+  register_jit_measurement(&measurement_, v2_);
+#endif
 }
 
 JitExecutor::Implementation::~Implementation() {
+#if UML_JIT_MEASUREMENT
+  unregister_jit_measurement(&measurement_);
+#endif
   if (current_cpu_ != nullptr) {
     arm64::restore_native_fp_environment(*current_cpu_);
     note_run_end(*current_cpu_);
