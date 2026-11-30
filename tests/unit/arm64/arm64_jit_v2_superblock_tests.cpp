@@ -962,6 +962,51 @@ void two_stores_at_the_page_end_minus_eight_are_the_legacy_backends()
 	require(faulted.v2.executed == 1 && faulted.v2.fault_address == unmapped);
 }
 
+/*
+ * A run that crosses into the page after the guest's last one is the legacy
+ * backend's with the first page's translation already held: an access before
+ * it warms the TLB, so the probe of the run (and the proof of an SP base,
+ * which says that a transfer inside one 16-byte block of SP is inside one
+ * page) is what stops the access that crosses, not the refill's own check.
+ * Loads and stores through one base, pairs through SP, and a loop that walks
+ * a pair of loads toward the page's end.
+ */
+void a_run_that_crosses_the_last_page_faults_with_a_warm_tlb()
+{
+	struct Form final {
+		std::vector<std::uint32_t> words;
+		bool sp;
+		std::uint64_t start;
+		Access access;
+		std::size_t executed;
+	};
+	const std::vector<Form> forms{
+		{{ldr_x(9, 1), add_imm(10, 10, 1), ldr_x(5, 1), ldr_x(6, 1, 8), svc},
+		 false, unmapped - 8, Access::read, 3},
+		{{str_x(9, 1), add_imm(10, 10, 1), str_x(5, 1), str_x(6, 1, 8), svc},
+		 false, unmapped - 8, Access::write, 3},
+		{{ldr_x(9, 31), add_imm(10, 10, 1), ldp_x(5, 6, 31, 0),
+		  ldp_x(7, 8, 31, 16), svc},
+		 true, unmapped - 16, Access::read, 3},
+		{{ldr_x(5, 1), ldr_x(6, 1, 8), add_imm(1, 1, 8), sub_imm(3, 3, 1),
+		  cbnz(3, -4), svc},
+		 false, unmapped - 32, Access::read, 16},
+	};
+	for (const auto &form : forms) {
+		auto cpu = initial_state();
+		cpu.registers[3] = 8;
+		(form.sp ? cpu.sp : cpu.registers[1]) = form.start;
+		const auto result = both(form.words, cpu);
+		require(result.v2.event == Event::memory_fault);
+		require(result.v2.fault_address == unmapped);
+		require(result.v2.fault_access == form.access);
+		require(result.v2.executed == form.executed);
+		/* The crossing access was a unit of v2's, not the legacy
+		 * backend's from the first word. */
+		require(result.v2.v2_counts.units >= 1);
+	}
+}
+
 /* A run that fits in its page is one probe whatever the members are: eight
  * loads and stores through one base, and a pair among them. */
 void adjacent_accesses_through_one_base_are_one_probe()
@@ -1319,6 +1364,7 @@ int main(int argc, char **argv)
 	ROW(a_loop_longer_than_a_dispatch_returns_within_the_bound_and_goes_on);
 	ROW(a_run_never_spans_a_back_edge_target);
 	ROW(two_stores_at_the_page_end_minus_eight_are_the_legacy_backends);
+	ROW(a_run_that_crosses_the_last_page_faults_with_a_warm_tlb);
 	ROW(adjacent_accesses_through_one_base_are_one_probe);
 	ROW(sixty_four_alternating_base_loads_compile);
 	ROW(sixty_four_sp_stlur_compile);
