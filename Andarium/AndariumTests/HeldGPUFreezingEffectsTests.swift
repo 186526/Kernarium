@@ -21,26 +21,57 @@ private actor Gate {
     private var isOpen = false
     private var arrivals = 0
     private var waiting: [CheckedContinuation<Void, Never>] = []
-    private var watching: [CheckedContinuation<Void, Never>] = []
+    private var watching: [(id: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var nextWatcher = 0
 
     func pass() async {
         arrivals += 1
-        for continuation in watching { continuation.resume() }
+        for watcher in watching { watcher.continuation.resume() }
         watching = []
         if isOpen { return }
         await withCheckedContinuation { waiting.append($0) }
     }
 
-    /// Returns once a caller has come to the gate.
+    /// Returns once a caller has come to the gate; a wait that is cancelled
+    /// returns at once (the caller bounds it, see `arrived(at:within:)`).
     func callerHasCome() async {
         if arrivals > 0 { return }
-        await withCheckedContinuation { watching.append($0) }
+        nextWatcher += 1
+        let id = nextWatcher
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { watching.append((id, $0)) }
+        } onCancel: {
+            Task { await self.stopWatching(id) }
+        }
+    }
+
+    private func stopWatching(_ id: Int) {
+        guard let index = watching.firstIndex(where: { $0.id == id }) else { return }
+        watching.remove(at: index).continuation.resume()
     }
 
     func open() {
         isOpen = true
         for continuation in waiting { continuation.resume() }
         waiting = []
+    }
+}
+
+/// Whether a caller came to `gate` within `seconds`. The wait is the signal;
+/// the bound only ends a test that would otherwise wait for ever.
+private func arrived(at gate: Gate, within seconds: Int = 30) async -> Bool {
+    await withTaskGroup(of: Bool.self) { group in
+        group.addTask {
+            await gate.callerHasCome()
+            return !Task.isCancelled
+        }
+        group.addTask {
+            try? await Task.sleep(for: .seconds(seconds))
+            return false
+        }
+        let first = await group.next() ?? false
+        group.cancelAll()
+        return first
     }
 }
 
@@ -53,6 +84,7 @@ private nonisolated final class Guest: GuestShell, @unchecked Sendable {
     private let lock = NSLock()
     private var gates: [String: Gate] = [:]
     private var unconfirmedThaw = false
+    private var foreground = false
 
     /// The command waits at the returned gate.
     func hold(_ command: String) -> Gate {
@@ -64,15 +96,31 @@ private nonisolated final class Guest: GuestShell, @unchecked Sendable {
     /// Android answers the thaw with nothing it names.
     func refuseTheThaw() { lock.withLock { unconfirmedThaw = true } }
 
+    /// The browser plays: Chrome's GPU service is "FGS", through the
+    /// browser's own bound service, and the services' records say so.
+    func playInTheBrowser() { lock.withLock { foreground = true } }
+
     func run(_ command: String, limit: Duration) async throws -> GuestShellOutput {
         commands.add(command)
         if let gate = lock.withLock({ gates[command] }) { await gate.pass() }
         switch command {
         case AndroidProcessList.command:
+            let state = lock.withLock { foreground } ? "FGS " : "TRNB"
             return GuestShellOutput(
                 text: """
                     #30: home     HOME --------I 1559:org.lineageos.setupwizard/1000 act:activities|recents
-                    #12: prcl TRNB -------TI 4160:com.android.chrome:privileged_process0/u0a126 act:client
+                    #12: prcl \(state) -------TI 4160:com.android.chrome:privileged_process0/u0a126 act:client
+                    """,
+                exitCode: 0)
+        case ServiceHosts.command:
+            // The records are INFERRED from other bound services' (the phone
+            // stay confirms them): a bound service (0x200) of the browser's.
+            return GuestShellOutput(
+                text: """
+                      *APP* UID 10126 ProcessRecord{4a1c2d3 4160:com.android.chrome:privileged_process0/u0a126}
+                        currentHostingComponentTypes=0x200 historicalHostingComponentTypes=0x220
+                        Proc # 3: prcp     F/ /FGS  ---NFUATI  t: 0 4160:com.android.chrome:privileged_process0/u0a126 (service)
+                            com.android.chrome/.Service<=Proc{4100:com.android.chrome/u0a126}
                     """,
                 exitCode: 0)
         case AudioPlaybackList.command:
@@ -246,6 +294,30 @@ struct HeldGPUFreezingEffectsTests {
         #expect(await thaw(effects).wait() == 1, "a thaw that Android did not confirm was reported as done")
         // A later try is the next thaw's: the process still counts as frozen.
         #expect(effects.releaseHeldGPUWaiters(), "a process still frozen said nothing was due")
+        effects.forgetHeldGPUWaiters()
+    }
+
+    /// Red: Chrome's GPU process, "FGS" only through the browser's bound
+    /// service while the browser plays, is refused (as any foreground service
+    /// was), or frozen and not thawed.
+    @Test func aGpuProcessThatIsForegroundThroughItsBrowserIsFrozenAndThawed() async {
+        let guest = Guest()
+        guest.playInTheBrowser()
+        let waiting = Waiting()
+        let effects = effects(guest: guest, waiting: waiting)
+        let freezeGate = guest.hold("am freeze --sticky 4160")
+        await freezeGate.open()
+        effects.watchHeldGPUWaiters()
+        waiting.value = GPUWaiterReading(held: true, waiters: [chrome])
+        guard await arrived(at: freezeGate) else {
+            Issue.record("the process was not frozen: \(guest.commands.values)")
+            effects.forgetHeldGPUWaiters()
+            return
+        }
+        #expect(guest.commands.values.contains(ServiceHosts.command), "the services' records were not read: \(guest.commands.values)")
+        #expect(effects.releaseHeldGPUWaiters(), "the foreground service was not frozen")
+        #expect(await thaw(effects).wait() == 0)
+        #expect(guest.commands.values.last == "am unfreeze 4160", "\(guest.commands.values)")
         effects.forgetHeldGPUWaiters()
     }
 

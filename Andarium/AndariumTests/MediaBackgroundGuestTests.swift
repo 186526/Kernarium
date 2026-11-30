@@ -587,6 +587,12 @@ struct MediaBackgroundGuestTests {
             let listing = try await operations.shell("dumpsys activity lru | grep -E 'act:'", limit: .seconds(30))
             Self.say("lru lines with an act field: \(listing.text.replacingOccurrences(of: "\n", with: " | "))")
             #expect(AndroidProcessList.parse(listing.text).contains { $0.hostsActivities }, "no process hosts activities: \(listing.text)")
+            // The services' records (the policy reads them for a foreground
+            // service): the guest's own dump is one the parser knows.
+            let services = try await operations.shell(ServiceHosts.command, limit: .seconds(60))
+            let records = ServiceHosts.parse(services.text)
+            Self.say("service records: \(records?.count ?? 0) processes, exit \(String(describing: services.exitCode))")
+            #expect(services.exitCode == 0 && (records?.count ?? 0) > 5, "the services' records are not recognized: \(services.text.prefix(400))")
 
             Self.returnToForeground()
             try #require(
