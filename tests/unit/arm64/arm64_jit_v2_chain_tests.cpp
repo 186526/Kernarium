@@ -444,6 +444,54 @@ void a_return_to_a_rewritten_target_runs_the_new_code()
 	require(script[1][3].dispatches == 1);
 }
 
+[[nodiscard]] constexpr std::uint32_t adr(unsigned rd, std::uint64_t from,
+					  std::uint64_t to) noexcept
+{
+	const auto offset = to - from;
+	return 0x1000'0000U | (static_cast<std::uint32_t>(offset & 3U) << 29U) |
+	       (static_cast<std::uint32_t>((offset >> 2U) & 0x7'ffffU) << 5U) | rd;
+}
+
+/* A program that rewrites a word of its own code and publishes it with the
+ * instructions the architecture asks for (DC CVAU, IC IVAU, ISB) runs the
+ * new code at the next RET to it, though an earlier RET had trained the
+ * table for it: P is the RET's target twice, and a function of one add. */
+void a_guest_that_rewrites_its_code_and_publishes_it_runs_the_new_code()
+{
+	constexpr std::uint32_t str_w2_x1 = 0xb900'0022U;
+	constexpr std::uint32_t dc_cvau_x1 = 0xd50b'7b21U;
+	constexpr std::uint32_t ic_ivau_x1 = 0xd50b'7521U;
+	constexpr std::uint32_t dsb_ish = 0xd503'3b9fU;
+	constexpr std::uint32_t isb = 0xd503'3fdfU;
+	constexpr std::uint32_t movz_w2_low = 0x5280'0002U | (0x2000U << 5U);
+	constexpr std::uint32_t movk_w2_high = 0x72a0'0002U | (0x9100U << 5U);
+	static_assert(add_x0(8) == 0x9100'2000U);
+	const auto target = at(page);
+	Image image;
+	image.put(0, {adr(9, at(0), at(12)), adr(30, at(4), target), ret_x30,
+		      adr(1, at(12), target), movz_w2_low, movk_w2_high,
+		      str_w2_x1, dc_cvau_x1, dsb_ish, ic_ivau_x1, dsb_ish, isb,
+		      adr(9, at(48), at(60)), adr(30, at(52), target), ret_x30,
+		      svc});
+	image.put(page, {add_x0(1), branch_register(9)});
+	Step script[2];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 3};
+		auto executor = make_executor(backend);
+		auto cpu = from(at(0));
+		script[backend == JitBackend::v2 ? 1 : 0] =
+			step(executor, machine, cpu);
+	}
+	require_same_step(script[0], script[1]);
+	/* The first run of the function added one, the second the new word's 8. */
+	require(script[1].x0 == 9 && script[1].event == Event::system_call);
+	/* The RET to P trained the table, and the publication retired the unit at
+	 * P and cleared its entry. */
+	require(script[1].counts.indirect_trains >= 1);
+	require(script[1].counts.units_retired >= 1 &&
+		script[1].counts.indirect_clears >= 1);
+}
+
 /* An entry trained in one address space is not an entry in another: the same
  * return address in a second space, with other code there, runs that code. */
 void a_target_trained_in_one_address_space_misses_in_another()
@@ -604,6 +652,7 @@ int main(int argc, char **argv)
 	ROW(a_unit_is_not_linked_from_a_unit_that_sets_up_less_than_it_needs);
 	ROW(a_site_is_not_linked_to_a_unit_of_another_mode);
 	ROW(a_return_to_a_rewritten_target_runs_the_new_code);
+	ROW(a_guest_that_rewrites_its_code_and_publishes_it_runs_the_new_code);
 	ROW(a_target_trained_in_one_address_space_misses_in_another);
 	ROW(an_address_no_entry_may_name_is_the_dispatchers);
 	ROW(a_change_on_a_units_second_page_clears_its_entries);
