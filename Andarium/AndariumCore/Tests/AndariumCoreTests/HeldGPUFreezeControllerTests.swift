@@ -324,10 +324,47 @@ struct HeldGPUFreezeControllerTests {
         rig.clearCalls()
         rig.controller.willEnterForeground()
         #expect(rig.freezingCalls == ["release-waiters"], "a second thaw ran beside the first: \(rig.calls)")
-        rig.finishThaw()
+        // The first thaw leaves a process frozen: the second thaw is the try
+        // that follows, and no retry waits beside it.
+        rig.finishThaw(stillFrozen: 1)
         #expect(rig.calls.filter { $0 == "thaw" }.count == 1, "the second release was not thawed when the first ended: \(rig.calls)")
+        // The key of the second return follows the thaw of that release, not
+        // the end of the first thaw.
+        #expect(!rig.calls.contains("power-key"), "the wake key went at the end of the first thaw: \(rig.calls)")
         rig.finishThaw()
         #expect(rig.media.pendingThaws.isEmpty)
+        let key = try #require(rig.index("power-key"), "the wake key did not follow the end of the second thaw")
+        #expect(key > (rig.index("thaw") ?? Int.max))
+        #expect(rig.calls.filter { $0 == "power-key" }.count == 1, "\(rig.calls)")
+        rig.timers.advance(by: 5 * HeldGPUFreezePolicy.thawRetryInterval.timeInterval)
+        #expect(rig.calls.filter { $0 == "thaw" }.count == 1, "a retry was armed beside the second thaw: \(rig.calls)")
+    }
+
+    /// Red: the second thaw of an overlap that Android does not answer holds
+    /// the wake key past its bound, which is counted from the key's own ask
+    /// (the first thaw's end does not start it again); or the key is lost, or
+    /// goes twice.
+    @Test func theBoundOfAKeyWaitingForTheSecondThawIsCountedFromItsAsk() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.willEnterForeground()
+        rig.controller.didBecomeActive()
+        rig.controller.didEnterBackground()
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        // Part of the bound passes while the first thaw is still running.
+        rig.timers.advance(by: 1.0)
+        rig.finishThaw()
+        #expect(rig.calls.filter { $0 == "thaw" }.count == 1)
+        #expect(!rig.calls.contains("power-key"), "the key went at the end of the first thaw: \(rig.calls)")
+        // The second thaw does not answer: the key goes at the bound of its
+        // own ask, 1.5 s after it, and not 1.5 s after the second thaw began.
+        rig.timers.advance(by: 0.4)
+        #expect(!rig.calls.contains("power-key"), "the key went before its bound: \(rig.calls)")
+        rig.timers.advance(by: 0.2)
+        #expect(rig.calls.filter { $0 == "power-key" }.count == 1, "the bound was restarted by the second thaw: \(rig.calls)")
+        rig.finishThaw()
+        #expect(rig.calls.filter { $0 == "power-key" }.count == 1, "the key went twice: \(rig.calls)")
     }
 
     /// Red: a process that Android left frozen at the return stays so while the

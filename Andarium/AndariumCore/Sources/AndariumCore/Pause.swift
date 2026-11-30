@@ -674,17 +674,16 @@ public final class PauseController {
     }
 
     /// The thaw ended, with `stillFrozen` processes that Android did not
-    /// thaw: the wake key that waited for it goes, a release that waited for
-    /// it is thawed, and what stayed frozen is tried again after an interval.
+    /// thaw: a release that waited for it is thawed, the wake key goes once no
+    /// thaw runs (the key follows the last of them, or its own bound), and
+    /// what stayed frozen is tried again after an interval.
     private func thawFinished(stillFrozen: Int, epoch: Int) {
         guard epoch == thawEpoch else { return }
         thawInFlight = false
-        if keyWaitingForThaw { sendWakeKey() }
-        if thawPending {
-            thawIfReady()
-        } else if stillFrozen > 0 {
-            armThawRetry()
-        }
+        let followed = thawPending
+        if followed { thawIfReady() }
+        if keyWaitingForThaw, !thawInFlight { sendWakeKey() }
+        if !followed, stillFrozen > 0 { armThawRetry() }
     }
 
     private func sendWakeKey() {
