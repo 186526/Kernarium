@@ -209,6 +209,23 @@ public:
 	{
 		store_mask_ |= std::uint64_t{1} << index;
 	}
+	/* Whether the unit holds a word that reads or writes the guest's vector
+	 * file or its FP status: it runs with the vectors in q0-q31 (the
+	 * context's flags) and the dispatcher makes CpuState's vectors current
+	 * first. Whether it needs the guest's FP environment live in the host's
+	 * registers as well, which every word that computes in floating point
+	 * or saturates does. */
+	[[nodiscard]] bool uses_vectors() const noexcept { return vectors_; }
+	[[nodiscard]] bool uses_fp_environment() const noexcept
+	{
+		return fp_environment_;
+	}
+	void note_vectors() noexcept { vectors_ = true; }
+	void note_fp_environment() noexcept
+	{
+		vectors_ = true;
+		fp_environment_ = true;
+	}
 	/* The cold stubs finish() emitted, in the order of their words. */
 	[[nodiscard]] std::span<const SiteRecord> sites() const noexcept
 	{
@@ -270,6 +287,8 @@ private:
 	std::uint64_t store_mask_{};
 	std::size_t length_{};
 	bool tbi_{};
+	bool vectors_{};
+	bool fp_environment_{};
 	bool failed_{true};
 };
 

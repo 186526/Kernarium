@@ -2,7 +2,9 @@
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
+#include "cpu/host_capabilities.hpp"
 
 #include <array>
 #include <optional>
@@ -37,6 +39,7 @@ enum class Kind : std::uint8_t {
 	branch_register,
 	branch_register_link,
 	memory,
+	fp_data,
 };
 
 struct Decoded final {
@@ -44,6 +47,8 @@ struct Decoded final {
 	Shape shape;
 	/* The access, for Kind::memory. */
 	MemoryForm memory{};
+	/* The word, for Kind::fp_data. */
+	FpForm fp{};
 };
 
 [[nodiscard]] constexpr bool wide(std::uint32_t word) noexcept
@@ -198,13 +203,16 @@ struct Decoded final {
 	/* Integer loads and stores. */
 	if (const auto form = decode_memory(word))
 		return Decoded{Kind::memory, {}, *form};
+	/* Floating-point and Advanced SIMD data processing. */
+	if (const auto form = decode_fp(word, ::uml::cpu::host_capabilities()))
+		return Decoded{Kind::fp_data, {}, {}, *form};
 	return std::nullopt;
 }
 
 [[nodiscard]] constexpr bool is_branch(Kind kind) noexcept
 {
 	return kind != Kind::data_processing && kind != Kind::pc_relative &&
-	       kind != Kind::memory;
+	       kind != Kind::memory && kind != Kind::fp_data;
 }
 
 /* The guest registers that live in the frame (x18, x23-x29). */
@@ -402,6 +410,7 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::data_processing:
 	case Kind::pc_relative:
 	case Kind::memory:
+	case Kind::fp_data:
 		break;
 	}
 	unit.fail();
@@ -458,6 +467,9 @@ void lower_unit(UnitBuilder &unit,
 			break;
 		case Kind::memory:
 			lower_memory(unit, words[index], decoded->memory, index);
+			break;
+		case Kind::fp_data:
+			lower_fp(unit, words[index], decoded->fp);
 			break;
 		default:
 			lower_branch(unit, words[index], *decoded, index);

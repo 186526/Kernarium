@@ -142,11 +142,15 @@ struct RuntimeContext final {
 		std::size_t site_capacity = default_site_capacity) noexcept;
 
 	ContextEntries entries;
+	/* How the next unit is entered (UML_V2_FLAG_*), set before each run. */
+	std::uint64_t flags{};
 	SiteTable sites;
 	UnitBuilder unit;
 };
 
 static_assert(offsetof(RuntimeContext, entries) == 0);
+static_assert(offsetof(RuntimeContext, flags) == UML_V2_CTX_FLAGS);
+static_assert(UML_V2_CTX_FLAGS == sizeof(ContextEntries));
 
 /* Makes `arena` a v2 arena: slabs of slab_bytes, each with the thunks. */
 inline void use_slabs(jit::detail::ExecutableArena &arena) noexcept

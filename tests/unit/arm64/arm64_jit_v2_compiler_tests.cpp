@@ -13,6 +13,7 @@
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 
 #include <array>
+#include <cstring>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
@@ -106,6 +107,21 @@ void these_words_are_lowered()
 		Word{0x3980'0020U, "ldrsb x0, [x1]"},
 		Word{0x79c0'0420U, "ldrsh w0, [x1, #2]"},
 		Word{0xf862'd820U, "ldr x0, [x1, w2, sxtw #3]"},
+		/* Floating point and Advanced SIMD, the host's own word. */
+		Word{0x1e60'2800U, "fadd d0, d0, d0"},
+		Word{0x4e20'8400U, "add v0.16b, v0.16b, v0.16b"},
+		Word{0x4ea1'1c20U, "mov v0.16b, v1.16b"},
+		Word{0x1e61'2000U, "fcmp d0, d1"},
+		Word{0x1e62'0c20U, "fcsel d0, d1, d2, eq"},
+		Word{0x9e66'0000U, "fmov x0, d0"},
+		Word{0x9e67'0000U, "fmov d0, x0"},
+		Word{0x9e78'0000U, "fcvtzs x0, d0"},
+		Word{0x9e62'0000U, "scvtf d0, x0"},
+		Word{0x0e04'3c00U, "umov w0, v0.s[0]"},
+		Word{0x4e0c'1c20U, "ins v0.s[1], w1"},
+		Word{0x4e04'0c20U, "dup v0.4s, w1"},
+		Word{0x9eae'0000U, "fmov x0, v0.d[1]"},
+		Word{0x9eaf'0000U, "fmov v0.d[1], x0"},
 	};
 	for (const auto &word : words) {
 		if (!v2::lowers(word.word))
@@ -138,8 +154,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xf862'6c20U, "ldraa x0, [x1, #0]!"},
 		Word{0xf9c0'0000U, "load/store size 3, opc 3"},
 		Word{0xb9c0'0000U, "load/store size 2, opc 3"},
-		Word{0x1e60'2800U, "fadd d0, d0, d0"},
-		Word{0x4e20'8400U, "add v0.16b, v0.16b, v0.16b"},
 		Word{0xd53b'4200U, "mrs x0, nzcv"},
 		Word{0xd51b'4200U, "msr nzcv, x0"},
 		Word{0x1ac0'4000U, "crc32b w0, w0, w0"},
@@ -153,6 +167,13 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xd65f'0bffU, "retaa"},
 		Word{0x5400'0010U, "bc.eq ."},
 		Word{0xd69f'03e0U, "eret"},
+		/* FJCVTZS, FCADD and FCMLA are the legacy backend's. */
+		Word{0x1e7e'0000U, "fjcvtzs w0, d0"},
+		Word{0x6e82'e420U, "fcadd v0.4s, v1.4s, v2.4s, #90"},
+		Word{0x6e82'c420U, "fcmla v0.4s, v1.4s, v2.4s, #0"},
+		/* Reserved floating-point encodings. */
+		Word{0x1ea0'2800U, "fadd with type 2"},
+		Word{0x2e21'7800U, "fp8 conversion"},
 		/* Reserved encodings of the classes v2 lowers. */
 		Word{0x8bc2'0020U, "add x0, x1, x2, ror #0 (reserved shift)"},
 		Word{0x0b02'8020U, "add w0, w1, w2, lsl #32"},
@@ -232,6 +253,7 @@ public:
 		require(unit.ok());
 		const auto installed = v2::install(arena, unit.words(), unit.fixups());
 		require(installed.status == v2::InstallStatus::installed);
+		context.flags = unit.uses_vectors() ? UML_V2_FLAG_VECTORS : 0;
 		const auto result = uml_arm64_jit_v2_enter(
 			&cpu, tlb.get(), installed.code, v2::dispatch_budget,
 			v2::dispatch_budget, &context);
@@ -528,6 +550,65 @@ void a_far_direct_target_adds_no_displacement_of_its_own()
 	}
 }
 
+/* The caller's d8-d15 are its own after a unit that holds the guest's vector
+ * file in q0-q31, which the unit overwrites. */
+[[gnu::noinline]] Outcome run_between_callee_saved_registers(
+	Runner &runner, std::initializer_list<std::uint32_t> list, CpuState &cpu,
+	const std::array<std::uint64_t, 8> &before,
+	std::array<std::uint64_t, 8> &after)
+{
+	asm volatile("ldp d8, d9, [%0]\n\t"
+		     "ldp d10, d11, [%0, #16]\n\t"
+		     "ldp d12, d13, [%0, #32]\n\t"
+		     "ldp d14, d15, [%0, #48]\n\t"
+		     :
+		     : "r"(before.data())
+		     : "memory", "d8", "d9", "d10", "d11", "d12", "d13", "d14",
+		       "d15");
+	const auto outcome = runner.run(list, cpu);
+	asm volatile("stp d8, d9, [%0]\n\t"
+		     "stp d10, d11, [%0, #16]\n\t"
+		     "stp d12, d13, [%0, #32]\n\t"
+		     "stp d14, d15, [%0, #48]\n\t"
+		     :
+		     : "r"(after.data())
+		     : "memory");
+	return outcome;
+}
+
+void the_callers_callee_saved_vector_registers_survive_a_unit_with_vectors()
+{
+	Runner runner;
+	auto cpu = state();
+	/* The guest's v9 and v10 are 1.0 and 2.0; the unit computes d8 = d9 +
+	 * d10 and copies v1 over v15. */
+	const std::uint64_t one = 0x3ff0'0000'0000'0000ULL;
+	const std::uint64_t two = 0x4000'0000'0000'0000ULL;
+	std::memcpy(cpu.vectors[9].bytes.data(), &one, sizeof(one));
+	std::memcpy(cpu.vectors[10].bytes.data(), &two, sizeof(two));
+	std::memset(cpu.vectors[1].bytes.data(), 0x5a, 16);
+	const std::array<std::uint64_t, 8> before{
+		0xd8d8'd8d8'0000'0001ULL, 0xd9d9'd9d9'0000'0002ULL,
+		0xdada'dada'0000'0003ULL, 0xdbdb'dbdb'0000'0004ULL,
+		0xdcdc'dcdc'0000'0005ULL, 0xdddd'dddd'0000'0006ULL,
+		0xdede'dede'0000'0007ULL, 0xdfdf'dfdf'0000'0008ULL};
+	std::array<std::uint64_t, 8> after{};
+	const auto outcome = run_between_callee_saved_registers(
+		runner, {0x1e6a'2928U /* fadd d8, d9, d10 */,
+			 0x4ea1'1c2fU /* mov v15.16b, v1.16b */},
+		cpu, before, after);
+	require(outcome.event == Event::continued && outcome.retired == 2);
+	/* The guest's registers are the unit's results. */
+	const std::uint64_t three = 0x4008'0000'0000'0000ULL;
+	std::uint64_t v8 = 0;
+	std::memcpy(&v8, cpu.vectors[8].bytes.data(), sizeof(v8));
+	require(v8 == three);
+	for (const auto byte : cpu.vectors[15].bytes)
+		require(byte == std::byte{0x5a});
+	/* The caller's are the caller's. */
+	require(after == before);
+}
+
 } // namespace
 
 int main()
@@ -543,5 +624,6 @@ int main()
 	conditional_branches_leave_by_the_exit_their_condition_picks();
 	pc_relative_words_and_branch_targets_are_computed_at_the_unit();
 	a_far_direct_target_adds_no_displacement_of_its_own();
+	the_callers_callee_saved_vector_registers_survive_a_unit_with_vectors();
 	return 0;
 }

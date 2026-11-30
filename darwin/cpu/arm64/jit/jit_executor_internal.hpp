@@ -332,6 +332,10 @@ private:
                                    const ThreadCells &cells,
                                    CompiledBlock &block, bool one_block,
                                    std::size_t &executed);
+  /* Makes CpuState's vectors current and the FP environment live for a unit
+   * that holds SIMD or FP words, and tells the trampoline whether to load
+   * them. */
+  void prepare_v2_fp_state(CpuState &cpu, const CompiledBlock &block);
   /* The two ways a v2 block runs: the unit itself, and the legacy backend's
    * tracked variant of its words (run_v2_block publishes the block's stores
    * as the legacy path does, and a reservation held by any vCPU tracks them). */

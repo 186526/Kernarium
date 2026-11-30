@@ -7,6 +7,7 @@
 // every exit returns to the dispatcher.
 
 #include "jit_executor_internal.hpp"
+#include "jit_semantic_memory.hpp"
 #include "jit_semantic_reservation.hpp"
 
 #include "v2/v2_compiler.hpp"
@@ -133,9 +134,26 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
       generation, changes, key,
       sign_jit_function<JitFunction>(const_cast<void *>(installed.code)), 0,
       nullptr, {}, 0, fetched.first(length), length, length,
-      unit.store_mask(), unit.store_mask(), false, false, false, false);
+      unit.store_mask(), unit.store_mask(), unit.uses_vectors(), false,
+      unit.uses_fp_environment(), false);
   block.v2 = true;
   return &block;
+}
+
+/* A unit that holds SIMD or FP words runs with the guest's vectors in
+ * q0-q31, which the trampoline loads from CpuState: the lazily loaded image
+ * is made current first, and the guest's FP environment is live in the
+ * host's registers where the unit computes in floating point, as a legacy
+ * block's is (the dispatch's restore commits it at the end of the run). */
+void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
+                                                      const CompiledBlock &block) {
+  v2_context_->flags = 0;
+  if (!block.accesses_fp_state)
+    return;
+  cpu.access_fp_state();
+  v2_context_->flags = UML_V2_FLAG_VECTORS;
+  if (block.native_fp)
+    activate_native_fp_environment(cpu);
 }
 
 [[nodiscard]] Event JitExecutor::Implementation::enter_v2_unit(
@@ -147,6 +165,7 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #endif
   const auto *code = reinterpret_cast<const void *>(callable_address(
       reinterpret_cast<const void *>(block.function)));
+  prepare_v2_fp_state(cpu, block);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   if (v2_context_->entries.refill != &counting_refill)
     v2_context_->entries = {&counting_refill, &counting_terminal};
@@ -179,6 +198,13 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   /* The legacy variant of the unit's words, with no link record, as the
    * legacy backend runs it with a reservation held. */
   tracked_store_ranges_.fill({});
+  /* The legacy variant reads CpuState's vectors, so the image is current and
+   * the environment live as for a legacy block. */
+  if (block.accesses_fp_state) {
+    cpu.access_fp_state();
+    if (block.native_fp)
+      activate_native_fp_environment(cpu);
+  }
   JitChainState chain{
       .stores = tracked_store_ranges_.data(),
       .indirect_targets = indirect_targets_.get(),

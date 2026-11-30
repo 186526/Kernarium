@@ -17,6 +17,8 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
 	pending_count_ = 0;
 	site_count_ = 0;
 	store_mask_ = 0;
+	vectors_ = false;
+	fp_environment_ = false;
 	pc_ = pc;
 	length_ = length;
 	tbi_ = tbi;

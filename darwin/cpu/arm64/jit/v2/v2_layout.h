@@ -13,8 +13,10 @@
  *   +96   the host's x19-x28
  *   +176  the RuntimeContext * of the executor (v2_runtime.hpp)
  *   +184  the MemSite * a terminal exit of a memory site is running
+ *   +192  the context's flags the unit was entered with
+ *   +208  the caller's d8-d15, while the unit holds the guest's vectors
  */
-#define UML_V2_FRAME_BYTES 192
+#define UML_V2_FRAME_BYTES 272
 #define UML_V2_SLOT_CPU 16
 #define UML_V2_SLOT_B0 24
 #define UML_V2_SLOT_GUEST 32
@@ -22,11 +24,16 @@
 #define UML_V2_GUEST_SLOTS 8
 #define UML_V2_SLOT_CTX 176
 #define UML_V2_SLOT_SITE 184
+#define UML_V2_SLOT_FLAGS 192
+#define UML_V2_SLOT_D8 208
 
 /* The two entries of the RuntimeContext the thunk calls (v2_runtime.hpp
  * checks them), and the fields of a MemSite its terminal exit reads. */
 #define UML_V2_CTX_REFILL 0
 #define UML_V2_CTX_TERMINAL 8
+#define UML_V2_CTX_FLAGS 16
+/* The context's flags: the unit holds the guest's vector file in q0-q31. */
+#define UML_V2_FLAG_VECTORS 1
 #define UML_V2_SITE_PC 0
 #define UML_V2_SITE_REFUND 8
 

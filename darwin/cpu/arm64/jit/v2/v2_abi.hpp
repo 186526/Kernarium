@@ -54,8 +54,13 @@ static_assert(guest_slot(23) == UML_V2_SLOT_GUEST + 8);
 static_assert(guest_slot(29) == UML_V2_SLOT_GUEST + 8 * (UML_V2_GUEST_SLOTS - 1));
 static_assert(UML_V2_SLOT_GUEST + 8 * UML_V2_GUEST_SLOTS == UML_V2_SLOT_HOST);
 static_assert(UML_V2_SLOT_HOST + 8 * 10 == UML_V2_SLOT_CTX);
-static_assert(UML_V2_SLOT_CTX + 16 == UML_V2_FRAME_BYTES);
 static_assert(UML_V2_SLOT_SITE == UML_V2_SLOT_CTX + 8);
+static_assert(UML_V2_SLOT_FLAGS == UML_V2_SLOT_SITE + 8);
+static_assert(UML_V2_SLOT_D8 % 16 == 0 && UML_V2_SLOT_D8 > UML_V2_SLOT_FLAGS);
+static_assert(UML_V2_SLOT_D8 + 8 * 8 == UML_V2_FRAME_BYTES);
+static_assert(offsetof(CpuState, vectors) == UML_GADGET_CPU_V0);
+/* stp q reaches the vector file from CpuState's base. */
+static_assert(UML_GADGET_CPU_V0 + 31 * 16 <= 1008);
 static_assert(UML_V2_BRIDGE_Q + 32 * 16 == UML_V2_BRIDGE_BYTES);
 static_assert(UML_V2_BRIDGE_BYTES % 16 == 0);
 static_assert(UML_V2_BRIDGE_FPCR + 16 == UML_V2_BRIDGE_Q);
