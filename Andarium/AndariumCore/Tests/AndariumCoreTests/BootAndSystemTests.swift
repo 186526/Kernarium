@@ -118,6 +118,72 @@ struct ConsoleScannerTests {
         }
     }
 
+    /// What init prints when the framework restarts without a new kernel, as an Android 17 guest printed it when the
+    /// watchdog killed system_server: the zygote's death, the start of both zygotes, and the completion again.
+    private static let frameworkRestart = """
+        [  233.397900][    T1] init: Service 'zygote' (pid 431) received SIGKILL
+        [  233.516508][    T1] init: starting service 'zygote_secondary'...
+        [  233.516831][    T1] init: Created socket '/dev/socket/zygote_secondary', mode 660, user 0, group 1000
+        [  233.521215][    T1] init: starting service 'zygote'...
+        [  233.521474][    T1] init: Created socket '/dev/socket/zygote', mode 660, user 0, group 1000
+        [  233.529751][    T1] init: ... started service 'zygote' has pid 1869
+        [  246.097268][ T2558] apexd: markBootCompleted() received by ApexService
+        [  246.113188][    T1] init: processing action (sys.boot_completed=1) from (/system/etc/init/hw/init.rc:1281)
+
+        """
+
+    @Test func initsStartOfTheZygoteIsOneReportOfItsOwnBeforeTheCompletionThatFollowsIt() {
+        var scanner = ConsoleScanner()
+        let reports = scanner.reports(feeding: Self.frameworkRestart)
+        #expect(scanner.zygoteStartedCount == 1)
+        #expect(reports.map(\.zygoteStarted) == [true, false, false])
+        // apexd's line completes the boot; init's own line after it is the same boot's.
+        #expect(reports.map(\.bootCompleted) == [false, true, false])
+        // The start is no milestone and no completion: a boot's first start comes before it.
+        #expect(reports[0].milestone == nil && !reports[0].bootCompleted)
+    }
+
+    @Test func onlyInitsOwnWholeLineIsTheStartOfTheZygote() {
+        let record = "init: starting service 'zygote'..."
+        let others = [
+            "[   12.0][    T1] init: starting service 'zygote_secondary'...\n",
+            "[   12.0][    T1] init: starting service 'webview_zygote'...\n",
+            "[   12.0][    T1] init: Created socket '/dev/socket/zygote', mode 660, user 0, group 1000\n",
+            "[   12.0][    T1] init: ... started service 'zygote' has pid 1869\n",
+            "[   12.0][    T1] init: Service 'zygote' (pid 431) received SIGKILL\n",
+            "[   12.0][  T412] some_service: \(record)\n",
+            "[   12.0][    T1] init: said \(record)\n",
+            "\(record) and more\n",
+            "log \(record)\n",
+        ]
+        for text in others {
+            var scanner = ConsoleScanner()
+            _ = scanner.feed(text)
+            #expect(scanner.zygoteStartedCount == 0, "\(text)")
+        }
+        for text in ["[   12.0][    T1] \(record)\n", "\(record)\r\n", "[  12.0] \(record)\n"] {
+            var scanner = ConsoleScanner()
+            _ = scanner.feed(text)
+            #expect(scanner.zygoteStartedCount == 1, "\(text)")
+        }
+    }
+
+    @Test func theStartOfTheZygoteIsOneWhereverTheConsoleSplitsItAndComesInTheOrderOfTheLines() {
+        let completion = "[   22.9][    T1] init: processing action (sys.boot_completed=1) from (/x:1)\n"
+        let start = "[  233.5][    T1] init: starting service 'zygote'...\n"
+        func names(_ reports: [ConsoleScanner.Report]) -> [String] {
+            reports.flatMap { report -> [String] in
+                (report.bootCompleted ? ["up"] : []) + (report.zygoteStarted ? ["zygote"] : [])
+            }
+        }
+        let text = completion + start + completion
+        var oneRead = ConsoleScanner()
+        #expect(names(oneRead.reports(feeding: Data(text.utf8))) == ["up", "zygote", "up"])
+        var byteByByte = ConsoleScanner()
+        #expect(text.utf8.flatMap { names(byteByByte.reports(feeding: Data([$0]))) } == ["up", "zygote", "up"])
+        #expect(byteByByte.zygoteStartedCount == 1)
+    }
+
     @Test func theReportsOfTwoLinesComeInTheOrderOfTheLinesWhateverTheChunking() {
         let completion = "[   22.9][    T1] init: processing action (sys.boot_completed=1) from (/x:1)\n"
         let record = "[  127.9][    T1] init: Clear action queue and start shutdown trigger\n"
