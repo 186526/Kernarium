@@ -745,18 +745,28 @@ void a_fused_run_clears_the_monitor_fields()
 	require_fused(runs[0].v2);
 }
 
-/* A block that holds no exclusive leaves the monitor's fields as they were:
+/* A unit that holds no exclusive leaves the monitor's fields as they were:
  * the engines agree on a monitor the guest never touched, which the
- * instruction corpus compares. */
+ * instruction corpus compares. The unit is two register moves, which v2
+ * lowers and runs (a NOP is a word the legacy backend takes). */
 void a_unit_without_exclusives_leaves_the_monitor_alone()
 {
-	const std::vector<std::uint32_t> words{nop, nop, system_call};
+	const std::vector<std::uint32_t> words{
+		0xaa02'03e1U, // mov x1, x2
+		0xaa04'03e3U, // mov x3, x4
+		system_call};
 	auto cpu = start({});
 	const auto sentinel = data_base + page;
 	cpu.exclusive_key = sentinel;
 	const auto runs = sequence(words, {{0U, 0, cpu}});
-	require(runs[0].v2.cpu.exclusive_size == 0U);
-	require(runs[0].v2.cpu.exclusive_key == sentinel);
+	const auto &v2 = runs[0].v2;
+	/* v2 entered one unit of the two moves, and ran no other word. */
+	require(v2.v2_counts.units == 1 && v2.v2_counts.guest_instructions == 2 &&
+		v2.v2_counts.dispatches >= 1 && v2.v2_counts.refused == 0);
+	require(v2.cpu.registers[1] == cpu.registers[2] &&
+		v2.cpu.registers[3] == cpu.registers[4]);
+	require(v2.cpu.exclusive_size == 0U);
+	require(v2.cpu.exclusive_key == sentinel);
 	require(runs[0].legacy.cpu.exclusive_key == sentinel);
 }
 
