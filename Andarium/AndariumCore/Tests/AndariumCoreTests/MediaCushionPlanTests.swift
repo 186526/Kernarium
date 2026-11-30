@@ -199,6 +199,33 @@ struct MediaCushionPlanTests {
         #expect(read(&plan, one, jumped, at: 3) == [.flush])
     }
 
+    @Test func aTrackThatRepeatsPlaysOutItsTailAndOtherJumpsToItsStartAreSeeks() {
+        // Repeat one at a depth of 3 s: inside the last depth + 2 s, a jump
+        // back to the start is the loop, and the old sound plays out.
+        var loop = CushionPlan()
+        let tail = frame(1, position: 236_000)
+        #expect(read(&loop, nil, tail, at: 1) == [])
+        let again = frame(2, position: 0)
+        #expect(read(&loop, tail, again, at: 3) == [], "the loop flushes nothing")
+        // The same jump from the middle of the track is a seek.
+        var middle = CushionPlan()
+        let half = frame(1, position: 100_000)
+        #expect(read(&middle, nil, half, at: 1) == [])
+        #expect(read(&middle, half, frame(2, position: 0), at: 3) == [.flush])
+        // A Previous the host sent from the tail flushes at once, the
+        // operations' way; the reading that follows adds nothing.
+        var previous = CushionPlan()
+        #expect(read(&previous, nil, tail, at: 1) == [])
+        #expect(previous.sent(.previous, at: 2) == [.flush])
+        #expect(read(&previous, tail, again, at: 3) == [])
+        // A track of no known length has no tail: its jump to the start is a
+        // seek.
+        var unknown = CushionPlan()
+        let radio = frame(1, position: 236_000, duration: 0)
+        #expect(read(&unknown, nil, radio, at: 1) == [])
+        #expect(read(&unknown, radio, frame(2, position: 0, duration: 0), at: 3) == [.flush])
+    }
+
     /// A run on a phone (media on, a cushion of 6 s): the player moved its
     /// session to the next track while the cushion still held about 6 s of the
     /// old one. The media bridge states no Android clock, so the old reading

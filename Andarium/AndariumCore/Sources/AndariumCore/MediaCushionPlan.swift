@@ -43,8 +43,9 @@ public enum CushionCommand: Int, Equatable, Sendable {
 ///   track change in the middle of a track or another session flushes again,
 ///   because the guest wrote more of the old sound while the command was on its
 ///   way. A track that ended and went on to the next flushes nothing: its last
-///   seconds are heard. A new length of the same track is a correction, no
-///   seek.
+///   seconds are heard, and so does a track that repeats (a jump back to its
+///   start from inside its tail). A new length of the same track is a
+///   correction, no seek.
 /// - A Stop that goes out while the media plays plays out quietly. Held sound
 ///   is dropped (and the hold ends) by a stop, a session that is gone, another
 ///   application's session, the end of the run and the mode that switches the
@@ -139,8 +140,12 @@ struct CushionPlan: Equatable, Sendable {
                 if !ended { commands.append(.flush) }
             } else if Self.seeked(old, new, expected: position) {
                 // The end of a track excuses its transition only: a jump
-                // within the same track is a seek wherever it starts.
-                commands.append(.flush)
+                // within the same track is a seek wherever it starts, but the
+                // jump back to its start from inside its tail is a track that
+                // repeats, and its last seconds play out.
+                if !(ended && new.positionMs <= Self.seekSlackMilliseconds) {
+                    commands.append(.flush)
+                }
             }
         }
         if new.isPlaying {

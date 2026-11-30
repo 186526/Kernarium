@@ -909,7 +909,8 @@ channel reads at most once
   played to its end (reported within the depth and 2 s of its end by the host's
   clock) and a change of names of a track of no known length flush nothing, and
   the end of a track excuses a transition to the next one, not a jump within
-  it. A stop of a playing session plays its sound out, through the session's
+  it, except the jump back to its start from inside its tail (a track that
+  repeats). A stop of a playing session plays its sound out, through the session's
   stopped reading and its removal, and sound held for a pause is dropped, as it
   is when the session stops or is gone, the mode stops passing media through,
   or the run ends. A Pause the
