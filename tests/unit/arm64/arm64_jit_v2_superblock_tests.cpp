@@ -88,6 +88,18 @@ inline constexpr unsigned ne = 1;
 	return 0xf900'0000U | ((offset / 8U) << 10U) | (rn << 5U) | rt;
 }
 
+[[nodiscard]] constexpr std::uint32_t ldp_x(unsigned rt, unsigned rt2, unsigned rn,
+					    unsigned offset) noexcept
+{
+	return 0xa940'0000U | ((offset / 8U) << 15U) | (rt2 << 10U) | (rn << 5U) | rt;
+}
+
+/* mov xd, xm */
+[[nodiscard]] constexpr std::uint32_t mov_reg(unsigned rd, unsigned rm) noexcept
+{
+	return 0xaa00'03e0U | (rm << 16U) | rd;
+}
+
 /* stlur x3, [sp, #offset] */
 [[nodiscard]] constexpr std::uint32_t stlur_sp(int offset) noexcept
 {
@@ -455,6 +467,127 @@ void a_loop_longer_than_a_dispatch_returns_within_the_bound_and_goes_on()
 	}
 }
 
+/* A load after a branch target never shares the probe of the load before it:
+ * the loop re-enters at the second load with another base, and the stale
+ * translation of the first pass would read the wrong page. */
+void a_run_never_spans_a_back_edge_target()
+{
+	/* LDR X1,[X0]; L: LDR X2,[X0,#8]; MOV X0,X4; CBNZ X3,L: the second pass
+	 * loads through the x0 of the first pass's MOV. */
+	const std::vector<std::uint32_t> words{
+		ldr_x(1, 0),
+		ldr_x(2, 0, 8),
+		mov_reg(0, 4),
+		cbnz(3, -2),
+		svc,
+	};
+	/* x4 is the last eight bytes of the data pages: the load at x4 + 8
+	 * faults on the second pass, which a probe of the first pass would not. */
+	auto cpu = looping_state();
+	cpu.registers[0] = data_base + 0x100;
+	cpu.registers[3] = 1;
+	cpu.registers[4] = unmapped - 8;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::memory_fault);
+	require(result.v2.fault_address == unmapped);
+	require(result.v2.fault_access == Access::read);
+	/* Both loads of the first pass, the move and the branch, and the second
+	 * pass's first word faulted. */
+	require(result.v2.executed == 4);
+	require(result.v2.cpu.pc == code_base + 4);
+	/* The counted form of the loop reads through another base on each pass. */
+	const std::vector<std::uint32_t> counted{
+		ldr_x(1, 0),
+		ldr_x(2, 0, 8),
+		mov_reg(0, 4),
+		sub_imm(3, 3, 1),
+		cbnz(3, -3),
+		svc,
+	};
+	auto state = looping_state();
+	state.registers[0] = data_base + 0x100;
+	state.registers[3] = 3;
+	state.registers[4] = data_base + 0x300;
+	const auto counted_result = both(counted, state);
+	require(counted_result.v2.event == Event::system_call);
+	std::uint64_t loaded = 0;
+	std::memcpy(&loaded, counted_result.v2.data.data() + 0x308, sizeof(loaded));
+	require(counted_result.v2.cpu.registers[2] == loaded);
+}
+
+/* A run of stores whose second member is in the next page: the probe of the
+ * run misses the span, the first store runs alone through the helper, and
+ * the second takes its own probe. */
+void two_stores_at_the_page_end_minus_eight_are_the_legacy_backends()
+{
+	const std::vector<std::uint32_t> words{
+		str_x(3, 1),
+		str_x(4, 1, 8),
+		svc,
+	};
+	{
+		/* The second page is mapped: both stores land. */
+		auto cpu = initial_state();
+		cpu.registers[1] = data_base + page - 8;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		std::uint64_t first = 0, second = 0;
+		std::memcpy(&first, result.v2.data.data() + page - 8, sizeof(first));
+		std::memcpy(&second, result.v2.data.data() + page, sizeof(second));
+		require(first == cpu.registers[3] && second == cpu.registers[4]);
+		/* The run was one unit of two: its probe missed the span, the
+		 * first store went to the helper alone and the unit left, and the
+		 * second was compiled by itself. */
+		require_v2_ran(result.v2, 3);
+		require(result.v2.v2_counts.units == 2 &&
+			result.v2.v2_counts.terminals == 1);
+	}
+	{
+		/* The second page is not: the first store lands, the second
+		 * faults at its own address with the first retired. */
+		auto cpu = initial_state();
+		cpu.registers[1] = unmapped - 8;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::memory_fault);
+		require(result.v2.executed == 1);
+		require(result.v2.fault_address == unmapped);
+		require(result.v2.fault_access == Access::write);
+		require(result.v2.cpu.pc == code_base + 4);
+		std::uint64_t first = 0;
+		std::memcpy(&first, result.v2.data.data() + 2 * page - 8, sizeof(first));
+		require(first == cpu.registers[3]);
+		/* The first store went to the helper with the run, and the
+		 * second one's own probe missed and left for it too. */
+		require(result.v2.v2_counts.units == 2 &&
+			result.v2.v2_counts.terminals == 2);
+	}
+	/* Loads: the same two shapes. */
+	const std::vector<std::uint32_t> loads{ldr_x(5, 1), ldr_x(6, 1, 8), svc};
+	auto cpu = initial_state();
+	cpu.registers[1] = unmapped - 8;
+	const auto faulted = both(loads, cpu);
+	require(faulted.v2.event == Event::memory_fault);
+	require(faulted.v2.executed == 1 && faulted.v2.fault_address == unmapped);
+}
+
+/* A run that fits in its page is one probe whatever the members are: eight
+ * loads and stores through one base, and a pair among them. */
+void adjacent_accesses_through_one_base_are_one_probe()
+{
+	const std::vector<std::uint32_t> words{
+		ldr_x(5, 1, 0),   ldr_x(6, 1, 8),   ldr_x(7, 1, 16),
+		ldr_x(8, 1, 24),  ldp_x(9, 10, 1, 32),
+		str_x(3, 2, 0),   str_x(4, 2, 8),   str_x(3, 2, 16),
+		svc,
+	};
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base + 0x100;
+	cpu.registers[2] = data_base + 0x400;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == words.size());
+}
+
 /* Sixty-four loads on two alternating bases fill a unit's site records: the
  * unit compiles, runs, and is refused by nothing. */
 void sixty_four_alternating_base_loads_compile()
@@ -750,6 +883,9 @@ int main(int argc, char **argv)
 	ROW(nested_loops_and_two_back_edges_to_one_target_retire_exactly);
 	ROW(a_nested_loop_that_outlasts_a_dispatch_resumes_at_the_head_it_left);
 	ROW(a_loop_longer_than_a_dispatch_returns_within_the_bound_and_goes_on);
+	ROW(a_run_never_spans_a_back_edge_target);
+	ROW(two_stores_at_the_page_end_minus_eight_are_the_legacy_backends);
+	ROW(adjacent_accesses_through_one_base_are_one_probe);
 	ROW(sixty_four_alternating_base_loads_compile);
 	ROW(sixty_four_sp_stlur_compile);
 	ROW(a_change_on_either_page_a_superblock_spans_runs_the_new_code);

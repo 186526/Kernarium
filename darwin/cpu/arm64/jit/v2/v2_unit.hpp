@@ -247,7 +247,9 @@ struct SiteRecord final {
 	Helper helper{Helper::memory};
 	bool write{};
 	bool sp_base{};
-	std::uint8_t span{};
+	/* The bytes from the address the probe tests that the access (a run's
+	 * accesses together) covers. */
+	std::uint16_t span{};
 	/* The alignment an ordered or atomic access needs to be served by its
 	 * translation, 1 for no requirement. */
 	std::uint8_t align{1};

@@ -46,7 +46,7 @@ struct MemSite final {
 	/* Whether the access writes, and how many bytes from the address it
 	 * covers (a pair's two registers included). */
 	bool write{};
-	std::uint8_t span{};
+	std::uint16_t span{};
 	/* The alignment its address needs for the translation to serve it: an
 	 * ordered or atomic access that is not aligned is the helper's, which
 	 * raises its alignment fault, whatever the page holds. */

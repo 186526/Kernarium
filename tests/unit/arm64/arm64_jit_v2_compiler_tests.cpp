@@ -337,6 +337,36 @@ void a_unit_pays_for_one_alignment_test_through_sp()
 	require(two.second == 2 && after_write.second == 2);
 }
 
+/* The accesses of adjacent instructions through one base in one direction
+ * are one probe and one site: three loads through x1 are cheaper than the
+ * same three with other instructions between them, and a load into the base,
+ * another base, or a store, stands apart. */
+void adjacent_accesses_through_one_base_share_a_probe()
+{
+	constexpr std::uint32_t add = 0x9100'0529U;            // add x9, x9, #1
+	const auto words_of = [](std::initializer_list<std::uint32_t> list) {
+		const std::vector<std::uint32_t> words{list};
+		v2::UnitBuilder unit{unit_pc, words.size()};
+		v2::lower_unit(unit, words);
+		require(unit.ok());
+		return std::pair{unit.here(), unit.sites().size()};
+	};
+	constexpr std::uint32_t load_a = 0xf940'0025U;         // ldr x5, [x1]
+	constexpr std::uint32_t load_b = 0xf940'0426U;         // ldr x6, [x1, #8]
+	constexpr std::uint32_t load_c = 0xf940'0827U;         // ldr x7, [x1, #16]
+	const auto run = words_of({load_a, load_b, load_c});
+	const auto apart = words_of({load_a, add, load_b, add, load_c});
+	require(run.second == 1 && apart.second == 3);
+	require(run.first + 2 < apart.first);
+	/* A load into the base, or another base, is not in the run. */
+	constexpr std::uint32_t load_into_base = 0xf940'0021U; // ldr x1, [x1]
+	constexpr std::uint32_t load_other = 0xf940'0447U;     // ldr x7, [x2, #8]
+	require(words_of({load_a, load_into_base}).second == 2);
+	require(words_of({load_a, load_other}).second == 2);
+	/* A load and a store are not one run. */
+	require(words_of({load_a, 0xf900'0426U /* str x6, [x1, #8] */}).second == 2);
+}
+
 /* A load-exclusive that begins a run the judge accepts is a unit of its own,
  * from the load through the store-exclusive: the words before it end in the
  * word before the load, and the words after it begin the next unit. */
@@ -910,6 +940,7 @@ int main()
 	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
 	a_unit_goes_on_past_conditional_branches_up_to_the_sixth();
 	a_unit_pays_for_one_alignment_test_through_sp();
+	adjacent_accesses_through_one_base_share_a_probe();
 	an_exclusive_run_is_a_unit_of_its_own();
 	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();

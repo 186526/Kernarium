@@ -605,9 +605,35 @@ void lower_unit(UnitBuilder &unit,
 			lower_pc_relative(unit, words[index],
 					  unit.pc() + 4U * std::uint64_t{index});
 			break;
-		case Kind::memory:
+		case Kind::memory: {
+			/* The accesses of the next instructions that one probe
+			 * serves: a branch target begins a run, never joins one. */
+			std::array<RunMember, maximum_run> run;
+			std::size_t available = 0;
+			run[available++] = {words[index], decoded->memory, index};
+			while (available < maximum_run &&
+			       index + available < words.size() &&
+			       (targets & (std::uint64_t{1} << (index + available))) == 0) {
+				const auto next = decode(words[index + available]);
+				if (!next || next->kind != Kind::memory)
+					break;
+				run[available] = {words[index + available], next->memory,
+						  static_cast<std::uint32_t>(index + available)};
+				++available;
+			}
+			const auto shared =
+				run_length(std::span<const RunMember>{run.data(), available});
+			if (shared >= 2) {
+				lower_run(unit, std::span<const RunMember>{run.data(), shared});
+				for (std::size_t member = 1; member < shared; ++member)
+					unit.begin_instruction(
+						static_cast<std::uint32_t>(index + member));
+				index += static_cast<std::uint32_t>(shared);
+				continue;
+			}
 			lower_memory(unit, words[index], decoded->memory, index);
 			break;
+		}
 		case Kind::fp_data:
 			lower_fp(unit, words[index], decoded->fp);
 			break;
