@@ -365,6 +365,12 @@ void adjacent_accesses_through_one_base_share_a_probe()
 	require(words_of({load_a, load_other}).second == 2);
 	/* A load and a store are not one run. */
 	require(words_of({load_a, 0xf900'0426U /* str x6, [x1, #8] */}).second == 2);
+	/* Accesses 8,000 bytes apart are more than one probe covers. */
+	constexpr std::uint32_t load_far = 0xf940'0000U | (1000U << 10U) | (1U << 5U) | 8U;
+	require(words_of({load_a, load_far}).second == 2);
+	/* An offset the pair's immediate cannot hold from the lowest address:
+	 * ldp x5, x6, [x1, #8] and ldur x7, [x1, #1] (the lowest is the byte 1). */
+	require(words_of({0xa940'9825U, 0xf840'1027U}).second == 2);
 }
 
 /* A load-exclusive that begins a run the judge accepts is a unit of its own,
