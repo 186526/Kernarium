@@ -897,7 +897,13 @@ channel reads at most once
   says it does not play, in the Keep media playing mode (never in a Picture in
   Picture window, and not for a run that ends), the output is told so
   (`set_audio_media_paused`, from the machine after the guest's own answer) and
-  rests its engine for the guest's silence. A Toggle follows the Play or Pause
+  rests its engine for the guest's silence. While the output keeps a media
+  cushion (`MediaCushionPlan`, carried by the machine), a Pause the person gives
+  holds it at once and a Play resumes it, a session that pauses in the middle of
+  a track holds it and one that plays again resumes it, and a skip, a seek, a
+  stop, another application's session and a track change that did not end its
+  track flush it; a Pause the guest does not answer within three seconds ends
+  the hold, and the end of the run ends it too. A Toggle follows the Play or Pause
   the host last sent, or kept waiting for a wake, until the guest answers with
   another session or contradicts it, or 2 s pass, so two taps in a row ask for
   the opposite things. A card looks again when it may change with
@@ -2252,6 +2258,11 @@ launch that states only it is still the person's own, and the Preview takes
 `ANDARIUM_BACKGROUND_QOS` (`user-initiated`, the default, or `default`) states
 whether the vCPUs run at the user-initiated quality of service while a sound is
 lifted behind the screen; `default` leaves them as the system has them.
+`ANDARIUM_AUDIO_CUSHION_MS` (a number of milliseconds, 3000 by default, at most
+6000) states how much sound the output may hold ahead for the guest's media
+behind the screen; `0` leaves the output as it is without the cushion, and the
+policy tells it nothing. It keeps nothing, and a launch that states only it is
+still the person's own.
 `ANDARIUM_HAPTICS=0` plays none of the guest's haptics on the device for that
 launch, as with the Haptics switch off, and leaves the stored switch alone; any
 other value states nothing. A launch that states only it is still the person's

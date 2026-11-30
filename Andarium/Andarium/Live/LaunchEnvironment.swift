@@ -115,6 +115,28 @@ nonisolated enum BackgroundQoSLaunch {
     }
 }
 
+/// How much sound the output holds for Android's media behind the screen, as a
+/// harness launch states it for its run (`ANDARIUM_AUDIO_CUSHION_MS`): a number
+/// of milliseconds, 0 for none, more than `maximumMilliseconds` reads as that
+/// many; anything else, and no setting, is the default. It is how a device run
+/// compares the cushion on and off on one build, since the runner passes only
+/// `KERNARIUM_` and `ANDARIUM_` names, and it keeps nothing. With 0 the output
+/// is what it was without the cushion, and the policy tells it nothing.
+nonisolated enum AudioCushionLaunch {
+    static let environmentName = "ANDARIUM_AUDIO_CUSHION_MS"
+    /// The depth of a launch that states none.
+    static let defaultMilliseconds = 3000
+    /// The runtime's own bound (`KERNARIUM_RUNTIME_AUDIO_CUSHION_MAXIMUM_MS`).
+    static let maximumMilliseconds = 6000
+
+    static func milliseconds(in environment: [String: String]) -> Int {
+        guard let text = environment[environmentName], let value = Int(text), value >= 0 else {
+            return defaultMilliseconds
+        }
+        return min(value, maximumMilliseconds)
+    }
+}
+
 /// Whether a launch turns the two background modes that keep Android running
 /// behind the screen off (`ANDARIUM_BACKGROUND_MODES=off`;
 /// `BackgroundModeAvailability`). Anything else, and no setting, leaves them

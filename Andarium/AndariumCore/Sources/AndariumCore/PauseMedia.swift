@@ -66,6 +66,13 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// written only silence for a moment, and starts it again with the first
     /// sound or when this is withdrawn.
     func setMediaSessionPaused(_ paused: Bool)
+    /// The depth of the output's media cushion in milliseconds, 0 for none
+    /// (`set_audio_cushion` of the runtime): the policy tells the cushion to
+    /// hold, resume and flush (`sendCushionCommand`) only when there is one.
+    var cushionMilliseconds: Int { get }
+    /// Tells the output's media cushion what became of the media it holds:
+    /// paused, playing again, or a seek (`audio_cushion_command`).
+    func sendCushionCommand(_ command: CushionCommand)
     /// Closes the Picture in Picture window, which a window that is up over a
     /// guest that is paused would leave showing a picture that no longer moves.
     /// It does nothing while no window is up.
@@ -192,6 +199,12 @@ public struct MediaBackground {
         self.callActive = callActive
         self.now = now
     }
+}
+
+extension MediaBackgroundEffects {
+    /// An output with no cushion: the policy says nothing to it.
+    public var cushionMilliseconds: Int { 0 }
+    public func sendCushionCommand(_ command: CushionCommand) {}
 }
 
 /// A command of the person's (or the system's) waiting for a guest that cannot

@@ -478,6 +478,7 @@ public final class PauseController {
         // A call is asked of the system at every input: the audio session
         // reports one only while the application runs through it.
         environment.callActive = media.callActive()
+        environment.cushionMilliseconds = media.effects.cushionMilliseconds
         // The display is read where it can decide something: at an edge that
         // may keep the guest, and where the screen is given back.
         var reads = machine.screenTurnedOff
@@ -605,6 +606,8 @@ public final class PauseController {
             media?.effects.setAudioBackground(mode)
         case .setMediaPaused(let paused):
             media?.effects.setMediaSessionPaused(paused)
+        case .cushion(let command):
+            media?.effects.sendCushionCommand(command)
         case .dispatch(let op, let package):
             media?.effects.dispatchMedia(op, package: package)
         case .stopWindow:

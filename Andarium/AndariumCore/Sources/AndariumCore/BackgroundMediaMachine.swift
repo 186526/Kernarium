@@ -119,6 +119,9 @@ struct BackgroundMediaMachine {
         case pauseDeadline
         /// iOS has had `windowStartBudget` to show the window.
         case windowStart
+        /// The guest has had `CushionPlan.pauseAnswerBound` to answer the
+        /// person's Pause with a paused session.
+        case cushionCheck
     }
 
     /// What keeps the process scheduled while the policy waits on iOS.
@@ -414,6 +417,9 @@ struct BackgroundMediaMachine {
         /// Whether the system says a call is connected, read at every input;
         /// nil when it cannot say.
         var callActive: Bool?
+        /// The depth of the output's media cushion in milliseconds, 0 for
+        /// none (the policy then says nothing to it).
+        var cushionMilliseconds = 0
     }
 
     enum Input {
@@ -471,6 +477,9 @@ struct BackgroundMediaMachine {
         /// playing mode (`mediaPaused`): the output rests its engine while
         /// the guest is silent.
         case setMediaPaused(Bool)
+        /// The media's pause, its end, or a seek (`CushionPlan`): the output's
+        /// cushion holds, plays on or drops the sound it keeps.
+        case cushion(CushionCommand)
         case dispatch(AndroidMediaOp, package: String)
         /// Closes the Picture in Picture window if one is up.
         case stopWindow
@@ -504,6 +513,8 @@ struct BackgroundMediaMachine {
     /// What the output was last told of the guest's session: it says paused
     /// while the output is in the media mode (`syncMediaPaused`).
     private(set) var mediaPaused = false
+    /// What the output's media cushion was last told (`CushionPlan`).
+    private(set) var cushion = CushionPlan()
     private(set) var armedTimers: [TimerKind: Int] = [:]
     private(set) var assertions: Set<AssertionKind> = []
     private(set) var markerArmed = false
@@ -744,6 +755,9 @@ struct BackgroundMediaMachine {
         // A route loss that nothing could end is carried for a short bound,
         // whichever input comes first after it.
         ledger.expire(at: now)
+        let sessionBefore = media.session
+        // What a toggle means is read before the input changes what plays.
+        let togglePlays = media.togglePlays(at: now)
         switch input {
         case .guestDidStart: guestDidStart()
         case .guestDidEnd: guestDidEnd()
@@ -774,6 +788,7 @@ struct BackgroundMediaMachine {
         syncThrottle()
         media.held = heldPackage
         syncMediaPaused()
+        syncCushion(input, before: sessionBefore, togglePlays: togglePlays)
         let effects = out
         out = []
         return effects
@@ -795,6 +810,42 @@ struct BackgroundMediaMachine {
         guard mediaPaused != paused else { return }
         mediaPaused = paused
         out.append(.setMediaPaused(paused))
+    }
+
+    /// The output's media cushion is told what the person and the guest's
+    /// session did to the media (`CushionPlan`), when the output keeps one.
+    private mutating func syncCushion(_ input: Input, before: MediaSession?, togglePlays: Bool) {
+        let depth = env.cushionMilliseconds
+        guard depth > 0 else { return }
+        var commands: [CushionCommand] = []
+        let waited = cushion.awaitingGuest
+        switch input {
+        case .mediaSession(_, _, let guestRun):
+            guard guestRunning, guestRun == runGeneration else { break }
+            commands = cushion.session(from: before, to: media.session, depthMilliseconds: depth, at: now)
+        case .remote(let command, let card):
+            // The command the machine passed on: for the session it was given
+            // for, to a guest that runs.
+            if let card, card.package != media.session?.package || card.run != runGeneration { break }
+            guard guestRunning else { break }
+            commands = cushion.person(command, togglePlays: togglePlays, at: now)
+        case .guestDidStart, .guestDidEnd, .guestDidRestart, .willTerminate:
+            commands = cushion.runEnded()
+        default:
+            break
+        }
+        endCushionCheck(commands, waited: waited)
+        for command in commands { out.append(.cushion(command)) }
+    }
+
+    /// The guest's answer to a Pause the person gave is waited for for a
+    /// bound, and not after it was given or the hold ended.
+    private mutating func endCushionCheck(_ commands: [CushionCommand], waited: Bool) {
+        if commands.contains(.hold), cushion.awaitingGuest {
+            armTimer(.cushionCheck, after: CushionPlan.pauseAnswerBound)
+        } else if (waited && !cushion.awaitingGuest) || !cushion.held {
+            cancelTimer(.cushionCheck)
+        }
     }
 
     private mutating func emitAudio(_ mode: AudioBackground) {
@@ -2053,6 +2104,9 @@ struct BackgroundMediaMachine {
         case .remoteStartWait:
             guard case .backgroundWaking(.waitingForOutput, _, _, _) = run else { return }
             quiesceFromWaking(reason: "media did not start")
+        case .cushionCheck:
+            let commands = cushion.recheck(media.session, at: now)
+            for command in commands { out.append(.cushion(command)) }
         }
     }
 
