@@ -616,8 +616,18 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   const auto prefix = compiled.guest_instructions;
   const auto prefix_mask = prefix >= 64U ? ~std::uint64_t{0}
                                          : (std::uint64_t{1} << prefix) - 1U;
+  /* The rule: a variant that ends before the unit does so at a conditional
+   * branch, where the legacy block stops and the unit goes on, or it is not
+   * used. Otherwise it stopped at a word the legacy block hands to a helper
+   * (a load-exclusive) or at its own register limit, and its store mask
+   * says nothing of the stores after it: the helper of such a block runs
+   * inside the publication that the unit's own stores open, where it can wait
+   * for another vCPU's turn that waits for this publication. The dispatch then
+   * runs one instruction, outside any publication. */
   if (compiled.words.empty() || prefix == 0U ||
       prefix > block.instruction_count ||
+      (prefix < block.instruction_count &&
+       !v2::is_conditional_branch(instructions[prefix - 1U])) ||
       !valid_link_state_metadata(compiled.accesses_fp_state,
                                  compiled.native_fp) ||
       compiled.direct_memory_write_mask !=
