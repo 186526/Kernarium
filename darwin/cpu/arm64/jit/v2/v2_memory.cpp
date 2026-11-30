@@ -2,6 +2,7 @@
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/host_capabilities.hpp"
 #include "memory/tlb.hpp"
 
 #include <cstddef>
@@ -176,33 +177,149 @@ void emit_writeback(UnitBuilder &unit, unsigned rn,
 	}
 }
 
+/* The base register, moved by the guest register `rm` after the access. */
+void emit_register_writeback(UnitBuilder &unit, unsigned rn,
+			     unsigned rm) noexcept
+{
+	const unsigned offset = data_source(unit, rm, t1);
+	if (rn == 31U) {
+		unit.emit(encode::add_shifted(host_guest_sp, host_guest_sp, offset, 0));
+	} else if (is_virtual(rn)) {
+		unit.load_guest(t0, rn);
+		unit.emit(encode::add_shifted(t0, t0, offset, 0));
+		unit.store_guest(t0, rn);
+	} else {
+		unit.emit(encode::add_shifted(rn, rn, offset, 0));
+	}
+}
+
 /* LDR/STR x[rt], [x[scratch2], x[scratch0]]: the host's own access through
  * the delta, with the size and opcode of the guest's. */
 [[nodiscard]] constexpr std::uint32_t register_access(std::uint32_t bits,
-						      unsigned rt) noexcept
+						      unsigned rt,
+						      bool vector) noexcept
 {
-	return 0x3820'6800U | (bits & 0xc0c0'0000U) | (t0 << 16U) | (t2 << 5U) |
-	       rt;
+	return 0x3820'6800U | (vector ? 0x0400'0000U : 0U) |
+	       (bits & 0xc0c0'0000U) | (t0 << 16U) | (t2 << 5U) | rt;
 }
 
 /* LDP/STP x[rt], x[rt2], [x[scratch0]]. */
 [[nodiscard]] constexpr std::uint32_t pair_access(std::uint32_t bits,
-						  unsigned rt,
-						  unsigned rt2) noexcept
+						  unsigned rt, unsigned rt2,
+						  bool vector) noexcept
 {
-	return 0x2900'0000U | (bits & 0xc040'0000U) | (rt2 << 10U) | (t0 << 5U) |
-	       rt;
+	return 0x2900'0000U | (vector ? 0x0400'0000U : 0U) |
+	       (bits & 0xc040'0000U) | (rt2 << 10U) | (t0 << 5U) | rt;
+}
+
+/* The structure access `word` of the guest on the host address in scratch0:
+ * the post-index form becomes the plain one. */
+[[nodiscard]] constexpr std::uint32_t structure_access(
+	std::uint32_t access) noexcept
+{
+	return access | (t0 << 5U);
+}
+
+} // namespace
+
+namespace {
+
+/* LD1-LD4 and ST1-ST4, to and from whole registers, to a lane, and
+ * replicating (`single`): the legacy emitter's own allocation checks
+ * (jit_compiler_memory.cpp, emit_simd_structure_memory). */
+[[nodiscard]] std::optional<MemoryForm> decode_structure(std::uint32_t word,
+							 bool single) noexcept
+{
+	using Mode = MemoryForm::Mode;
+	if (!::uml::cpu::host_capabilities().advanced_simd)
+		return std::nullopt;
+	const bool load = (word & 0x0040'0000U) != 0U;
+	const bool post_index = (word & 0x0080'0000U) != 0U;
+	const unsigned offset_register = (word >> 16) & 31U;
+	if (!post_index && offset_register != 0U)
+		return std::nullopt;
+	const std::size_t vector_size = (word & 0x4000'0000U) != 0U ? 16U : 8U;
+	unsigned register_count = 0;
+	std::size_t element_size = 0;
+	if (!single) {
+		const unsigned opcode = (word >> 12) & 15U;
+		const bool interleaved = opcode == 8U || opcode == 4U || opcode == 0U;
+		register_count = opcode == 7U    ? 1U
+				 : opcode == 10U ? 2U
+				 : opcode == 6U  ? 3U
+				 : opcode == 2U  ? 4U
+				 : opcode == 8U  ? 2U
+				 : opcode == 4U  ? 3U
+				 : opcode == 0U  ? 4U
+						 : 0U;
+		const unsigned size = (word >> 10) & 3U;
+		if (register_count == 0U || (interleaved && vector_size == 8U && size == 3U))
+			return std::nullopt;
+		element_size = std::size_t{1} << size;
+	} else {
+		const unsigned extra_register = (word >> 21) & 1U;
+		const unsigned opcode = (word >> 13) & 7U;
+		const unsigned scale_bit = (word >> 12) & 1U;
+		const unsigned size = (word >> 10) & 3U;
+		const unsigned scale = opcode >> 1;
+		if (scale == 3U) {
+			if (!load || scale_bit != 0U)
+				return std::nullopt;
+			register_count =
+				opcode == 6U ? 1U + extra_register : 3U + extra_register;
+			element_size = std::size_t{1} << size;
+		} else {
+			register_count = (opcode & 1U) != 0U ? 3U + extra_register
+							      : 1U + extra_register;
+			if (scale == 0U) {
+				element_size = 1U;
+			} else if (scale == 1U) {
+				if ((size & 1U) != 0U)
+					return std::nullopt;
+				element_size = 2U;
+			} else {
+				if ((size & 2U) != 0U ||
+				    ((size & 1U) != 0U && scale_bit != 0U))
+					return std::nullopt;
+				element_size = (size & 1U) != 0U ? 8U : 4U;
+			}
+		}
+	}
+	const auto transfer = static_cast<std::uint8_t>(
+		single ? element_size * register_count : vector_size * register_count);
+	MemoryForm form;
+	form.rt = static_cast<std::uint8_t>(word & 31U);
+	form.rn = static_cast<std::uint8_t>((word >> 5) & 31U);
+	form.rm = static_cast<std::uint8_t>(offset_register);
+	form.load = load;
+	form.vector = true;
+	form.structure = true;
+	form.span = transfer;
+	form.bytes = transfer;
+	form.mode = post_index ? Mode::post_index : Mode::offset;
+	form.post_register = post_index && offset_register != 31U;
+	form.displacement = post_index && offset_register == 31U ? transfer : 0;
+	form.access = word & ~(0x0080'0000U | (31U << 16) | (31U << 5));
+	return form;
 }
 
 } // namespace
 
 std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 {
-	/* SIMD&FP. */
-	if ((word & 0x0400'0000U) != 0U)
-		return std::nullopt;
+	const bool vector = (word & 0x0400'0000U) != 0U;
+	if (vector) {
+		if ((word & 0xbf20'0000U) == 0x0c00'0000U)
+			return decode_structure(word, false);
+		if ((word & 0xbf80'0000U) == 0x0d00'0000U ||
+		    (word & 0xbf80'0000U) == 0x0d80'0000U)
+			return decode_structure(word, true);
+		if (!::uml::cpu::host_capabilities().floating_point)
+			return std::nullopt;
+	}
 	using Mode = MemoryForm::Mode;
 	MemoryForm form;
+	form.vector = vector;
 	form.rt = static_cast<std::uint8_t>(word & 31U);
 	form.rn = static_cast<std::uint8_t>((word >> 5) & 31U);
 
@@ -215,12 +332,13 @@ std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 		/* opc 11 is the FEAT_LSUI pairs; LDPSW has no store and no
 		 * non-temporal form; a load of one register twice is
 		 * unpredictable. */
-		if (opc == 3U || (opc == 1U && (!load || type == 0U)) ||
+		if (opc == 3U || (!vector && opc == 1U && (!load || type == 0U)) ||
 		    (load && form.rt == second))
 			return std::nullopt;
 		form.pair = true;
 		form.load = load;
-		form.bytes = opc == 2U ? 8U : 4U;
+		form.bytes = vector ? (opc == 2U ? 16U : 4U << opc)
+				    : (opc == 2U ? 8U : 4U);
 		form.rt2 = static_cast<std::uint8_t>(second);
 		form.mode = type == 1U ? Mode::post_index
 				       : type == 3U ? Mode::pre_index : Mode::offset;
@@ -230,16 +348,24 @@ std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 		return form;
 	}
 
-	/* Literal loads; opc 11 is PRFM. */
+	/* Literal loads; opc 11 is PRFM, and reserved for SIMD&FP. */
 	if ((word & 0x3b00'0000U) == 0x1800'0000U) {
 		const unsigned opc = word >> 30;
 		if (opc == 3U)
 			return std::nullopt;
 		form.mode = Mode::literal;
 		form.load = true;
-		form.bytes = opc == 1U ? 8U : 4U;
 		form.displacement = static_cast<std::int32_t>(
 			detail::sign_extend((word >> 5) & 0x7ffffU, 19) * 4);
+		if (vector) {
+			/* LDR s, LDR d, LDR q as the register forms spell them. */
+			form.bytes = static_cast<std::uint8_t>(4U << opc);
+			form.access = opc == 0U   ? 0x8040'0000U
+				      : opc == 1U ? 0xc040'0000U
+						  : 0x00c0'0000U;
+			return form;
+		}
+		form.bytes = opc == 1U ? 8U : 4U;
 		/* LDR w, LDR x, LDRSW as the register forms spell them. */
 		form.access = opc == 0U   ? 0x8040'0000U
 			      : opc == 1U ? 0xc040'0000U
@@ -247,24 +373,34 @@ std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 		return form;
 	}
 
-	/* The other scalar forms: unsigned offset, unscaled, post-index,
+	/* The other forms: unsigned offset, unscaled, post-index,
 	 * unprivileged, pre-index and register offset. */
 	const bool unsigned_offset = (word & 0x3b00'0000U) == 0x3900'0000U;
 	if (!unsigned_offset && (word & 0x3b00'0000U) != 0x3800'0000U)
 		return std::nullopt;
 	const unsigned size = word >> 30;
 	const unsigned opc = (word >> 22) & 3U;
-	/* PRFM, and the reserved size and opcode pairs. */
-	if (size == 3U && opc >= 2U)
-		return std::nullopt;
-	if (size == 2U && opc == 3U)
-		return std::nullopt;
-	form.load = opc != 0U;
-	form.bytes = static_cast<std::uint8_t>(1U << size);
+	unsigned shift = size;
+	if (vector) {
+		/* Only the 16-byte access has opc 1x, and size 0 spells it. */
+		if (opc >= 2U && size != 0U)
+			return std::nullopt;
+		if (opc >= 2U)
+			shift = 4U;
+		form.load = (opc & 1U) != 0U;
+	} else {
+		/* PRFM, and the reserved size and opcode pairs. */
+		if (size == 3U && opc >= 2U)
+			return std::nullopt;
+		if (size == 2U && opc == 3U)
+			return std::nullopt;
+		form.load = opc != 0U;
+	}
+	form.bytes = static_cast<std::uint8_t>(1U << shift);
 	form.access = word & 0xc0c0'0000U;
 	if (unsigned_offset) {
 		form.displacement = static_cast<std::int32_t>(
-			static_cast<std::uint64_t>((word >> 10) & 0xfffU) << size);
+			static_cast<std::uint64_t>((word >> 10) & 0xfffU) << shift);
 		return form;
 	}
 	const unsigned mode = (word >> 10) & 3U;
@@ -278,9 +414,12 @@ std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 		form.rm = static_cast<std::uint8_t>((word >> 16) & 31U);
 		form.option = static_cast<std::uint8_t>(option);
 		form.amount = static_cast<std::uint8_t>(
-			(word & 0x1000U) != 0U ? size : 0U);
+			(word & 0x1000U) != 0U ? shift : 0U);
 		return form;
 	}
+	/* The unprivileged cell has no SIMD&FP form. */
+	if (vector && mode == 2U)
+		return std::nullopt;
 	form.displacement = static_cast<std::int32_t>(
 		detail::sign_extend((word >> 12) & 0x1ffU, 9));
 	form.mode = mode == 1U ? Mode::post_index
@@ -296,7 +435,11 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 	const bool literal = form.mode == Mode::literal;
 	const bool sp_base = !literal && form.rn == 31U;
 	const bool write = !form.load;
-	const unsigned span = form.pair ? 2U * form.bytes : form.bytes;
+	const unsigned span = form.structure ? form.span
+			      : form.pair    ? 2U * form.bytes
+					     : form.bytes;
+	if (form.vector)
+		unit.note_vectors();
 
 	/* SP is checked before anything else of the access is observed. */
 	std::uint16_t sp_branch = no_word;
@@ -341,40 +484,51 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 	 * that lives in the frame is loaded after the label: it reads the frame
 	 * and nothing a refill could have changed. */
 	const auto resume = static_cast<std::uint16_t>(unit.here());
-	if (form.pair) {
+	if (form.structure) {
+		/* The guest's own word, on the host address: its registers are
+		 * the host's q0-q31 as they are. */
 		unit.emit(encode::add_shifted(t0, t0, t2, 0));
-		unsigned first{};
-		unsigned second{};
-		if (form.load) {
-			first = data_destination(form.rt, t1);
-			second = data_destination(form.rt2, t2);
-		} else {
-			first = data_source(unit, form.rt, t1);
-			second = data_source(unit, form.rt2, t2);
+		unit.emit(structure_access(form.access));
+	} else if (form.pair) {
+		unit.emit(encode::add_shifted(t0, t0, t2, 0));
+		unsigned first = form.rt;
+		unsigned second = form.rt2;
+		if (!form.vector) {
+			if (form.load) {
+				first = data_destination(form.rt, t1);
+				second = data_destination(form.rt2, t2);
+			} else {
+				first = data_source(unit, form.rt, t1);
+				second = data_source(unit, form.rt2, t2);
+			}
 		}
-		unit.emit(pair_access(form.access, first, second));
-		if (form.load) {
+		unit.emit(pair_access(form.access, first, second, form.vector));
+		if (form.load && !form.vector) {
 			if (is_virtual(form.rt))
 				unit.store_guest(t1, form.rt);
 			if (is_virtual(form.rt2))
 				unit.store_guest(t2, form.rt2);
 		}
+	} else if (form.vector) {
+		unit.emit(register_access(form.access, form.rt, true));
 	} else if (form.load) {
 		unit.emit(register_access(form.access,
-					  data_destination(form.rt, t1)));
+					  data_destination(form.rt, t1), false));
 		if (is_virtual(form.rt))
 			unit.store_guest(t1, form.rt);
 	} else {
 		unit.emit(register_access(form.access,
-					  data_source(unit, form.rt, t1)));
+					  data_source(unit, form.rt, t1), false));
 	}
 	/* Writeback runs once, after the access: the label is before it. A load
 	 * into its own base keeps the loaded value. */
 	if (form.mode == Mode::pre_index || form.mode == Mode::post_index) {
 		const bool loaded_base =
-			form.load && form.rn != 31U &&
+			form.load && !form.vector && form.rn != 31U &&
 			(form.rn == form.rt || (form.pair && form.rn == form.rt2));
-		if (!loaded_base && form.displacement != 0)
+		if (form.post_register)
+			emit_register_writeback(unit, form.rn, form.rm);
+		else if (!loaded_base && form.displacement != 0)
 			emit_writeback(unit, form.rn, form.displacement);
 	}
 
@@ -382,7 +536,9 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 	site.resume_word = resume;
 	site.instruction = word;
 	site.index = static_cast<std::uint8_t>(index);
-	site.helper = form.pair ? Helper::pair : Helper::memory;
+	site.helper = form.structure ? Helper::structure
+		      : form.pair    ? Helper::pair
+				     : Helper::memory;
 	site.write = write;
 	site.sp_base = sp_base;
 	site.span = static_cast<std::uint8_t>(span);

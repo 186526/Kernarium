@@ -9,12 +9,13 @@
 namespace uml::cpu::arm64::jit::v2 {
 
 /*
- * One guest memory access as v2 lowers it: an integer load or store of a
- * register or of a pair, by an immediate offset (unsigned, unscaled and
- * unprivileged), a pre- or post-indexed one, a register offset or a literal.
- * Every other word of the load/store classes (the SIMD&FP forms, prefetches,
- * ordered, exclusive and atomic forms, structures) is not lowered, and the
- * legacy backend runs it.
+ * One guest memory access as v2 lowers it: a load or store of a general or a
+ * SIMD&FP register or of a pair, by an immediate offset (unsigned, unscaled
+ * and unprivileged), a pre- or post-indexed one, a register offset or a
+ * literal, and the SIMD structure loads and stores (LD1-LD4, ST1-ST4, to a
+ * lane and replicating). Every other word of the load/store classes
+ * (prefetches, exclusive forms) is not lowered, and the legacy backend runs
+ * it.
  *
  * The access is a probe of the TLB with the address in scratch0 and, on a
  * hit, the access itself through the delta the entry holds (v2_memory.cpp).
@@ -31,6 +32,16 @@ struct MemoryForm final {
 	Mode mode{Mode::offset};
 	bool pair{};
 	bool load{};
+	/* The transfer is of SIMD&FP registers, which are the host's own
+	 * q0-q31 while the unit runs. */
+	bool vector{};
+	/* A SIMD structure transfer of `span` bytes: `access` is the host's
+	 * word with its base and post-index fields cleared, and a post-index
+	 * form adds `displacement` after the access, or the guest register `rm`
+	 * when `post_register`. */
+	bool structure{};
+	bool post_register{};
+	std::uint8_t span{};
 	/* The bytes of each register the access transfers. */
 	std::uint8_t bytes{};
 	std::uint8_t rt{};

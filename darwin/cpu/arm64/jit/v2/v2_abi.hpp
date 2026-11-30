@@ -22,7 +22,7 @@ using Event = ::uml::cpu::EngineEvent;
  * when the unit cannot go on inline: the cold action the legacy decoder
  * assigns to the opcode. `fatal` is no helper: the site a stub that no
  * record names is given. */
-enum class Helper : std::uint8_t { memory, pair, fatal };
+enum class Helper : std::uint8_t { memory, pair, structure, fatal };
 
 /* Host registers a unit uses besides the ones that hold the guest's. */
 inline constexpr unsigned host_zero = 31;

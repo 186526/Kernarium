@@ -107,6 +107,10 @@ void these_words_are_lowered()
 		Word{0x3980'0020U, "ldrsb x0, [x1]"},
 		Word{0x79c0'0420U, "ldrsh w0, [x1, #2]"},
 		Word{0xf862'd820U, "ldr x0, [x1, w2, sxtw #3]"},
+		/* SIMD&FP loads and stores. */
+		Word{0x3dc0'0000U, "ldr q0, [x0]"},
+		Word{0x6d40'0400U, "ldp d0, d1, [x0]"},
+		Word{0x4c40'7000U, "ld1 {v0.16b}, [x0]"},
 		/* Floating point and Advanced SIMD, the host's own word. */
 		Word{0x1e60'2800U, "fadd d0, d0, d0"},
 		Word{0x4e20'8400U, "add v0.16b, v0.16b, v0.16b"},
@@ -142,9 +146,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xc8df'fc00U, "ldar x0, [x0]"},
 		Word{0xf820'0041U, "ldadd x0, x1, [x2]"},
 		Word{0xf980'0000U, "prfm pldl1keep, [x0]"},
-		Word{0x3dc0'0000U, "ldr q0, [x0]"},
-		Word{0x6d40'0400U, "ldp d0, d1, [x0]"},
-		Word{0x4c40'7000U, "ld1 {v0.16b}, [x0]"},
 		/* Reserved and unpredictable load/store encodings. */
 		Word{0xa940'0020U, "ldp x0, x0, [x1]"},
 		Word{0xe940'0000U, "ldp with opc 3"},

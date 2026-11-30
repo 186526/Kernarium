@@ -164,6 +164,10 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 		/* The helper checks SP's alignment itself, and reports the
 		 * address register as the guest has it. */
 		return uml_arm64_jit_execute_pair(cpu, tlb, site->instruction);
+	case Helper::structure:
+		/* The helper checks SP's alignment too. */
+		return uml_arm64_jit_execute_simd_structure(cpu, tlb,
+							    site->instruction);
 	case Helper::fatal:
 		break;
 	}

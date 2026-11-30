@@ -187,8 +187,10 @@ struct Twice final {
 	Result v2_warm;
 };
 
+/* `same_twice` is whether the program leaves the state it began from alone,
+ * so that its second run on the same memory must equal its first. */
 [[nodiscard]] Twice twice(const std::vector<std::uint32_t> &words,
-			  const arm64::CpuState &initial)
+			  const arm64::CpuState &initial, bool same_twice = true)
 {
 	Twice both_runs;
 	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
@@ -205,7 +207,8 @@ struct Twice final {
 	}
 	require_same(both_runs.legacy_cold, both_runs.v2_cold);
 	require_same(both_runs.legacy_warm, both_runs.v2_warm);
-	require_same(both_runs.v2_cold, both_runs.v2_warm);
+	if (same_twice)
+		require_same(both_runs.v2_cold, both_runs.v2_warm);
 	return both_runs;
 }
 
@@ -504,6 +507,325 @@ void the_lowering_decision_is_the_legacy_backends_over_the_class()
 	require(lowered != 0 && refused != 0 && by_design != 0);
 }
 
+
+/* The load and store words of the SIMD&FP registers and, beside them, a few
+ * of the integer and prefetch forms. */
+const std::vector<std::uint32_t> &every_access_form_list()
+{
+	static const std::vector<std::uint32_t> words{
+			0x3d40'0020,  // ldr b0, [x1]
+			0x7d40'0421,  // ldr h1, [x1, #2]
+			0xbd40'0422,  // ldr s2, [x1, #4]
+			0xfd40'0423,  // ldr d3, [x1, #8]
+			0x3dc0'0424,  // ldr q4, [x1, #16]
+			0x3d00'8025,  // str b5, [x1, #32]
+			0x7d00'4426,  // str h6, [x1, #34]
+			0xbd00'2427,  // str s7, [x1, #36]
+			0xfd00'1428,  // str d8, [x1, #40]
+			0x3d80'0c29,  // str q9, [x1, #48]
+			0x3cc1'1026,  // ldur q6, [x1, #17]
+			0xfc1f'7027,  // stur d7, [x1, #-9]
+			0x3cc1'0c28,  // ldr q8, [x1, #16]!
+			0xfc40'8429,  // ldr d9, [x1], #8
+			0x3c9f'0c2a,  // str q10, [x1, #-16]!
+			0xbc1f'c42b,  // str s11, [x1], #-4
+			0x3ce2'682c,  // ldr q12, [x1, x2]
+			0xfc62'782d,  // ldr d13, [x1, x2, lsl #3]
+			0x3ce2'582e,  // ldr q14, [x1, w2, uxtw #4]
+			0x7c22'782f,  // str h15, [x1, x2, lsl #1]
+			0x1c00'0210,  // ldr s16, .+0x40
+			0x5c00'0231,  // ldr d17, .+0x44
+			0x9c00'0292,  // ldr q18, .+0x50
+			0x2d41'5033,  // ldp s19, s20, [x1, #8]
+			0x6d41'5835,  // ldp d21, d22, [x1, #16]
+			0xad41'6037,  // ldp q23, q24, [x1, #32]
+			0xad02'6839,  // stp q25, q26, [x1, #64]
+			0xadc1'f03b,  // ldp q27, q28, [x1, #48]!
+			0x6c81'783d,  // stp d29, d30, [x1], #16
+			0x6c41'0420,  // ldnp d0, d1, [x1, #16]
+			0xac01'0c22,  // stnp q2, q3, [x1, #32]
+			0x3dc0'07e4,  // ldr q4, [sp, #16]
+			0x3d80'03e5,  // str q5, [sp]
+			0xad41'1fe6,  // ldp q6, q7, [sp, #32]
+			0xadbf'27e8,  // stp q8, q9, [sp, #-32]!
+			0x3dc0'030a,  // ldr q10, [x24]
+			0x3cc1'0f0b,  // ldr q11, [x24, #16]!
+			0x3c81'070c,  // str q12, [x24], #16
+			0x4c40'7020,  // ld1 {v0.16b}, [x1]
+			0x4c40'a421,  // ld1 {v1.8h, v2.8h}, [x1]
+			0x4c40'6823,  // ld1 {v3.4s, v4.4s, v5.4s}, [x1]
+			0x4c40'2c26,  // ld1 {v6.2d, v7.2d, v8.2d, v9.2d}, [x1]
+			0x4c00'a02a,  // st1 {v10.16b, v11.16b}, [x1]
+			0x4c40'882c,  // ld2 {v12.4s, v13.4s}, [x1]
+			0x0c40'402e,  // ld3 {v14.8b, v15.8b, v16.8b}, [x1]
+			0x4c40'0031,  // ld4 {v17.16b, v18.16b, v19.16b, v20.16b}, [x1]
+			0x0c00'4435,  // st3 {v21.4h, v22.4h, v23.4h}, [x1]
+			0x0c00'0838,  // st4 {v24.2s, v25.2s, v26.2s, v27.2s}, [x1]
+			0x0d40'0c3c,  // ld1 {v28.b}[3], [x1]
+			0x4d40'843d,  // ld1 {v29.d}[1], [x1]
+			0x4d60'803e,  // ld2 {v30.s, v31.s}[2], [x1]
+			0x4d00'4820,  // st1 {v0.h}[5], [x1]
+			0x0d00'b021,  // st3 {v1.s, v2.s, v3.s}[1], [x1]
+			0x4d40'c024,  // ld1r {v4.16b}, [x1]
+			0x4d60'c825,  // ld2r {v5.4s, v6.4s}, [x1]
+			0x4d40'ec27,  // ld3r {v7.2d, v8.2d, v9.2d}, [x1]
+			0x4d60'e42a,  // ld4r {v10.8h, v11.8h, v12.8h, v13.8h}, [x1]
+			0x4cdf'a02e,  // ld1 {v14.16b, v15.16b}, [x1], #32
+			0x4cc2'7830,  // ld1 {v16.4s}, [x1], x2
+			0x4cc3'7b11,  // ld1 {v17.4s}, [x24], x3
+			0x4c9f'23f2,  // st1 {v18.16b, v19.16b, v20.16b, v21.16b}, [sp], #64
+			0x4cc5'0bf6,  // ld4 {v22.4s, v23.4s, v24.4s, v25.4s}, [sp], x5
+			0x4cd2'7c3a,  // ld1 {v26.2d}, [x1], x18
+			0x4c9f'871b,  // st2 {v27.8h, v28.8h}, [x24], #32
+			0x0ddf'931d,  // ld1 {v29.s}[1], [x24], #4
+			0x4cd2'731e,  // ld1 {v30.16b}, [x24], x18
+		0xf9000023,  // str x3, [x1]
+		0xf9400025,  // ldr x5, [x1]
+		0xa9021023,  // stp x3, x4, [x1, #32]
+		0x697f1825,  // ldpsw x5, x6, [x1, #-8]
+		0x58000209,  // ldr x9, .+64
+		0xd8000020,  // prfm pldl1keep, .+4
+		0xf9800000,  // prfm pldl1keep, [x0]
+		0xf840082e,  // ldtr x14, [x1]
+	};
+	return words;
+}
+
+/* Every load and store form of the SIMD&FP registers, with every kind of
+ * base (a pinned register, SP, one of the frame's): scalar and quad, unsigned
+ * and unscaled and indexed and register offsets, literals, pairs, and the
+ * structure forms of one to four registers, to a lane and replicating, with
+ * their post-index forms. */
+void every_simd_and_fp_access_form_matches_the_legacy_backend()
+{
+	auto words = every_access_form_list();
+	/* The prefetches are the legacy backend's: they end the unit. */
+	const auto prefetches = std::erase_if(
+		words, [](std::uint32_t word) { return !v2::lowers(word); });
+	require(prefetches == 2);
+	words.push_back(svc);
+	auto cpu = fp_state(0);
+	cpu.registers[2] = 8;
+	cpu.registers[3] = 16;
+	cpu.registers[5] = 64;
+	cpu.registers[18] = 16;
+	cpu.registers[24] = data_base + 0x600;
+	const auto runs = twice(words, cpu, false);
+	const auto &result = runs.v2_cold;
+	require(result.event == Event::system_call);
+	require(result.executed == words.size());
+	require_v2_ran_warm(runs, words.size() - 1);
+	/* The program loaded and stored: the vectors and the data changed. */
+	require(std::memcmp(result.cpu.vectors.data(), cpu.vectors.data(),
+			    sizeof(cpu.vectors)) != 0);
+	Machine fresh{next_generation++, words};
+	require(result.data != fresh.data());
+}
+
+/* An access that crosses a page runs through the legacy helper, which writes
+ * or reads both pages: each of these leaves its unit through the terminal
+ * exit, and the words after it run in a unit of their own. */
+void simd_accesses_across_a_page_end_are_the_legacy_backends()
+{
+	const std::vector<std::uint32_t> words{
+		0x3d80'00c0,  // str q0, [x6]
+		0xad00'08e1,  // stp q1, q2, [x7]
+		0x4c40'2103,  // ld1 {v3.16b-v6.16b}, [x8]
+		0x3dc0'0129,  // ldr q9, [x9]
+		svc,
+	};
+	auto cpu = fp_state(0);
+	cpu.registers[6] = data_base + page - 8;
+	cpu.registers[7] = data_base + page - 16;
+	cpu.registers[8] = data_base + page - 32;
+	cpu.registers[9] = data_base + page - 1;
+	const auto runs = twice(words, cpu, false);
+	const auto &result = runs.v2_cold;
+	require(result.event == Event::system_call);
+	require(result.executed == words.size());
+	/* The four units of 4, 3, 2 and 1 words, each ended by its first. */
+	require_v2_ran(result, 10);
+	require(result.v2_counts.units == 4 && result.v2_counts.terminals == 4);
+	require(runs.v2_warm.v2_counts.terminals == 4);
+	/* The pair store after the quad store wrote across the page end: the
+	 * last eight bytes of the first page are v1's high half, and the first
+	 * eight of the second are v2's low half. */
+	std::uint64_t low = 0;
+	std::uint64_t high = 0;
+	std::memcpy(&low, result.data.data() + page - 8, sizeof(low));
+	std::memcpy(&high, result.data.data() + page, sizeof(high));
+	std::uint64_t v1_high = 0;
+	std::uint64_t v2_low = 0;
+	std::memcpy(&v1_high, cpu.vectors[1].bytes.data() + 8, sizeof(v1_high));
+	std::memcpy(&v2_low, cpu.vectors[2].bytes.data(), sizeof(v2_low));
+	require(low == v1_high && high == v2_low);
+}
+
+/* A misaligned SP is the alignment fault, before the access, for the scalar,
+ * the pair and the structure forms alike. */
+void a_misaligned_sp_is_the_alignment_fault_for_every_simd_form()
+{
+	for (const std::uint32_t word :
+	     {0x3d80'03e0U /* str q0, [sp] */, 0xad40'07e0U /* ldp q0, q1, [sp] */,
+	      0x4c40'7be0U /* ld1 {v0.4s}, [sp] */,
+	      0x0d40'93e1U /* ld1 {v1.s}[1], [sp] */}) {
+		auto cpu = fp_state(0);
+		cpu.sp = data_base + 0x808;
+		const auto result = both({word, svc}, cpu);
+		require(result.v2.event == Event::memory_fault);
+		require(result.v2.executed == 0);
+		require(result.v2.fault_alignment);
+		require(result.v2.fault_address == cpu.sp);
+		require_v2_ran(result.v2, 1);
+		require(result.v2.v2_counts.terminals == 1);
+	}
+}
+
+/* An access to an unmapped page faults at its own word with nothing retired
+ * of it, and a quad store across into one writes neither page. */
+void a_simd_access_to_an_unmapped_page_faults_at_its_word()
+{
+	struct Access final {
+		std::uint32_t word;
+		std::uint64_t address;
+	};
+	/* Each access begins in the last mapped page or in the unmapped one. */
+	for (const Access access :
+	     {Access{0x3dc0'00c0U /* ldr q0, [x6] */, unmapped},
+	      Access{0x3dc0'00c0U, unmapped - 8},
+	      Access{0x3d80'00c0U /* str q0, [x6] */, unmapped},
+	      Access{0x3d80'00c0U, unmapped - 8},
+	      Access{0xad00'04c0U /* stp q0, q1, [x6] */, unmapped},
+	      Access{0xad00'04c0U, unmapped - 24},
+	      Access{0xfd00'00c0U /* str d0, [x6] */, unmapped},
+	      Access{0xfd00'00c0U, unmapped - 4}}) {
+		auto cpu = fp_state(0);
+		cpu.registers[6] = access.address;
+		const std::vector<std::uint32_t> words{
+			0x1e62'2820,  // fadd d0, d1, d2
+			access.word,
+			svc,
+		};
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::memory_fault);
+		require(result.v2.executed == 1);
+		require(result.v2.cpu.pc == code_base + 4);
+		require_v2_ran(result.v2, 2);
+		require(result.v2.v2_counts.terminals == 1);
+		/* The unmapped page was written by none of it. */
+		Machine fresh{next_generation++, words};
+		require(result.v2.data == fresh.data());
+	}
+}
+
+/* A unit with SIMD&FP stores runs as the legacy backend's tracked variant
+ * while a reservation is held, and gives the same memory. */
+void a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held()
+{
+	const std::vector<std::uint32_t> words{
+		0x1e62'2820,  // fadd d0, d1, d2
+		0x3d80'00c0,  // str q0, [x6]
+		0xad00'08e1,  // stp q1, q2, [x7]
+		0x4c00'7860,  // st1 {v0.4s}, [x3]
+		svc,
+	};
+	auto cpu = fp_state(0);
+	cpu.registers[3] = data_base + 0x200;
+	cpu.registers[6] = data_base + 0x240;
+	cpu.registers[7] = data_base + 0x280;
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	const auto tracked = both(words, cpu);
+	arm64::end_jit_reservation(holder);
+	require(tracked.v2.event == Event::system_call);
+	require(tracked.v2.v2_counts.units == 1 && tracked.v2.v2_counts.tracked == 1 &&
+		tracked.v2.v2_counts.tracked_single == 0 &&
+		tracked.v2.v2_counts.dispatches == 0);
+	const auto direct = both(words, cpu);
+	require(direct.v2.v2_counts.tracked == 0 &&
+		direct.v2.v2_counts.dispatches == 1);
+	require(direct.v2.data == tracked.v2.data);
+	Machine fresh{next_generation++, words};
+	require(direct.v2.data != fresh.data());
+}
+
+
+/* The load and store words whose lowering is the ordinary scalar, pair,
+ * literal and structure forms, prefetches excepted: the legacy backend
+ * translates them as no-ops, and v2 leaves them to it. */
+[[nodiscard]] bool ordinary_access_word(std::uint32_t word)
+{
+	const bool vector = (word & 0x0400'0000U) != 0U;
+	if ((word & 0x3a00'0000U) == 0x2800'0000U)
+		return true;
+	if ((word & 0x3b00'0000U) == 0x1800'0000U)
+		return vector || (word >> 30) != 3U;
+	/* The cells of bit 21 other than the register offset hold the atomics
+	 * and the ordered forms. */
+	if ((word & 0x3b00'0000U) == 0x3800'0000U &&
+	    (word & 0x0020'0000U) != 0U && ((word >> 10) & 3U) != 2U)
+		return false;
+	if ((word & 0x3b00'0000U) == 0x3800'0000U ||
+	    (word & 0x3b00'0000U) == 0x3900'0000U)
+		return vector || ((word >> 30) != 3U || ((word >> 22) & 3U) != 2U);
+	return vector && ((word & 0xbf20'0000U) == 0x0c00'0000U ||
+			  (word & 0xbf80'0000U) == 0x0d00'0000U ||
+			  (word & 0xbf80'0000U) == 0x0d80'0000U);
+}
+
+/* v2 lowers an access only when the legacy backend translates it, and lowers
+ * every ordinary one the legacy backend translates, over changed and random
+ * words of the load and store classes on each profile. */
+void the_access_lowering_decision_is_the_legacy_backends_over_the_class()
+{
+	std::uint64_t seed = 0x9e37'79b9'7f4a'7c15ULL;
+	const auto next = [&seed] {
+		seed ^= seed << 13;
+		seed ^= seed >> 7;
+		seed ^= seed << 17;
+		return seed;
+	};
+	std::size_t lowered = 0;
+	std::size_t ordinary = 0;
+	const auto check = [&](std::uint32_t word) {
+		const bool v2_lowers = v2::lowers(word);
+		const auto legacy = legacy_translation(word);
+		if (v2_lowers && !legacy.translated)
+			std::fprintf(stderr, "v2 lowers %08x, legacy does not\n", word);
+		require(!v2_lowers || legacy.translated);
+		if (ordinary_access_word(word)) {
+			if (v2_lowers != legacy.translated)
+				std::fprintf(stderr, "decisions differ at %08x\n", word);
+			require(v2_lowers == legacy.translated);
+			++ordinary;
+		}
+		lowered += v2_lowers;
+	};
+	std::vector<std::uint32_t> base;
+	for (const auto word : every_access_form_list())
+		base.push_back(word);
+	for (const auto &profile : capability_profiles()) {
+		const uml::cpu::HostCapabilitiesScope scope{profile};
+		for (std::size_t round = 0; round < 40; ++round) {
+			for (const auto word : base) {
+				auto changed = word;
+				const unsigned flips = 1U + static_cast<unsigned>(next() % 4U);
+				for (unsigned flip = 0; flip < flips; ++flip) {
+					unsigned bit = 10U + static_cast<unsigned>(next() % 22U);
+					if (bit == 27U || bit == 25U)
+						bit = 28U;
+					changed ^= 1U << bit;
+				}
+				check(changed);
+			}
+		}
+		for (std::size_t count = 0; count < 10'000; ++count)
+			check((static_cast<std::uint32_t>(next()) | 0x0800'0000U) &
+			      ~0x0200'0000U);
+	}
+	require(lowered != 0 && ordinary != 0);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -519,7 +841,13 @@ int main(int argc, char **argv)
 	ROW(enabled_floating_point_traps_leave_the_words_to_the_legacy_backend);
 	ROW(vectors_and_the_fp_environment_survive_a_refill_and_a_terminal);
 	ROW(a_unit_ends_before_a_floating_point_word_it_does_not_lower);
+	ROW(every_simd_and_fp_access_form_matches_the_legacy_backend);
+	ROW(simd_accesses_across_a_page_end_are_the_legacy_backends);
+	ROW(a_misaligned_sp_is_the_alignment_fault_for_every_simd_form);
+	ROW(a_simd_access_to_an_unmapped_page_faults_at_its_word);
+	ROW(a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held);
 	ROW(the_lowering_decision_is_the_legacy_backends_over_the_class);
+	ROW(the_access_lowering_decision_is_the_legacy_backends_over_the_class);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

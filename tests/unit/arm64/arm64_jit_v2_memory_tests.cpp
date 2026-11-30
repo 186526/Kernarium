@@ -408,7 +408,7 @@ void a_store_to_a_page_cached_for_reads_only_faults()
  * the legacy backend runs it. At SP = page + 4080, with the page cached by an
  * earlier access of the unit and the next unmapped, the 64 bytes leave the
  * page and the load faults at the unmapped page, nothing retired for it. */
-void a_simd_structure_load_across_the_page_end_is_the_legacy_backends()
+void a_simd_structure_load_across_the_page_end_faults_on_the_second_page()
 {
 	const std::vector<std::uint32_t> words{
 		0xf94003e5,  // ldr x5, [sp]
@@ -424,8 +424,10 @@ void a_simd_structure_load_across_the_page_end_is_the_legacy_backends()
 	require(result.v2.cpu.pc == code_base + 4);
 	require(result.v2.fault_access == Access::read);
 	require(result.v2.fault_address == unmapped);
+	/* Both words are v2's, and the ld1 left through its terminal exit. */
+	require_v2_ran(result.v2, 2);
 	require(result.v2.v2_counts.units == 1 &&
-		result.v2.v2_counts.guest_instructions == 1);
+		result.v2.v2_counts.terminals == 1);
 	/* The unit's ldr read the page: x5 is the data there. */
 	require(result.v2.cpu.registers[5] == result.v2.cpu.registers[5] &&
 		result.v2.cpu.registers[5] != cpu.registers[5]);
@@ -695,7 +697,7 @@ int main(int argc, char **argv)
 	ROW(a_full_arena_drops_its_stubs_and_the_next_units_refill);
 	ROW(a_load_into_its_own_base_keeps_the_loaded_value);
 	ROW(a_cross_page_stp_that_faults_writes_neither_page);
-	ROW(a_simd_structure_load_across_the_page_end_is_the_legacy_backends);
+	ROW(a_simd_structure_load_across_the_page_end_faults_on_the_second_page);
 	ROW(top_byte_ignore_applies_to_every_base);
 	ROW(a_misaligned_sp_is_the_alignment_fault_before_any_access);
 	ROW(a_tagged_misaligned_sp_reports_itself_with_nothing_retired);
