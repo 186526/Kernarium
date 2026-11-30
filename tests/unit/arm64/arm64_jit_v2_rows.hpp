@@ -167,6 +167,10 @@ struct V2Counts final {
 	std::uint64_t link_wipes{};
 	std::uint64_t retired_lookups{};
 	std::uint64_t indirect_clears{};
+	std::uint64_t superblock_units{};
+	std::uint64_t superblock_entries{};
+	std::uint64_t retired{};
+	std::uint64_t superblock_retired{};
 };
 
 [[nodiscard]] inline V2Counts counts_of(const JitExecutor &executor)
@@ -194,7 +198,11 @@ struct V2Counts final {
 		diagnostics.v2_units_retired,
 		diagnostics.v2_link_wipes,
 		diagnostics.v2_retired_lookups,
-		diagnostics.v2_indirect_clears};
+		diagnostics.v2_indirect_clears,
+		diagnostics.v2_superblock_units,
+		diagnostics.v2_superblock_entries,
+		diagnostics.v2_retired,
+		diagnostics.v2_superblock_retired};
 }
 
 [[nodiscard]] inline V2Counts operator-(const V2Counts &after, const V2Counts &before)
@@ -221,7 +229,11 @@ struct V2Counts final {
 		after.units_retired - before.units_retired,
 		after.link_wipes - before.link_wipes,
 		after.retired_lookups - before.retired_lookups,
-		after.indirect_clears - before.indirect_clears};
+		after.indirect_clears - before.indirect_clears,
+		after.superblock_units - before.superblock_units,
+		after.superblock_entries - before.superblock_entries,
+		after.retired - before.retired,
+		after.superblock_retired - before.superblock_retired};
 }
 
 struct Result final {

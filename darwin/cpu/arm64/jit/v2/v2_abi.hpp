@@ -153,6 +153,10 @@ enum class ExitKind : std::uint8_t {
 	deferred_exclusive,
 	/* An ISB that found the code changed: the instruction after it. */
 	code_changed,
+	/* A taken back-edge to instruction t of the unit that the budget could
+	 * not pay for (v2_unit.hpp, back_edge): the branch retired, so the unit
+	 * goes on at t, and the refund is L - t. */
+	back_edge,
 };
 
 enum class Resume : std::uint8_t {
@@ -189,6 +193,7 @@ struct ExitRow final {
 	case ExitKind::code_changed:
 		return {Event::continued, Resume::next_instruction, true};
 	case ExitKind::deferred_exclusive:
+	case ExitKind::back_edge:
 		return {Event::continued, Resume::instruction, false};
 	}
 	return {Event::fatal, Resume::instruction, false};

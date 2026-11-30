@@ -135,7 +135,6 @@ public:
 
 	/* The unit whose code holds `address`, or none. */
 	[[nodiscard]] UnitId unit_containing(const void *address) const noexcept;
-	[[nodiscard]] std::uint64_t key_of(UnitId unit) const noexcept;
 	[[nodiscard]] const void *entry_of(UnitId unit) const noexcept;
 	[[nodiscard]] std::uint8_t needs_of(UnitId unit) const noexcept;
 	[[nodiscard]] bool dispatch_only(UnitId unit) const noexcept;

@@ -52,6 +52,12 @@ if(NOT DEFINED UML_AOT_BOOT_CODE)
 endif()
 option(UML_AOT_DIAGNOSTICS
     "Compose the AOT runtime variant with its counters, report and test switches (never for a product)" OFF)
+# The JIT executor's phone measurement counters and their reporter
+# (arm64/jit/jit_measurement.hpp). Not the test diagnostics: it carries no test
+# hook. scripts/check-no-aot-diagnostics.py refuses a binary that holds it
+# unless the packaging says it is a measurement build.
+option(UML_JIT_MEASUREMENT
+    "Compile the JIT executor's measurement counters and their reporter, for a phone measurement build (never for a product)" OFF)
 set(UML_AOT_INSTANCE_CAPACITY 2048 CACHE STRING
     "How many library instances each executor thread's AOT binder holds before it replaces the oldest")
 if(NOT UML_AOT_INSTANCE_CAPACITY MATCHES "^[0-9]+$" OR
@@ -552,14 +558,23 @@ set(_uml_cpu_jit_executor_sources
     arm64/jit/jit_semantic_reservation.cpp
     ${_uml_cpu_jit_executor_sme_sources})
 
-# The executor and its diagnostics variant differ in one definition.
+# The executor and its diagnostics variant differ in one definition. A
+# measurement build (UML_JIT_MEASUREMENT) adds the counters to the executor
+# that a product links, never to the diagnostics variant.
 function(_uml_add_jit_executor TARGET DIAGNOSTICS)
-    _uml_add_cpu_objects(${TARGET} native ${_uml_cpu_jit_executor_sources})
+    set(_measurement 0)
+    set(_sources ${_uml_cpu_jit_executor_sources})
+    if(UML_JIT_MEASUREMENT AND NOT DIAGNOSTICS)
+        set(_measurement 1)
+        list(APPEND _sources arm64/jit/jit_measurement.cpp)
+    endif()
+    _uml_add_cpu_objects(${TARGET} native ${_sources})
     target_link_libraries(${TARGET} PUBLIC
         uml_arm64_jit
         uml_arm64_execution_helpers)
     target_compile_definitions(${TARGET} PRIVATE
         UML_JIT_RUNTIME_DIAGNOSTICS=${DIAGNOSTICS}
+        UML_JIT_MEASUREMENT=${_measurement}
         UML_AOT=$<BOOL:${UML_AOT}>)
     # The executor enters rewritten code (cpu/arm64/aot), and a diagnostics
     # build of the component carries the hooks that count it.
@@ -614,6 +629,14 @@ if(UML_BUILD_UNIT_TESTS)
     target_link_libraries(uml_arm64_jit_test_support PUBLIC
         uml_arm64_jit
         uml_arm64_execution_helpers)
+
+    # The measurement counters' reporter compiled with the option on, whatever
+    # the build's own value is: the unit test of its sums links it, and the
+    # packaging check is shown to refuse it.
+    _uml_add_cpu_objects(uml_arm64_jit_measurement_probe native
+        arm64/jit/jit_measurement.cpp)
+    target_compile_definitions(uml_arm64_jit_measurement_probe PRIVATE
+        UML_JIT_MEASUREMENT=1)
 
     # The arena and its link tables, for the host test that composes them with
     # the executable-memory owner's region route

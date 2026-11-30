@@ -24,6 +24,10 @@
 # the Simulator's silent audio output setting: its Simulator slices carry it and
 # no device slice does.
 #
+# --jit-measurement packages a phone measurement build (UML_JIT_MEASUREMENT=ON
+# at configure): the JIT executor then carries its counters and their reporter,
+# which every other package is checked not to hold.
+#
 # --runtimes android packages the Android runtime alone, for Andarium, whose
 # builds need not build the Linux runtime (--automation, which packages it,
 # conflicts with it). The output directory is shared: Kernarium needs the
@@ -71,9 +75,10 @@ fail()
 
 AUTOMATION=0
 ANDROID_AUTOMATION=0
+JIT_MEASUREMENT=0
 RUNTIMES=all
 SDKS=
-USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--runtimes all|android]"
+USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--jit-measurement] [--runtimes all|android]"
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--sdk)
@@ -90,6 +95,7 @@ while [ "$#" -gt 0 ]; do
 		;;
 	--automation) AUTOMATION=1 ;;
 	--android-automation) ANDROID_AUTOMATION=1 ;;
+	--jit-measurement) JIT_MEASUREMENT=1 ;;
 	--runtimes)
 		[ "$#" -ge 2 ] || fail "$USAGE"
 		RUNTIMES=$2
@@ -592,9 +598,16 @@ fi
 "$PYTHON" -B "$ROOT_DIR/scripts/check-no-fexcore.py" "$STAGE" ||
 	fail "a packaged iOS framework carries FEXCore"
 
-# The AOT runtime's diagnostics build is for tests only.
-"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" "$STAGE" ||
-	fail "a packaged iOS framework carries the AOT diagnostics build"
+# The AOT runtime's diagnostics build is for tests only, and the JIT
+# executor's measurement build for a package that names it.
+if [ "$JIT_MEASUREMENT" -eq 1 ]; then
+	"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" \
+		--allow-jit-measurement "$STAGE" ||
+		fail "a packaged iOS framework carries the AOT diagnostics build"
+else
+	"$PYTHON" -B "$ROOT_DIR/scripts/check-no-aot-diagnostics.py" "$STAGE" ||
+		fail "a packaged iOS framework carries the AOT diagnostics build or the JIT measurement build (--jit-measurement packages the latter)"
+fi
 
 # Publish with one atomic rename, so the XCFrameworks are never absent and a
 # concurrent run is never moved below another's tree: the first publish is an

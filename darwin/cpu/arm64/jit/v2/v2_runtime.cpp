@@ -99,10 +99,10 @@ bool SiteTable::reserve_more(std::size_t count) noexcept
 	if (needed <= sites_.capacity())
 		return true;
 	try {
-		/* Geometric, so that a stream of units takes few allocations, and
-		 * never beyond the capacity. */
-		sites_.reserve(std::min(capacity_,
-					std::max(needed, 2 * sites_.capacity())));
+		/* The one buffer of the table is the funded capacity, taken at
+		 * first use. A table that grew would hold its old buffer and the
+		 * new at once, which the geometry did not charge. */
+		sites_.reserve(capacity_);
 	} catch (const std::bad_alloc &) {
 		return false;
 	}

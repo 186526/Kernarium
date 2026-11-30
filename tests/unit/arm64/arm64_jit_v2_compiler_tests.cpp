@@ -269,6 +269,110 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 	require(v2::unit_length(exact) == 64);
 }
 
+/* A unit goes on past a conditional branch, up to the sixth, and ends at
+ * the ones that are taken whatever the flags. */
+void a_unit_goes_on_past_conditional_branches_up_to_the_sixth()
+{
+	constexpr std::uint32_t add = 0x9100'0400U;
+	constexpr std::uint32_t cbz = 0xb400'0100U;          // cbz x0, +0x20
+	constexpr std::uint32_t tbnz = 0x3700'0100U;         // tbnz w0, #0, +0x20
+	constexpr std::uint32_t b_eq = 0x5400'0100U;
+	constexpr std::uint32_t b_al = 0x5400'010eU;
+	constexpr std::uint32_t b_nv = 0x5400'010fU;
+	constexpr std::uint32_t svc = 0xd400'0001U;
+	constexpr std::uint32_t msr_fpcr = 0xd51b'4400U;
+	const auto length = [](std::initializer_list<std::uint32_t> list) {
+		const std::vector<std::uint32_t> words{list};
+		return v2::unit_length(words);
+	};
+	/* Conditionals are no end; always-taken ones, and the words that end a
+	 * unit, are. */
+	require(!v2::ends_unit(cbz) && !v2::ends_unit(tbnz) && !v2::ends_unit(b_eq));
+	require(v2::ends_unit(b_al) && v2::ends_unit(b_nv));
+	require(v2::is_conditional_branch(cbz) && v2::is_conditional_branch(b_al) &&
+		!v2::is_conditional_branch(add));
+	require(length({cbz}) == 1);
+	require(length({add, cbz, add, tbnz, add, b_eq, add}) == 7);
+	require(length({add, b_al, add}) == 2);
+	require(length({add, b_nv, add}) == 2);
+	require(length({add, cbz, svc, add}) == 2);
+	require(length({cbz, msr_fpcr, add}) == 2);
+	/* The sixth conditional ends the unit and the seventh begins another. */
+	require(length({cbz, add, cbz, add, cbz, add, cbz, add, cbz, add, cbz, add,
+			cbz, add}) == 11);
+	require(length({cbz, cbz, cbz, cbz, cbz, cbz, cbz}) == 6);
+	/* The 64th instruction ends it as well. */
+	std::vector<std::uint32_t> long_run(100, add);
+	long_run[10] = cbz;
+	long_run[20] = cbz;
+	require(v2::unit_length(long_run) == 64);
+}
+
+/* The second access through SP of a unit does not test its alignment again,
+ * and an access that follows an SP write does. */
+void a_unit_pays_for_one_alignment_test_through_sp()
+{
+	constexpr std::uint32_t add = 0x9100'0529U;            // add x9, x9, #1
+	const auto words_of = [](std::initializer_list<std::uint32_t> list) {
+		const std::vector<std::uint32_t> words{list};
+		v2::UnitBuilder unit{unit_pc, words.size()};
+		v2::lower_unit(unit, words);
+		require(unit.ok());
+		return std::pair{unit.here(), unit.sites().size()};
+	};
+	constexpr std::uint32_t load_sp_0 = 0xf940'03e5U;      // ldr x5, [sp]
+	constexpr std::uint32_t load_sp_8 = 0xf940'07e6U;      // ldr x6, [sp, #8]
+	constexpr std::uint32_t add_sp = 0x9100'23ffU;         // add sp, sp, #8
+	const auto none = words_of({add, add});
+	const auto one = words_of({load_sp_0, add});
+	const auto two = words_of({load_sp_0, add, load_sp_8, add});
+	const auto after_write = words_of({load_sp_0, add_sp, load_sp_8, add});
+	/* The first access carries the alignment test, which the second of the
+	 * unit (an add after it too) does not: the second costs less than the
+	 * first. */
+	require(two.first - one.first - 1 < one.first - none.first);
+	/* After a write to SP the test is made again: the unit with an SP write
+	 * between the accesses is longer than the one with an add there. */
+	require(after_write.first > two.first);
+	require(two.second == 2 && after_write.second == 2);
+}
+
+/* The accesses of adjacent instructions through one base in one direction
+ * are one probe and one site: three loads through x1 are cheaper than the
+ * same three with other instructions between them, and a load into the base,
+ * another base, or a store, stands apart. */
+void adjacent_accesses_through_one_base_share_a_probe()
+{
+	constexpr std::uint32_t add = 0x9100'0529U;            // add x9, x9, #1
+	const auto words_of = [](std::initializer_list<std::uint32_t> list) {
+		const std::vector<std::uint32_t> words{list};
+		v2::UnitBuilder unit{unit_pc, words.size()};
+		v2::lower_unit(unit, words);
+		require(unit.ok());
+		return std::pair{unit.here(), unit.sites().size()};
+	};
+	constexpr std::uint32_t load_a = 0xf940'0025U;         // ldr x5, [x1]
+	constexpr std::uint32_t load_b = 0xf940'0426U;         // ldr x6, [x1, #8]
+	constexpr std::uint32_t load_c = 0xf940'0827U;         // ldr x7, [x1, #16]
+	const auto run = words_of({load_a, load_b, load_c});
+	const auto apart = words_of({load_a, add, load_b, add, load_c});
+	require(run.second == 1 && apart.second == 3);
+	require(run.first + 2 < apart.first);
+	/* A load into the base, or another base, is not in the run. */
+	constexpr std::uint32_t load_into_base = 0xf940'0021U; // ldr x1, [x1]
+	constexpr std::uint32_t load_other = 0xf940'0447U;     // ldr x7, [x2, #8]
+	require(words_of({load_a, load_into_base}).second == 2);
+	require(words_of({load_a, load_other}).second == 2);
+	/* A load and a store are not one run. */
+	require(words_of({load_a, 0xf900'0426U /* str x6, [x1, #8] */}).second == 2);
+	/* Accesses 8,000 bytes apart are more than one probe covers. */
+	constexpr std::uint32_t load_far = 0xf940'0000U | (1000U << 10U) | (1U << 5U) | 8U;
+	require(words_of({load_a, load_far}).second == 2);
+	/* An offset the pair's immediate cannot hold from the lowest address:
+	 * ldp x5, x6, [x1, #8] and ldur x7, [x1, #1] (the lowest is the byte 1). */
+	require(words_of({0xa940'9825U, 0xf840'1027U}).second == 2);
+}
+
 /* A load-exclusive that begins a run the judge accepts is a unit of its own,
  * from the load through the store-exclusive: the words before it end in the
  * word before the load, and the words after it begin the next unit. */
@@ -840,6 +944,9 @@ int main()
 	these_words_are_lowered();
 	these_words_are_left_to_the_legacy_backend();
 	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
+	a_unit_goes_on_past_conditional_branches_up_to_the_sixth();
+	a_unit_pays_for_one_alignment_test_through_sp();
+	adjacent_accesses_through_one_base_share_a_probe();
 	an_exclusive_run_is_a_unit_of_its_own();
 	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();

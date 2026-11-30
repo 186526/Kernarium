@@ -113,12 +113,15 @@ void an_access_across_a_page_end_is_the_legacy_backends()
 	const auto result = both(words, cpu);
 	require(result.v2.event == Event::system_call);
 	require(result.v2.executed == words.size());
-	/* Five of the six accesses cross: each leaves its unit through the
-	 * helper, and the run goes on in a unit of its own that begins after it,
-	 * so that the units overlap (6, 5, 4, 2 and 1 instructions). */
+	/* Every access crosses: each leaves its unit through the helper, and the
+	 * run goes on in a unit of its own that begins after it, so that the
+	 * units overlap (6, 5, 4, 3, 2 and 1 instructions). The load of the
+	 * third and the pair after it share one probe, whose span crosses: the
+	 * helper runs the first of them alone, and the pair is the first access
+	 * of the next unit. */
 	require(result.v2.v2_counts.refused == 0 &&
-		result.v2.v2_counts.units == 5 &&
-		result.v2.v2_counts.guest_instructions == 18);
+		result.v2.v2_counts.units == 6 &&
+		result.v2.v2_counts.guest_instructions == 21);
 	/* The pair stored x3 at the page end less 12 and x4 across the page end,
 	 * after the crossing store of x3 there: the bytes are the pair's. */
 	std::uint64_t at_pair = 0;
@@ -206,7 +209,8 @@ void a_full_arena_drops_its_stubs_and_the_next_units_refill()
 }
 
 /* The records of a unit's stubs are bounded by the arena's size: units dense
- * in accesses (24 loads each here, an arena of 16 KiB) fill the table, and
+ * in accesses (24 loads each here, on two alternating bases so that none
+ * shares a probe with its neighbour, an arena of 16 KiB) fill the table, and
  * the next unit is refused and compiled by the legacy backend. */
 void a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it()
 {
@@ -215,11 +219,13 @@ void a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it()
 	std::vector<std::uint32_t> words;
 	for (std::size_t unit = 0; unit < units; ++unit) {
 		for (std::size_t load = 0; load < loads; ++load)
-			words.push_back(0xf9400022);  // ldr x2, [x1]
-		words.push_back(0x14000001);          // b .+4
+			words.push_back(load % 2 == 0 ? 0xf9400022   // ldr x2, [x1]
+						      : 0xf94000e2); // ldr x2, [x7]
+		words.push_back(0x14000001);                        // b .+4
 	}
 	words.push_back(svc);
-	const auto cpu = initial_state();
+	auto cpu = initial_state();
+	cpu.registers[7] = data_base + 0x180;
 	const auto result = both(words, cpu, [](Machine &) {}, data_pages,
 				 16 * 1024, 4 * units);
 	require(result.v2.event == Event::system_call);
@@ -229,9 +235,10 @@ void a_full_site_table_refuses_the_next_unit_and_legacy_compiles_it()
 	 * unit placed), and ran as a legacy block. */
 	require(result.v2.v2_counts.units >= 10);
 	require(result.v2.v2_counts.refused >= 1);
-	std::uint64_t first = 0;
-	std::memcpy(&first, result.v2.data.data() + 0x100, sizeof(first));
-	require(result.v2.cpu.registers[2] == first);
+	/* The last load of every unit reads through x7. */
+	std::uint64_t last = 0;
+	std::memcpy(&last, result.v2.data.data() + 0x180, sizeof(last));
+	require(result.v2.cpu.registers[2] == last);
 }
 
 /* A load into its own base keeps the loaded value and moves nothing; a store
@@ -353,21 +360,24 @@ void an_sp_access_that_leaves_its_block_at_a_page_end_faults()
 		Row{0xa90093e3, Access::write},  // stp x3, x4, [sp, #8]
 	};
 	for (const auto &row : rows) {
-		/* The first two words cache the page for reads and writes. */
+		/* The first two words cache the page for reads and writes; the
+		 * add between them and the row keeps the row from sharing the
+		 * load's probe as a run. */
 		const std::vector<std::uint32_t> words{
 			0xf90003e3,  // str x3, [sp]
 			0xf94003e5,  // ldr x5, [sp]
+			0x91000529,  // add x9, x9, #1
 			row.word, svc};
 		auto cpu = initial_state();
 		cpu.sp = unmapped - 16;
 		const auto result = both(words, cpu);
 		require(result.v2.event == Event::memory_fault);
-		require(result.v2.executed == 2);
+		require(result.v2.executed == 3);
 		require(result.v2.fault_address == unmapped);
 		require(result.v2.fault_access == row.access);
-		/* The three words were compiled, and the access that leaves its
+		/* The four words were compiled, and the access that leaves its
 		 * page is the one that went to the helper. */
-		require_v2_ran(result.v2, 3);
+		require_v2_ran(result.v2, 4);
 		require(result.v2.v2_counts.terminals == 1);
 	}
 }

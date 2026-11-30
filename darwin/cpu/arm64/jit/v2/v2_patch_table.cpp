@@ -92,11 +92,6 @@ UnitId PatchTable::unit_containing(const void *address) const noexcept
 		       : no_unit;
 }
 
-std::uint64_t PatchTable::key_of(UnitId unit) const noexcept
-{
-	return unit_at(unit).key;
-}
-
 const void *PatchTable::entry_of(UnitId unit) const noexcept
 {
 	return base_ + unit_at(unit).entry;

@@ -1401,6 +1401,12 @@ blocker in every one of them.
   packaging check refuses it, by its own message) and
   `memory-audit-symbols-are-refused` (it refuses every memory-layer name `nm`
   reports for the audited objects and not for the product's).
+- `arm64-jit-measurement` checks the sums the measurement build's line
+  reports (live and gone executors); `arm64-jit-executor-product-carries-no-
+  measurement` that the executor a product links holds none of that build, and
+  `arm64-jit-measurement-fails-packaging` that the packaging check refuses the
+  object that does (`arm64-jit-measurement-named-by-packaging` that it lets a
+  package through that names a measurement build).
 - `arm64-aot-guest-runner` drives the guest runner of the next test against
   scripted guests: a complete pair of arms passes, and every failed or
   incomplete one (an exit status, a missing or empty workload row, a probe
