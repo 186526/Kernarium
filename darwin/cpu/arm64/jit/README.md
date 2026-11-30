@@ -169,8 +169,11 @@ T32 never reach it, and neither does a guest in an SME mode.
 ## Second backend
 
 `DARWIN_UML_A64_JIT_BACKEND=v2` makes an executor compile A64 into the units
-of `v2/` where it can: the integer data-processing words, ADR, ADRP, the
-integer loads and stores, and the branches, each branch ending its unit and
+of `v2/` where it can: the integer and the floating-point and Advanced SIMD
+data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
+ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
+the barriers and the system registers of the thread pointer and the
+floating-point state, and the branches, each branch ending its unit and
 returning to the dispatcher. A load or store probes the TLB inline; a miss
 refills and resumes in the unit, a crossing or a fault takes the legacy
 terminal helper, and a unit with stores runs as the legacy tracked variant
