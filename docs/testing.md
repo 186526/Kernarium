@@ -635,7 +635,7 @@ begins and ends against the guest's threads, the RAM, the wake, a hand-back and
 the emulator that began it) and, where
 the sound device produces them, by
 `virtio-sound-protocol` (the events, the silence count and the query read while
-the device runs), `audio-background-hold` (the output's rules and the hub's
+the device runs, over two playback streams), `audio-background-hold` (the output's rules and the hub's
 hold, over fakes) and `audio-background-hold-device` (the host's hold against
 the real device). The output's own handling of the modes, the claim and the
 hold on iOS is in `apple-audio-interruption`, whose binary runs only the cases

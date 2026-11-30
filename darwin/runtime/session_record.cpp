@@ -276,8 +276,9 @@ constexpr std::uint64_t nanoseconds_per_millisecond = 1'000'000;
  * THROTTLE/RAISE": the
  * figures in MiB, milliseconds and counts; the CPU times in milliseconds; PERF
  * the percent of the CPU time spent on performance cores; MHZ the cycles per
- * CPU second; ENERGY in millijoules; UNDERRUNS the host output's underruns
- * (platform/audio_figures.hpp); THROTTLE/RAISE the milliseconds in the row's
+ * CPU second; ENERGY in millijoules; UNDERRUNS the host output's underruns,
+ * both playback streams' added (platform/audio_figures.hpp); THROTTLE/RAISE the
+ * milliseconds in the row's
  * time that the application held the vCPUs down and that it raised them
  * (platform/background_figures.hpp), as one word. The row of the older history
  * sums its window. */
