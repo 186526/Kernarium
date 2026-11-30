@@ -175,6 +175,10 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     ++cache_validation_diagnostics_.v2_exclusive_runs;
     v2_unit_kinds_[id] |= v2_unit_exclusive_run;
   }
+  if (unit.superblock()) {
+    ++cache_validation_diagnostics_.v2_superblock_units;
+    v2_unit_kinds_[id] |= v2_unit_superblock;
+  }
   cache_validation_diagnostics_.v2_guest_instructions += length;
   cache_validation_diagnostics_.v2_words += unit.words().size();
 #endif
@@ -477,6 +481,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   v2_context_->site = nullptr;
   v2_context_->indirect_miss = 0;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
+  bool entered_superblock = false;
   if (v2_context_->entries.refill != &counting_refill)
     v2_context_->entries = {&counting_refill, &counting_terminal};
   {
@@ -487,6 +492,9 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
         (kinds & v2_unit_memory) != 0U;
     cache_validation_diagnostics_.v2_exclusive_run_entries +=
         (kinds & v2_unit_exclusive_run) != 0U;
+    cache_validation_diagnostics_.v2_superblock_entries +=
+        (kinds & v2_unit_superblock) != 0U;
+    entered_superblock = (kinds & v2_unit_superblock) != 0U;
   }
   counting = &cache_validation_diagnostics_;
 #endif
@@ -499,6 +507,11 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   debug_check_host_streaming_state(host_capabilities_);
   const auto [event, retired] = unpack_jit_result(result);
   executed = retired;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  cache_validation_diagnostics_.v2_retired += retired;
+  if (entered_superblock)
+    cache_validation_diagnostics_.v2_superblock_retired += retired;
+#endif
   if (event == Event::memory_fault)
     tlb_.discard(tlb_.fault_address);
   /* An atomic left to the dispatcher has not run: its own run reconciles. */

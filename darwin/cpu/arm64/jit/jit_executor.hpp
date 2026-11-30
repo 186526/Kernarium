@@ -129,6 +129,13 @@ struct JitCacheValidationDiagnostics final {
 	 * variant or as a single instruction is not an entry. */
 	std::uint64_t v2_exclusive_runs{};
 	std::uint64_t v2_exclusive_run_entries{};
+	/* The units compiled that hold a conditional branch that does not end
+	 * them (a superblock), the entries into them, and the guest
+	 * instructions retired by the entries of every unit and by those. */
+	std::uint64_t v2_superblock_units{};
+	std::uint64_t v2_superblock_entries{};
+	std::uint64_t v2_retired{};
+	std::uint64_t v2_superblock_retired{};
 	/* The links between v2 units: sites patched to branch, and the links
 	 * refused (the target needs more than the source sets up, is of another
 	 * mode, is out of reach of a branch, or the word could not be written).

@@ -492,13 +492,17 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 		const auto inverse = decoded.kind == Kind::branch_conditional
 					     ? (native ^ 1U)
 					     : (native ^ 0x0100'0000U);
+		if (!last)
+			unit.note_superblock();
 		unit.back_edge(inverse, kind, index, *back);
 		return;
 	}
-	if (last || always_taken(word))
+	if (last || always_taken(word)) {
 		lower_conditional_exits(unit, native, kind, index, pc, target);
-	else
-		unit.conditional_exit(native, kind, index, target);
+		return;
+	}
+	unit.note_superblock();
+	unit.conditional_exit(native, kind, index, target);
 }
 
 /* Whether the instruction writes the guest's SP, which ends what an earlier

@@ -328,6 +328,10 @@ public:
 		return restores_entry_state_;
 	}
 	void note_restores_entry_state() noexcept { restores_entry_state_ = true; }
+	/* Whether a conditional branch that does not end the unit is in it: the
+	 * unit holds more than one basic block (a superblock). */
+	[[nodiscard]] bool superblock() const noexcept { return superblock_; }
+	void note_superblock() noexcept { superblock_ = true; }
 	void note_vectors() noexcept { vectors_ = true; }
 	void note_fp_environment() noexcept
 	{
@@ -469,6 +473,7 @@ private:
 	std::size_t length_{};
 	bool tbi_{};
 	bool vectors_{};
+	bool superblock_{};
 	bool fp_environment_{};
 	bool restores_entry_state_{};
 	bool failed_{true};

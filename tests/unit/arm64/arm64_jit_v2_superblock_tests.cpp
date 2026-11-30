@@ -395,6 +395,51 @@ void nested_loops_and_two_back_edges_to_one_target_retire_exactly()
 	}
 }
 
+/* A unit counts as a superblock when a conditional branch that does not end
+ * it is in it, and the executor counts its entries and what they retire:
+ * the branch that ends its unit makes none. */
+void the_superblock_counts_follow_the_interior_conditionals()
+{
+	auto cpu = looping_state();
+	cpu.registers[9] = 1;
+	{
+		/* The branch is the unit's last instruction: svc is not lowered. */
+		const std::vector<std::uint32_t> words{add_imm(0, 0, 1),
+						       add_imm(0, 0, 2), cbz(9, 40), svc};
+		const auto result = both(words, cpu);
+		require(result.v2.v2_counts.units == 1 &&
+			result.v2.v2_counts.superblock_units == 0 &&
+			result.v2.v2_counts.superblock_entries == 0 &&
+			result.v2.v2_counts.superblock_retired == 0);
+		require(result.v2.v2_counts.retired == 3);
+	}
+	{
+		const std::vector<std::uint32_t> words{add_imm(0, 0, 1), cbz(9, 40),
+						       add_imm(0, 0, 2),
+						       add_imm(0, 0, 4), svc};
+		const auto result = both(words, cpu);
+		require(result.v2.v2_counts.units == 1 &&
+			result.v2.v2_counts.superblock_units == 1 &&
+			result.v2.v2_counts.superblock_entries == 1);
+		require(result.v2.v2_counts.superblock_retired == 4 &&
+			result.v2.v2_counts.retired == 4);
+	}
+	{
+		/* A loop inside a unit that holds nothing else is no superblock; a
+		 * loop after a conditional is. */
+		const std::vector<std::uint32_t> loop{
+			sub_imm(3, 3, 1), add_imm(0, 0, 1), cbnz(3, -2), svc};
+		auto state = cpu;
+		state.registers[3] = 3;
+		const auto result = both(loop, state);
+		require(result.v2.v2_counts.superblock_units == 0);
+		const std::vector<std::uint32_t> after{
+			cbz(9, 40), sub_imm(3, 3, 1), add_imm(0, 0, 1), cbnz(3, -2), svc};
+		const auto superblock = both(after, state);
+		require(superblock.v2.v2_counts.superblock_units == 1);
+	}
+}
+
 /* A loop inside a loop that outlasts a dispatch leaves at the head of the
  * loop it was in, whichever of the two the budget ran out in, and the guest
  * goes on from there: the result is the legacy backend's whatever the counts. */
@@ -881,6 +926,7 @@ int main(int argc, char **argv)
 	ROW(a_forward_conditional_inside_the_unit_skips_its_words);
 	ROW(every_conditional_form_loops_as_a_back_edge);
 	ROW(nested_loops_and_two_back_edges_to_one_target_retire_exactly);
+	ROW(the_superblock_counts_follow_the_interior_conditionals);
 	ROW(a_nested_loop_that_outlasts_a_dispatch_resumes_at_the_head_it_left);
 	ROW(a_loop_longer_than_a_dispatch_returns_within_the_bound_and_goes_on);
 	ROW(a_run_never_spans_a_back_edge_target);

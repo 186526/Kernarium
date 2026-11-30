@@ -545,10 +545,12 @@ private:
   bool dispatch_reserved_{};
   /* What the counts of the units a dispatch enters ask of each unit, by the
    * unit's number: whether it holds a memory access (v2_memory_units) and
-   * whether it is a fused exclusive run (v2_exclusive_run_entries). One byte
+   * whether it is a fused exclusive run (v2_exclusive_run_entries) or a
+   * superblock (v2_superblock_entries). One byte
    * read on a dispatch; a unit past the end has neither. */
   static constexpr std::uint8_t v2_unit_memory = 1;
   static constexpr std::uint8_t v2_unit_exclusive_run = 2;
+  static constexpr std::uint8_t v2_unit_superblock = 4;
   std::vector<std::uint8_t> v2_unit_kinds_;
   /* diagnostics.before_v2_history_read and its argument. */
   void (*v2_before_history_read_)(void *){};

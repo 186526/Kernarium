@@ -21,6 +21,7 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
 	sp_proven_ = false;
 	store_mask_ = 0;
 	vectors_ = false;
+	superblock_ = false;
 	fp_environment_ = false;
 	restores_entry_state_ = false;
 	pc_ = pc;
