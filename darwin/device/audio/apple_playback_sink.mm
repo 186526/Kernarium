@@ -1084,11 +1084,22 @@ public:
                 notifications_->engineChanged.exchange(
                     false, std::memory_order_acq_rel);
             if (configurationChanged && configured_) {
+                // The cushion's sound survives the change: the handlers of
+                // the buffers the player holds stand down, so that stopping it
+                // does not complete them as played, and the output plays that
+                // sound again when it runs.
+                const bool keepsAhead = holdsAhead();
+                if (keepsAhead)
+                    state_->epoch.fetch_add(1, std::memory_order_acq_rel);
                 [player_ stop];
                 [engine_ stop];
                 // A muted sink's periods belong to the mute clock.
-                if (!mutedNow())
-                    abortPending();
+                if (!mutedNow()) {
+                    if (keepsAhead)
+                        abortPendingKeepingAhead();
+                    else
+                        abortPending();
+                }
 #if !TARGET_OS_IPHONE
                 // The output may be another device now.
                 applyOutputCycle();
@@ -1213,8 +1224,19 @@ public:
     void hold(bool held) noexcept override
     {
         held_ = held;
-        if (!configured_ || !running_ || mutedNow())
+        if (!configured_ || !running_)
             return;
+        if (mutedNow()) {
+#if TARGET_OS_IPHONE
+            // A mute plays nothing while the host holds the media: its clock
+            // starts again where the hold ends.
+            if (!held && muted_) {
+                muteClock_.restart(MuteClock::Clock::now());
+                armMute();
+            }
+#endif
+            return;
+        }
         @try {
             if (held)
                 [player_ pause];
@@ -1327,9 +1349,12 @@ private:
         }
     }
 
-    // Hands the periods the sink holds to the player, oldest first.
+    // Hands the periods the sink holds to the player, oldest first. Every
+    // period the sink holds goes, the cushion's parked sound included, so
+    // nothing is left parked to be scheduled again.
     void scheduleQueued()
     {
+        parked_ = false;
         const auto state = state_;
         std::array<std::pair<std::uint64_t, std::size_t>,
             protocol::maximumPeriods> queued;
@@ -1773,9 +1798,15 @@ private:
             return;
         const auto now = Clock::now();
         const auto state = state_;
-        while (state->pending.load(std::memory_order_acquire) != 0 &&
-               muteClock_.take(now)) {
-            completeOldest(*state);
+        if (held_) {
+            // The media the host holds keeps its sound: the mute's clock
+            // does not consume it, and runs on from the end of the hold.
+            muteClock_.restart(now);
+        } else {
+            while (state->pending.load(std::memory_order_acquire) != 0 &&
+                   muteClock_.take(now)) {
+                completeOldest(*state);
+            }
         }
         // An interruption ends a wait (refresh), so a wait
         // that expires never reports an interruption as a failure.
@@ -1878,7 +1909,7 @@ private:
             return;
         }
         auto next = nextHintPoll_;
-        if (state_->pending.load(std::memory_order_acquire) != 0)
+        if (!held_ && state_->pending.load(std::memory_order_acquire) != 0)
             next = std::min(next, muteClock_.deadline());
         if (muteTimer_ == nil) {
             muteTimer_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
@@ -2824,6 +2855,20 @@ private:
             abortPendingKeepingAhead();
         else
             abortPending();
+    }
+
+    // Whether a period the sink holds is the cushion's: sound the guest was
+    // told is played.
+    [[nodiscard]] bool holdsAhead() const noexcept
+    {
+        const auto state = state_;
+        for (std::size_t index = 0; index < state->slotCount; ++index) {
+            if (state->slots[index].ahead &&
+                state->slots[index].ticket.load(std::memory_order_acquire) != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /* The host holds the guest, or pauses the output: the periods the guest
