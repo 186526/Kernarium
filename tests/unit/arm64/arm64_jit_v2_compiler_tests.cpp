@@ -320,6 +320,48 @@ void an_exclusive_run_is_a_unit_of_its_own()
 		!v2::lowers(pair_load) && !v2::lowers(pair_store));
 }
 
+/* A run with a side exit leaves through a rollback block whose first word is
+ * CLREX, which ends the host's monitor before the dispatcher runs the load as
+ * the semantic instruction. Nothing observable depends on it (every host
+ * store-exclusive follows a load-exclusive of its own, so a stale monitor
+ * never reaches one), so the word's place is pinned here: it is emitted once,
+ * and the branch that leaves the run goes to it. */
+void a_run_with_a_side_exit_rolls_back_through_a_clrex()
+{
+	using namespace uml::emulator::tests::a64;
+	constexpr std::uint32_t clrex = 0xd503'3f5fU;
+	const std::vector<std::uint32_t> words{
+		load_exclusive(3, false, 0, 1),
+		compare_branch(false, true, 0, 4),
+		store_exclusive(3, false, 5, 0, 1)};
+	require(v2::unit_length(words) == 3);
+	v2::UnitBuilder unit{unit_pc, 3};
+	v2::lower_unit(unit, words);
+	require(unit.ok());
+	const auto code = unit.words();
+	std::vector<std::size_t> clrexes;
+	for (std::size_t index = 0; index < code.size(); ++index)
+		if (code[index] == clrex)
+			clrexes.push_back(index);
+	require(clrexes.size() == 1);
+	/* The branches of the unit that go to the rollback block, which the
+	 * side exit's compare-and-branch is. */
+	std::size_t leaving = 0;
+	for (const auto &fixup : unit.fixups().fixups())
+		if (!fixup.external && fixup.target == clrexes[0] &&
+		    fixup.kind == v2::FixupKind::condition19)
+			++leaving;
+	require(leaving >= 1);
+	/* A run with no side exit has no rollback block. */
+	const std::vector<std::uint32_t> plain{load_exclusive(3, false, 0, 1),
+					       store_exclusive(3, false, 5, 0, 1)};
+	v2::UnitBuilder plain_unit{unit_pc, 2};
+	v2::lower_unit(plain_unit, plain);
+	require(plain_unit.ok());
+	for (const auto word : plain_unit.words())
+		require(word != clrex);
+}
+
 /* A unit of `words` at unit_pc, installed and run from `cpu`. */
 struct Outcome final {
 	Event event{};
@@ -799,6 +841,7 @@ int main()
 	these_words_are_left_to_the_legacy_backend();
 	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
 	an_exclusive_run_is_a_unit_of_its_own();
+	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();
 	the_guest_registers_of_the_frame_are_read_and_written_in_place();
 	a_conditional_compare_immediate_is_no_register();
