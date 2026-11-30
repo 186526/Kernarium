@@ -5,8 +5,10 @@
  * budget they feed), the frame a host unwinder walks through translated
  * code, and the thunks every slab of the arena carries.
  */
+#include "jit_exclusive_run_support.hpp"
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
@@ -1297,6 +1299,98 @@ void a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached()
 	}
 }
 
+/* An exclusive run resolves its write and its read translation before it
+ * takes the monitor, and the two must be one host address: a page whose
+ * halves of the TLB entry name different host pages (a write alias that is not
+ * the read mapping) leaves through the run's mismatch exit, which runs the
+ * load as the semantic instruction, with nothing of the run done. With one
+ * address the same words complete. */
+void an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit()
+{
+	using namespace uml::emulator::tests::a64;
+	const std::vector<std::uint32_t> words{
+		load_exclusive(3, false, 2, 1),
+		add_sub_immediate(true, false, false, 2, 2, 1),
+		store_exclusive(3, false, 4, 2, 1)};
+	require(v2::unit_length(words) == 3);
+	constexpr std::uint64_t guest_page = 0x6000'0000'1000ULL;
+	alignas(16384) static std::array<std::uint64_t, 4096> read_page;
+	alignas(16384) static std::array<std::uint64_t, 4096> write_page;
+	struct Row final {
+		bool different;
+	};
+	for (const auto row : {Row{false}, Row{true}}) {
+		read_page.fill(0);
+		write_page.fill(0);
+		constexpr std::size_t slot = 0x40U / 8U;
+		read_page[slot] = 0x1000;
+		write_page[slot] = 0x2000;
+		Fixture fixture;
+		fixture.context.entries.terminal = &recording_terminal;
+		terminal_seen = {};
+		terminal_event = Event::continued;
+		terminal_retired = 0;
+		UnitBuilder unit{unit_pc, 3};
+		v2::lower_unit(unit, words);
+		require(unit.ok());
+		const auto *code = fixture.install(unit);
+		require(fixture.context.sites.reserve_more(unit.sites().size()));
+		const auto base = reinterpret_cast<std::uint64_t>(code);
+		std::size_t terminal_only_sites = 0;
+		for (const auto &record : unit.sites()) {
+			v2::MemSite site;
+			site.pc = unit.pc() + 4U * record.index;
+			site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
+			site.instruction = record.instruction;
+			site.stub = base + 4U * record.stub_word;
+			site.resume = record.terminal_only ? 0U : base + 4U * record.resume_word;
+			site.helper = record.helper;
+			site.write = record.write;
+			site.span = record.span;
+			site.align = record.align;
+			site.sp_base = record.sp_base;
+			terminal_only_sites += record.terminal_only;
+			fixture.context.sites.add(site);
+		}
+		/* The mismatch exit has a terminal-only record: no refill resumes it. */
+		require(terminal_only_sites >= 1);
+		auto &entry = fixture.tlb->entries[(guest_page >> 12) &
+						   (uml::memory::tlb_entry_count - 1)];
+		entry.read_page = guest_page >> 12;
+		entry.read_data_minus_address =
+			reinterpret_cast<std::uintptr_t>(read_page.data()) - guest_page;
+		entry.write_page = guest_page >> 12;
+		entry.write_data_minus_address =
+			reinterpret_cast<std::uintptr_t>(row.different ? write_page.data()
+								      : read_page.data()) -
+			guest_page;
+		CpuState cpu = distinct_state();
+		cpu.registers[1] = guest_page + 0x40U;
+		cpu.registers[2] = 0x7777;
+		cpu.registers[4] = 0x8888;
+		cpu.pc = unit_pc;
+		const auto outcome = fixture.run(code, cpu);
+		if (!row.different) {
+			/* One host address: the run completed, and no exit was taken. */
+			require(terminal_seen.calls == 0);
+			require(outcome.event == Event::continued && outcome.retired == 3);
+			require(cpu.registers[2] == 0x1001 && cpu.registers[4] == 0);
+			require(read_page[slot] == 0x1001 && write_page[slot] == 0x2000);
+			continue;
+		}
+		/* Two: the load is the semantic instruction's, nothing ran before it
+		 * and neither page was touched. */
+		require(terminal_seen.calls == 1);
+		require(terminal_seen.helper == v2::Helper::exclusive);
+		require(terminal_seen.instruction == words[0]);
+		require(terminal_seen.pc == unit_pc);
+		require(terminal_seen.refund == 3);
+		require(outcome.event == Event::continued && outcome.retired == 0);
+		require(cpu.registers[2] == 0x7777 && cpu.registers[4] == 0x8888);
+		require(read_page[slot] == 0x1000 && write_page[slot] == 0x2000);
+	}
+}
+
 /* A failed requirement aborts; this names the row that was running. */
 const char *current_row = "";
 
@@ -1352,6 +1446,7 @@ int main(int argc, char **argv)
 	ROW(top_byte_ignore_probes_the_untagged_address);
 	ROW(a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached);
 	ROW(a_step_through_a_memory_unit_retires_what_it_runs);
+	ROW(an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

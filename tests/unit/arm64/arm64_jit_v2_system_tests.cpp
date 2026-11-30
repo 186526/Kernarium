@@ -290,6 +290,50 @@ void a_system_word_alone_sees_the_deferred_floating_point_image()
 	}
 }
 
+/* The same, with the word in a unit of other words and its result consumed
+ * there: the unit's flag for the guest's vectors comes from the word alone, so
+ * the dispatcher makes the saved image current whatever else the unit holds.
+ * No other word of the unit touches the floating-point state, so a read that
+ * did not ask for it would see the stale registers. */
+void a_system_word_among_integer_words_sees_the_deferred_image()
+{
+	static const auto image = [] {
+		std::array<arm64::VectorRegister, 32> vectors{};
+		for (std::size_t reg = 0; reg < vectors.size(); ++reg)
+			for (std::size_t byte = 0; byte < vectors[reg].bytes.size(); ++byte)
+				vectors[reg].bytes[byte] = static_cast<std::byte>(
+					(reg * 31U + byte * 11U + 7U) & 0xffU);
+		return vectors;
+	}();
+	constexpr std::uint32_t saved_fpcr = 0x0040'0000U;
+	constexpr std::uint32_t saved_fpsr = 0x0000'0090U;
+	constexpr std::uint32_t add_x3_x0_one = 0x9100'0403U;
+	for (const auto &form : {std::pair{0xd53b'4400U /* mrs x0, fpcr */, saved_fpcr},
+				 std::pair{0xd53b'4420U /* mrs x0, fpsr */, saved_fpsr}}) {
+		/* The read between integer words, its result used by the next. */
+		const std::vector<std::uint32_t> words{add_x0_one, form.first,
+						       add_x3_x0_one, add_x0_one, svc};
+		auto cpu = fp_state(0, 0);
+		cpu.defer_fp_load(image.data(), saved_fpcr, saved_fpsr, ~0U);
+		cpu.fpcr = 0;
+		cpu.fpsr = 0;
+		const auto runs = twice(words, cpu, false);
+		require(runs.v2_cold.event == Event::system_call);
+		require_v2_ran_warm(runs, 4);
+		/* One unit: the read and the words around it ran together. */
+		require(runs.v2_cold.v2_counts.units == 1);
+		for (const auto *run : {&runs.legacy_cold, &runs.legacy_warm,
+					&runs.v2_cold, &runs.v2_warm}) {
+			/* x0 is the read's value and the add after it, x3 the read's
+			 * value and one. */
+			require(run->cpu.registers[3] == std::uint64_t{form.second} + 1U);
+			require(run->cpu.registers[0] == std::uint64_t{form.second} + 1U);
+			require(std::memcmp(run->cpu.vectors.data(), image.data(),
+					    sizeof(image)) == 0);
+		}
+	}
+}
+
 /* DC ZVA zeroes the 64-byte block its address names, the address being the
  * guest's with its tag ignored where TBI is on, and a block that is not
  * mapped, not writable, or named by the zero register is the memory fault of
@@ -488,6 +532,7 @@ int main(int argc, char **argv)
 	ROW(a_write_of_fpcr_or_fpsr_keeps_the_writable_fields);
 	ROW(an_msr_fpcr_that_enables_a_trap_makes_the_next_fp_word_trap);
 	ROW(a_system_word_alone_sees_the_deferred_floating_point_image);
+	ROW(a_system_word_among_integer_words_sees_the_deferred_image);
 	ROW(dc_zva_zeroes_its_block_or_faults_at_its_word);
 	ROW(dc_zva_of_the_zero_register_faults_at_zero);
 	ROW(a_unit_with_dc_zva_is_tracked_while_a_reservation_is_held);
