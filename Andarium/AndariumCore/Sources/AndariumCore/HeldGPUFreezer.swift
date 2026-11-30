@@ -511,6 +511,9 @@ public actor HeldGPUFreezeSession {
                     refusedNow += 1
                     continue
                 }
+                // A release that landed in this tick ends it: the waiters that
+                // are left are not asked anything, and their thaw may begin.
+                guard signals.isCurrent(generation) else { return }
                 // The process the lists judged may be gone and its pid held by
                 // another since: the comm is read right before the command.
                 let named = try? await shell.run(
@@ -526,7 +529,7 @@ public actor HeldGPUFreezeSession {
                     // Neither is proven: not frozen now, read again next time.
                     continue
                 }
-                guard signals.beginFreeze(generation) else { break }
+                guard signals.beginFreeze(generation) else { return }
                 let output = try? await shell.run(
                     HeldGPUFreezePolicy.freezeCommand(pid: waiter.pid), limit: HeldGPUFreezePolicy.commandLimit)
                 book.froze(

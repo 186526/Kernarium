@@ -688,6 +688,38 @@ struct HeldGPUFreezeSessionTests {
         #expect(harness.unfreezeCommands == ["am unfreeze 4160"] && thaw.thawed == 1)
     }
 
+    /// Red: a release that lands in the middle of a tick leaves each remaining
+    /// waiter of that tick a comm read (up to the command limit each) before
+    /// the thaw can begin.
+    @Test func aReleaseDuringATickSendsNoFurtherCommandOfThatTick() async {
+        let processes = [
+            gpuProcess(), (UInt32(4170), "com.example.two", "u0a119", "cch", ""),
+            (UInt32(4180), "com.example.thr", "u0a120", "cch", ""),
+        ]
+        let waiting = [
+            gpuWaiter, GPUWaiter(pid: 4170, command: "com.example.two"),
+            GPUWaiter(pid: 4180, command: "com.example.thr"),
+        ]
+        // The release lands while the first process is frozen, and while its
+        // identity is read: the tick ends at once in both.
+        for landing in ["am freeze --sticky 4160", "cat /proc/4160/comm"] {
+            let harness = Harness(processes: processes)
+            let good = Harness.script(processes: processes, playing: [])
+            let session = harness.session
+            harness.shell.answer { command, nth in
+                if command == landing { session.release() }
+                return try good(command, nth)
+            }
+            harness.hold(waiting)
+            await session.tick()
+            #expect(
+                harness.shell.commands.last == landing,
+                "a command followed the release that landed at \(landing): \(harness.shell.commands)")
+            let thaw = await session.unfreeze()
+            #expect(thaw.thawed == (landing.hasPrefix("am freeze") ? 1 : 0), "\(landing): \(harness.shell.commands)")
+        }
+    }
+
     /// Red: the thaw of an earlier release, started late, ends the watch of a
     /// newer hold or thaws what that hold froze.
     @Test func aThawOfAnEarlierReleaseNeitherEndsNorThawsANewerHold() async {
