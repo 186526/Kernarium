@@ -6,6 +6,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import collections
 import functools
 import hashlib
 import io
@@ -7057,6 +7058,13 @@ def check_property_file(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> None
                 fail(f"unexpected ABI in {info.filename}: {key}={value!r}, not {expected!r}")
         if key == "ro.zygote" and value != VENDOR_MULTILIB_PROPERTIES["ro.zygote"]:
             fail(f"unexpected zygote in {info.filename}: {value}")
+        # Only a track that asks for the deep buffer reaches it: the property would also send
+        # flagless media to it (including a game's music), and with it the game's latency.
+        if key.strip() == AUDIO_DEEP_BUFFER_MEDIA:
+            fail(
+                f"{AUDIO_DEEP_BUFFER_MEDIA} is set in {info.filename}: media would no longer "
+                "keep the primary output unless it asks for the deep buffer"
+            )
         if key == OVERLAY_THEME_PROPERTY:
             fail(
                 f"{info.filename} sets {key}={value}: a vendor overlay theme enables overlays at "
@@ -7393,6 +7401,7 @@ AUDIO_OUTPUT_PORTS = {
     "deep_buffer": "AUDIO_OUTPUT_FLAG_DEEP_BUFFER",
 }
 AUDIO_DEEP_BUFFER_MEDIA = "audio.deep_buffer.media"
+XINCLUDE_NAMESPACE = "http://www.w3.org/2001/XInclude"
 
 
 def check_audio_ring_policy(contexts: list[str], policies: tuple[bytes, ...]) -> None:
@@ -7423,6 +7432,15 @@ def check_audio_policy(
         primary_root = ET.fromstring(primary_payload)
     except ET.ParseError as error:
         fail(f"cannot parse UML audio policy: {error}")
+
+    # The checks below read the primary policy as written. The overlay's file uses no XInclude,
+    # and one would put a module the checks never see (a board's primary-only module chosen
+    # over the two-output one left in its fallback, or the reverse) behind the ports they count.
+    if any(
+        element.tag.startswith("{" + XINCLUDE_NAMESPACE + "}") for element in primary_root.iter()
+    ):
+        fail("UML primary audio policy contains an XInclude: the verifier does not resolve "
+             "includes, so the module the framework loads would go unchecked")
 
     includes = {
         element.attrib["href"]
@@ -7514,9 +7532,20 @@ def check_audio_policy(
         },
     ]:
         fail("UML primary audio policy must expose only its speaker and built-in microphone")
-    if [route.attrib for route in routes] != [
-        {"type": "mix", "sink": "Speaker", "sources": "primary output,deep_buffer"},
-        {"type": "mix", "sink": "primary input", "sources": "Built-In Mic"},
+    # A route's sources are the names in a comma-separated list, each looked up by tag name
+    # (Serializer.cpp's RouteTraits deserializer, which adds the route to every one): their
+    # order is no part of the route, a repeated name and one led by a space are.
+    if [
+        (
+            {name: value for name, value in route.attrib.items() if name != "sources"},
+            collections.Counter(
+                source for source in route.attrib.get("sources", "").split(",") if source
+            ),
+        )
+        for route in routes
+    ] != [
+        ({"type": "mix", "sink": "Speaker"}, collections.Counter(AUDIO_OUTPUT_PORTS.keys())),
+        ({"type": "mix", "sink": "primary input"}, collections.Counter(["Built-In Mic"])),
     ]:
         fail("UML primary audio routes do not connect the primary and deep-buffer mixers to "
              "the speaker and the built-in microphone to the input mixer")
@@ -7575,12 +7604,6 @@ def check_audio_policy(
         ]
         if values != [expected]:
             fail(f"unexpected vendor audio property {property_name}: {values}")
-    # Only a track that asks for the deep buffer reaches it: the property would also send
-    # flagless media to it (including a game's music), and with it the game's latency.
-    for properties in (product_properties, vendor_properties):
-        if any(line.partition("=")[0] == AUDIO_DEEP_BUFFER_MEDIA for line in properties):
-            fail(f"{AUDIO_DEEP_BUFFER_MEDIA} is set: media would no longer keep the primary "
-                 "output unless it asks for the deep buffer")
 
 
 def read_elf_prefix(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes | None:

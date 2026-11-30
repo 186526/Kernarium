@@ -1963,7 +1963,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                           missing_mic_policy: bool = False,
                           extra_input_device: bool = False,
                           audio_output_variant: str | None = None,
-                          deep_buffer_media: bool = False,
+                          deep_buffer_media: bool | str = False,
                           wrong_kernel_config: bool = False,
                           kernel_config_variant: str | None = None,
                           wrong_kernel_release: bool = False,
@@ -2193,6 +2193,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "SYSTEM/build.prop",
                     "ro.product.cpu.abi=arm64-v8a\n"
                     + abi_properties("system", abilist32)
+                    + ("audio.deep_buffer.media=true\n" if deep_buffer_media == "system" else "")
                     + "".join(
                         f"{name}={value}\n"
                         for name, value in BUILD_VARIANTS[build_variant].items()
@@ -2220,7 +2221,7 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     "ro.config.alarm_vol_default=7\n"
                     "ro.config.system_vol_default=7\n"
                     "ro.config.assistant_vol_default=15\n"
-                    + ("audio.deep_buffer.media=true\n" if deep_buffer_media else "")
+                    + ("audio.deep_buffer.media=true\n" if deep_buffer_media in (True, "product") else "")
                     + ("persist.sys.usb.config=adb\n" if usb_debugging_default else "")
                     + {
                         "product": "ro.adb.secure=0\n",
@@ -2524,13 +2525,16 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                     if audio_output_variant == "third-output"
                     else ""
                 )
-                speaker_sources = (
-                    "primary output"
-                    if audio_output_variant in ("no-deep-buffer", "deep-buffer-not-routed")
-                    else "primary output,deep_buffer"
-                )
-                archive.writestr(
-                    "VENDOR/etc/primary_audio_policy_configuration.xml",
+                # The route reader splits the sources on commas and looks each name up: the order
+                # is no part of the route, a repeated or a space-led name is.
+                speaker_sources = {
+                    "no-deep-buffer": "primary output",
+                    "deep-buffer-not-routed": "primary output",
+                    "speaker-sources-reversed": "deep_buffer,primary output",
+                    "speaker-sources-repeated": "primary output,deep_buffer,deep_buffer",
+                    "speaker-sources-spaced": "primary output, deep_buffer",
+                }.get(audio_output_variant, "primary output,deep_buffer")
+                primary_policy = (
                     '<module name="primary" halVersion="3.0">'
                     '<attachedDevices><item>Speaker</item>'
                     + ("" if missing_mic_policy else "<item>Built-In Mic</item>")
@@ -2576,8 +2580,23 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                         else '<route type="mix" sink="primary input" '
                         'sources="Built-In Mic"/>'
                     )
-                    + '</routes></module>',
+                    + '</routes></module>'
                 )
+                # The verifier reads the file as written and resolves no XInclude: a module
+                # chosen through one (a board's primary-only module, the two-output module left
+                # in an unused fallback) would go unchecked, so the file may hold none.
+                xinclude = 'xmlns:xi="http://www.w3.org/2001/XInclude"'
+                if audio_output_variant == "xinclude-fallback":
+                    primary_policy = (
+                        f'<xi:include {xinclude} href="board_primary_only.xml">'
+                        f"<xi:fallback>{primary_policy}</xi:fallback></xi:include>"
+                    )
+                elif audio_output_variant == "xinclude-selected":
+                    primary_policy = (
+                        f'<module name="primary" halVersion="3.0" {xinclude}>'
+                        '<xi:include href="two_output_module.xml"/></module>'
+                    )
+                archive.writestr("VENDOR/etc/primary_audio_policy_configuration.xml", primary_policy)
                 archive.writestr(
                     "VENDOR/etc/audio_policy_volumes.xml",
                     "<volumes/>\n",
@@ -4825,6 +4844,13 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("third-audio-output", {"audio_output_variant": "third-output"}),
             ("deep-buffer-not-routed", {"audio_output_variant": "deep-buffer-not-routed"}),
             ("deep-buffer-media-property", {"deep_buffer_media": True}),
+            ("deep-buffer-media-system-property", {"deep_buffer_media": "system"}),
+            ("deep-buffer-media-prop-default", {"entries": {
+                "SYSTEM/etc/prop.default": b"ro.secure=1\naudio.deep_buffer.media=true\n"}}),
+            ("audio-policy-xinclude-fallback", {"audio_output_variant": "xinclude-fallback"}),
+            ("audio-policy-xinclude-selected", {"audio_output_variant": "xinclude-selected"}),
+            ("speaker-sources-repeated", {"audio_output_variant": "speaker-sources-repeated"}),
+            ("speaker-sources-spaced", {"audio_output_variant": "speaker-sources-spaced"}),
             ("kernel-config", {"wrong_kernel_config": True}),
             ("kernel-no-macvlan", {"kernel_config_variant": "missing:CONFIG_MACVLAN"}),
             ("kernel-no-cfg80211", {"kernel_config_variant": "unset:CONFIG_CFG80211"}),
@@ -6469,7 +6495,20 @@ def verify_target_files_fixtures(verifier: Path) -> None:
             ("deep-buffer-not-routed-cause", {"audio_output_variant": "deep-buffer-not-routed"},
              "do not connect the primary and deep-buffer mixers"),
             ("deep-buffer-media-property-cause", {"deep_buffer_media": True},
-             "audio.deep_buffer.media is set"),
+             "audio.deep_buffer.media is set in PRODUCT/etc/build.prop"),
+            ("deep-buffer-media-system-property-cause", {"deep_buffer_media": "system"},
+             "audio.deep_buffer.media is set in SYSTEM/build.prop"),
+            ("deep-buffer-media-prop-default-cause", {"entries": {
+                "SYSTEM/etc/prop.default": b"ro.secure=1\naudio.deep_buffer.media=true\n"}},
+             "audio.deep_buffer.media is set in SYSTEM/etc/prop.default"),
+            ("audio-policy-xinclude-fallback-cause", {"audio_output_variant": "xinclude-fallback"},
+             "contains an XInclude"),
+            ("audio-policy-xinclude-selected-cause", {"audio_output_variant": "xinclude-selected"},
+             "contains an XInclude"),
+            ("speaker-sources-repeated-cause", {"audio_output_variant": "speaker-sources-repeated"},
+             "do not connect the primary and deep-buffer mixers"),
+            ("speaker-sources-spaced-cause", {"audio_output_variant": "speaker-sources-spaced"},
+             "do not connect the primary and deep-buffer mixers"),
             ("no-64-bit-compiler-cause", {"dex2oat64": False}, "dalvik.vm.dex2oat64.enabled"),
             ("missing-32-bit-runtime-cause",
              {"entries": {"SYSTEM/bin/app_process32": None}}, "required entries are missing"),
@@ -8334,6 +8373,8 @@ def verify_target_files_fixtures(verifier: Path) -> None:
                 "VENDOR/etc/sysconfig/other.xml":
                     b'<config><feature version="1" name="android.hardware.wifi"/><feature name="'}}, b""),
             ("oldapp-per-domain-reads", {"oldswitch_variant": "per-domain-reads"}, b""),
+            # The order of a route's sources is no part of the route.
+            ("speaker-sources-reversed", {"audio_output_variant": "speaker-sources-reversed"}, b""),
             ("oldapp-preoptimized-code", {"oldswitch_variant": "preopt-code"}, b""),
             # The holder's right to listen on its own handoff socket, spelt with its own name as the target.
             ("sms-handoff-holder-listens-by-its-own-name", {"sms_policy_variant": "handoff-holder-listens-by-its-own-name"}, b""),
@@ -11403,9 +11444,9 @@ def verify_hal_selections(android_root: Path) -> None:
     if command_line.count("virtio_snd.pcm_period_ms_min=5") != 1:
         fail("boot command line does not lower the Virtio sound minimum period to 5 ms once")
 
-    # The deep-buffer output's ALSA ring is four periods of one 40 ms HAL buffer, 160 ms, and a
-    # later step up of its depth (an 80 ms buffer, 320 ms) is one HAL constant, so the driver's
-    # buffer limit already admits 320 ms. The limit bounds the substreams; the HAL asks for
+    # The deep-buffer output's ALSA ring is four periods of one 2048-frame HAL buffer, about
+    # 170 ms, and a later step up of its depth (an 80 ms buffer, 320 ms) is one HAL constant, so
+    # the driver's buffer limit already admits 320 ms. The limit bounds the substreams; the HAL asks for
     # its sizes, so the primary output and the input keep theirs.
     if command_line.count("virtio_snd.pcm_buffer_ms=320") != 1:
         fail("boot command line does not raise the Virtio sound buffer limit to 320 ms once")
