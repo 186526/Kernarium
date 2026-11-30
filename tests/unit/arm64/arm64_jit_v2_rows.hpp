@@ -109,6 +109,13 @@ public:
 		data_.put(offset, std::as_bytes(std::span{&value, 1}));
 	}
 
+	/* A word of the program, rewritten behind the executor's back: no change
+	 * is published, so a unit cached for the old word is still valid. */
+	void put_code32(std::size_t offset, std::uint32_t word)
+	{
+		code_.put32(offset, word);
+	}
+
 private:
 	unsigned long generation_;
 	std::size_t pages_;

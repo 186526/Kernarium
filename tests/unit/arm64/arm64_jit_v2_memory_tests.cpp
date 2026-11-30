@@ -659,6 +659,58 @@ void a_unit_with_stores_is_tracked_while_a_reservation_is_held()
 	require(direct.v2.data == tracked.v2.data);
 }
 
+/* The tracked variant is built again from the words now in memory. Code
+ * rewritten with no published change leaves the cached unit valid for an
+ * untracked run, but the variant built for a held reservation is another
+ * block than the unit: the executor declines it, and makes progress with the
+ * unit's first instruction as the legacy backend's own single translation,
+ * then runs on from there, as the legacy backend does with its own block. */
+void a_unit_whose_tracked_variant_cannot_be_had_runs_one_instruction()
+{
+	const std::vector<std::uint32_t> words{
+		add_x0_one,
+		0xf9000023,  // str x3, [x1]
+		add_x0_one,
+		svc,
+	};
+	const auto cpu = initial_state();
+	Both pair;
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, words};
+		auto executor = make_executor(backend);
+		{
+			auto first = cpu;
+			const auto cold = run(executor, machine, first);
+			require(cold.event == Event::system_call && cold.executed == 4);
+			require(first.registers[0] == cpu.registers[0] + 2);
+		}
+		/* The second add becomes the system call. */
+		machine.put_code32(2 * 4, svc);
+		{
+			/* Nobody reserves: the cached unit runs as it was. */
+			auto again = cpu;
+			const auto plain = run(executor, machine, again);
+			require(plain.event == Event::system_call && plain.executed == 4);
+			require(again.registers[0] == cpu.registers[0] + 2);
+		}
+		arm64::CpuState holder{};
+		require(arm64::begin_jit_reservation(holder));
+		auto held = cpu;
+		auto result = run(executor, machine, held);
+		arm64::end_jit_reservation(holder);
+		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
+			std::move(result);
+	}
+	require_same(pair.legacy, pair.v2);
+	require(pair.v2.event == Event::system_call);
+	/* The first add ran alone, then the store and the system call: the add
+	 * that was rewritten did not. */
+	require(pair.v2.cpu.registers[0] == cpu.registers[0] + 1);
+	require(pair.v2.v2_counts.tracked_single == 1);
+	/* The unit made from the code now in memory, with the store, is tracked. */
+	require(pair.v2.v2_counts.tracked == 1);
+}
+
 /* A unit of loads that follows one with a store is no unit with stores: with
  * a reservation held it runs as itself, and only the first is tracked. */
 void a_unit_after_one_with_stores_is_not_tracked()
@@ -707,6 +759,7 @@ int main(int argc, char **argv)
 	ROW(the_fp_environment_survives_a_refill);
 	ROW(a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it);
 	ROW(a_unit_with_stores_is_tracked_while_a_reservation_is_held);
+	ROW(a_unit_whose_tracked_variant_cannot_be_had_runs_one_instruction);
 	ROW(a_unit_after_one_with_stores_is_not_tracked);
 	ROW(an_sp_access_that_leaves_its_block_at_a_page_end_faults);
 	ROW(a_store_to_a_page_cached_for_reads_only_faults);
