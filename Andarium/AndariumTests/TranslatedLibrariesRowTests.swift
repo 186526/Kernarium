@@ -133,7 +133,8 @@ struct TranslatedLibrariesRowTests {
             controller.view.layoutIfNeeded()
             return switches(in: controller.view).count == count
         }
-        try #require(drawn, "the section drew \(switches(in: controller.view).count) switches, not \(count)")
+        let seen = switches(in: controller.view).count
+        try #require(drawn, "the section drew \(seen) switches, not \(count); is ApplicationAccessibilityEnabled on?")
         if count == 0 {
             // Give a section that should not be there the time it would take.
             try? await Task.sleep(for: .milliseconds(400))
@@ -172,7 +173,7 @@ struct TranslatedLibrariesRowTests {
         // Performance section draws both, so the AOT row is a row of that
         // section.
         #expect(aot.isOn)
-        let jit = try #require(await jitRow(in: controller.view), "no JIT status")
+        let jit = try #require(await jitRow(in: controller.view), "no JIT status; is ApplicationAccessibilityEnabled on?")
         #expect(aot.accessibilityFrame.maxY < jit.accessibilityFrame.minY, "the AOT switch is not above the JIT status")
     }
 
@@ -189,7 +190,7 @@ struct TranslatedLibrariesRowTests {
         let frames = all.map { $0.convert($0.bounds, to: controller.view) }
         #expect(frames[0].maxY < frames[1].minY, "\(frames)")
         #expect(frames.allSatisfy { abs($0.maxX - frames[0].maxX) < 1 }, "one panel: \(frames)")
-        let jit = try #require(await jitRow(in: controller.view), "no JIT status")
+        let jit = try #require(await jitRow(in: controller.view), "no JIT status; is ApplicationAccessibilityEnabled on?")
         #expect(all[1].accessibilityFrame.maxY < jit.accessibilityFrame.minY, "JIT is not below AOT")
     }
 
