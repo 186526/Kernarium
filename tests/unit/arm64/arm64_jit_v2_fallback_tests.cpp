@@ -73,7 +73,9 @@ const std::vector<ClassWord> &classes()
 		{0xc802'7c23U, "stxr w2, x3, [x1]", Guest::valid},
 		{0x4820'7c82U, "casp x0, x1, x2, x3, [x4]", Guest::by_host},
 		{0xc8df'7c20U, "ldlar x0, [x1]", Guest::undefined},
-		{0xf980'0000U, "prfm pldl1keep, [x0]", Guest::valid},
+		{0xf880'0c00U, "prfm pldl1keep, [x0, #0]!", Guest::undefined},
+		{0xf880'0400U, "prfm pldl1keep, [x0], #0", Guest::undefined},
+		{0xf8a2'0800U, "prfm pldl1keep, [x0, w2, uxtb]", Guest::undefined},
 		/* Reserved and unpredictable load and store encodings. */
 		{0xa940'0020U, "ldp x0, x0, [x1]", Guest::undefined},
 		{0xe940'0000U, "ldp with opc 3", Guest::undefined},

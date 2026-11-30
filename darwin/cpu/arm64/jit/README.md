@@ -176,8 +176,8 @@ data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
 ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
 the barriers and the system registers of the thread pointer and the
 floating-point state, every HINT word (a NOP for a guest with none of the
-extensions they belong to, as the legacy backend lowers them), and the
-branches. A unit is a superblock of at most 64
+extensions they belong to, as the legacy backend lowers them), the prefetches
+PRFM and PRFUM in the forms it lowers (a NOP too), and the branches. A unit is a superblock of at most 64
 instructions: it goes on past a conditional branch, up to the sixth, and ends
 after B, BL, BR, BLR, RET, a conditional branch that is always taken, a write
 to FPCR (the mode its following words run in), a word it does not lower and

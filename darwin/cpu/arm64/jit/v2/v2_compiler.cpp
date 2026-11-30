@@ -216,6 +216,16 @@ struct Decoded final {
 	 * (emit_primary_hint). */
 	if ((word & 0xffff'f01fU) == 0xd503'201fU)
 		return Decoded{Kind::hint, {}};
+	/* PRFM (literal, unsigned offset, register offset with a valid extend)
+	 * and PRFUM: prefetches never fault and write no register, so they do
+	 * nothing here, in the forms the legacy backend lowers the same way
+	 * (the pre- and post-index forms are not among them). The prefetch
+	 * operation in Rt is any value. */
+	if ((word & 0xff00'0000U) == 0xd800'0000U ||
+	    (word & 0xffc0'0000U) == 0xf980'0000U ||
+	    (word & 0xffe0'0c00U) == 0xf880'0000U ||
+	    ((word & 0xffe0'0c00U) == 0xf8a0'0800U && (word & 0x4000U) != 0U))
+		return Decoded{Kind::hint, {}};
 	/* Barriers and the system registers v2 lowers. */
 	if (const auto form = decode_system(word))
 		return Decoded{form->ends_unit() ? Kind::system_end : Kind::system,
@@ -356,12 +366,14 @@ void lower_data_processing(UnitBuilder &unit, std::uint32_t word,
 
 /* A hint is a NOP, but for the four the legacy backend leaves to the host as
  * they are (YIELD, DGH, CSDB and TSB CSYNC), so the two backends run the same
- * host words for it. */
+ * host words for it. A prefetch (decode) is a NOP, whatever bits 11:5 of its
+ * word are: only a word of the HINT space has an immediate. */
 void lower_hint(UnitBuilder &unit, std::uint32_t word) noexcept
 {
 	const unsigned immediate = (word >> 5) & 0x7fU;
-	const bool native = immediate == 1U || immediate == 6U ||
-			    immediate == 20U || immediate == 22U;
+	const bool native = (word & 0xffff'f01fU) == 0xd503'201fU &&
+			    (immediate == 1U || immediate == 6U ||
+			     immediate == 20U || immediate == 22U);
 	unit.emit(native ? word : encode::nop);
 }
 

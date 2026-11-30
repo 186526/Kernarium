@@ -8,12 +8,16 @@
  * them cost two dispatches each (v2 to the legacy backend and back). The rows
  * state, for all 128 immediates, first in a program and in the middle of one,
  * that v2 runs them itself, that they never trap and change no register, flag
- * or memory, and the shapes of a function's entry and return.
+ * or memory, and the shapes of a function's entry and return. PRFM and PRFUM
+ * are prefetch hints that fault on nothing and write no register: v2 lowers
+ * them as a NOP in the forms the legacy backend does, and leaves the rest of
+ * the class (the indexed forms, an invalid extend) to it.
  */
 #include "arm64_jit_v2_rows.hpp"
 
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
+#include <algorithm>
 #include <cstdio>
 
 using namespace uml::emulator::tests;
@@ -97,6 +101,105 @@ void a_run_of_hints_to_a_branch_is_one_unit()
 	require_v2_ran(pair.v2, words.size() - 1U);
 }
 
+/* PRFM and PRFUM in each form the legacy backend lowers: the literal, the
+ * unsigned offset, the unscaled and the register offset with each valid
+ * extend and with and without the shift, with every prefetch operation (the
+ * Rt field, which names no register) and bases of every kind: a mapped one,
+ * a null one, a garbage one and SP. */
+[[nodiscard]] std::vector<std::uint32_t> prefetch_words()
+{
+	std::vector<std::uint32_t> words;
+	for (unsigned operation = 0; operation < 32; ++operation) {
+		for (const std::uint32_t offset : {0U, 1U, 0x40000U, 0x7ffffU})
+			words.push_back(0xd800'0000U | (offset << 5U) | operation);
+		for (const unsigned base : {0U, 1U, 3U, 31U}) {
+			for (const unsigned offset : {0U, 1U, 4095U})
+				words.push_back(0xf980'0000U | (offset << 10U) |
+						(base << 5U) | operation);
+			for (const std::uint32_t offset : {0U, 1U, 0x100U, 0x1ffU})
+				words.push_back(0xf880'0000U | (offset << 12U) |
+						(base << 5U) | operation);
+			/* UXTW, LSL, SXTW and SXTX. */
+			for (const unsigned option : {2U, 3U, 6U, 7U})
+				for (const unsigned shift : {0U, 1U})
+					for (const unsigned index : {2U, 4U, 31U})
+						words.push_back(0xf8a0'0800U | (index << 16U) |
+								(option << 13U) |
+								(shift << 12U) | (base << 5U) |
+								operation);
+		}
+	}
+	return words;
+}
+
+/* A prefetch lowers to a NOP in a unit, and the unit runs: no register, flag
+ * or memory changes, and nothing faults whatever the base holds. */
+void a_prefetch_is_a_nop_in_the_unit()
+{
+	const auto words = prefetch_words();
+	for (const auto word : words) {
+		require(v2::lowers(word) && !v2::ends_unit(word));
+		/* The unit's one word after its charge is a NOP: the host never
+		 * sees the guest's prefetch (its bits 11:5 are those of a hint
+		 * the host runs natively for four of them). */
+		v2::UnitBuilder unit{code_base, 1};
+		v2::lower_unit(unit, std::span<const std::uint32_t>{&word, 1});
+		require(unit.ok());
+		require(unit.words().size() > 2 && unit.words()[2] == hint_base);
+		require(std::find(unit.words().begin(), unit.words().end(), word) ==
+			unit.words().end());
+	}
+	const auto initial = initial_state();
+	/* A unit of 32 prefetches at a time and the add that shows the unit ran. */
+	constexpr std::size_t batch = 32;
+	for (std::size_t first = 0; first < words.size(); first += batch) {
+		std::vector<std::uint32_t> program{
+			words.begin() + static_cast<std::ptrdiff_t>(first),
+			words.begin() + static_cast<std::ptrdiff_t>(
+						std::min(first + batch, words.size()))};
+		const auto count = program.size();
+		program.push_back(add_x0_one);
+		program.push_back(svc);
+		const auto pair = both(program, initial);
+		require(pair.v2.event == Event::system_call);
+		require_registers_untouched(pair.v2.cpu, initial, 1);
+		require_v2_ran(pair.v2, count + 1U);
+		require(pair.v2.v2_counts.units == 1);
+		Machine fresh{next_generation++, program};
+		require(pair.v2.data == fresh.data());
+	}
+}
+
+/* The forms of the class that are no prefetch: the pre- and post-index forms
+ * (unallocated) and a register offset with an invalid extend. v2 does not
+ * lower them, and the legacy backend's illegal-instruction report is what
+ * runs. */
+void the_indexed_and_invalid_prefetch_forms_are_the_legacy_backends()
+{
+	const auto initial = initial_state();
+	std::vector<std::uint32_t> words;
+	for (const unsigned operation : {0U, 5U, 24U, 31U}) {
+		for (const unsigned base : {0U, 1U, 31U}) {
+			/* Pre-index and post-index. */
+			words.push_back(0xf880'0c00U | (base << 5U) | operation);
+			words.push_back(0xf880'0400U | (0x10U << 12U) | (base << 5U) |
+					operation);
+			/* UXTB, UXTH, SXTB and SXTH. */
+			for (const unsigned option : {0U, 1U, 4U, 5U})
+				words.push_back(0xf8a0'0800U | (2U << 16U) |
+						(option << 13U) | (base << 5U) | operation);
+		}
+	}
+	for (const auto word : words) {
+		require(!v2::lowers(word));
+		const auto pair = both({word, add_x0_one, svc}, initial);
+		require(pair.legacy.event == Event::illegal_instruction);
+		require(pair.v2.event == Event::illegal_instruction);
+		require_registers_untouched(pair.v2.cpu, initial, 0);
+		require(pair.v2.v2_counts.guest_instructions == 0);
+	}
+}
+
 /* A function as a compiler writes it: BTI at the entry, PACIASP, the body,
  * AUTIASP and the return; and the entry that stores a pair after PACIASP. All
  * of it, but the call that ends the program, is v2's. */
@@ -160,6 +263,8 @@ int main(int argc, char **argv)
 	std::signal(SIGABRT, &report_row);
 	ROW(every_hint_word_is_lowered_and_runs_inside_v2);
 	ROW(a_run_of_hints_to_a_branch_is_one_unit);
+	ROW(a_prefetch_is_a_nop_in_the_unit);
+	ROW(the_indexed_and_invalid_prefetch_forms_are_the_legacy_backends);
 	ROW(a_function_with_pointer_authentication_hints_stays_inside_v2);
 	ROW(the_entry_and_return_shapes_run_again_from_the_cache);
 	if (rows_run == 0) {

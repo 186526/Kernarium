@@ -155,6 +155,14 @@ void these_words_are_lowered()
 		Word{0xd503'245fU, "bti c"},
 		Word{0xd503'24dfU, "bti jc"},
 		Word{0xd503'2fffU, "hint #127"},
+		/* Prefetches: they fault on nothing and write no register. */
+		Word{0xd800'0020U, "prfm pldl1keep, .+4"},
+		Word{0xf980'0000U, "prfm pldl1keep, [x0]"},
+		Word{0xf9bf'ffffU, "prfm #31, [sp, #32760]"},
+		Word{0xf880'0020U, "prfum pldl1keep, [x1]"},
+		Word{0xf8a2'5820U, "prfm pldl1keep, [x1, w2, uxtw #3]"},
+		Word{0xf8a2'6820U, "prfm pldl1keep, [x1, x2]"},
+		Word{0xf8a2'e820U, "prfm pldl1keep, [x1, x2, sxtx]"},
 		Word{0xd53b'd040U, "mrs x0, tpidr_el0"},
 		Word{0xd51b'd041U, "msr tpidr_el0, x1"},
 		Word{0xd53b'd060U, "mrs x0, tpidrro_el0"},
@@ -191,7 +199,11 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xc85f'7c00U, "ldxr x0, [x0]"},
 		Word{0x4820'7c82U, "casp x0, x1, x2, x3, [x4]"},
 		Word{0xc8df'7c20U, "ldlar x0, [x1]"},
-		Word{0xf980'0000U, "prfm pldl1keep, [x0]"},
+		/* The prefetches that are no prefetch: indexed, or an invalid extend. */
+		Word{0xf880'0c00U, "prfm pldl1keep, [x0, #0]!"},
+		Word{0xf880'0400U, "prfm pldl1keep, [x0], #0"},
+		Word{0xf8a2'0800U, "prfm pldl1keep, [x0, w2, uxtb]"},
+		Word{0xf8a2'2800U, "prfm pldl1keep, [x0, w2, uxth #1]"},
 		/* Reserved and unpredictable load/store encodings. */
 		Word{0xa940'0020U, "ldp x0, x0, [x1]"},
 		Word{0xe940'0000U, "ldp with opc 3"},

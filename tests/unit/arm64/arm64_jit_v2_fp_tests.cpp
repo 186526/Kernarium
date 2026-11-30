@@ -467,10 +467,9 @@ const std::vector<std::uint32_t> &every_access_form_list()
 void every_simd_and_fp_access_form_matches_the_legacy_backend()
 {
 	auto words = every_access_form_list();
-	/* The prefetches are the legacy backend's: they end the unit. */
-	const auto prefetches = std::erase_if(
-		words, [](std::uint32_t word) { return !v2::lowers(word); });
-	require(prefetches == 2);
+	/* The prefetches among them are v2's own: hints that do nothing. */
+	for (const auto word : words)
+		require(v2::lowers(word));
 	words.push_back(svc);
 	auto cpu = fp_state(0);
 	cpu.registers[2] = 8;
@@ -619,8 +618,8 @@ void a_unit_with_simd_stores_is_tracked_while_a_reservation_is_held()
 
 
 /* The load and store words whose lowering is the ordinary scalar, pair,
- * literal and structure forms, prefetches excepted: the legacy backend
- * translates them as no-ops, and v2 leaves them to it. */
+ * literal and structure forms, prefetches excepted: they are hints, which v2
+ * lowers as the legacy backend does (the hint rows). */
 [[nodiscard]] bool ordinary_access_word(std::uint32_t word)
 {
 	const bool vector = (word & 0x0400'0000U) != 0U;
