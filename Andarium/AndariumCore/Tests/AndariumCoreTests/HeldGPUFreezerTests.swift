@@ -73,14 +73,25 @@ private final class ScriptedShell: GuestShell, @unchecked Sendable {
     }
 }
 
-/// Holds a caller until a test opens it.
+/// Holds a caller until a test opens it, and tells a test that one has come.
 private actor AsyncGate {
     private var isOpen = false
+    private var arrivals = 0
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var watching: [CheckedContinuation<Void, Never>] = []
 
     func pass() async {
+        arrivals += 1
+        for continuation in watching { continuation.resume() }
+        watching = []
         if isOpen { return }
         await withCheckedContinuation { waiting.append($0) }
+    }
+
+    /// Returns once a caller has come to the gate, with no clock.
+    func callerHasCome() async {
+        if arrivals > 0 { return }
+        await withCheckedContinuation { watching.append($0) }
     }
 
     func open() {
@@ -174,16 +185,6 @@ private final class AskBox: @unchecked Sendable {
 }
 
 private let gpuWaiter = GPUWaiter(pid: chromeGpu.pid, command: chromeGpuCommand)
-
-/// Waits, bounded, for something that happens on its own.
-private func eventually(_ condition: @escaping @Sendable () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while ContinuousClock.now < deadline {
-        if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(5))
-    }
-    return condition()
-}
 
 // MARK: The lists and the policy
 
@@ -493,7 +494,9 @@ struct HeldGPUFreezeSessionTests {
         let gate = harness.shell.hold("am freeze --sticky 4160")
         harness.hold([gpuWaiter])
         let reading = Task { await harness.session.tick() }
-        #expect(await eventually { harness.shell.commands.contains("am freeze --sticky 4160") })
+        // The shell records a command before it holds it.
+        await gate.callerHasCome()
+        #expect(harness.shell.commands.contains("am freeze --sticky 4160"))
         // The release comes while the command waits: the hold ends first, as
         // the application does, and the thaw is asked for.
         harness.session.endHold()
@@ -570,31 +573,65 @@ struct HeldGPUFreezeSessionTests {
     }
 
     /// Red: one reading in a hold, or a loop that goes on after the hold.
-    @Test func theLoopReadsEverySecondUntilTheHoldEnds() async {
-        let wait = WaitRecorder()
+    /// The loop's wait is held until the test lets it through, so the rows
+    /// count readings between waits and no clock is read.
+    @Test(.timeLimit(.minutes(1))) func theLoopReadsEverySecondUntilTheHoldEnds() async {
+        let wait = SteppedWait()
         let box = WaiterBox()
         let shell = ScriptedShell()
         let session = HeldGPUFreezeSession(
             shell: shell, readWaiters: { box.read() }, wait: { await wait.wait($0) })
         session.beginHold()
-        #expect(await eventually { box.readCount >= 3 })
-        #expect(wait.durations.allSatisfy { $0 == .seconds(1) })
+        for reading in 1...3 {
+            await wait.hasWaited(times: reading)
+            #expect(box.readCount == reading, "the loop did not read once before each wait: \(box.readCount) after \(reading)")
+            await wait.letOneThrough()
+        }
+        await wait.hasWaited(times: 4)
+        #expect(box.readCount == 4)
+        #expect(await wait.durations.allSatisfy { $0 == .seconds(1) })
         session.endHold()
+        await wait.letOneThrough()
+        // The loop ends without another reading or wait. Nothing comes to
+        // be seen here, so a short pause is all that can be asked of it.
         try? await Task.sleep(for: .milliseconds(100))
-        let reads = box.readCount
-        try? await Task.sleep(for: .milliseconds(100))
-        #expect(box.readCount == reads, "the loop read after the hold ended")
+        #expect(box.readCount == 4, "the loop read after the hold ended")
+        #expect(await wait.durations.count == 4, "the loop waited again after the hold ended")
         #expect(shell.commands.isEmpty, "a reading of nobody asked the guest")
     }
 }
 
-private final class WaitRecorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var recorded: [Duration] = []
-    var durations: [Duration] { lock.withLock { recorded } }
+/// The reading loop's wait between two readings: it comes to a stop at each
+/// one and goes on when a test lets it through.
+private actor SteppedWait {
+    private(set) var durations: [Duration] = []
+    private var credit = 0
+    private var passing: [CheckedContinuation<Void, Never>] = []
+    private var watching: [(times: Int, continuation: CheckedContinuation<Void, Never>)] = []
 
     func wait(_ duration: Duration) async {
-        lock.withLock { recorded.append(duration) }
-        try? await Task.sleep(for: .milliseconds(10))
+        durations.append(duration)
+        let count = durations.count
+        for watcher in watching where watcher.times <= count { watcher.continuation.resume() }
+        watching.removeAll { $0.times <= count }
+        if credit > 0 {
+            credit -= 1
+            return
+        }
+        await withCheckedContinuation { passing.append($0) }
+    }
+
+    /// Returns once the loop has come to its `times`th wait.
+    func hasWaited(times: Int) async {
+        if durations.count >= times { return }
+        await withCheckedContinuation { watching.append((times, $0)) }
+    }
+
+    func letOneThrough() {
+        if passing.isEmpty {
+            credit += 1
+        } else {
+            passing.removeFirst().resume()
+        }
     }
 }
