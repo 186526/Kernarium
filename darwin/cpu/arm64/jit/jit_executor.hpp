@@ -92,6 +92,9 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_words{};
 	std::uint64_t v2_dispatches{};
 	std::uint64_t v2_handoffs_zero_length{};
+	/* Of the zero-length handoffs, those at an SVC: the word a program
+	 * that no longer traps ends on, which v2 does not lower. */
+	std::uint64_t v2_handoffs_zero_length_svc{};
 	std::uint64_t v2_handoffs_refused{};
 	std::uint64_t v2_handoffs_sme{};
 	std::uint64_t v2_handoffs_step{};
@@ -107,6 +110,11 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_memory_units{};
 	std::uint64_t v2_refills{};
 	std::uint64_t v2_terminals{};
+	/* The units compiled that are a fused exclusive run, and the entries
+	 * into them (a cache hit included); a run that went as a tracked
+	 * variant or as a single instruction is not an entry. */
+	std::uint64_t v2_exclusive_runs{};
+	std::uint64_t v2_exclusive_run_entries{};
 };
 
 struct JitIndirectLinkDiagnostics final {

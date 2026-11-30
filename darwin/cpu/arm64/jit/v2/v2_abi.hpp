@@ -22,7 +22,24 @@ using Event = ::uml::cpu::EngineEvent;
  * when the unit cannot go on inline: the cold action the legacy decoder
  * assigns to the opcode. `fatal` is no helper: the site a stub that no
  * record names is given. */
-enum class Helper : std::uint8_t { memory, pair, fatal };
+enum class Helper : std::uint8_t {
+	/* The legacy backend's cold action for the word: an ordinary access
+	 * (a misaligned SP base is the alignment fault), a pair, a structure,
+	 * an ordered load or store (LDAR, STLR), the semantic memory helper of
+	 * the forms that raise their own alignment fault (LDAPR, LDAPUR,
+	 * STLUR), and an atomic, which the dispatcher runs once the unit's
+	 * publication has ended (the deferred exclusive). */
+	memory,
+	pair,
+	structure,
+	ordered,
+	semantic,
+	exclusive,
+	/* DC ZVA: nothing to run, the memory fault the translation recorded
+	 * is the instruction's. */
+	fault,
+	fatal,
+};
 
 /* Host registers a unit uses besides the ones that hold the guest's. */
 inline constexpr unsigned host_zero = 31;
@@ -54,8 +71,15 @@ static_assert(guest_slot(23) == UML_V2_SLOT_GUEST + 8);
 static_assert(guest_slot(29) == UML_V2_SLOT_GUEST + 8 * (UML_V2_GUEST_SLOTS - 1));
 static_assert(UML_V2_SLOT_GUEST + 8 * UML_V2_GUEST_SLOTS == UML_V2_SLOT_HOST);
 static_assert(UML_V2_SLOT_HOST + 8 * 10 == UML_V2_SLOT_CTX);
-static_assert(UML_V2_SLOT_CTX + 16 == UML_V2_FRAME_BYTES);
 static_assert(UML_V2_SLOT_SITE == UML_V2_SLOT_CTX + 8);
+static_assert(UML_V2_SLOT_FLAGS == UML_V2_SLOT_SITE + 8);
+static_assert(UML_V2_SLOT_SPILL == UML_V2_SLOT_FLAGS + 8);
+static_assert(UML_V2_SLOT_SPILL + 8 <= UML_V2_SLOT_D8);
+static_assert(UML_V2_SLOT_D8 % 16 == 0 && UML_V2_SLOT_D8 > UML_V2_SLOT_FLAGS);
+static_assert(UML_V2_SLOT_D8 + 8 * 8 == UML_V2_FRAME_BYTES);
+static_assert(offsetof(CpuState, vectors) == UML_GADGET_CPU_V0);
+/* stp q reaches the vector file from CpuState's base. */
+static_assert(UML_GADGET_CPU_V0 + 31 * 16 <= 1008);
 static_assert(UML_V2_BRIDGE_Q + 32 * 16 == UML_V2_BRIDGE_BYTES);
 static_assert(UML_V2_BRIDGE_BYTES % 16 == 0);
 static_assert(UML_V2_BRIDGE_FPCR + 16 == UML_V2_BRIDGE_Q);

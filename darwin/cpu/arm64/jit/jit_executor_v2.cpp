@@ -7,9 +7,11 @@
 // every exit returns to the dispatcher.
 
 #include "jit_executor_internal.hpp"
+#include "jit_semantic_memory.hpp"
 #include "jit_semantic_reservation.hpp"
 
 #include "v2/v2_compiler.hpp"
+#include "v2/v2_exclusive.hpp"
 #include "v2/v2_runtime.hpp"
 
 #include "cpu/arm64/jit/jit_emitter.hpp"
@@ -41,10 +43,13 @@ void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
     site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
     site.instruction = record.instruction;
     site.stub = base + 4U * std::uint64_t{record.stub_word};
-    site.resume = base + 4U * std::uint64_t{record.resume_word};
+    site.resume = record.terminal_only
+                      ? 0U
+                      : base + 4U * std::uint64_t{record.resume_word};
     site.helper = record.helper;
     site.write = record.write;
     site.span = record.span;
+    site.align = record.align;
     site.sp_base = record.sp_base;
     table.add(site);
   }
@@ -71,10 +76,11 @@ v2::RefillResult counting_refill(v2::RuntimeContext *context,
 }
 
 std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
-                                const v2::MemSite *site) noexcept {
+                                const v2::MemSite *site,
+                                v2::RuntimeContext *context) noexcept {
   if (counting != nullptr)
     ++counting->v2_terminals;
-  return original_entries().terminal(cpu, tlb, site);
+  return original_entries().terminal(cpu, tlb, site, context);
 }
 #endif
 
@@ -87,6 +93,8 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   if (length == 0) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_zero_length;
+    if (!fetched.empty() && (fetched[0] & 0xffe0'001fU) == 0xd400'0001U)
+      ++cache_validation_diagnostics_.v2_handoffs_zero_length_svc;
 #endif
     return nullptr;
   }
@@ -124,6 +132,11 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   if (!unit.sites().empty())
     v2_memory_unit_code_.insert(reinterpret_cast<std::uintptr_t>(installed.code));
   ++cache_validation_diagnostics_.v2_units;
+  if (v2::decode_exclusive_run(fetched.first(length))) {
+    ++cache_validation_diagnostics_.v2_exclusive_runs;
+    v2_exclusive_run_code_.insert(
+        reinterpret_cast<std::uintptr_t>(installed.code));
+  }
   cache_validation_diagnostics_.v2_guest_instructions += length;
   cache_validation_diagnostics_.v2_words += unit.words().size();
 #endif
@@ -133,9 +146,26 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
       generation, changes, key,
       sign_jit_function<JitFunction>(const_cast<void *>(installed.code)), 0,
       nullptr, {}, 0, fetched.first(length), length, length,
-      unit.store_mask(), unit.store_mask(), false, false, false, false);
+      unit.store_mask(), unit.store_mask(), unit.uses_vectors(), false,
+      unit.uses_fp_environment(), false);
   block.v2 = true;
   return &block;
+}
+
+/* A unit that holds SIMD or FP words runs with the guest's vectors in
+ * q0-q31, which the trampoline loads from CpuState: the lazily loaded image
+ * is made current first, and the guest's FP environment is live in the
+ * host's registers where the unit computes in floating point, as a legacy
+ * block's is (the dispatch's restore commits it at the end of the run). */
+void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
+                                                      const CompiledBlock &block) {
+  v2_context_->flags = 0;
+  if (!block.accesses_fp_state)
+    return;
+  cpu.access_fp_state();
+  v2_context_->flags = UML_V2_FLAG_VECTORS;
+  if (block.native_fp)
+    activate_native_fp_environment(cpu);
 }
 
 [[nodiscard]] Event JitExecutor::Implementation::enter_v2_unit(
@@ -147,11 +177,15 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #endif
   const auto *code = reinterpret_cast<const void *>(callable_address(
       reinterpret_cast<const void *>(block.function)));
+  prepare_v2_fp_state(cpu, block);
+  v2_context_->deferred_exclusive = 0;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   if (v2_context_->entries.refill != &counting_refill)
     v2_context_->entries = {&counting_refill, &counting_terminal};
   cache_validation_diagnostics_.v2_memory_units +=
       v2_memory_unit_code_.contains(reinterpret_cast<std::uintptr_t>(code));
+  cache_validation_diagnostics_.v2_exclusive_run_entries +=
+      v2_exclusive_run_code_.contains(reinterpret_cast<std::uintptr_t>(code));
   counting = &cache_validation_diagnostics_;
 #endif
   /* The AOT step never chains and runs only what the unit holds. */
@@ -165,7 +199,9 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   executed = retired;
   if (event == Event::memory_fault)
     tlb_.discard(tlb_.fault_address);
-  reconcile_reservation(cpu, executed);
+  /* An atomic left to the dispatcher has not run: its own run reconciles. */
+  if (v2_context_->deferred_exclusive == 0U)
+    reconcile_reservation(cpu, executed);
   return event;
 }
 
@@ -179,6 +215,13 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   /* The legacy variant of the unit's words, with no link record, as the
    * legacy backend runs it with a reservation held. */
   tracked_store_ranges_.fill({});
+  /* The legacy variant reads CpuState's vectors, so the image is current and
+   * the environment live as for a legacy block. */
+  if (block.accesses_fp_state) {
+    cpu.access_fp_state();
+    if (block.native_fp)
+      activate_native_fp_environment(cpu);
+  }
   JitChainState chain{
       .stores = tracked_store_ranges_.data(),
       .indirect_targets = indirect_targets_.get(),
@@ -196,7 +239,9 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
              current_executed;
   if (event == Event::memory_fault)
     tlb_.discard(tlb_.fault_address);
-  reconcile_reservation(cpu, executed);
+  v2_context_->deferred_exclusive = chain.deferred_exclusive_instruction;
+  if (v2_context_->deferred_exclusive == 0U)
+    reconcile_reservation(cpu, executed);
   return event;
 }
 
@@ -223,8 +268,19 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
         event = enter_v2_tracked(cpu, block, tracked, executed);
     }
   }
-  if (!tracked_unavailable)
+  if (!tracked_unavailable) {
+    /* An atomic whose fast path declined runs here, once the publication
+     * has ended: the helper takes the reservation gate. */
+    if (const auto deferred = v2_context_->deferred_exclusive; deferred != 0U) {
+      const auto retired_prefix = executed;
+      std::size_t exclusive_executed = 0;
+      event = run_deferred_exclusive_instruction(cpu, deferred,
+                                                 exclusive_executed);
+      executed = retired_prefix + exclusive_executed;
+      reconcile_reservation(cpu, executed);
+    }
     return event;
+  }
   /* Nothing has run: the unit's first instruction runs as the legacy
    * backend's own single translation, which republishes and tracks its
    * stores as a tracked block does. */

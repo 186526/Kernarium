@@ -7,12 +7,14 @@
  * that live in the frame, the link register of BL and BLR) run through the
  * trampoline against results worked out by hand.
  */
+#include "jit_exclusive_run_support.hpp"
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 
 #include <array>
+#include <cstring>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
@@ -106,6 +108,52 @@ void these_words_are_lowered()
 		Word{0x3980'0020U, "ldrsb x0, [x1]"},
 		Word{0x79c0'0420U, "ldrsh w0, [x1, #2]"},
 		Word{0xf862'd820U, "ldr x0, [x1, w2, sxtw #3]"},
+		/* Ordered and atomic accesses. */
+		Word{0xc8df'fc00U, "ldar x0, [x0]"},
+		Word{0x889f'fc41U, "stlr w1, [x2]"},
+		Word{0xf8bf'c020U, "ldapr x0, [x1]"},
+		Word{0xd940'c020U, "ldapur x0, [x1, #12]"},
+		Word{0x991f'c020U, "stlur w0, [x1, #-4]"},
+		Word{0xf820'0041U, "ldadd x0, x1, [x2]"},
+		Word{0xb8e0'8041U, "swpal w0, w1, [x2]"},
+		Word{0xf820'003fU, "stadd x0, [x1]"},
+		Word{0xc8a0'7c41U, "cas x0, x1, [x2]"},
+		/* SIMD&FP loads and stores. */
+		Word{0x3dc0'0000U, "ldr q0, [x0]"},
+		Word{0x6d40'0400U, "ldp d0, d1, [x0]"},
+		Word{0x4c40'7000U, "ld1 {v0.16b}, [x0]"},
+		/* Floating point and Advanced SIMD, the host's own word. */
+		Word{0x1e60'2800U, "fadd d0, d0, d0"},
+		Word{0x4e20'8400U, "add v0.16b, v0.16b, v0.16b"},
+		Word{0x4ea1'1c20U, "mov v0.16b, v1.16b"},
+		Word{0x1e61'2000U, "fcmp d0, d1"},
+		Word{0x1e62'0c20U, "fcsel d0, d1, d2, eq"},
+		Word{0x9e66'0000U, "fmov x0, d0"},
+		Word{0x9e67'0000U, "fmov d0, x0"},
+		Word{0x9e78'0000U, "fcvtzs x0, d0"},
+		Word{0x9e62'0000U, "scvtf d0, x0"},
+		Word{0x0e04'3c00U, "umov w0, v0.s[0]"},
+		Word{0x4e0c'1c20U, "ins v0.s[1], w1"},
+		Word{0x4e04'0c20U, "dup v0.4s, w1"},
+		Word{0x9eae'0000U, "fmov x0, v0.d[1]"},
+		Word{0x9eaf'0000U, "fmov v0.d[1], x0"},
+		/* Barriers, system registers and DC ZVA. */
+		Word{0xd503'3fdfU, "isb"},
+		Word{0xd503'3bbfU, "dmb ish"},
+		Word{0xd503'3f9fU, "dsb sy"},
+		Word{0xd503'30ffU, "sb"},
+		Word{0xd53b'd040U, "mrs x0, tpidr_el0"},
+		Word{0xd51b'd041U, "msr tpidr_el0, x1"},
+		Word{0xd53b'd060U, "mrs x0, tpidrro_el0"},
+		Word{0xd53b'00e0U, "mrs x0, dczid_el0"},
+		Word{0xd53b'0020U, "mrs x0, ctr_el0"},
+		Word{0xd538'0000U, "mrs x0, midr_el1"},
+		Word{0xd538'0400U, "mrs x0, id_aa64pfr0_el1"},
+		Word{0xd53b'4400U, "mrs x0, fpcr"},
+		Word{0xd51b'4400U, "msr fpcr, x0"},
+		Word{0xd53b'4420U, "mrs x0, fpsr"},
+		Word{0xd51b'4420U, "msr fpsr, x0"},
+		Word{0xd50b'7420U, "dc zva, x0"},
 	};
 	for (const auto &word : words) {
 		if (!v2::lowers(word.word))
@@ -121,14 +169,17 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xd400'0001U, "svc #0"},
 		Word{0xd420'0000U, "brk #0"},
 		Word{0xd503'201fU, "nop"},
-		Word{0xd503'3fdfU, "isb"},
+		Word{0xd503'305fU, "clrex"},
+		Word{0xd50b'7520U, "ic ivau, x0"},
+		Word{0xd50b'7b20U, "dc cvau, x0"},
+		Word{0xd53b'e040U, "mrs x0, cntvct_el0"},
+		Word{0xd503'323fU, "dsb nxs"},
+		Word{0xd503'31ffU, "sb with a nonzero option"},
+		Word{0xd51b'4000U, "msr with an unnamed register"},
 		Word{0xc85f'7c00U, "ldxr x0, [x0]"},
-		Word{0xc8df'fc00U, "ldar x0, [x0]"},
-		Word{0xf820'0041U, "ldadd x0, x1, [x2]"},
+		Word{0x4820'7c82U, "casp x0, x1, x2, x3, [x4]"},
+		Word{0xc8df'7c20U, "ldlar x0, [x1]"},
 		Word{0xf980'0000U, "prfm pldl1keep, [x0]"},
-		Word{0x3dc0'0000U, "ldr q0, [x0]"},
-		Word{0x6d40'0400U, "ldp d0, d1, [x0]"},
-		Word{0x4c40'7000U, "ld1 {v0.16b}, [x0]"},
 		/* Reserved and unpredictable load/store encodings. */
 		Word{0xa940'0020U, "ldp x0, x0, [x1]"},
 		Word{0xe940'0000U, "ldp with opc 3"},
@@ -138,8 +189,6 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xf862'6c20U, "ldraa x0, [x1, #0]!"},
 		Word{0xf9c0'0000U, "load/store size 3, opc 3"},
 		Word{0xb9c0'0000U, "load/store size 2, opc 3"},
-		Word{0x1e60'2800U, "fadd d0, d0, d0"},
-		Word{0x4e20'8400U, "add v0.16b, v0.16b, v0.16b"},
 		Word{0xd53b'4200U, "mrs x0, nzcv"},
 		Word{0xd51b'4200U, "msr nzcv, x0"},
 		Word{0x1ac0'4000U, "crc32b w0, w0, w0"},
@@ -153,6 +202,13 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xd65f'0bffU, "retaa"},
 		Word{0x5400'0010U, "bc.eq ."},
 		Word{0xd69f'03e0U, "eret"},
+		/* FJCVTZS, FCADD and FCMLA are the legacy backend's. */
+		Word{0x1e7e'0000U, "fjcvtzs w0, d0"},
+		Word{0x6e82'e420U, "fcadd v0.4s, v1.4s, v2.4s, #90"},
+		Word{0x6e82'c420U, "fcmla v0.4s, v1.4s, v2.4s, #0"},
+		/* Reserved floating-point encodings. */
+		Word{0x1ea0'2800U, "fadd with type 2"},
+		Word{0x2e21'7800U, "fp8 conversion"},
 		/* Reserved encodings of the classes v2 lowers. */
 		Word{0x8bc2'0020U, "add x0, x1, x2, ror #0 (reserved shift)"},
 		Word{0x0b02'8020U, "add w0, w1, w2, lsl #32"},
@@ -184,8 +240,8 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 {
 	constexpr std::uint32_t add = 0x9100'0400U;
 	constexpr std::uint32_t svc = 0xd400'0001U;
-	/* LDAR: ordered, so the legacy backend's. */
-	constexpr std::uint32_t load = 0xc8df'fc00U;
+	/* LDXR: exclusive, so the legacy backend's. */
+	constexpr std::uint32_t load = 0xc85f'7c00U;
 	constexpr std::uint32_t branch = 0x1400'0004U;
 	const auto length = [](std::initializer_list<std::uint32_t> list) {
 		const std::vector<std::uint32_t> words{list};
@@ -201,11 +257,109 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 	require(length({branch}) == 1);
 	require(v2::ends_unit(branch) && v2::ends_unit(0xd65f'03c0U));
 	require(!v2::ends_unit(add));
+	/* MSR FPCR ends its unit, and the other system words do not. */
+	constexpr std::uint32_t msr_fpcr = 0xd51b'4400U;
+	require(v2::ends_unit(msr_fpcr) && !v2::ends_unit(0xd53b'4400U) &&
+		!v2::ends_unit(0xd503'3fdfU) && !v2::ends_unit(0xd51b'4420U));
+	require(length({add, msr_fpcr, add}) == 2);
 	/* The unit takes at most 64 instructions, a longer run in more. */
 	const std::vector<std::uint32_t> run(200, add);
 	require(v2::unit_length(run) == 64);
 	const std::vector<std::uint32_t> exact(64, add);
 	require(v2::unit_length(exact) == 64);
+}
+
+/* A load-exclusive that begins a run the judge accepts is a unit of its own,
+ * from the load through the store-exclusive: the words before it end in the
+ * word before the load, and the words after it begin the next unit. */
+void an_exclusive_run_is_a_unit_of_its_own()
+{
+	using namespace uml::emulator::tests::a64;
+	constexpr std::uint32_t add = 0x9100'0400U;
+	const auto length = [](std::initializer_list<std::uint32_t> list) {
+		const std::vector<std::uint32_t> words{list};
+		return v2::unit_length(words);
+	};
+	const auto load = load_exclusive(3, false, 0, 1);
+	const auto store = store_exclusive(3, false, 5, 0, 1);
+	require(length({load, store, add}) == 2);
+	require(length({load, add, store, add}) == 3);
+	require(length({add, load, store}) == 1);
+	require(length({load, store}) == 2);
+	/* A run with a side exit and one that stores to the zero register. */
+	require(length({load, compare_branch(false, true, 0, 4), store, add}) == 3);
+	require(length({load, store_exclusive(3, false, 31, 0, 1), add}) == 2);
+	/* The load alone, a load followed by a word no run holds, and a run of
+	 * five middles are the legacy backend's. */
+	require(length({load}) == 0);
+	require(length({load, 0xd400'0001U, store}) == 0);
+	require(length({load, add, add, add, add, add, store}) == 0);
+	require(length({load, add, load, store}) == 0);
+	/* The pair. */
+	const auto pair_load = load_pair_exclusive(true, false, 0, 2, 1);
+	const auto pair_store = store_pair_exclusive(true, false, 5, 0, 2, 1);
+	require(length({pair_load, pair_store, add}) == 2);
+	require(length({pair_load, add, pair_store}) == 3);
+	require(length({pair_load, store}) == 0);
+	/* The words that make an access of one size and base. */
+	require(length({load, store_exclusive(2, false, 5, 0, 1)}) == 0);
+	require(length({load, store_exclusive(3, false, 5, 0, 2)}) == 0);
+	/* Rt = Xn, Ws = Rt and Ws = Xn stay with the semantic path. */
+	require(length({load_exclusive(3, false, 1, 1), store}) == 0);
+	require(length({load, store_exclusive(3, false, 0, 0, 1)}) == 0);
+	require(length({load, store_exclusive(3, false, 1, 0, 1)}) == 0);
+	/* More registers of the frame than the run has scratch registers. */
+	require(length({load_exclusive(3, false, 24, 1),
+			add_sub_register(true, false, false, 25, 24, 26),
+			store_exclusive(3, false, 5, 25, 1)}) == 0);
+	require(length({load_exclusive(3, false, 24, 1),
+			add_sub_register(true, false, false, 25, 24, 24),
+			store_exclusive(3, false, 5, 25, 1)}) == 3);
+	/* The exclusives themselves are not lowered as words. */
+	require(!v2::lowers(load) && !v2::lowers(store) &&
+		!v2::lowers(pair_load) && !v2::lowers(pair_store));
+}
+
+/* A run with a side exit leaves through a rollback block whose first word is
+ * CLREX, which ends the host's monitor before the dispatcher runs the load as
+ * the semantic instruction. Nothing observable depends on it (every host
+ * store-exclusive follows a load-exclusive of its own, so a stale monitor
+ * never reaches one), so the word's place is pinned here: it is emitted once,
+ * and the branch that leaves the run goes to it. */
+void a_run_with_a_side_exit_rolls_back_through_a_clrex()
+{
+	using namespace uml::emulator::tests::a64;
+	constexpr std::uint32_t clrex = 0xd503'3f5fU;
+	const std::vector<std::uint32_t> words{
+		load_exclusive(3, false, 0, 1),
+		compare_branch(false, true, 0, 4),
+		store_exclusive(3, false, 5, 0, 1)};
+	require(v2::unit_length(words) == 3);
+	v2::UnitBuilder unit{unit_pc, 3};
+	v2::lower_unit(unit, words);
+	require(unit.ok());
+	const auto code = unit.words();
+	std::vector<std::size_t> clrexes;
+	for (std::size_t index = 0; index < code.size(); ++index)
+		if (code[index] == clrex)
+			clrexes.push_back(index);
+	require(clrexes.size() == 1);
+	/* The branches of the unit that go to the rollback block, which the
+	 * side exit's compare-and-branch is. */
+	std::size_t leaving = 0;
+	for (const auto &fixup : unit.fixups().fixups())
+		if (!fixup.external && fixup.target == clrexes[0] &&
+		    fixup.kind == v2::FixupKind::condition19)
+			++leaving;
+	require(leaving >= 1);
+	/* A run with no side exit has no rollback block. */
+	const std::vector<std::uint32_t> plain{load_exclusive(3, false, 0, 1),
+					       store_exclusive(3, false, 5, 0, 1)};
+	v2::UnitBuilder plain_unit{unit_pc, 2};
+	v2::lower_unit(plain_unit, plain);
+	require(plain_unit.ok());
+	for (const auto word : plain_unit.words())
+		require(word != clrex);
 }
 
 /* A unit of `words` at unit_pc, installed and run from `cpu`. */
@@ -232,6 +386,7 @@ public:
 		require(unit.ok());
 		const auto installed = v2::install(arena, unit.words(), unit.fixups());
 		require(installed.status == v2::InstallStatus::installed);
+		context.flags = unit.uses_vectors() ? UML_V2_FLAG_VECTORS : 0;
 		const auto result = uml_arm64_jit_v2_enter(
 			&cpu, tlb.get(), installed.code, v2::dispatch_budget,
 			v2::dispatch_budget, &context);
@@ -528,6 +683,155 @@ void a_far_direct_target_adds_no_displacement_of_its_own()
 	}
 }
 
+/* The caller's d8-d15 are its own after a unit that holds the guest's vector
+ * file in q0-q31, which the unit overwrites. */
+[[gnu::noinline]] Outcome run_between_callee_saved_registers(
+	Runner &runner, std::initializer_list<std::uint32_t> list, CpuState &cpu,
+	const std::array<std::uint64_t, 8> &before,
+	std::array<std::uint64_t, 8> &after)
+{
+	asm volatile("ldp d8, d9, [%0]\n\t"
+		     "ldp d10, d11, [%0, #16]\n\t"
+		     "ldp d12, d13, [%0, #32]\n\t"
+		     "ldp d14, d15, [%0, #48]\n\t"
+		     :
+		     : "r"(before.data())
+		     : "memory", "d8", "d9", "d10", "d11", "d12", "d13", "d14",
+		       "d15");
+	const auto outcome = runner.run(list, cpu);
+	asm volatile("stp d8, d9, [%0]\n\t"
+		     "stp d10, d11, [%0, #16]\n\t"
+		     "stp d12, d13, [%0, #32]\n\t"
+		     "stp d14, d15, [%0, #48]\n\t"
+		     :
+		     : "r"(after.data())
+		     : "memory");
+	return outcome;
+}
+
+void the_callers_callee_saved_vector_registers_survive_a_unit_with_vectors()
+{
+	Runner runner;
+	auto cpu = state();
+	/* The guest's v9 and v10 are 1.0 and 2.0; the unit computes d8 = d9 +
+	 * d10 and copies v1 over v15. */
+	const std::uint64_t one = 0x3ff0'0000'0000'0000ULL;
+	const std::uint64_t two = 0x4000'0000'0000'0000ULL;
+	std::memcpy(cpu.vectors[9].bytes.data(), &one, sizeof(one));
+	std::memcpy(cpu.vectors[10].bytes.data(), &two, sizeof(two));
+	std::memset(cpu.vectors[1].bytes.data(), 0x5a, 16);
+	const std::array<std::uint64_t, 8> before{
+		0xd8d8'd8d8'0000'0001ULL, 0xd9d9'd9d9'0000'0002ULL,
+		0xdada'dada'0000'0003ULL, 0xdbdb'dbdb'0000'0004ULL,
+		0xdcdc'dcdc'0000'0005ULL, 0xdddd'dddd'0000'0006ULL,
+		0xdede'dede'0000'0007ULL, 0xdfdf'dfdf'0000'0008ULL};
+	std::array<std::uint64_t, 8> after{};
+	const auto outcome = run_between_callee_saved_registers(
+		runner, {0x1e6a'2928U /* fadd d8, d9, d10 */,
+			 0x4ea1'1c2fU /* mov v15.16b, v1.16b */},
+		cpu, before, after);
+	require(outcome.event == Event::continued && outcome.retired == 2);
+	/* The guest's registers are the unit's results. */
+	const std::uint64_t three = 0x4008'0000'0000'0000ULL;
+	std::uint64_t v8 = 0;
+	std::memcpy(&v8, cpu.vectors[8].bytes.data(), sizeof(v8));
+	require(v8 == three);
+	for (const auto byte : cpu.vectors[15].bytes)
+		require(byte == std::byte{0x5a});
+	/* The caller's are the caller's. */
+	require(after == before);
+}
+
+/* TPIDR_EL0 is CpuState's, read and written through every kind of guest
+ * register, and the registers that are constants read the legacy backend's
+ * values. The zero register is no destination and stores zero. */
+void the_thread_register_and_the_constant_registers_are_read_in_place()
+{
+	Runner runner;
+	constexpr std::uint64_t tls = 0x1234'5678'9abc'def0ULL;
+	for (const unsigned guest : {0U, 5U, 17U, 18U, 23U, 28U, 29U}) {
+		auto cpu = state();
+		cpu.tls = tls;
+		require(runner.run({0xd53b'd040U | guest}, cpu).retired == 1);
+		require(cpu.registers[guest] == tls && cpu.tls == tls);
+		cpu = state();
+		cpu.registers[guest] = 0x7777'0000'0000'0001ULL;
+		require(runner.run({0xd51b'd040U | guest}, cpu).retired == 1);
+		require(cpu.tls == 0x7777'0000'0000'0001ULL &&
+			cpu.registers[guest] == 0x7777'0000'0000'0001ULL);
+	}
+	auto cpu = state();
+	cpu.tls = 5;
+	runner.run({0xd53b'd05fU /* mrs xzr, tpidr_el0 */}, cpu);
+	require(cpu.tls == 5 && cpu.registers[0] == 0x1000);
+	runner.run({0xd51b'd05fU /* msr tpidr_el0, xzr */}, cpu);
+	require(cpu.tls == 0);
+	struct Constant final {
+		std::uint32_t word;
+		std::uint64_t value;
+	};
+	for (const auto &constant :
+	     {Constant{0xd53b'd060U, 0},           /* tpidrro_el0 */
+	      Constant{0xd53b'00e0U, 4},           /* dczid_el0 */
+	      Constant{0xd53b'0020U, 0x8444'8004U},  /* ctr_el0 */
+	      Constant{0xd538'0000U, 0x000f'0000U}}) {  /* midr_el1 */
+		for (const unsigned guest : {0U, 17U, 18U, 25U}) {
+			cpu = state();
+			require(runner.run({constant.word | guest}, cpu).retired == 1);
+			require(cpu.registers[guest] == constant.value);
+			for (unsigned other = 0; other < 31; ++other)
+				if (other != guest)
+					require(cpu.registers[other] == 0x1000U + other);
+		}
+	}
+}
+
+/* An ISB leaves at the next instruction when the address space's code
+ * changed since the run began (another vCPU changed and invalidated code),
+ * retiring everything up to and including it and keeping the flags, and runs
+ * on otherwise. */
+void an_isb_leaves_at_the_next_instruction_when_the_code_changed()
+{
+	Runner runner;
+	constexpr std::uint32_t isb = 0xd503'3fdfU;
+	constexpr std::uint32_t compare = 0xeb00'001fU;  /* cmp x0, x0 */
+	constexpr std::uint32_t mov_x0_one = 0xd280'0020U;
+	constexpr std::uint32_t mov_x0_two = 0xd280'0040U;
+	constexpr std::uint32_t mov_x1_nine = 0xd280'0121U;
+	std::uint64_t sequence = 7;
+	for (const std::uint64_t seen : {7U, 6U, 8U}) {
+		auto cpu = state();
+		cpu.code_sequence = &sequence;
+		cpu.code_sequence_seen = seen;
+		cpu.nzcv = 0;
+		const auto outcome = runner.run(
+			{compare, mov_x0_one, isb, mov_x0_two, mov_x1_nine}, cpu);
+		require(outcome.event == Event::continued);
+		if (seen == sequence) {
+			require(outcome.retired == 5 && cpu.pc == unit_pc + 20);
+			require(cpu.registers[0] == 2 && cpu.registers[1] == 9);
+		} else {
+			require(outcome.retired == 3 && cpu.pc == unit_pc + 12);
+			require(cpu.registers[0] == 1 && cpu.registers[1] == 0x1001);
+		}
+		/* The flags of the compare, in the host's NZCV, are the guest's. */
+		require(cpu.nzcv == 0x6000'0000U);
+	}
+	/* As the first word of the unit, and as its last. */
+	auto cpu = state();
+	cpu.code_sequence = &sequence;
+	cpu.code_sequence_seen = 0;
+	auto outcome = runner.run({isb, mov_x0_one}, cpu);
+	require(outcome.retired == 1 && cpu.pc == unit_pc + 4 &&
+		cpu.registers[0] == 0x1000);
+	cpu = state();
+	cpu.code_sequence = &sequence;
+	cpu.code_sequence_seen = 0;
+	outcome = runner.run({mov_x0_one, isb}, cpu);
+	require(outcome.retired == 2 && cpu.pc == unit_pc + 8 &&
+		cpu.registers[0] == 1);
+}
+
 } // namespace
 
 int main()
@@ -536,6 +840,8 @@ int main()
 	these_words_are_lowered();
 	these_words_are_left_to_the_legacy_backend();
 	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
+	an_exclusive_run_is_a_unit_of_its_own();
+	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();
 	the_guest_registers_of_the_frame_are_read_and_written_in_place();
 	a_conditional_compare_immediate_is_no_register();
@@ -543,5 +849,8 @@ int main()
 	conditional_branches_leave_by_the_exit_their_condition_picks();
 	pc_relative_words_and_branch_targets_are_computed_at_the_unit();
 	a_far_direct_target_adds_no_displacement_of_its_own();
+	the_callers_callee_saved_vector_registers_survive_a_unit_with_vectors();
+	the_thread_register_and_the_constant_registers_are_read_in_place();
+	an_isb_leaves_at_the_next_instruction_when_the_code_changed();
 	return 0;
 }

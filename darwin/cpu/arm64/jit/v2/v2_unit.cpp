@@ -17,6 +17,8 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
 	pending_count_ = 0;
 	site_count_ = 0;
 	store_mask_ = 0;
+	vectors_ = false;
+	fp_environment_ = false;
 	pc_ = pc;
 	length_ = length;
 	tbi_ = tbi;
@@ -124,13 +126,13 @@ void UnitBuilder::exit_register(ExitKind kind, std::uint32_t index) noexcept
 }
 
 void UnitBuilder::add_site(std::uint16_t first, std::uint16_t second,
-			   const SiteRecord &site) noexcept
+			   const SiteRecord &site, std::uint16_t third) noexcept
 {
 	if (pending_count_ == pending_.size()) {
 		failed_ = true;
 		return;
 	}
-	pending_[pending_count_++] = {first, second, site};
+	pending_[pending_count_++] = {first, second, third, site};
 }
 
 void UnitBuilder::finish() noexcept
@@ -151,7 +153,8 @@ void UnitBuilder::finish() noexcept
 		auto site = pending_[index].site;
 		site.stub_word = static_cast<std::uint16_t>(count_);
 		for (const auto branch : {pending_[index].first,
-					  pending_[index].second}) {
+					  pending_[index].second,
+					  pending_[index].third}) {
 			if (branch == no_word)
 				continue;
 			bind_forward(branch);

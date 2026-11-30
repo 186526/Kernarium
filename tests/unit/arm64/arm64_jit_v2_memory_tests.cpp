@@ -6,284 +6,15 @@
  * then states what the program must have done, so that a program that did
  * nothing in both would not pass.
  */
-#include "jit_test_support.hpp"
-#include "runtime_test_route.hpp"
-#include "cpu/arm64/jit/jit_cache.hpp"
-#include "cpu/arm64/jit/jit_cache_geometry.hpp"
-#include "cpu/arm64/jit/jit_executor.hpp"
-#include "cpu/arm64/jit/jit_publication.hpp"
-#include "cpu/arm64/jit/jit_runtime_contract.hpp"
-#include "cpu/engine.hpp"
-#include "memory/static_guest_memory.hpp"
+#include "arm64_jit_v2_rows.hpp"
 
-#include <array>
-#include <csignal>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <unistd.h>
-#include <vector>
 
 using namespace uml::emulator::tests;
 
 namespace {
 
-namespace arm64 = uml::cpu::arm64;
-using arm64::JitExecutor;
-using arm64::JitExecutorDiagnosticsOptions;
-using arm64::JitExecutorOptions;
-using uml::cpu::JitBackend;
-using uml::memory::Access;
-using uml::memory::StaticGuestMemory;
-using Event = uml::cpu::EngineEvent;
-
-constexpr std::uint64_t page = DARWIN_UML_GUEST_PAGE_SIZE;
-constexpr std::uint64_t code_base = 0xb0'0000;
-/* Two data pages, then an unmapped one. */
-constexpr std::uint64_t data_base = 0xb1'0000;
-constexpr std::size_t data_pages = 2;
-constexpr std::uint64_t unmapped = data_base + data_pages * page;
-constexpr std::uint64_t tag = 0xab00'0000'0000'0000ULL;
-
-constexpr std::uint32_t svc = 0xd400'0001U;
-constexpr std::uint32_t add_x0_one = 0x9100'0400U;
-
-/* `arena` is the code arena's size, 0 for the default. */
-[[nodiscard]] JitExecutor make_executor(JitBackend backend,
-					std::size_t arena = 0)
-{
-	return JitExecutor{JitExecutorOptions{.jit_backend = backend},
-			   JitExecutorDiagnosticsOptions{.code_arena_size = arena}};
-}
-
-/* The guest's memory: the program at the start of a code page, two pages of
- * data, and no page after them. */
-class Machine final {
-public:
-	/* `writable` is whether the guest may write the data pages. */
-	Machine(unsigned long generation,
-		const std::vector<std::uint32_t> &words,
-		std::size_t pages = data_pages, bool writable = true)
-		: generation_{generation}, pages_{pages}, code_{1}, data_{pages},
-		  code_mapping_{generation, code_base, code_, 1},
-		  data_mapping_{generation, data_base, data_, pages,
-				writable ? PROT_READ | PROT_WRITE : PROT_READ, 0,
-				writable}
-	{
-		for (std::size_t index = 0; index < words.size(); ++index)
-			code_.put32(index * 4, words[index]);
-		std::vector<std::byte> pattern(pages * page);
-		for (std::size_t index = 0; index < pattern.size(); ++index)
-			pattern[index] = static_cast<std::byte>(index * 7U + 3U);
-		data_.put(0, pattern);
-	}
-
-	[[nodiscard]] unsigned long generation() const noexcept
-	{
-		return generation_;
-	}
-
-	[[nodiscard]] std::vector<std::byte> data() const
-	{
-		std::vector<std::byte> bytes(pages_ * page);
-		data_.get(0, bytes);
-		return bytes;
-	}
-
-	[[nodiscard]] std::vector<std::byte> code() const
-	{
-		std::vector<std::byte> bytes(page);
-		code_.get(0, bytes);
-		return bytes;
-	}
-
-	void put_data64(std::size_t offset, std::uint64_t value)
-	{
-		data_.put(offset, std::as_bytes(std::span{&value, 1}));
-	}
-
-private:
-	unsigned long generation_;
-	std::size_t pages_;
-	JitBacking code_;
-	JitBacking data_;
-	JitMapping code_mapping_;
-	GenerationMapping data_mapping_;
-};
-
-struct V2Counts final {
-	std::uint64_t units{};
-	std::uint64_t guest_instructions{};
-	std::uint64_t dispatches{};
-	std::uint64_t zero_length{};
-	std::uint64_t refused{};
-	std::uint64_t tracked{};
-	std::uint64_t tracked_single{};
-	std::uint64_t mismatches{};
-	std::uint64_t arena_resets{};
-	/* The accesses that left through the terminal exit to the legacy
-	 * helper. */
-	std::uint64_t terminals{};
-};
-
-[[nodiscard]] V2Counts counts_of(const JitExecutor &executor)
-{
-	const auto diagnostics = executor.cache_validation_diagnostics();
-	return {diagnostics.v2_units,
-		diagnostics.v2_guest_instructions,
-		diagnostics.v2_dispatches,
-		diagnostics.v2_handoffs_zero_length,
-		diagnostics.v2_handoffs_refused,
-		diagnostics.v2_handoffs_tracked,
-		diagnostics.v2_handoffs_tracked_single,
-		diagnostics.validation_mismatches,
-		diagnostics.arena_resets,
-		diagnostics.v2_terminals};
-}
-
-[[nodiscard]] V2Counts operator-(const V2Counts &after, const V2Counts &before)
-{
-	return {after.units - before.units,
-		after.guest_instructions - before.guest_instructions,
-		after.dispatches - before.dispatches,
-		after.zero_length - before.zero_length,
-		after.refused - before.refused,
-		after.tracked - before.tracked,
-		after.tracked_single - before.tracked_single,
-		after.mismatches - before.mismatches,
-		after.arena_resets - before.arena_resets,
-		after.terminals - before.terminals};
-}
-
-struct Result final {
-	Event event{};
-	std::size_t executed{};
-	std::uint64_t fault_address{};
-	Access fault_access{};
-	bool fault_alignment{};
-	arm64::CpuState cpu{};
-	std::vector<std::byte> data;
-	std::vector<std::byte> code;
-	/* The v2 counters this run added (an executor may be a pooled one that
-	 * has run before). */
-	V2Counts v2_counts{};
-};
-
-/* Runs `cpu` as the engine's loop does: one begin_execution, then blocks until
- * one ends the run with an event other than a continued run. */
-[[nodiscard]] Result run(JitExecutor &executor, const Machine &machine,
-			 arm64::CpuState &cpu, std::size_t blocks = 64)
-{
-	StaticGuestMemory memory;
-	Result result;
-	const auto before = counts_of(executor);
-	require(executor.begin_execution(machine.generation(), cpu.pc));
-	for (std::size_t block = 0; block < blocks; ++block) {
-		std::size_t executed = 0;
-		result.event =
-			executor.run_block(cpu, memory, machine.generation(), executed);
-		result.executed += executed;
-		if (result.event != Event::continued)
-			break;
-	}
-	if (result.event == Event::memory_fault) {
-		result.fault_address = executor.fault_address();
-		result.fault_access = executor.fault_access();
-		result.fault_alignment = executor.fault_alignment();
-	}
-	executor.end_execution();
-	result.cpu = cpu;
-	result.data = machine.data();
-	result.code = machine.code();
-	result.v2_counts = counts_of(executor) - before;
-	return result;
-}
-
-[[nodiscard]] arm64::CpuState initial_state()
-{
-	arm64::CpuState cpu{};
-	for (unsigned index = 0; index < 31; ++index)
-		cpu.registers[index] = 0x0100U + index;
-	cpu.registers[1] = data_base + 0x100;
-	cpu.registers[2] = 8;
-	cpu.registers[3] = 0x1122'3344'5566'7788ULL;
-	cpu.registers[4] = 0xa5a5'a5a5'dead'beefULL;
-	cpu.sp = data_base + 0x800;
-	cpu.pc = code_base;
-	return cpu;
-}
-
-void require_same(const Result &legacy, const Result &v2)
-{
-	require(v2.event == legacy.event);
-	require(v2.executed == legacy.executed);
-	require(v2.cpu.registers == legacy.cpu.registers);
-	require(v2.cpu.sp == legacy.cpu.sp);
-	require(v2.cpu.pc == legacy.cpu.pc);
-	require(v2.cpu.nzcv == legacy.cpu.nzcv);
-	require(v2.cpu.fpcr == legacy.cpu.fpcr);
-	require(v2.cpu.fpsr == legacy.cpu.fpsr);
-	require(std::memcmp(v2.cpu.vectors.data(), legacy.cpu.vectors.data(),
-			    sizeof(v2.cpu.vectors)) == 0);
-	require(v2.data == legacy.data);
-	require(v2.code == legacy.code);
-	if (v2.event == Event::memory_fault) {
-		require(v2.fault_address == legacy.fault_address);
-		require(v2.fault_access == legacy.fault_access);
-		require(v2.fault_alignment == legacy.fault_alignment);
-	}
-}
-
-struct Both final {
-	Result legacy;
-	Result v2;
-};
-
-unsigned long next_generation = 9200;
-
-/* The program on each backend, from the same state and the same memory. */
-template <typename Prepare>
-[[nodiscard]] Both both(const std::vector<std::uint32_t> &words,
-			arm64::CpuState initial, Prepare &&prepare,
-			std::size_t pages = data_pages, std::size_t arena = 0,
-			std::size_t blocks = 64, bool writable = true)
-{
-	Both pair;
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, words, pages, writable};
-		prepare(machine);
-		auto executor = make_executor(backend, arena);
-		auto cpu = initial;
-		auto result = run(executor, machine, cpu, blocks);
-		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
-			std::move(result);
-	}
-	require_same(pair.legacy, pair.v2);
-	return pair;
-}
-
-[[nodiscard]] Both both(const std::vector<std::uint32_t> &words,
-			arm64::CpuState initial)
-{
-	return both(words, initial, [](Machine &) {});
-}
-
-/* Whether v2 ran `instructions` guest instructions and handed none of them
- * over because it refused the unit. */
-void require_v2_ran(const Result &result, std::size_t instructions)
-{
-	if (result.v2_counts.guest_instructions != instructions ||
-	    result.v2_counts.refused != 0)
-		std::fprintf(stderr, "v2 ran %llu of %zu: units %llu refused %llu\n",
-			     static_cast<unsigned long long>(
-				     result.v2_counts.guest_instructions),
-			     instructions,
-			     static_cast<unsigned long long>(result.v2_counts.units),
-			     static_cast<unsigned long long>(result.v2_counts.refused));
-	require(result.v2_counts.guest_instructions == instructions);
-	require(result.v2_counts.refused == 0);
-}
+using namespace v2_rows;
 
 /* Every integer load and store form, with every base and every register in
  * the guest map (the pinned ones, SP, x18 and x23-x29 that live in the
@@ -677,7 +408,7 @@ void a_store_to_a_page_cached_for_reads_only_faults()
  * the legacy backend runs it. At SP = page + 4080, with the page cached by an
  * earlier access of the unit and the next unmapped, the 64 bytes leave the
  * page and the load faults at the unmapped page, nothing retired for it. */
-void a_simd_structure_load_across_the_page_end_is_the_legacy_backends()
+void a_simd_structure_load_across_the_page_end_faults_on_the_second_page()
 {
 	const std::vector<std::uint32_t> words{
 		0xf94003e5,  // ldr x5, [sp]
@@ -693,8 +424,10 @@ void a_simd_structure_load_across_the_page_end_is_the_legacy_backends()
 	require(result.v2.cpu.pc == code_base + 4);
 	require(result.v2.fault_access == Access::read);
 	require(result.v2.fault_address == unmapped);
+	/* Both words are v2's, and the ld1 left through its terminal exit. */
+	require_v2_ran(result.v2, 2);
 	require(result.v2.v2_counts.units == 1 &&
-		result.v2.v2_counts.guest_instructions == 1);
+		result.v2.v2_counts.terminals == 1);
 	/* The unit's ldr read the page: x5 is the data there. */
 	require(result.v2.cpu.registers[5] == result.v2.cpu.registers[5] &&
 		result.v2.cpu.registers[5] != cpu.registers[5]);
@@ -815,7 +548,7 @@ void the_fp_environment_survives_a_refill()
 	const std::vector<std::uint32_t> words{
 		0xd51b4406,  // msr fpcr, x6
 		0x1e620820,  // fmul d0, d1, d2
-		0x14000001,  // b .+4          (the legacy block ends: the load is v2's)
+		0x14000001,  // b .+4
 		0xf94000e0,  // ldr x0, [x7]
 		0x1e620823,  // fmul d3, d1, d2
 		0xd53b4424,  // mrs x4, fpsr
@@ -837,8 +570,11 @@ void the_fp_environment_survives_a_refill()
 	std::uint64_t product = 1;
 	std::memcpy(&product, result.v2.cpu.vectors[3].bytes.data(), sizeof(product));
 	require(product == 0);
-	/* The unit with the load ran, through a refill, between legacy blocks. */
-	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.dispatches == 1);
+	/* The write of FPCR ends its unit, the branch the next, and the unit with
+	 * the load ran through a refill. */
+	require_v2_ran(result.v2, words.size() - 1);
+	require(result.v2.v2_counts.units == 3 && result.v2.v2_counts.dispatches == 3);
+	require(result.v2.v2_counts.refills >= 1);
 }
 
 /* The words of a program that stores a new instruction and reaches it. */
@@ -923,6 +659,58 @@ void a_unit_with_stores_is_tracked_while_a_reservation_is_held()
 	require(direct.v2.data == tracked.v2.data);
 }
 
+/* The tracked variant is built again from the words now in memory. Code
+ * rewritten with no published change leaves the cached unit valid for an
+ * untracked run, but the variant built for a held reservation is another
+ * block than the unit: the executor declines it, and makes progress with the
+ * unit's first instruction as the legacy backend's own single translation,
+ * then runs on from there, as the legacy backend does with its own block. */
+void a_unit_whose_tracked_variant_cannot_be_had_runs_one_instruction()
+{
+	const std::vector<std::uint32_t> words{
+		add_x0_one,
+		0xf9000023,  // str x3, [x1]
+		add_x0_one,
+		svc,
+	};
+	const auto cpu = initial_state();
+	Both pair;
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, words};
+		auto executor = make_executor(backend);
+		{
+			auto first = cpu;
+			const auto cold = run(executor, machine, first);
+			require(cold.event == Event::system_call && cold.executed == 4);
+			require(first.registers[0] == cpu.registers[0] + 2);
+		}
+		/* The second add becomes the system call. */
+		machine.put_code32(2 * 4, svc);
+		{
+			/* Nobody reserves: the cached unit runs as it was. */
+			auto again = cpu;
+			const auto plain = run(executor, machine, again);
+			require(plain.event == Event::system_call && plain.executed == 4);
+			require(again.registers[0] == cpu.registers[0] + 2);
+		}
+		arm64::CpuState holder{};
+		require(arm64::begin_jit_reservation(holder));
+		auto held = cpu;
+		auto result = run(executor, machine, held);
+		arm64::end_jit_reservation(holder);
+		(backend == JitBackend::legacy ? pair.legacy : pair.v2) =
+			std::move(result);
+	}
+	require_same(pair.legacy, pair.v2);
+	require(pair.v2.event == Event::system_call);
+	/* The first add ran alone, then the store and the system call: the add
+	 * that was rewritten did not. */
+	require(pair.v2.cpu.registers[0] == cpu.registers[0] + 1);
+	require(pair.v2.v2_counts.tracked_single == 1);
+	/* The unit made from the code now in memory, with the store, is tracked. */
+	require(pair.v2.v2_counts.tracked == 1);
+}
+
 /* A unit of loads that follows one with a store is no unit with stores: with
  * a reservation held it runs as itself, and only the first is tracked. */
 void a_unit_after_one_with_stores_is_not_tracked()
@@ -947,33 +735,6 @@ void a_unit_after_one_with_stores_is_not_tracked()
 	require(result.v2.v2_counts.dispatches == 1);
 }
 
-/* A failed requirement aborts; this names the row that was running. */
-const char *current_row = "";
-
-void report_row(int)
-{
-	constexpr char prefix[] = "row: ";
-	(void)!::write(2, prefix, sizeof(prefix) - 1);
-	(void)!::write(2, current_row, std::strlen(current_row));
-	(void)!::write(2, "\n", 1);
-	std::signal(SIGABRT, SIG_DFL);
-	std::raise(SIGABRT);
-}
-
-/* The one row to run (a substring of its name), when the test is given one. */
-const char *only_row = nullptr;
-std::size_t rows_run = 0;
-
-void row(const char *name, void (*body)())
-{
-	if (only_row != nullptr && std::strstr(name, only_row) == nullptr)
-		return;
-	current_row = name;
-	++rows_run;
-	body();
-}
-
-#define ROW(name) row(#name, &name)
 
 } // namespace
 
@@ -991,13 +752,14 @@ int main(int argc, char **argv)
 	ROW(a_full_arena_drops_its_stubs_and_the_next_units_refill);
 	ROW(a_load_into_its_own_base_keeps_the_loaded_value);
 	ROW(a_cross_page_stp_that_faults_writes_neither_page);
-	ROW(a_simd_structure_load_across_the_page_end_is_the_legacy_backends);
+	ROW(a_simd_structure_load_across_the_page_end_faults_on_the_second_page);
 	ROW(top_byte_ignore_applies_to_every_base);
 	ROW(a_misaligned_sp_is_the_alignment_fault_before_any_access);
 	ROW(a_tagged_misaligned_sp_reports_itself_with_nothing_retired);
 	ROW(the_fp_environment_survives_a_refill);
 	ROW(a_store_into_code_reaches_a_cached_unit_after_the_guest_cleans_it);
 	ROW(a_unit_with_stores_is_tracked_while_a_reservation_is_held);
+	ROW(a_unit_whose_tracked_variant_cannot_be_had_runs_one_instruction);
 	ROW(a_unit_after_one_with_stores_is_not_tracked);
 	ROW(an_sp_access_that_leaves_its_block_at_a_page_end_faults);
 	ROW(a_store_to_a_page_cached_for_reads_only_faults);

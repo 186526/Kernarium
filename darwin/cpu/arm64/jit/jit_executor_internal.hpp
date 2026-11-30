@@ -332,6 +332,10 @@ private:
                                    const ThreadCells &cells,
                                    CompiledBlock &block, bool one_block,
                                    std::size_t &executed);
+  /* Makes CpuState's vectors current and the FP environment live for a unit
+   * that holds SIMD or FP words, and tells the trampoline whether to load
+   * them. */
+  void prepare_v2_fp_state(CpuState &cpu, const CompiledBlock &block);
   /* The two ways a v2 block runs: the unit itself, and the legacy backend's
    * tracked variant of its words (run_v2_block publishes the block's stores
    * as the legacy path does, and a reservation held by any vCPU tracks them). */
@@ -502,6 +506,9 @@ private:
   /* The code of the v2 units that hold a memory access: what the count of
    * v2_memory_units asks of a unit it enters. */
   std::unordered_set<std::uintptr_t> v2_memory_unit_code_;
+  /* The code of the v2 units that are a fused exclusive run, likewise for
+   * v2_exclusive_run_entries. */
+  std::unordered_set<std::uintptr_t> v2_exclusive_run_code_;
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};

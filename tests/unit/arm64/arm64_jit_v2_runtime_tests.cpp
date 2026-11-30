@@ -58,6 +58,49 @@ extern "C" [[gnu::noinline]] std::uint64_t uml_v2_test_enter(
 	return result;
 }
 
+/* The trampoline's caller with the caller's d8-d15 set and read back. It is
+ * written in assembly so that no compiler-saved copy stands between the
+ * values it sets and the ones the trampoline returns: it keeps the caller's
+ * own d8-d15 as the calling convention asks and sets the eight sentinels
+ * from `sentinels`, calls the trampoline, and stores the low halves it finds
+ * in `seen`. */
+extern "C" std::uint64_t uml_v2_test_enter_between_d8_to_d15(
+	CpuState *cpu, uml::memory::Tlb *tlb, const void *entry,
+	std::int64_t budget, std::int64_t b0, v2::RuntimeContext *context,
+	const std::uint64_t *sentinels, std::uint64_t *seen);
+
+asm(R"(
+	.text
+	.p2align	4
+	.globl	_uml_v2_test_enter_between_d8_to_d15
+_uml_v2_test_enter_between_d8_to_d15:
+	sub	sp, sp, #96
+	stp	x29, x30, [sp]
+	stp	x19, x20, [sp, #16]
+	stp	d8, d9, [sp, #32]
+	stp	d10, d11, [sp, #48]
+	stp	d12, d13, [sp, #64]
+	stp	d14, d15, [sp, #80]
+	mov	x19, x7
+	ldp	d8, d9, [x6]
+	ldp	d10, d11, [x6, #16]
+	ldp	d12, d13, [x6, #32]
+	ldp	d14, d15, [x6, #48]
+	bl	_uml_arm64_jit_v2_enter
+	stp	d8, d9, [x19]
+	stp	d10, d11, [x19, #16]
+	stp	d12, d13, [x19, #32]
+	stp	d14, d15, [x19, #48]
+	ldp	d8, d9, [sp, #32]
+	ldp	d10, d11, [sp, #48]
+	ldp	d12, d13, [sp, #64]
+	ldp	d14, d15, [sp, #80]
+	ldp	x19, x20, [sp, #16]
+	ldp	x29, x30, [sp]
+	add	sp, sp, #96
+	ret
+)");
+
 [[nodiscard]] Outcome unpack(std::uint64_t result)
 {
 	const auto [event, retired] = arm64::unpack_jit_result(result);
@@ -781,6 +824,60 @@ constexpr std::uint32_t msr_fpsr_x26 = 0xd51b'443aU;
 	return outcome;
 }
 
+/* A unit that holds the guest's vectors in q0-q31 has set the caller's
+ * v8-v15 to the guest's and its own, and every kind of exit gives the caller
+ * its d8-d15 back and the guest's vector file back to CpuState. */
+void a_unit_holding_the_guest_vectors_returns_the_callers_d8_to_d15()
+{
+	for (const auto kind : {ExitKind::end, ExitKind::system_call}) {
+		Fixture fixture;
+		fixture.context.flags = UML_V2_FLAG_VECTORS;
+		UnitBuilder unit{unit_pc, 1};
+		/* The unit writes its own pattern over v8-v15. */
+		for (unsigned index = 8; index < 16; ++index) {
+			unit.load_constant(v2::scratch0, q_pattern(index));
+			unit.emit(dup_2d(index, v2::scratch0));
+		}
+		if (kind == ExitKind::end)
+			unit.exit(kind, 0, unit_pc + 4);
+		else
+			unit.exit(kind, 0);
+		const auto *code = fixture.install(unit);
+
+		CpuState cpu = distinct_state();
+		for (unsigned index = 0; index < 32; ++index) {
+			const std::uint64_t half = 0xa5a5'0000'0000'0000ULL | index;
+			std::memcpy(cpu.vectors[index].bytes.data(), &half, sizeof(half));
+			std::memcpy(cpu.vectors[index].bytes.data() + 8, &half,
+				    sizeof(half));
+		}
+		constexpr std::array<std::uint64_t, 8> sentinels{
+			0x5eed'0008'0000'0008ULL, 0x5eed'0009'0000'0009ULL,
+			0x5eed'000a'0000'000aULL, 0x5eed'000b'0000'000bULL,
+			0x5eed'000c'0000'000cULL, 0x5eed'000d'0000'000dULL,
+			0x5eed'000e'0000'000eULL, 0x5eed'000f'0000'000fULL};
+		std::array<std::uint64_t, 8> seen{};
+		const auto outcome = unpack(uml_v2_test_enter_between_d8_to_d15(
+			&cpu, fixture.tlb.get(), code, v2::dispatch_budget,
+			v2::dispatch_budget, &fixture.context, sentinels.data(),
+			seen.data()));
+		require(outcome.event == (kind == ExitKind::end ? Event::continued
+								: Event::system_call));
+		/* The caller's d8-d15 are back, each one's own. */
+		for (unsigned index = 0; index < 8; ++index)
+			require(seen[index] == sentinels[index]);
+		/* The guest's file went back to CpuState with the unit's pattern in
+		 * v8-v15 and the guest's own in the others. */
+		for (unsigned index = 0; index < 32; ++index) {
+			std::uint64_t low = 0;
+			std::memcpy(&low, cpu.vectors[index].bytes.data(), sizeof(low));
+			require(low == (index >= 8 && index < 16
+						? q_pattern(index)
+						: (0xa5a5'0000'0000'0000ULL | index)));
+		}
+	}
+}
+
 /* The refill may use every caller-saved register, every vector register and
  * the flags and the FP environment, and the unit goes on with its own. */
 void the_bridge_keeps_what_the_refill_may_not_change()
@@ -836,14 +933,8 @@ void the_bridge_keeps_what_the_refill_may_not_change()
 		cpu.gadget_host_fpsr = 0x0000'0010U;
 		std::uint64_t saved_fpcr = 0;
 		asm volatile("mrs %0, fpcr" : "=r"(saved_fpcr));
-		constexpr std::uint64_t d8_sentinel = 0x5eed'0008'5eed'0008ULL;
-		asm volatile("fmov d8, %0" ::"r"(d8_sentinel) : "v8");
 		const auto outcome = run_keeping_d8_to_d15(fixture, code, cpu);
-		std::uint64_t d8_after = 0;
-		asm volatile("fmov %0, d8" : "=r"(d8_after));
 		asm volatile("msr fpcr, %0" ::"r"(saved_fpcr));
-		/* The unit wrote v8 with the guest's pattern; the caller's is back. */
-		require(d8_after == d8_sentinel);
 		require(outcome.event == Event::continued);
 		/* Both instructions retired, the access through the refill. */
 		require(outcome.retired == 2);
@@ -974,7 +1065,8 @@ v2::RefillResult refusing_refill(v2::RuntimeContext *context,
 }
 
 std::uint64_t recording_terminal(CpuState *cpu, uml::memory::Tlb *,
-				 const v2::MemSite *site) noexcept
+				 const v2::MemSite *site,
+				 v2::RuntimeContext *) noexcept
 {
 	++terminal_seen.calls;
 	terminal_seen.pc = cpu->pc;
@@ -1252,6 +1344,7 @@ int main(int argc, char **argv)
 	ROW(a_signal_inside_a_unit_sees_the_frame_record);
 	ROW(a_unit_in_a_later_slab_exits_through_its_own_thunk);
 	ROW(a_unit_that_does_not_reach_is_refused_and_stores_nothing);
+	ROW(a_unit_holding_the_guest_vectors_returns_the_callers_d8_to_d15);
 	ROW(the_bridge_keeps_what_the_refill_may_not_change);
 	ROW(a_site_table_refuses_what_would_pass_its_capacity);
 	ROW(a_hit_skips_the_refill_and_a_miss_calls_it_once);

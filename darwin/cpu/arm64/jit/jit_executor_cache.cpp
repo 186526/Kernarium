@@ -256,6 +256,7 @@ void JitExecutor::Implementation::clear_cache() noexcept {
     v2_context_->sites.clear();
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   v2_memory_unit_code_.clear();
+  v2_exclusive_run_code_.clear();
 #endif
   saved_words_used_ = 0;
   link_generation_ = 0;
