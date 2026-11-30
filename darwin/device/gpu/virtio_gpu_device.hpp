@@ -374,21 +374,12 @@ private:
             resourceEnded,
             resourceBacked,
             resourceUnbacked,
-            /* A submission that makes pipe resources (`pipeResources`). */
-            pipeResourcesMade,
-            /* A blob resource made of the pipe resource its blob ID names. */
-            blobMade,
             /* A transfer to the host, with its `payload`. */
             transferToHost,
         };
 
         Type type {};
         std::uint32_t id {};
-        /* For a blob, the context and the pipe resource it takes. */
-        std::uint64_t pipeResource {};
-        /* For a submission, the pipe resources its PIPE_RESOURCE_CREATE
-         * commands make, each as pipeResourceKey() of its context and ID. */
-        std::vector<std::uint64_t> pipeResources {};
         /* For a transfer to the host, the bytes of the guest's backing that it
          * reads, from its offset. */
         std::vector<std::uint8_t> payload {};
@@ -469,18 +460,7 @@ private:
     std::uint64_t spoolAdded_ {};
     std::uint64_t spoolRun_ {};
     std::unordered_map<std::uint32_t, bool> heldContexts_;
-    /* A resource a kept command made or ended: a Virgl resource, with or
-     * without backing, a blob, or one that no longer exists. */
-    enum class HeldResource : std::uint8_t {
-        ended,
-        virgl,
-        virglBacked,
-        blob,
-    };
-    std::unordered_map<std::uint32_t, HeldResource> heldResources_;
-    /* The pipe resources kept submissions will have made and no kept blob has
-     * taken yet. */
-    std::unordered_set<std::uint64_t> heldPipeResources_;
+    std::unordered_map<std::uint32_t, std::optional<bool>> heldResources_;
     HeldFigures heldFigures_;
     std::size_t replayFailures_ {};
     std::uint32_t firstReplayFailureCommand_ {};
