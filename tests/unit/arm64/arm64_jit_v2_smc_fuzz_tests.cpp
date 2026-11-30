@@ -279,7 +279,8 @@ struct Totals final {
 	std::uint64_t runs{};
 	std::uint64_t retired{};
 	std::uint64_t dispatches{};
-	/* The most instructions a run of the backend retired per dispatch. */
+	/* The most instructions one warm run_block that entered a v2 unit
+	 * retired (see play()). */
 	std::uint64_t widest_dispatch{};
 	V2Counts v2;
 };
@@ -301,6 +302,27 @@ void add(V2Counts &sum, const V2Counts &counts)
 	sum.link_wipes += counts.link_wipes;
 	sum.retired_lookups += counts.retired_lookups;
 	sum.indirect_clears += counts.indirect_clears;
+}
+
+/* One run_block of a warm pass, from the pass's own start: the program is
+ * compiled and, on a pass that went through its links, linked. A dispatch
+ * that enters a v2 unit retires one node's words, or more when it takes the
+ * links (a backend that hands part of the graph to legacy, or takes no link,
+ * is no wider than a node). Only a block that moved the v2 entry counter is
+ * measured, and the program has no memory access, so the block changes
+ * nothing the next run sees. */
+void measure_warm_block(JitExecutor &executor, const Machine &machine,
+			const Mutation &mutation, unsigned pass, Totals &totals)
+{
+	auto cpu = arm64::CpuState{};
+	cpu.pc = code_base + block_at(0);
+	cpu.registers[0] = mutation.x0 + pass;
+	cpu.registers[2] = mutation.iterations + 7 * pass;
+	const auto block = run(executor, machine, cpu, 1);
+	if (block.v2_counts.dispatches != 0)
+		totals.widest_dispatch = std::max<std::uint64_t>(
+			totals.widest_dispatch,
+			block.executed / block.v2_counts.dispatches);
 }
 
 /* The whole script on one backend: the outcome after each mutation. */
@@ -346,12 +368,11 @@ void add(V2Counts &sum, const V2Counts &counts)
 			if (totals != nullptr) {
 				++totals->runs;
 				totals->retired += result.executed;
-				if (result.v2_counts.dispatches != 0)
-					totals->widest_dispatch = std::max<std::uint64_t>(
-						totals->widest_dispatch,
-						result.executed / result.v2_counts.dispatches);
 				add(totals->v2, result.v2_counts);
 			}
+			if (backend == JitBackend::v2 && totals != nullptr)
+				measure_warm_block(executor, machine, mutation, pass,
+						   *totals);
 		}
 	}
 	return outcomes;
