@@ -4,6 +4,7 @@
 #include "jit_linking.hpp"
 #include "jit_runtime_contract.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -94,6 +95,20 @@ public:
 		std::span<JitBlockLink *const> active_targets) noexcept;
 	void reset() noexcept;
 
+	/* The start of the arena's executable mapping: what the addresses of the
+	 * blocks it stores are counted from. */
+	[[nodiscard]] const void *base() const noexcept { return mapping_; }
+	/* Rewrites the aligned word at `address`, a word of a block stored since
+	 * the last reset, and publishes it. Only the forms that the architecture
+	 * lets one thread execute while another modifies them may be written
+	 * (B, NOP, B2.2.5): the caller's rule, which the arena cannot check. The
+	 * write goes through the owner's window or alias as a store does. A page
+	 * of the arena that was already retired holds an entry of the writable
+	 * mapping again after the write, and a set of them is given back in
+	 * batches (PatchedPageSet) and when the arena resets. False when the
+	 * address is not a word the arena has stored. */
+	[[nodiscard]] bool patch_word(void *address, std::uint32_t word) noexcept;
+
 	[[nodiscard]] static bool available() noexcept;
 
 private:
@@ -127,6 +142,42 @@ private:
 		std::size_t bytes{};
 	};
 	[[nodiscard]] ThunkWrite write_thunk(std::size_t offset) noexcept;
+
+	/* The pages below retired_ that patch_word has written since they were
+	 * last given back: the writable mapping holds an entry for each, which
+	 * costs the process a page on an iOS device until they go. Sixteen are
+	 * kept; the sixteenth gives them all back. */
+	class PatchedPageSet final {
+	public:
+		static constexpr std::size_t batch = 16;
+		/* Whether the page is in the set already. */
+		[[nodiscard]] bool contains(std::uint32_t page) const noexcept
+		{
+			for (std::size_t index = 0; index < count_; ++index)
+				if (pages_[index] == page)
+					return true;
+			return false;
+		}
+		/* Adds a page not in the set; true when the set is then full. */
+		[[nodiscard]] bool add(std::uint32_t page) noexcept
+		{
+			pages_[count_++] = page;
+			return count_ == batch;
+		}
+		[[nodiscard]] std::size_t size() const noexcept { return count_; }
+		[[nodiscard]] std::uint32_t page(std::size_t index) const noexcept
+		{
+			return pages_[index];
+		}
+		void clear() noexcept { count_ = 0; }
+
+	private:
+		std::array<std::uint32_t, batch> pages_{};
+		std::size_t count_{};
+	};
+	PatchedPageSet patched_{};
+	void note_patched_page(std::uint32_t page) noexcept;
+	void drain_patched_pages() noexcept;
 
 	/* Retires the whole pages the arena has finished with, once a chunk of
 	 * them has gathered. The arena is the only writer of its pages, and the

@@ -43,7 +43,11 @@
  *   refused-later  the kernel refuses after the preparation: the same, from the
  *                  first arena page that would have been given back;
  *   unwired        the kernel takes the wire with the entries: the owner wires
- *                  the region again, which costs twice, and says so once. */
+ *                  the region again, which costs twice, and says so once;
+ *   patched        a filled arena whose pages were all given back has one
+ *                  word of each page rewritten (the link patches of the v2
+ *                  backend): the pages those writes map are given back in
+ *                  batches, so the footprint grows by at most 512 KiB. */
 namespace {
 
 namespace jit_memory = ::uml::cpu::jit_memory;
@@ -366,6 +370,78 @@ struct Released {
 	return count;
 }
 
+/* Rewrites one word in each page of a filled arena, as links patch the
+ * exits of units a long while after they were stored. */
+int run_patched()
+{
+	struct sigaction fault {};
+	fault.sa_sigaction = on_fault;
+	fault.sa_flags = SA_SIGINFO;
+	sigemptyset(&fault.sa_mask);
+	(void)sigaction(SIGSEGV, &fault, nullptr);
+	(void)sigaction(SIGBUS, &fault, nullptr);
+	hooks::set_blessing(touch_every_page);
+	require(jit_memory::prepare_debugger_region(region_bytes) ==
+			jit_memory::RegionStatus::ready,
+		"the region was not prepared");
+	jit::ExecutableArena arena{4U * mib};
+	require(arena.valid(), "no arena for the patches");
+	std::vector<std::uint32_t> words;
+	constant(words, 5, 253);
+	std::vector<std::byte *> blocks;
+	for (std::size_t stored = 0; stored + kib < 4U * mib; stored += kib) {
+		void *code = arena.store(words);
+		require(code != nullptr && call(code) == 5,
+			"the arena did not take a block");
+		blocks.push_back(static_cast<std::byte *>(code));
+	}
+	const auto base = static_cast<const std::byte *>(arena.base());
+	const auto before = footprint();
+	const auto asked_before = hooks::retirement_attempts();
+	/* One word of the first block of each of 235 pages: the arena gave back
+	 * the pages below its last chunk (about 240 of the 256), and each write
+	 * maps its page again. */
+	constexpr std::size_t wanted = 235;
+	std::size_t patched = 0;
+	std::size_t last_page = ~std::size_t{0};
+	for (auto *block : blocks) {
+		if (patched == wanted)
+			break;
+		const auto page = static_cast<std::size_t>(block - base) / granule;
+		if (page == last_page)
+			continue;
+		last_page = page;
+		/* The second nop of the block becomes a branch to the next word. */
+		require(arena.patch_word(block + 8, 0x1400'0001U),
+			"a word of the arena was not patched");
+		++patched;
+		require(call(block) == 5, "a patched block did not run");
+	}
+	require(patched == wanted, "too few pages were patched");
+	const auto grown = footprint() - before;
+	/* Fourteen batches of sixteen pages are given back, and eleven wait. */
+	require(hooks::retirement_attempts() - asked_before == 224,
+		"the patched pages were not given back in batches of sixteen");
+	/* Without the batches every page would hold its entry: patched * 16 KiB. */
+	require(grown <= 512U * kib,
+		"the pages the patches wrote were not given back");
+	arena.reset();
+	/* The eleven that waited, and the chunk the fill had not given back. */
+	require(hooks::retirement_attempts() - asked_before == 224 + 11 + 1,
+		"a reset did not give back the pages that waited");
+	/* The footprint may fall below where it was: the reset also gives back
+	 * the last chunk the fill had not. */
+	const auto after = static_cast<std::int64_t>(footprint()) -
+			   static_cast<std::int64_t>(before);
+	require(after <= static_cast<std::int64_t>(512U * kib),
+		"a reset left the patched pages charged");
+	std::printf("%zu pages patched: footprint grew by %.2f MiB, %.2f MiB "
+		    "after the reset\n",
+		patched, static_cast<double>(grown) / mib,
+		static_cast<double>(after) / mib);
+	return EXIT_SUCCESS;
+}
+
 int run(Scenario scenario)
 {
 	struct sigaction fault {};
@@ -573,6 +649,11 @@ int main(int argc, char **argv)
 			scenario = Scenario::refused_later;
 		else if (argc > 1 && std::strcmp(argv[1], "unwired") == 0)
 			scenario = Scenario::unwired;
+		else if (argc > 1 && std::strcmp(argv[1], "patched") == 0) {
+			const auto status = run_patched();
+			std::puts("JIT debugger footprint tests passed");
+			return status;
+		}
 		else if (argc > 1)
 			return std::fprintf(stderr, "unknown scenario %s\n", argv[1]),
 			       EXIT_FAILURE;
