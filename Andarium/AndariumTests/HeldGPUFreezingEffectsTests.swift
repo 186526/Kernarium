@@ -8,7 +8,7 @@ import Testing
 /// processes that wait on the held GPU: the watch begins it, the release thaws
 /// what was frozen before it returns (and waits only a bounded time for it),
 /// and the run's end forgets it.
-private final class Commands: @unchecked Sendable {
+private nonisolated final class Commands: @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String] = []
     func add(_ item: String) { lock.withLock { items.append(item) } }
@@ -29,9 +29,12 @@ private actor Gate {
     }
 }
 
+/// The fakes run off the main actor, as the runtime's shell and readings do:
+/// the release waits for the thaw with the main thread blocked.
+///
 /// A guest whose activity manager lists Chrome's GPU service, with no player
 /// started; a thaw can be held until the test lets it go.
-private final class Guest: GuestShell, @unchecked Sendable {
+private nonisolated final class Guest: GuestShell, @unchecked Sendable {
     let commands = Commands()
     private let lock = NSLock()
     private var held: Gate?
@@ -62,7 +65,7 @@ private final class Guest: GuestShell, @unchecked Sendable {
     }
 }
 
-private final class Waiting: @unchecked Sendable {
+private nonisolated final class Waiting: @unchecked Sendable {
     private let lock = NSLock()
     private var reading = GPUWaiterReading(held: true, waiters: [])
     var value: GPUWaiterReading {
