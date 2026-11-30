@@ -27,9 +27,9 @@ ctest --test-dir .build/presets/macos-unit -R '^arm64-instruction-corpus$' \
 `uml_arm64_instruction_corpus_tests PACK` takes record, case, engine and
 feature filters (it prints its options when started without arguments).
 `--engine jit-v2` (the diagnostics build,
-`uml_arm64_instruction_corpus_jit_v2_tests`) runs the cases whose programs hold
-a word the JIT's second A64 backend lowers on that backend, the gadget engine
-and the legacy backend, and fails a case whose outcomes differ. The lane's v2
+`uml_arm64_instruction_corpus_jit_v2_tests`) runs every case on the JIT's
+default A64 backend, the gadget engine and the legacy backend alone, and fails
+a case whose outcomes differ. The lane's v2
 engine is an executor of its own, and it also fails a case whose entry word v2
 lowers where that executor entered no unit, unless its own counts show a
 handoff that the entry state explains (an SME mode, an enabled floating-point
