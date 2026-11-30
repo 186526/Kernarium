@@ -26,6 +26,9 @@ namespace uml::cpu::arm64::jit::v2 {
 /* Whether `word`, a word `lowers` accepts, is a branch: it ends a unit. */
 [[nodiscard]] bool ends_unit(std::uint32_t word) noexcept;
 
+/* Whether `word` is B.cond, CBZ, CBNZ, TBZ or TBNZ. */
+[[nodiscard]] bool is_conditional_branch(std::uint32_t word) noexcept;
+
 /* How many of the leading `words` one unit covers: up to
  * maximum_unit_instructions, ending after the first branch and before the
  * first word that is not lowered. Zero when the first word is not lowered. */

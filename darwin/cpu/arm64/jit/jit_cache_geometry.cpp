@@ -9,6 +9,7 @@
 #include "v2/v2_indirect.hpp"
 #include "v2/v2_links.hpp"
 #include "v2/v2_patch_table.hpp"
+#include "v2/v2_runtime.hpp"
 #include "memory/tlb.hpp"
 #if UML_AOT
 #include "cpu/arm64/aot/aot_runtime.hpp"
@@ -65,13 +66,15 @@ constexpr std::size_t maximum_tracked_store_bytes = 32U * 1024U * 1024U;
 constexpr std::size_t direct_link_record_budget_stride = 400U;
 
 /* The v2 backend's tables are sized from the code arena: a unit for each
- * v2_unit_budget_stride bytes of it (a unit's words, with its exits and
- * stubs, are about this long), and v2_edges_per_unit_x2 halves of a link for
- * each unit (a unit has at most two exits that link, and most link one). The
+ * v2_unit_budget_stride bytes of it (a superblock's words, with its exits and
+ * stubs, are about 200 bytes on average, so the table of units holds the
+ * arena's units when it is nine tenths full), and v2_edges_per_unit_x2 halves
+ * of a link for each unit (a unit has up to seven exits that link, and the
+ * ones a run takes average about one and a quarter). The
  * legacy records the executor keeps are for the blocks the legacy backend
  * still compiles, a fraction of what an all-legacy executor needs. */
-constexpr std::size_t v2_unit_budget_stride = 320U;
-constexpr std::size_t v2_edges_per_unit_x2 = 3U;
+constexpr std::size_t v2_unit_budget_stride = 224U;
+constexpr std::size_t v2_edges_per_unit_x2 = 4U;
 constexpr std::size_t v2_legacy_record_divisor = 4U;
 
 /* Darwin supports 4 KiB and 16 KiB host pages. Charging every mapping at the
@@ -243,7 +246,15 @@ std::size_t jit_v2_total_bytes(const JitCacheGeometry &geometry) noexcept
 			allocation_bytes(tables.units, tables.edges));
 	checked_add(total, ::uml::cpu::arm64::jit::v2::IndirectTable::
 			allocation_bytes());
-	checked_add(total, 7U * allocation_allowance);
+	/* The context the units reach through the frame is one allocation (the
+	 * builder the compiles lower into among its members), and the table of
+	 * the cold stubs' records another, which holds at most site_capacity of
+	 * them and is grown up to that. */
+	checked_add(total, sizeof(::uml::cpu::arm64::jit::v2::RuntimeContext));
+	checked_add_product(total,
+		::uml::cpu::arm64::jit::v2::site_capacity(geometry.arena_bytes),
+		sizeof(::uml::cpu::arm64::jit::v2::MemSite));
+	checked_add(total, 9U * allocation_allowance);
 	return total;
 }
 

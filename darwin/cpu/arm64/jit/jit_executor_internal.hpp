@@ -6,6 +6,7 @@
 #include "jit_cache_geometry.hpp"
 #include "jit_compile_arena.hpp"
 #include "jit_executor.hpp"
+#include "jit_measurement.hpp"
 #include "jit_publication.hpp"
 #include "jit_runtime_contract.hpp"
 #include "uml_darwin_static_mmu.h"
@@ -17,7 +18,6 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -126,6 +126,12 @@ private:
    * (see holds_saved_words), or the variant cannot be stored. */
   [[nodiscard]] JitFunction
   tracked_store_function(CompiledBlock &block, StaticGuestMemory &memory);
+  /* The same for a v2 unit, which is a superblock: the legacy backend's
+   * variant of it is the block that ends at the superblock's first branch,
+   * which the dispatch that runs it retires before it goes on from the
+   * dispatcher. */
+  [[nodiscard]] JitFunction
+  tracked_store_function_v2(CompiledBlock &block, StaticGuestMemory &memory);
   /* Whether `fetched`, the block's guest bytes read again, are the saved
    * words its validation holds. A block that kept no words (the arena was
    * full) has nothing to compare with, so no variant built from memory can
@@ -483,12 +489,25 @@ private:
       std::uint64_t code_changes, std::uint64_t block_key,
       std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
       bool one_block, std::size_t &executed) {
-    return v2_ ? run_translated_block_of<true>(
-                     cpu, memory, generation, code_changes, block_key,
-                     pending_source, cells, one_block, executed)
-               : run_translated_block_of<false>(
-                     cpu, memory, generation, code_changes, block_key,
-                     pending_source, cells, one_block, executed);
+#if UML_JIT_MEASUREMENT
+    /* A run that entered a v2 unit counted a v2 dispatch. */
+    const auto v2_before = measurement_.v2_dispatches;
+    const auto event =
+#else
+    return
+#endif
+        v2_ ? run_translated_block_of<true>(
+                  cpu, memory, generation, code_changes, block_key,
+                  pending_source, cells, one_block, executed)
+            : run_translated_block_of<false>(
+                  cpu, memory, generation, code_changes, block_key,
+                  pending_source, cells, one_block, executed);
+#if UML_JIT_MEASUREMENT
+    (measurement_.v2_dispatches != v2_before ? measurement_.retired_v2
+                                             : measurement_.retired_legacy) +=
+        executed;
+    return event;
+#endif
   }
   /* The body of run_translated_block for an executor of one backend: the
    * legacy instantiation holds no v2 code, so that the legacy cache hit
@@ -530,12 +549,15 @@ private:
   JitCacheValidationDiagnostics cache_validation_diagnostics_{};
   JitIndirectLinkDiagnostics indirect_link_diagnostics_{};
   bool dispatch_reserved_{};
-  /* The code of the v2 units that hold a memory access: what the count of
-   * v2_memory_units asks of a unit it enters. */
-  std::unordered_set<std::uintptr_t> v2_memory_unit_code_;
-  /* The code of the v2 units that are a fused exclusive run, likewise for
-   * v2_exclusive_run_entries. */
-  std::unordered_set<std::uintptr_t> v2_exclusive_run_code_;
+  /* What the counts of the units a dispatch enters ask of each unit, by the
+   * unit's number: whether it holds a memory access (v2_memory_units) and
+   * whether it is a fused exclusive run (v2_exclusive_run_entries) or a
+   * superblock (v2_superblock_entries). One byte
+   * read on a dispatch; a unit past the end has neither. */
+  static constexpr std::uint8_t v2_unit_memory = 1;
+  static constexpr std::uint8_t v2_unit_exclusive_run = 2;
+  static constexpr std::uint8_t v2_unit_superblock = 4;
+  std::vector<std::uint8_t> v2_unit_kinds_;
   /* diagnostics.before_v2_history_read and its argument. */
   void (*v2_before_history_read_)(void *){};
   void *v2_before_history_read_context_{};
@@ -552,6 +574,10 @@ private:
    * path and the sites of its cold stubs; made with the executor when it is
    * a v2 one. Last, so that no other member moves. */
   std::unique_ptr<jit::v2::RuntimeContext> v2_context_;
+#if UML_JIT_MEASUREMENT
+  /* The counters of a phone measurement build (jit_measurement.hpp). */
+  JitMeasurement measurement_{};
+#endif
 };
 
 #if UML_AOT

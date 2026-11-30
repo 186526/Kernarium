@@ -3,8 +3,10 @@
 
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace uml::cpu::arm64::jit::v2 {
 
@@ -89,5 +91,29 @@ struct MemoryForm final {
  * and the access, and the writeback; the cold stub is recorded as a site. */
 void lower_memory(UnitBuilder &unit, std::uint32_t word,
 		  const MemoryForm &form, std::uint32_t index) noexcept;
+
+/* An access of a run: its word, its form and the index of its instruction. */
+struct RunMember final {
+	std::uint32_t word{};
+	MemoryForm form;
+	std::uint32_t index{};
+};
+
+/* The most accesses one probe serves. */
+inline constexpr std::size_t maximum_run = 8;
+
+/* How many of the leading `members`, the accesses of consecutive instructions
+ * of a unit, share one probe: all through the same base register in the same
+ * direction by an offset (no writeback, no register offset, no literal, no
+ * ordered or atomic form), none a load into that base, within 4 KiB of each
+ * other and each encodable as the host's offset from the lowest address. One
+ * or zero when the first stands alone. */
+[[nodiscard]] std::size_t run_length(std::span<const RunMember> members) noexcept;
+
+/* Lowers `members` (run_length of them, two or more) behind one probe: the
+ * address of the lowest, the probe of the span of them all, and each access
+ * at its offset from the host address. The cold stub is the first access's:
+ * what it runs, it runs alone, and the unit leaves after it. */
+void lower_run(UnitBuilder &unit, std::span<const RunMember> members) noexcept;
 
 } // namespace uml::cpu::arm64::jit::v2

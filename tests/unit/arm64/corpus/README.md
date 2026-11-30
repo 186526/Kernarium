@@ -36,7 +36,8 @@ handoff that the entry state explains (an SME mode, an enabled floating-point
 trap); a JIT that is unavailable fails it too. A pinned plain access of each
 form v2 lowers, and a pinned exclusive run, fails unless the runtime's counts
 show a unit with a memory access entered (a run: one the compiler fused) and no
-terminal exit or tracked handoff for it.
+terminal exit or tracked handoff for it. It also prints how many of the units
+entered are superblocks and how many instructions they retired.
 `--force-legacy-v2` makes the executor with the legacy backend, and then
 passes only if the lane fails for that reason alone.
 [`docs/testing.md`](../../../../docs/testing.md#cpu-instruction-tests) lists

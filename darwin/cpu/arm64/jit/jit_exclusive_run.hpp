@@ -268,4 +268,46 @@ template <typename Fetch>
   return count == 0U ? 0U : exclusive_run_span(pc, words, count, fetch);
 }
 
+/* The words of a v2 unit at `pc`: as fetch_translation_words, except that a
+ * conditional branch does not end the span, which goes on to the next
+ * unconditional one or the sixty-fourth word (a unit is a superblock, and the
+ * compiler cuts it where it must). A word that begins a lock sequence is read
+ * as above. */
+template <typename Fetch>
+[[nodiscard]] std::size_t fetch_superblock_words(
+    std::uint64_t pc, std::span<std::uint32_t> words, Fetch &&fetch) {
+  if (words.empty() || !fetch(pc, words[0]))
+    return 0;
+  const auto first = exclusive_run_word_kind(words[0]);
+  if (first == ExclusiveRunWord::load_exclusive ||
+      first == ExclusiveRunWord::load_pair)
+    return fetch_translation_words(pc, words, fetch);
+  const auto ends = [](std::uint32_t word) noexcept {
+    return (word & 0x7c00'0000U) == 0x1400'0000U ||
+           (word & 0xfe00'0000U) == 0xd600'0000U ||
+           (word & 0xff00'0000U) == 0xd400'0000U;
+  };
+  std::size_t count = 1;
+  bool done = ends(words[0]);
+  while (!done && count < words.size()) {
+    if (!fetch(pc + count * sizeof(std::uint32_t), words[count]))
+      break;
+    done = ends(words[count]);
+    ++count;
+  }
+  return count;
+}
+
+/* The words of the block at `pc` the dispatcher compiles: a v2 unit's
+ * superblock, or the legacy backend's block that ends at its first branch. */
+template <bool V2, typename Fetch>
+[[nodiscard]] std::size_t fetch_block_words(std::uint64_t pc,
+                                            std::span<std::uint32_t> words,
+                                            Fetch &&fetch) {
+  if constexpr (V2)
+    return fetch_superblock_words(pc, words, fetch);
+  else
+    return fetch_translation_words(pc, words, fetch);
+}
+
 } // namespace uml::cpu::arm64

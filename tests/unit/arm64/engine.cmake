@@ -330,6 +330,13 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     target_link_libraries(uml_arm64_jit_cache_geometry_tests PRIVATE
         uml_cpu_jit_component)
 
+    # The measurement build's counters: the line sums the executors that are
+    # live and the ones that have gone.
+    uml_add_arm64_unit_test(jit_measurement WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_arm64_jit_measurement_probe>)
+    target_compile_definitions(uml_arm64_jit_measurement_tests PRIVATE
+        UML_JIT_MEASUREMENT=1)
+
     uml_add_arm64_unit_test(jit_executor_pool WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS} LABELS tsan)
     uml_add_arm64_unit_test(single_step WITHOUT_HARNESS
@@ -369,8 +376,10 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             v2_exclusive
             v2_links
             v2_chain
+            v2_superblock
             v2_smc_fuzz
-            v2_budget)
+            v2_budget
+            v2_density)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
         if(JIT_TEST STREQUAL "cache_validation" OR
            JIT_TEST STREQUAL "a64_indirect_targets" OR
@@ -381,6 +390,7 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
            JIT_TEST STREQUAL "v2_system" OR
            JIT_TEST STREQUAL "v2_exclusive" OR
            JIT_TEST STREQUAL "v2_chain" OR
+           JIT_TEST STREQUAL "v2_superblock" OR
            JIT_TEST STREQUAL "v2_smc_fuzz" OR
            JIT_TEST STREQUAL "v2_budget" OR
            JIT_TEST STREQUAL "exclusive_run_contention")
@@ -392,7 +402,7 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     foreach(JIT_DIAGNOSTIC_TEST IN ITEMS cache_validation a64_indirect_targets
             exclusive_run_contention
             v2_executor v2_memory v2_fp v2_ordered v2_system v2_exclusive
-            v2_chain v2_smc_fuzz v2_budget)
+            v2_chain v2_superblock v2_smc_fuzz v2_budget)
         target_compile_definitions(uml_arm64_jit_${JIT_DIAGNOSTIC_TEST}_tests
             PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)
     endforeach()
