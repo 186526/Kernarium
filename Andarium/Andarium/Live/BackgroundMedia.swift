@@ -384,7 +384,7 @@ final class LiveMediaEffects: MediaBackgroundEffects {
             await session.forget()
             let counts = await session.counts
             if counts != HeldGPUFreezeBook.Counts() {
-                print("Andarium: guest GPU waiters in this run: \(counts.freezes) frozen, \(counts.unconfirmedFreezes) frozen unconfirmed, \(counts.refusals) refused by the policy, \(counts.unfreezes) thawed, \(counts.unfreezeRetries) thaw retries, \(counts.unfreezeFailures) left frozen")
+                print("Andarium: guest GPU waiters in this run: \(counts.freezes) frozen, \(counts.unconfirmedFreezes) frozen unconfirmed, \(counts.refusals) refused by the policy, \(counts.unfreezes) thawed, \(counts.unfreezeGone) gone, \(counts.unfreezeRetries) thaw retries, \(counts.unfreezeFailures) left frozen")
             }
         }
     }

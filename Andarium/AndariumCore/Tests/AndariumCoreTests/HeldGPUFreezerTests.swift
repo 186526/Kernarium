@@ -29,6 +29,9 @@ private let chromeGpuCommand = "ileged_process0"
 
 private func command(of name: String) -> String { String(name.suffix(15)) }
 
+/// `command(of:)` where a closure's own `command` hides it.
+private func kernelCommand(of name: String) -> String { command(of: name) }
+
 private func playerLine(pid: UInt32, state: String, uid: UInt32 = 10129) -> String {
     "  AudioPlaybackConfiguration piid:71 deviceIds:[] type:android.media.AudioTrack u/pid:\(uid)/\(pid) state:\(state) attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x0 tags= bundle=null sessionId:0 mutedState:none"
 }
@@ -147,6 +150,14 @@ private final class Harness: @unchecked Sendable {
             if command == AndroidProcessList.command { return GuestShellOutput(text: listing, exitCode: 0) }
             if command == AudioPlaybackList.command {
                 return GuestShellOutput(text: players, exitCode: players.isEmpty ? 1 : 0)
+            }
+            if command.hasPrefix("cat /proc/"), command.hasSuffix("/comm"),
+                let pid = UInt32(command.dropFirst("cat /proc/".count).dropLast("/comm".count))
+            {
+                if let process = processes.first(where: { $0.pid == pid }) {
+                    return GuestShellOutput(text: kernelCommand(of: process.name) + "\n", exitCode: 0)
+                }
+                return GuestShellOutput(text: "cat: /proc/\(pid)/comm: No such file or directory\n", exitCode: 1)
             }
             if command.hasPrefix("am freeze --sticky "), let pid = UInt32(command.dropFirst("am freeze --sticky ".count)) {
                 return freezeReply(pid)
@@ -307,7 +318,8 @@ struct HeldGPUFreezeSessionTests {
         harness.hold([gpuWaiter])
         await harness.session.tick()
         #expect(harness.shell.commands == [
-            "dumpsys activity lru", "dumpsys audio | grep 'AudioPlaybackConfiguration piid'", "am freeze --sticky 4160",
+            "dumpsys activity lru", "dumpsys audio | grep 'AudioPlaybackConfiguration piid'", "cat /proc/4160/comm",
+            "am freeze --sticky 4160",
         ])
         #expect(await harness.session.frozenPids == [4160])
         #expect(await harness.session.counts.freezes == 1 && harness.session.mayHaveFrozen)
@@ -321,7 +333,10 @@ struct HeldGPUFreezeSessionTests {
         let harness = Harness(processes: [(4160, name, "u0a126", "prcl", "client")])
         harness.hold([GPUWaiter(pid: 4160, command: command(of: name))])
         await harness.session.tick()
-        let allowed = Set(["dumpsys activity lru", "dumpsys audio | grep 'AudioPlaybackConfiguration piid'", "am freeze --sticky 4160"])
+        let allowed = Set([
+            "dumpsys activity lru", "dumpsys audio | grep 'AudioPlaybackConfiguration piid'", "cat /proc/4160/comm",
+            "am freeze --sticky 4160",
+        ])
         #expect(Set(harness.shell.commands).isSubset(of: allowed))
         #expect(harness.shell.commands.contains("am freeze --sticky 4160"))
         for line in harness.logged { #expect(!line.contains("reboot") && !line.contains("com.example")) }
@@ -570,6 +585,106 @@ struct HeldGPUFreezeSessionTests {
         harness.canAsk.value = true
         await harness.session.tick()
         #expect(harness.freezeCommands == ["am freeze --sticky 4160"])
+    }
+
+    // MARK: Identity at the action
+
+    /// Red: a frozen pid that is gone stays in the book, is tried again at
+    /// every release ahead of live ones, and keeps the next return waiting.
+    @Test func aFrozenProcessThatIsGoneIsTriedAtOneReleaseOnly() async {
+        let harness = Harness()
+        let good = Harness.script(processes: [gpuProcess()], playing: [])
+        let gone = AskBox()
+        gone.value = false
+        harness.shell.answer { command, nth in
+            if gone.value, command == "am unfreeze 4160" { return GuestShellOutput(text: "", exitCode: 0) }
+            if gone.value, command == "cat /proc/4160/comm" {
+                return GuestShellOutput(text: "cat: /proc/4160/comm: No such file or directory\n", exitCode: 1)
+            }
+            return try good(command, nth)
+        }
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        #expect(await harness.session.frozenPids == [4160])
+        gone.value = true
+        let thaw = await harness.session.unfreeze()
+        #expect(harness.shell.count(of: "am unfreeze 4160") == 1, "a process that is gone was tried more than once")
+        #expect(thaw == HeldGPUThaw(thawed: 0, unconfirmed: 0, retries: 0, gone: 1), "\(thaw)")
+        #expect(await harness.session.frozenPids.isEmpty && !harness.session.mayHaveFrozen)
+        let before = harness.shell.commands.count
+        await harness.session.unfreeze()
+        #expect(harness.shell.commands.count == before, "a later release asked about a process that is gone")
+    }
+
+    /// Red: a pid that another process holds now is frozen as the process
+    /// that was named, or thawed as one.
+    @Test func aPidAnotherProcessHoldsIsNeitherFrozenNorThawed() async {
+        let good = Harness.script(processes: [gpuProcess()], playing: [])
+        let replaced = GuestShellOutput(text: "other.process\n", exitCode: 0)
+        // At the freeze: the comm is read after the lists and before the command.
+        let atFreeze = Harness()
+        atFreeze.shell.answer { command, nth in
+            if command == "cat /proc/4160/comm" { return replaced }
+            return try good(command, nth)
+        }
+        atFreeze.hold([gpuWaiter])
+        await atFreeze.session.tick()
+        #expect(atFreeze.freezeCommands.isEmpty, "a pid that another process holds was frozen")
+        #expect(await atFreeze.session.counts.refusals == 1)
+        let commands = atFreeze.shell.commands
+        #expect(commands == [AndroidProcessList.command, AudioPlaybackList.command, "cat /proc/4160/comm"], "\(commands)")
+        // At the thaw: the first try is not confirmed, and the comm says so.
+        let atThaw = Harness()
+        let changed = AskBox()
+        changed.value = false
+        atThaw.shell.answer { command, nth in
+            if changed.value, command == "am unfreeze 4160" { return GuestShellOutput(text: "", exitCode: 0) }
+            if changed.value, command == "cat /proc/4160/comm" { return replaced }
+            return try good(command, nth)
+        }
+        atThaw.hold([gpuWaiter])
+        await atThaw.session.tick()
+        changed.value = true
+        let thaw = await atThaw.session.unfreeze()
+        #expect(atThaw.shell.count(of: "am unfreeze 4160") == 1, "a process that replaced the frozen one was thawed again")
+        #expect(thaw.gone == 1 && thaw.thawed == 0 && thaw.unconfirmed == 0, "\(thaw)")
+        #expect(await atThaw.session.frozenPids.isEmpty && !atThaw.session.mayHaveFrozen)
+    }
+
+    /// Red: a comm that could not be read is taken for a process that is gone
+    /// or replaced: nothing is frozen for good, and nothing frozen is let go.
+    @Test func aCommThatCannotBeReadChangesNothing() async {
+        let good = Harness.script(processes: [gpuProcess()], playing: [])
+        let broken = AskBox()
+        broken.value = true
+        let atFreeze = Harness()
+        atFreeze.shell.answer { command, nth in
+            if broken.value, command == "cat /proc/4160/comm" { throw ShellFailure() }
+            return try good(command, nth)
+        }
+        atFreeze.hold([gpuWaiter])
+        await atFreeze.session.tick()
+        #expect(atFreeze.freezeCommands.isEmpty, "a process whose comm was not read was frozen")
+        #expect(await atFreeze.session.counts.refusals == 0, "an unread comm was taken for a decision")
+        broken.value = false
+        await atFreeze.session.tick()
+        #expect(atFreeze.freezeCommands == ["am freeze --sticky 4160"], "the waiter was not read again")
+        // At the thaw: the tries go on, and the process stays booked.
+        let atThaw = Harness()
+        let failing = AskBox()
+        failing.value = false
+        atThaw.shell.answer { command, nth in
+            if failing.value, command == "am unfreeze 4160" { return GuestShellOutput(text: "", exitCode: 255) }
+            if failing.value, command == "cat /proc/4160/comm" { throw ShellFailure() }
+            return try good(command, nth)
+        }
+        atThaw.hold([gpuWaiter])
+        await atThaw.session.tick()
+        failing.value = true
+        let thaw = await atThaw.session.unfreeze()
+        #expect(atThaw.shell.count(of: "am unfreeze 4160") == HeldGPUFreezePolicy.unfreezeAttempts)
+        #expect(thaw == HeldGPUThaw(thawed: 0, unconfirmed: 1, retries: 2, gone: 0), "\(thaw)")
+        #expect(await atThaw.session.frozenPids == [4160] && atThaw.session.mayHaveFrozen)
     }
 
     /// Red: one reading in a hold, or a loop that goes on after the hold.

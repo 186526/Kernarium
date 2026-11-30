@@ -126,6 +126,37 @@ public enum HeldGPUFreezePolicy {
     public static func freezeCommand(pid: UInt32) -> String { "am freeze --sticky \(pid)" }
     public static func unfreezeCommand(pid: UInt32) -> String { "am unfreeze \(pid)" }
 
+    /// The kernel's name of the process that holds a pid now. Read with the pid
+    /// alone, like the freeze and the thaw.
+    public static func commCommand(pid: UInt32) -> String { "cat /proc/\(pid)/comm" }
+
+    /// Whether a pid still names the process the app recorded.
+    public enum Identity: Equatable, Sendable {
+        case same
+        /// Nothing holds the pid any more.
+        case gone
+        /// Another process holds it.
+        case replaced
+        /// The guest did not say: neither is proven.
+        case unknown
+    }
+
+    /// What reading the comm of a pid proves of it. A shell that failed, or
+    /// answered with anything but the file or its absence (`cat` ends with 1
+    /// for a file that is not there), proves nothing.
+    public static func identity(recorded command: String, reading output: GuestShellOutput?) -> Identity {
+        guard let output, let exitCode = output.exitCode else { return .unknown }
+        switch exitCode {
+        case 0:
+            let name = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !command.isEmpty && name == command ? .same : .replaced
+        case 1:
+            return .gone
+        default:
+            return .unknown
+        }
+    }
+
     /// "Freezing process NAME (4160) sticky=true".
     public static func freezeConfirmed(_ output: GuestShellOutput) -> Bool {
         output.exitCode == 0 && output.text.contains("Freezing process")
@@ -153,6 +184,8 @@ public struct HeldGPUFreezeBook: Equatable, Sendable {
         public var unfreezes = 0
         public var unfreezeRetries = 0
         public var unfreezeFailures = 0
+        /// Processes found gone, or replaced under their pid, at a thaw.
+        public var unfreezeGone = 0
 
         public init() {}
     }
@@ -211,6 +244,13 @@ public struct HeldGPUFreezeBook: Equatable, Sendable {
         counts.unfreezes += 1
     }
 
+    /// The pid is gone, or another process holds it: there is nothing to
+    /// thaw, and it is not tried again.
+    public mutating func found(gone pid: UInt32) {
+        frozen.removeAll { $0.pid == pid }
+        counts.unfreezeGone += 1
+    }
+
     public mutating func retriedThaw() { counts.unfreezeRetries += 1 }
     public mutating func leftFrozen() { counts.unfreezeFailures += 1 }
 
@@ -226,6 +266,8 @@ public struct HeldGPUThaw: Equatable, Sendable {
     /// The processes still frozen after their tries.
     public var unconfirmed = 0
     public var retries = 0
+    /// The processes found gone, or replaced by another under the same pid.
+    public var gone = 0
 }
 
 /// Freezes the waiters of the held GPU and thaws them, over the guest's shell.
@@ -396,6 +438,21 @@ public actor HeldGPUFreezeSession {
                     refusedNow += 1
                     continue
                 }
+                // The process the lists judged may be gone and its pid held by
+                // another since: the comm is read right before the command.
+                let named = try? await shell.run(
+                    HeldGPUFreezePolicy.commCommand(pid: waiter.pid), limit: HeldGPUFreezePolicy.commandLimit)
+                switch HeldGPUFreezePolicy.identity(recorded: waiter.command, reading: named) {
+                case .same:
+                    break
+                case .gone, .replaced:
+                    book.refuse(waiter)
+                    refusedNow += 1
+                    continue
+                case .unknown:
+                    // Neither is proven: not frozen now, read again next time.
+                    continue
+                }
                 guard signals.beginFreeze(generation) else { break }
                 let output = try? await shell.run(
                     HeldGPUFreezePolicy.freezeCommand(pid: waiter.pid), limit: HeldGPUFreezePolicy.commandLimit)
@@ -436,6 +493,7 @@ public actor HeldGPUFreezeSession {
         var thaw = HeldGPUThaw()
         for process in book.frozen {
             var confirmed = false
+            var gone = false
             for attempt in 1...HeldGPUFreezePolicy.unfreezeAttempts {
                 let output = try? await shell.run(
                     HeldGPUFreezePolicy.unfreezeCommand(pid: process.pid), limit: HeldGPUFreezePolicy.commandLimit)
@@ -443,12 +501,27 @@ public actor HeldGPUFreezeSession {
                     confirmed = true
                     break
                 }
+                // Not confirmed: the process may have died (Android's memory
+                // killer, the app's own end) or its pid been reused. Neither
+                // is thawed again, and neither stays in the book.
+                let named = try? await shell.run(
+                    HeldGPUFreezePolicy.commCommand(pid: process.pid), limit: HeldGPUFreezePolicy.commandLimit)
+                switch HeldGPUFreezePolicy.identity(recorded: process.command, reading: named) {
+                case .gone, .replaced:
+                    gone = true
+                case .same, .unknown:
+                    break
+                }
+                if gone { break }
                 if attempt < HeldGPUFreezePolicy.unfreezeAttempts {
                     book.retriedThaw()
                     thaw.retries += 1
                 }
             }
-            if confirmed {
+            if gone {
+                book.found(gone: process.pid)
+                thaw.gone += 1
+            } else if confirmed {
                 book.thawed(process.pid)
                 thaw.thawed += 1
             } else {
@@ -457,8 +530,8 @@ public actor HeldGPUFreezeSession {
             }
         }
         signals.setFrozen(book.frozen.count)
-        if thaw.thawed > 0 || thaw.unconfirmed > 0 {
-            log("Andarium: guest GPU waiters thawed: \(thaw.thawed), left frozen \(thaw.unconfirmed), retried \(thaw.retries) (\(book.counts.unfreezes) thawed, \(book.counts.unfreezeFailures) failed in this run)")
+        if thaw.thawed > 0 || thaw.unconfirmed > 0 || thaw.gone > 0 {
+            log("Andarium: guest GPU waiters thawed: \(thaw.thawed), left frozen \(thaw.unconfirmed), gone \(thaw.gone), retried \(thaw.retries) (\(book.counts.unfreezes) thawed, \(book.counts.unfreezeFailures) failed in this run)")
         }
         return thaw
     }
