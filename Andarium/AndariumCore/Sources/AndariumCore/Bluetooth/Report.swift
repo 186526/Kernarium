@@ -22,10 +22,14 @@ public enum BluetoothReport {
         public var session: BluetoothSessionSnapshot?
         /// Starts of the run that had no Bluetooth because nothing said the start used the installation's identity.
         public var unconfirmedStarts: Int
+        /// The launch made Bluetooth LE available (`BluetoothLEAvailability`). Said only when it did not. The caller
+        /// states it: no default stands for it.
+        public var availability: BluetoothLEAvailability
 
         public init(
             switchOn: Bool, authorization: BluetoothAuthorization, releaseOffers: Bool, requested: Bool,
-            session: BluetoothSessionSnapshot?, unconfirmedStarts: Int = 0
+            session: BluetoothSessionSnapshot?, unconfirmedStarts: Int = 0,
+            availability: BluetoothLEAvailability
         ) {
             self.switchOn = switchOn
             self.authorization = authorization
@@ -33,6 +37,7 @@ public enum BluetoothReport {
             self.requested = requested
             self.session = session
             self.unconfirmedStarts = unconfirmedStarts
+            self.availability = availability
         }
     }
 
@@ -43,9 +48,13 @@ public enum BluetoothReport {
     public static func text(_ input: Input) -> String {
         var lines = Lines()
         lines.add("bluetooth switch: \(yes(input.switchOn, "on", "off"))")
-        lines.add("iOS bluetooth access: \(words(for: input.authorization))")
+        // Where the launch does not offer Bluetooth LE nothing read iOS's answer, so the line does not give one.
+        lines.add(
+            "iOS bluetooth access: \(input.availability.isOn ? words(for: input.authorization) : "not read in this launch")")
         lines.add("Android release offers bluetooth: \(yes(input.releaseOffers))")
         lines.add("this run asked for bluetooth: \(yes(input.requested))")
+        // Said only when it is off: the report of a launch that offers Bluetooth keeps its text.
+        if !input.availability.isOn { lines.add("bluetooth LE in this launch: not available") }
         // Said only when it happened: the report of any other run keeps its text.
         if input.unconfirmedStarts > 0 { lines.count("starts without bluetooth, identity not confirmed", input.unconfirmedStarts) }
         guard let session = input.session else {

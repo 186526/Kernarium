@@ -42,7 +42,7 @@ struct WhatsNewSheetTests {
         #expect(Self.ids(opened).contains("screen-area"), "the sheet is handed every entry")
         #expect(model.screen == nil)
         #expect(!Self.ids(model.whatsNew.shown(opened)).contains("screen-area"), "before the reading")
-        #expect(Self.ids(model.whatsNew.shown(opened)).contains("bluetooth-le"))
+        #expect(Self.ids(model.whatsNew.shown(opened)).contains("jit"))
         // A draw that watches what it reads hears the reading.
         let heard = Heard()
         withObservationTracking { _ = model.whatsNew.shown(opened) } onChange: { heard.count += 1 }
@@ -102,7 +102,7 @@ struct WhatsNewSheetTests {
         controller.view.layoutIfNeeded()
         let before = await eventually { () -> [String]? in
             let ids = entryIDs(in: controller.view)
-            return ids.contains("bluetooth-le") ? ids : nil
+            return ids.contains("jit") ? ids : nil
         }
         let opened = try #require(before, "the sheet is up: is application accessibility on in this Simulator?")
         #expect(!opened.contains("screen-area"), "before the reading: \(opened)")
@@ -112,6 +112,6 @@ struct WhatsNewSheetTests {
             return ids.contains("screen-area") ? ids : nil
         }
         let shown = try #require(after, "the reading came and the sheet still shows \(entryIDs(in: controller.view))")
-        #expect(shown.first == "screen-area" && shown.contains("bluetooth-le"), "\(shown)")
+        #expect(shown.first == "screen-area" && shown.contains("jit"), "\(shown)")
     }
 }

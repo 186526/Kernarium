@@ -34,7 +34,9 @@ struct ConsoleReportTests {
     #if ANDARIUM_BLUETOOTH && DEBUG
     @Test func theBluetoothReportIsOneConsoleLinePerReportLineBehindTheWordsTheHarnessReads() {
         let text = BluetoothReport.text(
-            .init(switchOn: true, authorization: .allowedAlways, releaseOffers: true, requested: true, session: nil))
+            .init(
+                switchOn: true, authorization: .allowedAlways, releaseOffers: true, requested: true, session: nil,
+                availability: .on))
         #expect(
             ConsoleReport.bluetooth(text) == """
                 Andarium bluetooth report: bluetooth switch: on
@@ -55,7 +57,8 @@ struct ConsoleReportTests {
         session.gate.longestAwayMilliseconds = 1234
         let text = BluetoothReport.text(
             .init(
-                switchOn: true, authorization: .allowedAlways, releaseOffers: true, requested: true, session: session))
+                switchOn: true, authorization: .allowedAlways, releaseOffers: true, requested: true, session: session,
+                availability: .on))
         let reportLines = text.split(separator: "\n").map(String.init)
         #expect(reportLines.count > 100)
         let consoleLines = ConsoleReport.bluetooth(text).split(separator: "\n", omittingEmptySubsequences: false)

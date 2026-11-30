@@ -451,10 +451,25 @@ struct WhatsNewCatalogTests {
         let releases = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
         let current = try #require(releases.first { $0.build == 19 })
         #expect(current.version.hasPrefix("1.2"))
-        #expect(current.entries.map(\.id) == ["screen-area", "bluetooth-le", "jit", "send-feedback", "build-19-fixes"])
+        #expect(current.entries.map(\.id) == ["screen-area", "jit", "send-feedback", "build-19-fixes"])
         let shipped = releases.filter { $0.build <= 19 }
         let words = shipped.flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
         for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Control Center"] {
+            let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
+            #expect(!named, Comment(rawValue: word))
+        }
+    }
+
+    /// Build 19 (version 1.2) is shipped without Bluetooth LE, so nothing in the notes shipped through that build
+    /// names it. A later build that offers it says so in its own notes, which this row leaves alone.
+    @Test func versionOnePointTwoDoesNotNameBluetoothLE() throws {
+        let releases = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
+        let current = try #require(releases.first { $0.build == 19 })
+        #expect(current.version.hasPrefix("1.2"))
+        #expect(!current.entries.contains { $0.id == "bluetooth-le" })
+        let shipped = releases.filter { $0.build <= 19 }
+        let words = shipped.flatMap(\.entries).flatMap { [$0.id, $0.title, $0.text ?? ""] + $0.points }
+        for word in ["Bluetooth", "Low Energy", "bluetooth-le"] {
             let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
             #expect(!named, Comment(rawValue: word))
         }

@@ -55,6 +55,9 @@ struct BluetoothFlowTests {
         model.driver = driver
         // A test never opens the system's Settings.
         model.openSettings = {}
+        // The rows of Bluetooth LE run with the launch's value on, as a launch that states it has it; the rows of the
+        // value off say so (`BluetoothAvailabilityTests`).
+        model.bluetoothLE = .on
         let fake = FakeBluetooth(access)
         if controller { model.bluetooth = BluetoothController(model: model, source: fake) }
         return Setup(model: model, driver: driver, system: fake)
@@ -65,7 +68,7 @@ struct BluetoothFlowTests {
     private func startAsks(_ model: AppModel) -> Bool {
         BluetoothStart.requested(
             switchOn: model.guest?.bluetooth == true, authorization: model.bluetoothAccess.authorization,
-            releaseOffers: true, compiledIn: true, simulator: false)
+            releaseOffers: true, compiledIn: true, simulator: false, availability: model.bluetoothLE)
     }
 
     // MARK: The switch
@@ -371,7 +374,8 @@ struct BluetoothMarkTests {
             system: SystemInfo(
                 version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
-        model.bluetoothOffered = true
+        model.bluetoothReleaseOffers = true
+        model.bluetoothLE = .on
         model.bluetoothAccess = .allowed
         let drawn = try pixels(of: BluetoothRow().environment(model).frame(width: 390))
         let centreX = (16 + 15) * 4, centreY = drawn.height / 2
@@ -452,7 +456,8 @@ struct BluetoothRowAccessibilityTests {
                 version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
         model.driver = StubDriver(plan: .normal)
-        model.bluetoothOffered = true
+        model.bluetoothReleaseOffers = true
+        model.bluetoothLE = .on
         model.bluetoothAccess = access
         return model
     }
@@ -567,7 +572,8 @@ struct BluetoothFeedbackInformationTests {
 
     @Test func aBuildAndReleaseThatOfferBluetoothSayWhereItStands() {
         let model = model()
-        model.bluetoothOffered = true
+        model.bluetoothReleaseOffers = true
+        model.bluetoothLE = .on
         model.bluetoothAccess = .notDetermined
         #expect(bluetoothLine(model) == "Bluetooth: off")
         model.guest?.bluetooth = true
@@ -586,13 +592,15 @@ struct BluetoothFeedbackInformationTests {
         model.bluetoothAccess = .allowed
         model.guest?.bluetooth = true
         // The build or the release does not offer it.
+        model.bluetoothLE = .on
         #expect(!model.bluetoothOffered && bluetoothLine(model) == nil)
         // The Simulator has none to say anything of, and before a virtual machine there is no choice.
-        model.bluetoothOffered = true
+        model.bluetoothReleaseOffers = true
         model.bluetoothAccess = .unavailable
         #expect(bluetoothLine(model) == nil)
         let without = self.model(guest: false)
-        without.bluetoothOffered = true
+        without.bluetoothReleaseOffers = true
+        without.bluetoothLE = .on
         without.bluetoothAccess = .allowed
         #expect(bluetoothLine(without) == nil)
     }
