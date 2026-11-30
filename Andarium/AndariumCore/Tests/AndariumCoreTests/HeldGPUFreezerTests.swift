@@ -491,6 +491,30 @@ struct HeldGPUFreezePolicyTests {
             HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: [], hosts: [:]) == .refuse(.foregroundService))
     }
 
+    /// Red: a process whose foreground comes from another package of the same
+    /// uid (two apps that share one) is taken for its own app's, or a name
+    /// that has no package part is.
+    @Test func aSourceOfAnotherPackageWithTheSameUidIsRefused() throws {
+        let processes = AndroidProcessList.parse(chromeGpuForegroundLine)
+        let waiter = GPUWaiter(pid: 2317, command: chromeGpuCommand)
+        func verdict(source: String) -> HeldGPUFreezePolicy.Verdict {
+            let dump = hostsText(
+                pid: 2317, name: "com.android.chrome:privileged_process0", uid: "u0a128", source: source)
+            return HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: [], hosts: ServiceHosts.parse(dump))
+        }
+        #expect(verdict(source: "2256:com.android.chrome/u0a128") == .freeze, "the browser, as on the phone")
+        #expect(verdict(source: "2301:com.android.chrome:other_process/u0a128") == .freeze, "another process of the same package")
+        #expect(verdict(source: "2300:com.example.signed/u0a128") == .refuse(.foregroundThroughAnother), "another package, the same uid")
+        #expect(verdict(source: "2300:com.android.chromium/u0a128") == .refuse(.foregroundThroughAnother), "a package that starts like it")
+        #expect(verdict(source: "2300::helper/u0a128") == .refuse(.foregroundService), "a source name with no package part")
+        // A waiter whose own name has none.
+        let nameless = AndroidProcess(pid: 2317, name: ":privileged_process0", uid: "u0a128", label: "prcp", state: "FGS")
+        let hosts = ServiceHosts.parse(chromeGpuForegroundHosts)
+        #expect(
+            HeldGPUFreezePolicy.verdict(for: waiter, processes: [nameless], playing: [], hosts: hosts) == .refuse(.foregroundService),
+            "a waiter name with no package part")
+    }
+
     /// Red: a foreground service is freed of the other conditions: sound, the
     /// activities of its own, or a pid that is another process now.
     @Test func theOtherRulesStillRefuseAForegroundService() throws {

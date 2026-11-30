@@ -208,10 +208,10 @@ struct ServiceHostsTests {
         // an extension service, the permission controller, the keyboard, the
         // media provider.
         for pid: UInt32 in [1797, 861, 1156, 1312] {
-            #expect(hosts[pid]?.source == ServiceHosts.Source(pid: 585, uid: "1000"), "pid \(pid)")
+            #expect(hosts[pid]?.source == ServiceHosts.Source(pid: 585, name: "system", uid: "1000"), "pid \(pid)")
         }
         // The system's own process gets its importance from the status bar's.
-        #expect(hosts[585]?.source == ServiceHosts.Source(pid: 848, uid: "u0a96"))
+        #expect(hosts[585]?.source == ServiceHosts.Source(pid: 848, name: "com.android.systemui", uid: "u0a96"))
         // The first record, and one the importance section does not list.
         #expect(hosts[1640] == ServiceHosts.Host(runsForegroundService: false, source: nil))
         #expect(hosts.values.filter { $0.source != nil }.count == 5)
@@ -257,11 +257,11 @@ struct ServiceHostsTests {
     /// names no uid.
     @Test func theSourceIsTheLineRightAfterTheFirstListing() throws {
         let first = try #require(ServiceHosts.parse(record(pid: 77, source: "2256:com.example.app/u0a128")))
-        #expect(first[77]?.source == ServiceHosts.Source(pid: 2256, uid: "u0a128"))
+        #expect(first[77]?.source == ServiceHosts.Source(pid: 2256, name: "com.example.app", uid: "u0a128"))
         // The first print counts: the second one is cut short.
         let head = record(pid: 77, source: "2256:com.example.app/u0a128")
         let cut = head + "\n    Proc #24: prcp     F/ /FGS  ---NFUATI  t: 0 77:com.example.app/u0a128 (service)"
-        #expect(ServiceHosts.parse(cut)?[77]?.source == ServiceHosts.Source(pid: 2256, uid: "u0a128"), "a later print replaced the first")
+        #expect(ServiceHosts.parse(cut)?[77]?.source == ServiceHosts.Source(pid: 2256, name: "com.example.app", uid: "u0a128"), "a later print replaced the first")
         // The first print names none: a later one does not make one.
         let none = record(pid: 77, source: nil) + "\n    Proc #24: prcp     F/ /FGS  ---NFUATI  t: 0 77:com.example.app/u0a128 (service)\n        com.example.app/.Service<=Proc{2256:com.example.app/u0a128}"
         #expect(ServiceHosts.parse(none)?[77]?.source == nil, "a later print gave the process a source")

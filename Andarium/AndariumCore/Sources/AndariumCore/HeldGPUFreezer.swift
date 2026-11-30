@@ -79,10 +79,14 @@ public enum ServiceHosts {
     /// The process that gives another its importance: "585:system/1000".
     public struct Source: Equatable, Sendable {
         public var pid: UInt32
+        /// The process name ("com.android.chrome"): its part before the first
+        /// ':' is the package.
+        public var name: String
         public var uid: String
 
-        public init(pid: UInt32, uid: String) {
+        public init(pid: UInt32, name: String, uid: String) {
             self.pid = pid
+            self.name = name
             self.uid = uid
         }
     }
@@ -198,7 +202,7 @@ public enum ServiceHosts {
         guard let start = line.range(of: "<=Proc{"), let end = line[start.upperBound...].firstIndex(of: "}"),
             let identity = identity(line[start.upperBound..<end])
         else { return nil }
-        return Source(pid: identity.pid, uid: identity.uid)
+        return Source(pid: identity.pid, name: identity.name, uid: identity.uid)
     }
 }
 
@@ -211,9 +215,9 @@ public enum ServiceHosts {
 /// app thaws it when the GPU is released. Only a process that can be frozen
 /// without the person or the media noticing is: it is an app's, not persistent,
 /// hosts no activity, plays no sound, runs no foreground service of its own
-/// (one that is foreground only through a service of its own app that is bound
-/// to it may be frozen), and is still the process the runtime named (a pid the
-/// guest reused is another process).
+/// (one that is foreground only through a service of its own app, the same
+/// package and uid, that is bound to it may be frozen), and is still the
+/// process the runtime named (a pid the guest reused is another process).
 public enum HeldGPUFreezePolicy {
     /// The most processes frozen in one hold.
     public static let freezesPerHold = 8
@@ -306,8 +310,8 @@ public enum HeldGPUFreezePolicy {
     /// Whether to freeze `waiter`: every condition holds, in the order of the
     /// cheapest to read. A foreground service is frozen only when its record is
     /// known, it runs no foreground service of its own, and its importance
-    /// comes from another process of its own app; anything else the guest did
-    /// not say is refused.
+    /// comes from another process of its own app (the same package and uid);
+    /// anything else the guest did not say is refused.
     public static func verdict(
         for waiter: GPUWaiter, processes: [AndroidProcess], playing: Set<UInt32>,
         hosts: [UInt32: ServiceHosts.Host]? = nil
@@ -319,10 +323,20 @@ public enum HeldGPUFreezePolicy {
             return .freeze
         case .foreground(let process):
             guard let host = hosts?[process.pid], !host.runsForegroundService,
-                let source = host.source, source.pid != process.pid
+                let source = host.source, source.pid != process.pid,
+                let package = packagePart(of: process.name), let sourcePackage = packagePart(of: source.name)
             else { return .refuse(.foregroundService) }
-            return source.uid == process.uid ? .freeze : .refuse(.foregroundThroughAnother)
+            // The same uid is not the same app: packages that share a uid are
+            // two apps.
+            return source.uid == process.uid && sourcePackage == package ? .freeze : .refuse(.foregroundThroughAnother)
         }
+    }
+
+    /// The package of a process name: the part before the first ':', or nil
+    /// when there is none.
+    private static func packagePart(of name: String) -> String? {
+        let package = name.prefix { $0 != ":" }
+        return package.isEmpty ? nil : String(package)
     }
 
     /// The commands are made of the pid, a number, and nothing the guest says.
