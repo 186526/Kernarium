@@ -309,6 +309,9 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
         COMMAND uml_arm64_jit_debugger_footprint_tests refused-later)
     uml_add_unit_test(NAME arm64-jit-debugger-footprint-unwired
         COMMAND uml_arm64_jit_debugger_footprint_tests unwired)
+    # Words of pages already given back, rewritten by the v2 backend's links.
+    uml_add_unit_test(NAME arm64-jit-debugger-footprint-patched
+        COMMAND uml_arm64_jit_debugger_footprint_tests patched)
     # The request to the debugger when none serves it: the breakpoint is
     # stepped over, P_TRACED is read right before it, and a trap that is not a
     # request goes on.
@@ -363,7 +366,11 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
             v2_fp
             v2_ordered
             v2_system
-            v2_exclusive)
+            v2_exclusive
+            v2_links
+            v2_chain
+            v2_smc_fuzz
+            v2_budget)
         set(_jit_test_objects ${UML_ARM64_RUNTIME_TEST_OBJECTS})
         if(JIT_TEST STREQUAL "cache_validation" OR
            JIT_TEST STREQUAL "a64_indirect_targets" OR
@@ -373,6 +380,9 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
            JIT_TEST STREQUAL "v2_ordered" OR
            JIT_TEST STREQUAL "v2_system" OR
            JIT_TEST STREQUAL "v2_exclusive" OR
+           JIT_TEST STREQUAL "v2_chain" OR
+           JIT_TEST STREQUAL "v2_smc_fuzz" OR
+           JIT_TEST STREQUAL "v2_budget" OR
            JIT_TEST STREQUAL "exclusive_run_contention")
             set(_jit_test_objects ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
         endif()
@@ -381,10 +391,15 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     endforeach()
     foreach(JIT_DIAGNOSTIC_TEST IN ITEMS cache_validation a64_indirect_targets
             exclusive_run_contention
-            v2_executor v2_memory v2_fp v2_ordered v2_system v2_exclusive)
+            v2_executor v2_memory v2_fp v2_ordered v2_system v2_exclusive
+            v2_chain v2_smc_fuzz v2_budget)
         target_compile_definitions(uml_arm64_jit_${JIT_DIAGNOSTIC_TEST}_tests
             PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)
     endforeach()
+    # The smallest budget that funds the v2 tables; the default case is the
+    # window of budgets that does not.
+    uml_add_unit_test(NAME arm64-jit-v2_budget-floor
+        COMMAND uml_arm64_jit_v2_budget_tests floor)
     set_property(TEST arm64-jit-publication_gate APPEND PROPERTY LABELS tsan)
 
     # The C entry points the guest kernel calls live in the guest selector.

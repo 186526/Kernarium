@@ -5,8 +5,12 @@
  * budget they feed), the frame a host unwinder walks through translated
  * code, and the thunks every slab of the arena carries.
  */
+#include "jit_exclusive_run_support.hpp"
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/arm64/jit/v2/v2_indirect.hpp"
+#include "cpu/arm64/jit/v2/v2_patch_table.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
@@ -34,6 +38,7 @@ namespace arm64 = uml::cpu::arm64;
 namespace v2 = uml::cpu::arm64::jit::v2;
 using arm64::CpuState;
 using uml::cpu::arm64::jit::detail::ExecutableArena;
+using uml::cpu::arm64::jit::detail::PatchedPageSet;
 using v2::Event;
 using v2::ExitKind;
 using v2::UnitBuilder;
@@ -425,6 +430,179 @@ void a_step_enters_past_the_charge_and_retires_its_instructions()
 	const auto partial =
 		unpack(v2::enter(cpu, *fixture.tlb, fixture.context, branched, 5, true));
 	require(partial.retired == 2 && cpu.pc == 0x4f40'0000);
+}
+
+/* The AOT step never chains: a target that the unit's exit has been linked
+ * to is entered at its charge, which a step's budget fails, so the step
+ * returns at the target with only its own instructions retired. The units
+ * below are lowered as the compiler does (no second finish), and a site is
+ * patched as the dispatcher patches it, through the arena. */
+[[nodiscard]] const void *install_lowered(Fixture &fixture, UnitBuilder &unit)
+{
+	require(unit.ok());
+	const auto installed = v2::install(fixture.arena, unit.words(), unit.fixups());
+	require(installed.status == v2::InstallStatus::installed);
+	return installed.code;
+}
+
+/* The words of `unit` that are a patch word of an exit site, in order. */
+[[nodiscard]] std::vector<std::size_t> patch_sites(std::span<std::uint32_t> words)
+{
+	std::vector<std::size_t> sites;
+	for (std::size_t index = 0; index < words.size(); ++index)
+		if (words[index] == v2::site_nop)
+			sites.push_back(index);
+	return sites;
+}
+
+/* Links the site at `word` of the unit at `source` to `target` as the
+ * dispatcher does, through the link table and the arena's word writer. The
+ * units are `source_bytes` and `target_bytes` long. */
+struct UnitAt final {
+	const void *code;
+	std::uint32_t bytes;
+	std::uint64_t pc;
+};
+
+void link_site(Fixture &fixture, const UnitAt &source, std::size_t word,
+	       const UnitAt &target)
+{
+	v2::PatchTable table{8, 8, fixture.arena.base()};
+	/* The units of an arena are added in the order they lie in it. */
+	const bool source_first = source.code < target.code;
+	v2::UnitId ids[2]{};
+	for (const bool is_source : {source_first, !source_first}) {
+		const auto &unit = is_source ? source : target;
+		const auto id = table.add_unit({.key = unit.pc,
+						.entry = unit.code,
+						.code_bytes = unit.bytes,
+						.span_bytes = 4,
+						.needs = 0});
+		require(id != v2::no_unit);
+		ids[is_source ? 0 : 1] = id;
+		table.activate(id, 0, 1);
+	}
+	struct ArenaWriter final {
+		ExecutableArena *arena;
+		PatchedPageSet patched;
+	} arena_writer{&fixture.arena, {}};
+	const v2::WordWriter writer{
+		&arena_writer,
+		[](void *self, void *site, std::uint32_t word) noexcept {
+			auto &state = *static_cast<ArenaWriter *>(self);
+			return state.arena->patch_word(site, word, state.patched);
+		}};
+	require(table.link(writer, ids[0],
+			   static_cast<const std::uint32_t *>(source.code) + word,
+			   ids[1], 1) == v2::LinkOutcome::linked);
+}
+
+/* A one-word unit of an SVC at `pc`, which a dispatch runs and a step never
+ * reaches. */
+[[nodiscard]] UnitAt install_svc_unit(Fixture &fixture, std::uint64_t pc)
+{
+	UnitBuilder unit{pc, 1};
+	unit.exit(ExitKind::system_call, 0);
+	unit.finish();
+	const auto bytes = static_cast<std::uint32_t>(unit.words().size_bytes());
+	return {install_lowered(fixture, unit), bytes, pc};
+}
+
+[[nodiscard]] UnitAt install_unit(Fixture &fixture, UnitBuilder &unit)
+{
+	const auto bytes = static_cast<std::uint32_t>(unit.words().size_bytes());
+	return {install_lowered(fixture, unit), bytes, unit.pc()};
+}
+
+/* What a step and a dispatch do at a unit that leads to the SVC unit: the
+ * step returns at the target having run only the unit's own instruction, and
+ * the dispatch runs on into the SVC. */
+void require_step_stops_at_the_target(Fixture &fixture, const void *code,
+				      std::size_t length, std::uint64_t target_pc,
+				      CpuState state)
+{
+	auto cpu = state;
+	const auto step = unpack(
+		v2::enter(cpu, *fixture.tlb, fixture.context, code, length, true));
+	require(step.event == Event::continued && step.retired == 1);
+	require(cpu.pc == target_pc);
+	cpu = state;
+	const auto dispatch = fixture.run(code, cpu);
+	require(dispatch.event == Event::system_call && dispatch.retired == 2);
+	require(cpu.pc == target_pc + 4);
+}
+
+void an_aot_step_taken_to_a_linked_svc_returns_at_the_target()
+{
+	Fixture fixture;
+	const std::uint64_t target_pc = unit_pc + 8;
+	const auto target = install_svc_unit(fixture, target_pc);
+	/* cbnz x1, target: taken, to the SVC. */
+	const std::array<std::uint32_t, 1> words{0xb500'0041U};
+	UnitBuilder source{unit_pc, 1};
+	v2::lower_unit(source, words);
+	const auto sites = patch_sites(source.words());
+	/* The not-taken exit's patch word, then the taken one's. */
+	require(sites.size() == 2);
+	const auto linked = install_unit(fixture, source);
+	const auto *code = linked.code;
+	CpuState state{};
+	state.registers[1] = 1;
+	/* Unlinked, the step leaves through the link exit at the same place. */
+	{
+		auto cpu = state;
+		const auto step = unpack(
+			v2::enter(cpu, *fixture.tlb, fixture.context, code, 1, true));
+		require(step.event == Event::continued && step.retired == 1);
+		require(cpu.pc == target_pc);
+		require(fixture.context.site ==
+			static_cast<const std::uint32_t *>(code) + sites[1]);
+	}
+	link_site(fixture, linked, sites[1], target);
+	require_step_stops_at_the_target(fixture, code, 1, target_pc, state);
+}
+
+void an_aot_step_at_a_linked_end_returns_at_the_target()
+{
+	Fixture fixture;
+	const std::uint64_t target_pc = unit_pc + 4;
+	const auto target = install_svc_unit(fixture, target_pc);
+	/* add x0, x0, #1, the unit's only word: its end leads to the SVC. */
+	const std::array<std::uint32_t, 1> words{add_x0_one};
+	UnitBuilder source{unit_pc, 1};
+	v2::lower_unit(source, words);
+	const auto sites = patch_sites(source.words());
+	require(sites.size() == 1);
+	const auto linked = install_unit(fixture, source);
+	link_site(fixture, linked, sites[0], target);
+	require_step_stops_at_the_target(fixture, linked.code, 1, target_pc,
+					 CpuState{});
+}
+
+void an_aot_step_at_an_indirect_hit_returns_at_the_target()
+{
+	Fixture fixture;
+	const std::uint64_t target_pc = unit_pc + 0x40;
+	const auto target = install_svc_unit(fixture, target_pc);
+	/* br x16. */
+	const std::array<std::uint32_t, 1> words{0xd61f'0200U};
+	UnitBuilder source{unit_pc, 1};
+	v2::lower_unit(source, words);
+	const auto *code = install_lowered(fixture, source);
+	v2::IndirectTable table;
+	const auto tag = v2::indirect_tag_bits(1, 0);
+	require(table.train(target_pc, tag, target.code, 1));
+	fixture.context.itab = table.entries();
+	fixture.context.tag = tag;
+	CpuState state{};
+	state.registers[16] = target_pc;
+	require_step_stops_at_the_target(fixture, code, 1, target_pc, state);
+	/* Without the entry the probe misses, and the exit notes the miss. */
+	table.clear();
+	auto cpu = state;
+	const auto missed = fixture.run(code, cpu);
+	require(missed.event == Event::continued && missed.retired == 1 &&
+		cpu.pc == target_pc && fixture.context.indirect_miss != 0);
 }
 
 /* One call from translated code into the host, the way a later step's slow
@@ -1297,6 +1475,98 @@ void a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached()
 	}
 }
 
+/* An exclusive run resolves its write and its read translation before it
+ * takes the monitor, and the two must be one host address: a page whose
+ * halves of the TLB entry name different host pages (a write alias that is not
+ * the read mapping) leaves through the run's mismatch exit, which runs the
+ * load as the semantic instruction, with nothing of the run done. With one
+ * address the same words complete. */
+void an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit()
+{
+	using namespace uml::emulator::tests::a64;
+	const std::vector<std::uint32_t> words{
+		load_exclusive(3, false, 2, 1),
+		add_sub_immediate(true, false, false, 2, 2, 1),
+		store_exclusive(3, false, 4, 2, 1)};
+	require(v2::unit_length(words) == 3);
+	constexpr std::uint64_t guest_page = 0x6000'0000'1000ULL;
+	alignas(16384) static std::array<std::uint64_t, 4096> read_page;
+	alignas(16384) static std::array<std::uint64_t, 4096> write_page;
+	struct Row final {
+		bool different;
+	};
+	for (const auto row : {Row{false}, Row{true}}) {
+		read_page.fill(0);
+		write_page.fill(0);
+		constexpr std::size_t slot = 0x40U / 8U;
+		read_page[slot] = 0x1000;
+		write_page[slot] = 0x2000;
+		Fixture fixture;
+		fixture.context.entries.terminal = &recording_terminal;
+		terminal_seen = {};
+		terminal_event = Event::continued;
+		terminal_retired = 0;
+		UnitBuilder unit{unit_pc, 3};
+		v2::lower_unit(unit, words);
+		require(unit.ok());
+		const auto *code = fixture.install(unit);
+		require(fixture.context.sites.reserve_more(unit.sites().size()));
+		const auto base = reinterpret_cast<std::uint64_t>(code);
+		std::size_t terminal_only_sites = 0;
+		for (const auto &record : unit.sites()) {
+			v2::MemSite site;
+			site.pc = unit.pc() + 4U * record.index;
+			site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
+			site.instruction = record.instruction;
+			site.stub = base + 4U * record.stub_word;
+			site.resume = record.terminal_only ? 0U : base + 4U * record.resume_word;
+			site.helper = record.helper;
+			site.write = record.write;
+			site.span = record.span;
+			site.align = record.align;
+			site.sp_base = record.sp_base;
+			terminal_only_sites += record.terminal_only;
+			fixture.context.sites.add(site);
+		}
+		/* The mismatch exit has a terminal-only record: no refill resumes it. */
+		require(terminal_only_sites >= 1);
+		auto &entry = fixture.tlb->entries[(guest_page >> 12) &
+						   (uml::memory::tlb_entry_count - 1)];
+		entry.read_page = guest_page >> 12;
+		entry.read_data_minus_address =
+			reinterpret_cast<std::uintptr_t>(read_page.data()) - guest_page;
+		entry.write_page = guest_page >> 12;
+		entry.write_data_minus_address =
+			reinterpret_cast<std::uintptr_t>(row.different ? write_page.data()
+								      : read_page.data()) -
+			guest_page;
+		CpuState cpu = distinct_state();
+		cpu.registers[1] = guest_page + 0x40U;
+		cpu.registers[2] = 0x7777;
+		cpu.registers[4] = 0x8888;
+		cpu.pc = unit_pc;
+		const auto outcome = fixture.run(code, cpu);
+		if (!row.different) {
+			/* One host address: the run completed, and no exit was taken. */
+			require(terminal_seen.calls == 0);
+			require(outcome.event == Event::continued && outcome.retired == 3);
+			require(cpu.registers[2] == 0x1001 && cpu.registers[4] == 0);
+			require(read_page[slot] == 0x1001 && write_page[slot] == 0x2000);
+			continue;
+		}
+		/* Two: the load is the semantic instruction's, nothing ran before it
+		 * and neither page was touched. */
+		require(terminal_seen.calls == 1);
+		require(terminal_seen.helper == v2::Helper::exclusive);
+		require(terminal_seen.instruction == words[0]);
+		require(terminal_seen.pc == unit_pc);
+		require(terminal_seen.refund == 3);
+		require(outcome.event == Event::continued && outcome.retired == 0);
+		require(cpu.registers[2] == 0x7777 && cpu.registers[4] == 0x8888);
+		require(read_page[slot] == 0x1000 && write_page[slot] == 0x2000);
+	}
+}
+
 /* A failed requirement aborts; this names the row that was running. */
 const char *current_row = "";
 
@@ -1340,6 +1610,9 @@ int main(int argc, char **argv)
 	ROW(a_failed_charge_leaves_at_the_start_with_nothing_run);
 	ROW(a_full_unit_at_dispatch_start_runs_whole);
 	ROW(a_step_enters_past_the_charge_and_retires_its_instructions);
+	ROW(an_aot_step_taken_to_a_linked_svc_returns_at_the_target);
+	ROW(an_aot_step_at_a_linked_end_returns_at_the_target);
+	ROW(an_aot_step_at_an_indirect_hit_returns_at_the_target);
 	ROW(a_host_unwinder_walks_through_a_unit_by_its_frame_record);
 	ROW(a_signal_inside_a_unit_sees_the_frame_record);
 	ROW(a_unit_in_a_later_slab_exits_through_its_own_thunk);
@@ -1352,6 +1625,7 @@ int main(int argc, char **argv)
 	ROW(top_byte_ignore_probes_the_untagged_address);
 	ROW(a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached);
 	ROW(a_step_through_a_memory_unit_retires_what_it_runs);
+	ROW(an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

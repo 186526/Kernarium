@@ -173,12 +173,20 @@ of `v2/` where it can: the integer and the floating-point and Advanced SIMD
 data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
 ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
 the barriers and the system registers of the thread pointer and the
-floating-point state, and the branches, each branch ending its unit and
-returning to the dispatcher. A load or store probes the TLB inline; a miss
-refills and resumes in the unit, a crossing or a fault takes the legacy
-terminal helper, and a unit with stores runs as the legacy tracked variant
-while a reservation is held; the table of the stubs' records is bounded by
-the arena's size, and a unit that would pass it stays on the backend above.
+floating-point state, and the branches, each ending its unit. The dispatcher
+links a unit's direct exits to the units they lead to, patching only `nop` to
+`b` words through the arena's writer; an indirect branch probes a table of
+targets keyed by address space, mode and requirements; a change to guest code
+retires the units it touches and takes back the links to them; a full table
+of units recycles the cache when the next unit is compiled, and a full table
+of links at the next dispatch, each before any unit is entered. A
+load or store probes the TLB inline; a miss refills and resumes in the unit,
+a crossing or a fault takes the legacy terminal helper, and a unit with
+stores runs as the legacy tracked variant while a reservation is held; the
+table of the stubs' records is bounded by the arena's size, and a unit that
+would pass it stays on the backend above. The linking tables are charged to
+the executor's budget, and one whose budget cannot fund them beside the
+smallest code arena runs the legacy backend.
 Every other word, a guest in an SME mode, a single step and trapped floating
 point stay on that backend too, which is the default (`legacy`).
 

@@ -19,7 +19,10 @@
  *
  * A unit leaves by a branch to one of the exit entries of its slab's thunk
  * copy with the guest PC to resume at in x26 and its refund added to the
- * budget. The thunk is one run of position-independent code with no literal:
+ * budget. Two exits also note how the unit left, for the executor that
+ * enters the next unit: the link exit (x27 = the patch word of the exit
+ * site, stored in the context) and the indirect exit (a miss in the table of
+ * targets, stored in the context). The thunk is one run of position-independent code with no literal:
  * the C++ it calls is reached through the RuntimeContext in the frame.
  *
  * A memory access that misses the TLB leaves for the thunk's mem_slow entry
@@ -127,6 +130,9 @@ _uml_arm64_jit_v2_enter:
 	stp	x27, x28, [sp, #UML_V2_SLOT_HOST + 64]
 	stp	x0, x4, [sp, #UML_V2_SLOT_CPU]
 	str	x5, [sp, #UML_V2_SLOT_CTX]
+	/* The table an indirect branch probes, and the tag of its keys. */
+	ldp	x6, x7, [x5, #UML_V2_CTX_ITAB]
+	stp	x6, x7, [sp, #UML_V2_SLOT_ITAB]
 	/* The unit holds the guest's vectors in q0-q31 when the context says
 	 * so: the caller's d8-d15 are kept first, and every exit stores the
 	 * file back. */
@@ -195,6 +201,17 @@ _uml_arm64_jit_v2_enter:
 	.private_extern _uml_arm64_jit_v2_thunk
 	.globl	_uml_arm64_jit_v2_thunk
 _uml_arm64_jit_v2_thunk:
+/* x26 = the guest PC, x27 = the patch word of the site the unit left by. */
+Lv2_exit_link:
+	ldr	x28, [sp, #UML_V2_SLOT_CTX]
+	str	x27, [x28, #UML_V2_CTX_SITE]
+	b	Lv2_exit_continued
+/* x26 = the guest PC the indirect branch named. */
+Lv2_exit_indirect:
+	ldr	x28, [sp, #UML_V2_SLOT_CTX]
+	mov	x27, #1
+	str	x27, [x28, #UML_V2_CTX_INDIRECT]
+	b	Lv2_exit_continued
 Lv2_exit_system_call:
 	mov	w27, #UML_GADGET_EVENT_SYSCALL
 	b	Lv2_exit
@@ -348,3 +365,5 @@ _uml_arm64_jit_v2_thunk_layout:
 	.long	Lv2_exit_illegal - _uml_arm64_jit_v2_thunk
 	.long	Lv2_exit_breakpoint - _uml_arm64_jit_v2_thunk
 	.long	Lv2_mem_slow - _uml_arm64_jit_v2_thunk
+	.long	Lv2_exit_link - _uml_arm64_jit_v2_thunk
+	.long	Lv2_exit_indirect - _uml_arm64_jit_v2_thunk

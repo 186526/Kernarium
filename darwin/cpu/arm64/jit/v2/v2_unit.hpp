@@ -207,7 +207,31 @@ namespace encode {
 	return 0x3700'0000U | ((bit >> 5U) << 31U) | ((bit & 31U) << 19U) | rt;
 }
 
+/* x[rd] = x[rn] | x[rm]. */
+[[nodiscard]] constexpr std::uint32_t orr_x(unsigned rd, unsigned rn,
+					    unsigned rm) noexcept
+{
+	return 0xaa00'0000U | (rm << 16U) | (rn << 5U) | rd;
+}
+
+/* BR x[rn]. */
+[[nodiscard]] constexpr std::uint32_t branch_register(unsigned rn) noexcept
+{
+	return 0xd61f'0000U | (rn << 5U);
+}
+
+/* ADR x[rd], the word `words` before this one (a negative or zero distance
+ * of at most a megabyte). */
+[[nodiscard]] constexpr std::uint32_t address_behind(unsigned rd,
+						     unsigned words) noexcept
+{
+	const auto bytes = static_cast<std::uint32_t>(-static_cast<int>(4U * words)) &
+			   0x1f'ffffU;
+	return 0x1000'0000U | ((bytes & 3U) << 29U) | ((bytes >> 2U) << 5U) | rd;
+}
+
 inline constexpr std::uint32_t branch = 0x1400'0000U;
+inline constexpr std::uint32_t nop = 0xd503'201fU;
 
 } // namespace encode
 
@@ -293,6 +317,15 @@ public:
 	{
 		return fp_environment_;
 	}
+	/* Whether the unit puts guest registers or flags back from CpuState on a
+	 * path out (a fused exclusive run's side exit): CpuState is where a
+	 * dispatch left them, so only a dispatch may enter the unit, not a link
+	 * or an indirect hit. */
+	[[nodiscard]] bool restores_entry_state() const noexcept
+	{
+		return restores_entry_state_;
+	}
+	void note_restores_entry_state() noexcept { restores_entry_state_ = true; }
 	void note_vectors() noexcept { vectors_ = true; }
 	void note_fp_environment() noexcept
 	{
@@ -329,6 +362,18 @@ public:
 	void exit(ExitKind kind, std::uint32_t index,
 		  std::uint64_t target = 0) noexcept;
 	void exit_register(ExitKind kind, std::uint32_t index) noexcept;
+	/* A leaving exit that a link can patch (ExitKind::end and conditional, to
+	 * a target that is a constant): its refund, then a `nop` that becomes a
+	 * branch to the target's unit, then the exit of exit() that names the
+	 * site in x27 and goes to the thunk's link exit. */
+	void link_exit(ExitKind kind, std::uint32_t index,
+		       std::uint64_t target) noexcept;
+	/* A leaving indirect branch through the host register `host` (not a
+	 * scratch register, and not one that is written before the branch): the
+	 * probe of the table of targets, the branch to what it names, and, on a
+	 * miss, the exit with the target as the PC and the miss noted. */
+	void exit_indirect(ExitKind kind, std::uint32_t index,
+			   unsigned host) noexcept;
 
 	/* Records the cold stub of a memory access: the conditional branches at
 	 * words `first`, `second` and `third` (each but the first is no_word
@@ -365,6 +410,7 @@ private:
 	bool tbi_{};
 	bool vectors_{};
 	bool fp_environment_{};
+	bool restores_entry_state_{};
 	bool failed_{true};
 };
 

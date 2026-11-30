@@ -397,7 +397,8 @@ void lower_exclusive_run(UnitBuilder &unit, std::span<const std::uint32_t> words
 	unit.emit(encode::store_x(31, t0, exclusive_key_offset));
 	unit.emit(store_byte_zero(t0, reservation_cleared));
 	unit.note_store(store_index);
-	unit.exit(ExitKind::end, store_index, unit.pc() + 4U * run.length);
+	unit.link_exit(ExitKind::end, store_index,
+		       unit.pc() + 4U * run.length);
 
 	/* A branch of the run left it: the attempt is discarded. The registers it
 	 * wrote and the flags it set are put back from CpuState, where the unit's
@@ -406,6 +407,7 @@ void lower_exclusive_run(UnitBuilder &unit, std::span<const std::uint32_t> words
 	 * the semantic instruction. */
 	std::uint16_t rollback_exit = no_word;
 	if (run.side_exits) {
+		unit.note_restores_entry_state();
 		for (std::size_t index = 0; index < leaving_count; ++index)
 			unit.bind_forward(leaving[index]);
 		unit.emit(clrex);

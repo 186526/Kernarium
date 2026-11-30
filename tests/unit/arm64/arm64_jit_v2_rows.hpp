@@ -70,7 +70,8 @@ public:
 		const std::vector<std::uint32_t> &words,
 		std::size_t pages = data_pages, bool writable = true,
 		std::size_t code_pages = 1, std::size_t code_offset = 0)
-		: generation_{generation}, pages_{pages}, code_{code_pages},
+		: generation_{generation}, pages_{pages}, code_pages_{code_pages},
+		  code_{code_pages},
 		  data_{pages},
 		  code_mapping_{generation, code_base, code_, code_pages},
 		  data_mapping_{generation, data_base, data_, pages,
@@ -116,9 +117,22 @@ public:
 		code_.put32(offset, word);
 	}
 
+	/* The whole address space flushed and the code mapped again: the change
+	 * that no range can name (`put_code32` first changes what is mapped). */
+	void flush_and_remap_code()
+	{
+		require(darwin_uml_static_vm_flush_generation(generation_) == 0);
+		require(darwin_uml_static_vm_activate(generation_) == 0);
+		require(darwin_uml_static_vm_map(
+				reinterpret_cast<void *>(code_base), code_.descriptor(), 0,
+				code_pages_ * page, PROT_READ | PROT_WRITE | PROT_EXEC, 1,
+				1) == 0);
+	}
+
 private:
 	unsigned long generation_;
 	std::size_t pages_;
+	std::size_t code_pages_;
 	JitBacking code_;
 	JitBacking data_;
 	JitMapping code_mapping_;
@@ -140,6 +154,19 @@ struct V2Counts final {
 	std::uint64_t terminals{};
 	/* The accesses that missed the TLB and refilled it. */
 	std::uint64_t refills{};
+	/* The links between units (jit_executor.hpp). */
+	std::uint64_t links{};
+	std::uint64_t link_refusals{};
+	std::uint64_t link_site_exits{};
+	std::uint64_t indirect_misses{};
+	std::uint64_t indirect_trains{};
+	std::uint64_t edge_pool_resets{};
+	std::uint64_t unit_pool_resets{};
+	std::uint64_t ranged_passes{};
+	std::uint64_t units_retired{};
+	std::uint64_t link_wipes{};
+	std::uint64_t retired_lookups{};
+	std::uint64_t indirect_clears{};
 };
 
 [[nodiscard]] inline V2Counts counts_of(const JitExecutor &executor)
@@ -155,7 +182,19 @@ struct V2Counts final {
 		diagnostics.validation_mismatches,
 		diagnostics.arena_resets,
 		diagnostics.v2_terminals,
-		diagnostics.v2_refills};
+		diagnostics.v2_refills,
+		diagnostics.v2_links_made,
+		diagnostics.v2_link_refusals,
+		diagnostics.v2_link_site_exits,
+		diagnostics.v2_indirect_misses,
+		diagnostics.v2_indirect_trains,
+		diagnostics.v2_edge_pool_resets,
+		diagnostics.v2_unit_pool_resets,
+		diagnostics.v2_ranged_passes,
+		diagnostics.v2_units_retired,
+		diagnostics.v2_link_wipes,
+		diagnostics.v2_retired_lookups,
+		diagnostics.v2_indirect_clears};
 }
 
 [[nodiscard]] inline V2Counts operator-(const V2Counts &after, const V2Counts &before)
@@ -170,7 +209,19 @@ struct V2Counts final {
 		after.mismatches - before.mismatches,
 		after.arena_resets - before.arena_resets,
 		after.terminals - before.terminals,
-		after.refills - before.refills};
+		after.refills - before.refills,
+		after.links - before.links,
+		after.link_refusals - before.link_refusals,
+		after.link_site_exits - before.link_site_exits,
+		after.indirect_misses - before.indirect_misses,
+		after.indirect_trains - before.indirect_trains,
+		after.edge_pool_resets - before.edge_pool_resets,
+		after.unit_pool_resets - before.unit_pool_resets,
+		after.ranged_passes - before.ranged_passes,
+		after.units_retired - before.units_retired,
+		after.link_wipes - before.link_wipes,
+		after.retired_lookups - before.retired_lookups,
+		after.indirect_clears - before.indirect_clears};
 }
 
 struct Result final {
@@ -342,14 +393,16 @@ struct Twice final {
 }
 
 /* Whether v2 ran the program's words from its cache: no unit compiled, none
- * refused, and the units that ran cold ran again. */
+ * refused, and the units that ran cold ran again (a unit the cold run linked
+ * is entered with the unit before it, so the warm run dispatches no more). */
 inline void require_v2_ran_warm(const Twice &runs, std::size_t instructions)
 {
 	require_v2_ran(runs.v2_cold, instructions);
 	require(runs.v2_warm.v2_counts.units == 0);
 	require(runs.v2_warm.v2_counts.refused == 0);
-	require(runs.v2_warm.v2_counts.dispatches ==
+	require(runs.v2_warm.v2_counts.dispatches <=
 		runs.v2_cold.v2_counts.dispatches);
+	require(runs.v2_warm.v2_counts.dispatches != 0);
 	require(runs.v2_cold.v2_counts.dispatches != 0);
 }
 

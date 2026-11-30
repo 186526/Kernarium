@@ -19,6 +19,7 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
 	store_mask_ = 0;
 	vectors_ = false;
 	fp_environment_ = false;
+	restores_entry_state_ = false;
 	pc_ = pc;
 	length_ = length;
 	tbi_ = tbi;
@@ -123,6 +124,76 @@ void UnitBuilder::exit(ExitKind kind, std::uint32_t index,
 void UnitBuilder::exit_register(ExitKind kind, std::uint32_t index) noexcept
 {
 	branch_to_exit(kind, index);
+}
+
+void UnitBuilder::link_exit(ExitKind kind, std::uint32_t index,
+			    std::uint64_t target) noexcept
+{
+	const auto row = exit_row(kind);
+	if (!thunk_has_exit(row.event) || row.resume != Resume::target) {
+		failed_ = true;
+		return;
+	}
+	const auto refund = exit_refund(kind, static_cast<std::uint32_t>(length_),
+					index);
+	if (refund != 0)
+		emit(encode::add_immediate(host_budget, host_budget, refund));
+	/* The word a link patches: while it is a nop, the unit goes on to leave. */
+	const auto patch = count_;
+	emit(encode::nop);
+	load_constant(scratch0, exit_resume_pc(kind, pc_, index, target));
+	emit(encode::address_behind(scratch1,
+				    static_cast<unsigned>(count_ - patch)));
+	const auto word = count_;
+	emit(encode::branch);
+	if (!fixups_.add({.word = static_cast<std::uint16_t>(word),
+			  .kind = FixupKind::branch26, .external = true,
+			  .target = thunk_link_offset()}))
+		failed_ = true;
+}
+
+static_assert(indirect_entry_count == 4096 && sizeof(IndirectEntry) == 16,
+	      "the probe's index is 12 bits and its entries 16 bytes");
+
+void UnitBuilder::exit_indirect(ExitKind kind, std::uint32_t index,
+				unsigned host) noexcept
+{
+	const auto row = exit_row(kind);
+	if (!thunk_has_exit(row.event) || row.resume != Resume::target ||
+	    !guest_in_host(host)) {
+		failed_ = true;
+		return;
+	}
+	const auto refund = exit_refund(kind, static_cast<std::uint32_t>(length_),
+					index);
+	if (refund != 0)
+		emit(encode::add_immediate(host_budget, host_budget, refund));
+	/* T0, T1, T2 are the scratch registers. The key is the target with the
+	 * dispatch's tag, which no target with bits above 47 can equal, and a
+	 * misaligned target differs in its low bits from any key that was
+	 * trained; an entry that was never trained or was cleared is zero, and
+	 * the tag is not. No instruction here sets the flags. */
+	emit(encode::load_pair(scratch0, scratch2, 31, UML_V2_SLOT_ITAB));
+	emit(encode::ubfx(scratch1, host, 48, 16));
+	const auto high = emit_forward(encode::compare_nonzero(scratch1),
+				       FixupKind::condition19);
+	emit(encode::ubfx(scratch1, host, 2, 12));
+	emit(encode::add_shifted(scratch0, scratch0, scratch1, 4));
+	emit(encode::orr_x(scratch2, scratch2, host));
+	emit(encode::load_pair(scratch1, scratch0, scratch0, 0));
+	emit(encode::eor_shifted_right(scratch1, scratch1, scratch2, 0));
+	const auto differs = emit_forward(encode::compare_nonzero(scratch1),
+					  FixupKind::condition19);
+	emit(encode::branch_register(scratch0));
+	bind_forward(high);
+	bind_forward(differs);
+	emit(encode::move_x(scratch0, host));
+	const auto word = count_;
+	emit(encode::branch);
+	if (!fixups_.add({.word = static_cast<std::uint16_t>(word),
+			  .kind = FixupKind::branch26, .external = true,
+			  .target = thunk_indirect_offset()}))
+		failed_ = true;
 }
 
 void UnitBuilder::add_site(std::uint16_t first, std::uint16_t second,

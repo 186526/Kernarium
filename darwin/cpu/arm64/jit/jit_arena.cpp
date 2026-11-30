@@ -235,6 +235,41 @@ void ExecutableArena::deactivate_links(
 	}
 }
 
+bool ExecutableArena::patch_word(void *address, std::uint32_t word,
+				 PatchedPageSet &patched) noexcept
+{
+	auto *at = static_cast<std::byte *>(address);
+	auto *start = static_cast<std::byte *>(mapping_);
+	if (start == nullptr || at < start)
+		return false;
+	const auto offset = static_cast<std::size_t>(at - start);
+	if ((offset & 3U) != 0 || offset > used_ || used_ - offset < sizeof(word))
+		return false;
+	jit_memory::set_writable(true);
+	__atomic_store_n(reinterpret_cast<std::uint32_t *>(writable_ + offset),
+			 word, __ATOMIC_RELAXED);
+	jit_memory::set_writable(false);
+	jit_memory::invalidate_instruction_cache(at, sizeof(word));
+	/* A page that was given back holds an entry again. */
+	if (offset < retired_) {
+		const auto page =
+			static_cast<std::uint32_t>(offset / jit_memory::host_page_bytes);
+		if (!patched.contains(page) && patched.add(page))
+			give_back_patched(patched);
+	}
+	return true;
+}
+
+void ExecutableArena::give_back_patched(PatchedPageSet &patched) noexcept
+{
+	for (std::size_t index = 0; index < patched.size(); ++index)
+		jit_memory::retire_written_pages(
+			static_cast<std::byte *>(mapping_) +
+				std::size_t{patched.page(index)} * jit_memory::host_page_bytes,
+			jit_memory::host_page_bytes);
+	patched.clear();
+}
+
 void ExecutableArena::retire_completed() noexcept
 {
 	const auto done = used_ - used_ % jit_memory::host_page_bytes;

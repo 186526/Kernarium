@@ -74,7 +74,11 @@ static_assert(UML_V2_SLOT_HOST + 8 * 10 == UML_V2_SLOT_CTX);
 static_assert(UML_V2_SLOT_SITE == UML_V2_SLOT_CTX + 8);
 static_assert(UML_V2_SLOT_FLAGS == UML_V2_SLOT_SITE + 8);
 static_assert(UML_V2_SLOT_SPILL == UML_V2_SLOT_FLAGS + 8);
-static_assert(UML_V2_SLOT_SPILL + 8 <= UML_V2_SLOT_D8);
+static_assert(UML_V2_SLOT_SPILL + 8 <= UML_V2_SLOT_ITAB);
+static_assert(UML_V2_SLOT_TAG == UML_V2_SLOT_ITAB + 8);
+static_assert(UML_V2_SLOT_TAG + 8 <= UML_V2_SLOT_D8);
+/* ldp reaches the pair from sp. */
+static_assert(UML_V2_SLOT_ITAB % 8 == 0 && UML_V2_SLOT_ITAB <= 504);
 static_assert(UML_V2_SLOT_D8 % 16 == 0 && UML_V2_SLOT_D8 > UML_V2_SLOT_FLAGS);
 static_assert(UML_V2_SLOT_D8 + 8 * 8 == UML_V2_FRAME_BYTES);
 static_assert(offsetof(CpuState, vectors) == UML_GADGET_CPU_V0);
@@ -228,5 +232,28 @@ struct ExitRow final {
 /* Where the entry of the memory slow path begins in the thunk copy: the
  * stub of a memory access branches to it (v2_trampolines.S). */
 [[nodiscard]] std::uint32_t thunk_memory_slow_offset() noexcept;
+
+/* An entry of the table of indirect targets that an indirect branch probes:
+ * its key is the guest target with the dispatch's tag (a nonzero value in the
+ * bits above 47, which no guest address has), and the unit's host entry. The
+ * probe indexes the table by the target's bits 13:2 and takes 16 bytes an
+ * entry. */
+struct alignas(16) IndirectEntry final {
+	std::uint64_t key{};
+	std::uint64_t entry{};
+};
+inline constexpr std::size_t indirect_entry_count = 4096;
+static_assert(sizeof(IndirectEntry) == 16);
+
+/* A table that names no target, which a context that has no links probes. */
+[[nodiscard]] const IndirectEntry *empty_indirect_table() noexcept;
+
+/* Where the two exits that note how they left begin in the thunk copy. Both
+ * leave as a continued exit does, with the guest PC to resume at in x26: the
+ * link exit of a site whose patch word is in x27 (the executor links the
+ * site when the PC's unit exists), and the exit of an indirect branch that
+ * missed the table of targets. */
+[[nodiscard]] std::uint32_t thunk_link_offset() noexcept;
+[[nodiscard]] std::uint32_t thunk_indirect_offset() noexcept;
 
 } // namespace uml::cpu::arm64::jit::v2

@@ -37,22 +37,28 @@ using ::uml::cpu::JitBackend;
  * runs under the legacy backend and under the v2 backend, whose fused run is
  * the unit up to and including the store-exclusive, the retry being the next
  * unit. The v2 workers' executors count the entries into fused runs, so that
- * a native worker is required to have entered some, and under a held
- * reservation to have entered none and run its units as tracked variants.
+ * a native worker is required to have entered some on the shared word
+ * after its private warm-up (the difference of the counts), and under a
+ * held reservation to have entered none and run its units as tracked
+ * variants.
  */
 
 namespace {
 
 using namespace a64;
 
-/* The backend of the executors the workers run. */
+/* The backend of the executors the workers run, and whether a v2 executor
+ * links its units: an unlinked v2 executor enters every unit by a dispatch,
+ * so its count of the entries into fused runs is of their executions, and a
+ * linked one is the same rows under the links the dispatcher makes. */
 JitBackend backend_under_test = JitBackend::legacy;
+bool links_under_test = false;
 
 /* The workers' executors count what v2 does with the fused runs. */
 [[nodiscard]] arm64::JitExecutor make_executor() {
   return arm64::JitExecutor{
       arm64::JitExecutorOptions{.jit_backend = backend_under_test},
-      arm64::JitExecutorDiagnosticsOptions{}};
+      arm64::JitExecutorDiagnosticsOptions{.v2_links = links_under_test}};
 }
 
 /* The widest block that retires a whole sequence of `length` words with its
@@ -63,10 +69,11 @@ JitBackend backend_under_test = JitBackend::legacy;
 }
 
 /* Whether the widest block a native worker retired is the whole sequence: a
- * legacy block may chain a second pass, and a v2 unit is the run and no more,
- * which is also how a v2 executor that ran the legacy path would be told. */
+ * legacy block may chain a second pass, a linked v2 chain may run on past it,
+ * and an unlinked v2 unit is the run and no more, which is also how a v2
+ * executor that ran the legacy path would be told. */
 [[nodiscard]] bool native_widest(std::size_t widest, std::size_t length) {
-  return backend_under_test == JitBackend::v2
+  return backend_under_test == JitBackend::v2 && !links_under_test
              ? widest == whole_sequence(length)
              : widest >= whole_sequence(length);
 }
@@ -120,11 +127,27 @@ struct Stats final {
   std::uint64_t tracked_variants{};
 };
 
-void count_v2(const arm64::JitExecutor &executor, Stats &stats) {
+/* What a v2 executor has counted so far. */
+struct V2Counts final {
+  std::uint64_t fused_entries{};
+  std::uint64_t tracked_variants{};
+};
+
+[[nodiscard]] V2Counts snapshot_v2(const arm64::JitExecutor &executor) {
   const auto diagnostics = executor.cache_validation_diagnostics();
-  stats.fused_entries = diagnostics.v2_exclusive_run_entries;
-  stats.tracked_variants = diagnostics.v2_handoffs_tracked +
-                           diagnostics.v2_handoffs_tracked_single;
+  return {diagnostics.v2_exclusive_run_entries,
+          diagnostics.v2_handoffs_tracked +
+              diagnostics.v2_handoffs_tracked_single};
+}
+
+/* What the executor counted since `warm`, the snapshot taken after its
+ * private warm-up: the warm-up runs the same words on a word of the worker's
+ * own, so the counts of the whole run say nothing of the shared work. */
+void count_v2(const arm64::JitExecutor &executor, const V2Counts &warm,
+              Stats &stats) {
+  const auto now = snapshot_v2(executor);
+  stats.fused_entries = now.fused_entries - warm.fused_entries;
+  stats.tracked_variants = now.tracked_variants - warm.tracked_variants;
 }
 
 /* The guest of one row: code at the start of the first page, data on the
@@ -296,6 +319,7 @@ void lock_worker(World &world, const LockFamily &family, std::size_t index,
     (void)run_to_call(executor, memory, cpu, generation, 1U);
   }
   require((backing.get32(own - base) & family.mask) == 0U);
+  const auto warm = snapshot_v2(executor);
   for (unsigned round = 0; round < rounds; ++round) {
     start.arrive_and_wait();
     for (unsigned step = 0; step < batch; ++step) {
@@ -331,7 +355,7 @@ void lock_worker(World &world, const LockFamily &family, std::size_t index,
       ++stats.operations;
     }
   }
-  count_v2(executor, stats);
+  count_v2(executor, warm, stats);
   executor.end_execution();
 }
 
@@ -364,6 +388,7 @@ void counter_worker(World &world, const CounterFamily &family,
   cpu.registers[0] = family.initial + 1U;
   (void)run_to_call(executor, memory, cpu, generation, 1U);
   require((cpu.nzcv & zero_flag) != 0U);
+  const auto warm = snapshot_v2(executor);
   std::uint64_t expected = family.initial;
   for (unsigned round = 0; round < rounds; ++round) {
     start.arrive_and_wait();
@@ -394,7 +419,7 @@ void counter_worker(World &world, const CounterFamily &family,
       }
     }
   }
-  count_v2(executor, stats);
+  count_v2(executor, warm, stats);
   executor.end_execution();
 }
 
@@ -592,6 +617,7 @@ void pair_worker(World &world, std::size_t index, std::barrier<> &start,
   cpu.pc = base + (forced ? 0x100U : 0U);
   cpu.registers[0] = own;
   (void)run_to_call(executor, memory, cpu, generation, 1U);
+  const auto warm = snapshot_v2(executor);
   for (unsigned round = 0; round < rounds; ++round) {
     start.arrive_and_wait();
     for (unsigned step = 0; step < batch; ++step) {
@@ -603,7 +629,7 @@ void pair_worker(World &world, std::size_t index, std::barrier<> &start,
       ++stats.operations;
     }
   }
-  count_v2(executor, stats);
+  count_v2(executor, warm, stats);
   executor.end_execution();
 }
 
@@ -682,6 +708,7 @@ constexpr std::uint64_t upper_value = 0x1122'3344'5566'7788ULL;
   cpu.pc = base;
   cpu.registers[0] = data + 0x100U;
   (void)run_to_call(executor, memory, cpu, generation, 1U);
+  const auto warm = snapshot_v2(executor);
   if (striker)
     strikes = std::thread{[&] {
       while (!stop.load(std::memory_order_relaxed))
@@ -699,7 +726,7 @@ constexpr std::uint64_t upper_value = 0x1122'3344'5566'7788ULL;
   if (strikes.joinable())
     strikes.join();
   Stats counted;
-  count_v2(executor, counted);
+  count_v2(executor, warm, counted);
   require(backend_under_test != JitBackend::v2 || counted.fused_entries > 0U);
   executor.end_execution();
   require(world.backing().get64(pair_offset) == operations);
@@ -734,8 +761,11 @@ constexpr std::array<Config, 5> configurations{{
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 10));
-  for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-    backend_under_test = backend;
+  /* The legacy backend, v2 with every unit entered by a dispatch, and v2
+   * with the links the dispatcher makes. */
+  for (const auto variant : {0, 1, 2}) {
+    backend_under_test = variant == 0 ? JitBackend::legacy : JitBackend::v2;
+    links_under_test = variant == 2;
     for (const auto &config : configurations) {
       lock_row(j_lock, config);
       lock_row(l_lock, config);
