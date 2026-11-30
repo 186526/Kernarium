@@ -19,6 +19,7 @@
 // (`UML_GPU_HELD_REQUEST_LOG`).
 #include "held_gate_support.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -38,6 +39,25 @@ const HeldSetup creationsSucceed {
     .renderer = [](FenceHoldingRenderer& renderer) { renderer.setCreationsSucceed(true); },
     .beforeHold = {},
 };
+
+/* The contexts of "another app" for the rows below, made before the gate
+ * closes. */
+HeldSetup withOtherContexts()
+{
+    HeldSetup setup = creationsSucceed;
+    setup.beforeHold = [](OpenGate& open) {
+        (void)sendOpen(open, contextCreate(otherContextA));
+        (void)sendOpen(open, contextCreate(otherContextB));
+    };
+    return setup;
+}
+
+/* An inline write into a buffer, which reads the guest's pages, is a request
+ * that stays parked however much else the device learns to keep. */
+[[nodiscard]] std::vector<std::uint8_t> parkedSubmit(std::uint32_t context)
+{
+    return submitOf(context, 0, {virglCommand(8, 0), virglCommand(9, 0)});
+}
 
 /* A fenced SUBMIT_3D with no commands in it asks the host for nothing but the
  * fence. It is answered while the gate is closed, with its fence, so that the
@@ -112,12 +132,15 @@ void aTeardownIsAnsweredWhileHeld()
     }, setup);
 }
 
-/* A request the device leaves in its ring keeps the ones behind it, which it
- * could answer, in order: the transfer waits, and the creation of a resource,
- * a draw, a sync and a teardown sent after it wait with it, and all run, in
- * the order they were sent, when the gate opens, the context still there for
- * the submissions and the teardown last. */
-void aWaitingRequestKeepsTheOnesBehindItInOrder()
+/* A request the device cannot answer while the gate is closed is taken out of
+ * its ring, and the requests behind it that the device can answer are
+ * answered: the creation of a resource, a draw, a sync and a teardown sent
+ * after a transfer do not wait for it. They run, with the transfer in the
+ * place it came in, when the gate opens, in the order they were sent, the
+ * context still there for the submissions and the teardown last.
+ * Mutant: the device does not park (the server leaves the transfer in its
+ * ring with everything behind it, as before). */
+void theRequestsBehindAParkedOneAreAnsweredAndRunInItsOrder()
 {
     withClosedGate([](Held& held) {
         const auto transfer = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
@@ -125,12 +148,308 @@ void aWaitingRequestKeepsTheOnesBehindItInOrder()
         const auto draw = send(held, fencedDraw(heldContextId, heldFenceId));
         const auto sync = send(held, fencedEmptySubmit(heldContextId, heldFenceId + 1));
         const auto destroy = send(held, contextDestroy(heldContextId));
-        requireNoAnswer(held, "a request was answered while an earlier one waited");
-        releaseAndRequireAnswersInOrder(held, {transfer, create, draw, sync, destroy});
+        requireAnsweredWithoutTheGpu(held, 4,
+            "the requests behind a parked one were not answered while the gate was closed");
+        requireAnswersInOrder(held, {create, draw, sync, destroy});
+        require(held.guest.responseTo(draw).fenceId == heldFenceId &&
+                    held.guest.responseTo(sync).fenceId == heldFenceId + 1,
+                "the fences of the answered requests are not the requests'");
+        held.renderer.retireFences();
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 5; });
+        settle(held.socket);
+        require(held.answered() == 5, "a request was answered twice");
+        requireAnswersInOrder(held, {create, draw, sync, destroy, transfer});
         require(held.renderer.submissions() == 2 && held.renderer.contextsDestroyed() == 1);
+        /* The transfer ran first, as it was sent first: the resource it names
+         * did not exist yet, so it was refused and the renderer was not asked. */
+        require(held.guest.responseType(transfer) == GpuResponse::errorInvalidResource,
+                "the transfer did not run before the creation that was sent after it");
         require(held.guest.responseType(destroy) == GpuResponse::okNoData,
                 "the teardown did not find its context once the gate opened");
     });
+}
+
+/* What a person's phone showed: a client's first requests of a new rendering
+ * context (a PIPE_RESOURCE_CREATE submission, the blob that names it) wait
+ * for the gate to open, as every request that makes something the device has
+ * no record of does, and the glFinish of two other apps' render threads and a
+ * teardown behind them are answered with their fences while the gate is
+ * closed, with nothing asked of the renderer. Everything runs in the order it
+ * was sent when the gate opens, and the pair is answered then.
+ * Mutant: the device keeps the pipe resource and the blob. */
+void aNewClientsFirstRequestsWaitAndTheGlFinishBehindThemIsAnswered()
+{
+    const auto text = captureStdout([] {
+        withClosedGate([](Held& held) {
+            const auto head = send(held, pipeResourceCreateSubmit(heldContextId, 30));
+            const auto blob = send(held, resourceCreateBlob(heldContextId, 30, 30));
+            const auto finishA = send(held, glFinishSubmit(otherContextA, heldFenceId));
+            const auto finishB = send(held, glFinishSubmit(otherContextB, heldFenceId + 1));
+            const auto endA = send(held, contextDestroy(otherContextA));
+            requireAnsweredWithoutTheGpu(held, 3,
+                "a request behind a new client's first requests was not answered while held, or they were");
+            requireAnswersInOrder(held, {finishA, finishB, endA});
+            require(held.guest.responseTo(finishA).fenceId == heldFenceId &&
+                        held.guest.responseTo(finishB).fenceId == heldFenceId + 1 &&
+                        (held.guest.responseTo(finishA).flags & protocol::gpuFlagFence) != 0,
+                    "a glFinish was not answered with its fence");
+            held.gate.release();
+            awaitCondition([&] { return held.answered() == 5; });
+            settle(held.socket);
+            require(held.answered() == 5, "a request was answered twice");
+            requireAnswersInOrder(held, {finishA, finishB, endA, head, blob});
+            const auto events = held.events();
+            std::string seen;
+            for (const auto& event : events)
+                seen += event + "; ";
+            require((events == Events {
+                        "submit 3", "createBlob 30", "submit 5", "submit 6", "destroyContext 5"}),
+                    "the requests did not run in the order they were sent: " + seen);
+        }, withOtherContexts());
+    });
+    require(text.find("held requests: waited=2 ") != std::string::npos,
+            "the pair did not wait: " + text);
+}
+
+/* What the browser of a phone showed: another app's fenced submission waits
+ * (a context's inline write, which reads the guest's pages), and a client's
+ * first requests in another context arrive behind it: they wait too, and
+ * nothing is answered while the gate is closed, so that the client does not
+ * go on to draw for as long as the gate stays closed. Everything runs in the
+ * order it was sent, and is answered, when the gate opens.
+ * Mutant: the device keeps the pipe resource and the blob, which it answers
+ * behind the parked submission although it carries no fence. */
+void aNewClientsFirstRequestsWaitBehindAFencedParkedRequest()
+{
+    withClosedGate([](Held& held) {
+        const auto head = send(held, submitOf(
+            otherContextA, heldFenceId, {virglCommand(8, 0), virglCommand(9, 0)}));
+        const auto made = send(held, pipeResourceCreateSubmit(otherContextB, 40));
+        const auto blob = send(held, resourceCreateBlob(otherContextB, 40, 40));
+        requireNoAnswer(held,
+            "a fenced request, or a client's first requests behind it, was answered while held");
+        require(held.events().empty(), "a request ran while the gate was closed");
+        held.renderer.retireFences();
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 3; });
+        settle(held.socket);
+        require(held.answered() == 3, "a request was answered twice");
+        /* The fenced one is answered when its fence retires, the others when
+         * they run: each is answered once, and they ran as they were sent. */
+        std::vector<std::size_t> answered;
+        for (std::size_t position = 0; position < 3; ++position)
+            answered.push_back(held.guest.controlUsedHead(held.answeredAtHold + position) / 2U);
+        std::sort(answered.begin(), answered.end());
+        require((answered == std::vector<std::size_t> {head, made, blob}),
+                "a request was not answered once the gate opened");
+        require(held.guest.responseTo(head).fenceId == heldFenceId,
+                "the fenced request was not answered with its fence");
+        const auto events = held.events();
+        std::string seen;
+        for (const auto& event : events)
+            seen += event + "; ";
+        require((events == Events {"submit 5", "fence 5", "submit 6", "createBlob 40"}),
+                "the requests did not run in the order they were sent: " + seen);
+    }, withOtherContexts());
+}
+
+/* A request that stays waiting (a readback is one) is taken out of its ring,
+ * and the glFinish of two other apps' render threads and a teardown behind it
+ * are answered with their fences while the gate is closed, with nothing asked
+ * of the renderer. Everything runs in the order it was sent when the gate
+ * opens.
+ * Mutant: the device does not park. */
+void aTeardownBehindAParkedRequestIsAnswered()
+{
+    withClosedGate([](Held& held) {
+        const auto head = send(held, parkedSubmit(heldContextId));
+        const auto readback = send(held, transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
+        const auto finishA = send(held, glFinishSubmit(otherContextA, heldFenceId));
+        const auto finishB = send(held, glFinishSubmit(otherContextB, heldFenceId + 1));
+        const auto endA = send(held, contextDestroy(otherContextA));
+        requireAnsweredWithoutTheGpu(held, 3,
+            "a glFinish behind a parked request was not answered while the gate was closed");
+        requireAnswersInOrder(held, {finishA, finishB, endA});
+        require(held.guest.responseTo(finishA).fenceId == heldFenceId &&
+                    held.guest.responseTo(finishB).fenceId == heldFenceId + 1 &&
+                    (held.guest.responseTo(finishA).flags & protocol::gpuFlagFence) != 0,
+                "a glFinish was not answered with its fence");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 5; });
+        settle(held.socket);
+        require(held.answered() == 5, "a request was answered twice");
+        requireAnswersInOrder(held, {finishA, finishB, endA, head, readback});
+        require((held.events() == Events {"submit 3", "submit 5", "submit 6", "destroyContext 5"}),
+                "the requests did not run in the order they were sent");
+    }, withOtherContexts());
+}
+
+/* The limit that stays: a parked request that carries a fence holds the fences
+ * of the requests after it, since the guest retires its fences in order and
+ * an answer ahead of the parked one's would retire it too. A request after it
+ * that carries none is answered.
+ * Mutant: the device answers fenced requests behind a fenced parked one. */
+void aFencedParkedRequestStillHoldsLaterFences()
+{
+    withClosedGate([](Held& held) {
+        const auto readback = send(held, withFence(
+            transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11), heldFenceId));
+        const auto finish = send(held, glFinishSubmit(heldContextId, heldFenceId + 1));
+        const auto state = send(held, submitOf(heldContextId, 0, {virglCommand(8, 0)}));
+        requireAnsweredWithoutTheGpu(held, 1,
+            "a request with no fence was not answered behind a fenced parked one");
+        require(held.guest.controlUsedHead(held.answeredAtHold) == 2U * state);
+        held.renderer.retireFences();
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 3; });
+        settle(held.socket);
+        requireAnswersInOrder(held, {state, readback, finish});
+        require(held.guest.responseTo(readback).fenceId == heldFenceId &&
+                    held.guest.responseTo(finish).fenceId == heldFenceId + 1,
+                "the fences did not retire in order");
+    });
+}
+
+/* The guest's suspend disables and enables its rings while a request is
+ * parked and a draw behind it was answered: nothing is completed, run or lost
+ * by it, and when the gate opens, with the ring enabled or enabled after the
+ * opening, the parked request runs where it was sent, ahead of the kept draw.
+ * Mutant: a disabled ring runs or completes the parked request, or the kept
+ * draw runs ahead of it. */
+void aSuspendWhileRequestsAreParkedKeepsTheirOrder()
+{
+    for (const bool opensWhileDisabled : {false, true}) {
+        withClosedGate([&](Held& held) {
+            const auto head = send(held, parkedSubmit(otherContextA));
+            const auto draw = send(held, fencedDraw(heldContextId, heldFenceId));
+            requireAnsweredWithoutTheGpu(held, 1,
+                "the draw behind a parked request was not answered while held");
+            held.guest.enableRings(false);
+            if (!opensWhileDisabled)
+                held.guest.enableRings(true);
+            settle(held.socket);
+            require(held.answered() == 1 && held.calls() == 0,
+                    "the suspend answered or ran a parked request");
+            held.renderer.retireFences();
+            held.gate.release();
+            if (opensWhileDisabled) {
+                settle(held.socket);
+                require(held.answered() == 1 && held.calls() == 0 && held.events().empty(),
+                        "a parked request ran while its ring was disabled");
+                held.guest.enableRings(true);
+            }
+            awaitCondition([&] { return held.answered() == 2; });
+            settle(held.socket);
+            require(held.answered() == 2, "a request was answered twice");
+            requireAnswersInOrder(held, {draw, head});
+            require((held.events() == Events {"submit 5", "submit 3"}),
+                    "the requests did not run in the order they were sent");
+        }, withOtherContexts());
+    }
+}
+
+/* What the device kept before a request was parked runs before it, and what it
+ * kept after, after it: the order is the guest's, whichever the device kept
+ * and whichever it parked.
+ * Mutant: the parked requests run before everything the device kept, or after
+ * it. */
+void aKeptRequestRunsAheadOfAParkedOneThatCameAfterIt()
+{
+    withClosedGate([](Held& held) {
+        const auto before = send(held, fencedDraw(heldContextId, heldFenceId));
+        const auto parked = send(held, parkedSubmit(otherContextA));
+        const auto after = send(held, fencedDraw(otherContextB, heldFenceId + 1));
+        requireAnsweredWithoutTheGpu(held, 2,
+            "the draws around a parked request were not answered while held");
+        held.renderer.retireFences();
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 3; });
+        settle(held.socket);
+        requireAnswersInOrder(held, {before, after, parked});
+        require((held.events() == Events {"submit 3", "submit 5", "submit 6"}),
+                "the requests did not run in the order they were sent");
+    }, withOtherContexts());
+}
+
+/* The front-end stops the control ring with a request parked and a draw kept:
+ * the parked request is the driver's no more, so the gate's opening neither
+ * runs nor answers it, and the draw, which the guest was answered for when it
+ * was kept, runs once, as the device's own, with no second answer. The base
+ * the front-end is given counts both as taken.
+ * Mutant: the parked request outlives the stopped ring, or the stop resets the
+ * device and drops the kept draw. */
+void aStoppedRingRetiresItsParkedRequestsAndTheKeptDrawStillRuns()
+{
+    withClosedGate([](Held& held) {
+        (void)send(held, parkedSubmit(otherContextA));
+        (void)send(held, fencedDraw(heldContextId, heldFenceId));
+        requireAnsweredWithoutTheGpu(held, 1,
+            "the draw behind a parked request was not answered while held");
+        held.guest.stop(controlQueue);
+        require(held.calls() == 0 && held.renderer.contextsDestroyed() == 0,
+                "stopping the ring reached the renderer while the gate was closed");
+        held.renderer.retireFences();
+        held.gate.release();
+        awaitCondition([&] { return held.renderer.submissions() == 1; });
+        settle(held.socket);
+        require(held.answered() == 1 && held.renderer.submissions() == 1,
+                "a request of a stopped ring ran or was answered when the gate opened");
+        require((held.events() == Events {"submit 3"}),
+                "the kept draw did not run alone: " + held.events().front());
+    }, withOtherContexts());
+}
+
+/* The front-end stops the cursor ring while the control ring has a readback
+ * parked and a query answered: nothing reaches the renderer while the gate is
+ * closed, the context stays, and the readback, which belongs to the control
+ * ring that was not stopped, keeps its place and is answered once when the gate
+ * opens, behind the answer already given.
+ * Mutant: the stop of one ring resets the device, which retires the context
+ * and loses the control ring's parked request. */
+void aStoppedCursorRingLeavesTheControlRingsParkedRequestAlone()
+{
+    withClosedGate([](Held& held) {
+        const auto readback = send(held, transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
+        const auto query = send(held, displayInfoQuery(), sizeof(protocol::GpuDisplayInfo));
+        requireAnsweredWithoutTheGpu(held, 1, "the query behind the readback was not answered while held");
+        held.guest.stop(cursorQueue);
+        require(held.calls() == 0 && held.renderer.contextsDestroyed() == 0,
+                "stopping the cursor ring reached the renderer while the gate was closed");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 2; });
+        settle(held.socket);
+        require(held.answered() == 2, "the readback was lost or answered twice");
+        requireAnswersInOrder(held, {query, readback});
+        require(held.renderer.contextsDestroyed() == 0, "the stop retired the context");
+    });
+}
+
+/* A guest that ends with requests parked has each of them answered once, in
+ * the order they came, with the answer for a request that did not run and
+ * with its fence if it carried one; the request the device had answered is
+ * not answered again and nothing reaches the renderer.
+ * Mutant: the parked requests are answered twice, or run. */
+void aGuestThatEndsWithRequestsParkedIsAnsweredOnce()
+{
+    withClosedGate([](Held& held) {
+        const auto head = send(held, parkedSubmit(otherContextA));
+        const auto readback = send(held, withFence(
+            transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11), heldFenceId));
+        const auto finish = send(held, glFinishSubmit(otherContextB, heldFenceId + 1));
+        const auto info = send(held, displayInfoQuery(), sizeof(protocol::GpuDisplayInfo));
+        requireAnsweredWithoutTheGpu(held, 1, "the display query was not answered while held");
+        require(held.gate.discard());
+        awaitCondition([&] { return held.answered() == 4; });
+        settle(held.socket);
+        require(held.answered() == 4 && held.calls() == 0,
+                "a parked request was answered twice, or the renderer was asked");
+        requireAnswersInOrder(held, {info, head, readback, finish});
+        require(held.guest.responseType(head) == GpuResponse::okNoData);
+        require(held.guest.responseTo(readback).fenceId == heldFenceId &&
+                    held.guest.responseTo(finish).fenceId == heldFenceId + 1,
+                "a discarded request was not answered with its fence");
+    }, withOtherContexts());
 }
 
 /* The device's own work is held with the guest's requests: the trim of idle
@@ -153,9 +472,10 @@ void theIdleTrimWaitsForTheGate()
     });
 }
 
-/* The poll of the host's fences is the same: a command the host still runs
- * when the gate closes is not polled for its fence until the gate opens, and
- * then it is answered.
+/* The poll of the host's fences is the same: the host retires a fence after
+ * the gate closed, and nothing is polled for it until the gate opens. The
+ * fence the guest was owed was answered by the closing, without the renderer
+ * and not by a poll.
  * Mutant: as above. */
 void theFencePollWaitsForTheGate()
 {
@@ -165,15 +485,43 @@ void theFencePollWaitsForTheGate()
         awaitCondition([&] { return open.renderer.submissions() == 1; });
         settle(open.socket);
         require(open.gate.hold(std::chrono::milliseconds {500}));
+        awaitCondition([&] { return open.guest.controlUsed() == 2; });
         open.guest.takeCalls();
         const auto calls = open.renderer.rendererCalls();
         open.renderer.retireFences();
         std::this_thread::sleep_for(std::chrono::milliseconds {800});
-        require(open.guest.controlUsed() == 1 && open.renderer.rendererCalls() == calls,
-                "the fence was polled while the gate was closed");
+        require(open.guest.controlUsed() == 2 && open.renderer.rendererCalls() == calls,
+                "the host's fences were polled while the gate was closed");
         open.gate.release();
-        awaitCondition([&] { return open.guest.controlUsed() == 2; });
+        settle(open.socket);
+        require(open.guest.controlUsed() == 2, "the fence was answered again by a poll");
         require(open.guest.responseTo(draw).fenceId == heldFenceId);
+    });
+}
+
+/* The gate closes while a pass of the server is inside the first of two fenced
+ * submissions the guest sent together: the fence the guest is owed for the
+ * first is answered by the closing, before the second, which the held gate
+ * answers with its own, so that the guest's fences retire in the order it sent
+ * them.
+ * Mutant: the server tells the device of the closing only when a pass starts,
+ * so that the second answer goes out first. */
+void aClosingInTheMiddleOfABatchAnswersTheFencesInOrder()
+{
+    withOpenGate([](OpenGate& open) {
+        open.renderer.setSubmitDelay(std::chrono::milliseconds {200});
+        const auto first = open.guest.post(fencedDraw(heldContextId, heldFenceId));
+        const auto second = open.guest.post(fencedEmptySubmit(heldContextId, heldFenceId + 1));
+        open.guest.kickControl();
+        awaitCondition([&] { return !open.renderer.submitTimes().empty(); });
+        require(open.gate.hold(std::chrono::milliseconds {1000}), "the gate did not close");
+        awaitCondition([&] { return open.guest.controlUsed() == 3; });
+        require(open.guest.controlUsedHead(1) == 2U * first &&
+                    open.guest.controlUsedHead(2) == 2U * second,
+                "a later fence was answered before an earlier one");
+        open.gate.release();
+        settle(open.socket);
+        require(open.guest.controlUsed() == 3, "a request was answered twice");
     });
 }
 
@@ -236,11 +584,12 @@ void aDevicesTimerDoesNotPostponeAQuietHold()
 
 /* A guest that ends while the gate is closed turns it to discarding. The
  * device's event source stays masked, since the application is no nearer the
- * host's GPU, and what the guest is owed behind a fence is answered without
- * the renderer, so that its shutdown finishes: the poll of the fence and the
- * idle trim do not run, and the fence's answer is the one the guest waits for.
+ * host's GPU: the poll of the fence and the idle trim do not run. What the
+ * guest was owed behind a fence was answered when the gate closed, so its
+ * shutdown does not wait for it.
  * Mutant: the event source is read while the gate discards (the renderer is
- * polled and trimmed), or the owed fence is not completed. */
+ * polled and trimmed), or the owed fence is not answered when the gate
+ * closes. */
 void aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu()
 {
     withOpenGate([](OpenGate& open) {
@@ -250,14 +599,14 @@ void aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu()
         awaitCondition([&] { return open.renderer.submissions() == 1; });
         settle(open.socket);
         require(open.gate.hold(std::chrono::milliseconds {500}));
+        awaitCondition([&] { return open.guest.controlUsed() == 2; });
         open.guest.takeCalls();
         const auto calls = open.renderer.rendererCalls();
-        require(open.guest.controlUsed() == 1, "the draw was answered before its fence retired");
         require(open.gate.discard());
-        awaitCondition([&] { return open.guest.controlUsed() == 2; });
         std::this_thread::sleep_for(std::chrono::milliseconds {1200});
         require(open.renderer.idleTrims() == 0 && open.renderer.rendererCalls() == calls,
                 "the renderer was asked while the gate discarded");
+        require(open.guest.controlUsed() == 2, "the fence was answered twice");
         const auto answer = open.guest.responseTo(draw);
         require(answer.type == static_cast<std::uint32_t>(GpuResponse::okNoData) &&
                     (answer.flags & protocol::gpuFlagFence) != 0 && answer.fenceId == heldFenceId,
@@ -267,8 +616,7 @@ void aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu()
 
 /* A request with no readable bytes is a request like any other to the gate: a
  * closed gate answers it (a header cannot be read from it) and asks the
- * renderer nothing, with or without a fence owed, whose poll it would
- * otherwise run.
+ * renderer nothing.
  * Mutant: the server lets a request with no readable bytes past the gate. */
 void aRequestWithNoReadableBytesIsHeldLikeAnyOther()
 {
@@ -277,26 +625,6 @@ void aRequestWithNoReadableBytesIsHeldLikeAnyOther()
         requireAnsweredWithoutTheGpu(held, 1,
             "a request with no readable bytes was not answered while the gate was closed");
         require(held.guest.responseType(empty) == GpuResponse::errorInvalidParameter);
-    });
-    withOpenGate([](OpenGate& open) {
-        const auto draw = open.guest.post(fencedDraw(heldContextId, heldFenceId));
-        open.guest.kickControl();
-        awaitCondition([&] { return open.renderer.submissions() == 1; });
-        settle(open.socket);
-        require(open.gate.hold(std::chrono::milliseconds {500}));
-        open.guest.takeCalls();
-        const auto calls = open.renderer.rendererCalls();
-        open.renderer.retireFences();
-        const auto empty = open.guest.post(std::span<const std::uint8_t> {});
-        open.guest.kickControl();
-        awaitCondition([&] { return open.guest.controlUsed() == 2; });
-        settle(open.socket);
-        require(open.guest.controlUsed() == 2 && open.renderer.rendererCalls() == calls,
-                "a request with no readable bytes polled the renderer while the gate was closed");
-        require(open.guest.responseType(empty) == GpuResponse::errorInvalidParameter);
-        open.gate.release();
-        awaitCondition([&] { return open.guest.controlUsed() == 3; });
-        require(open.guest.responseTo(draw).fenceId == heldFenceId);
     });
 }
 
@@ -330,42 +658,44 @@ void aSubmissionThatLiesAboutItsSizeIsDescribedWithoutWalkingIt()
     }
 }
 
-/* What the debug log says when the gate opens: the queued commands, in the
- * order they will run, with the fence flag and the first word of a
- * submission, and runs of the same described once; and the line of what the
- * hold did. */
+/* What the debug log says when the gate opens: the requests that waited, in
+ * the order they will run, with the fence flag and the first word of a
+ * submission, and runs of the same described once; the line of what arrived
+ * while the gate held; and the line of what the hold did. Requests the device
+ * answered meanwhile are not among them.
+ * Mutant: a request the device answered while held is logged as waiting. */
 void theDebugLogNamesTheHeldCommands()
 {
     const auto text = captureStdout([] {
         withClosedGate([&](Held& held) {
             (void)send(held, transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11));
-            (void)send(held, fencedDraw(heldContextId, heldFenceId));
-            (void)send(held, fencedEmptySubmit(heldContextId, heldFenceId + 1));
+            (void)send(held, submitOf(heldContextId, heldFenceId, {virglCommand(8, 0), virglCommand(9, 0)}));
+            (void)send(held, fencedDraw(heldContextId, heldFenceId + 1));
             (void)send(held, fencedEmptySubmit(heldContextId, heldFenceId + 2));
+            (void)send(held, fencedEmptySubmit(heldContextId, heldFenceId + 3));
             (void)send(held, resourceCreate3d(heldContextId, 11));
             (void)send(held, contextDestroy(heldContextId));
-            requireNoAnswer(held, "the log row's requests were answered while held");
+            requireAnsweredWithoutTheGpu(held, 2, "the log row's kept requests were not answered while held");
             held.renderer.retireFences();
             held.gate.release();
-            awaitCondition([&] { return held.answered() == 6; });
+            awaitCondition([&] { return held.answered() == 7; });
         });
     });
     const auto expected =
-        "queue 0, 6 waiting, in order: "
+        "queue 0, 5 waiting, in order: "
         "TRANSFER_FROM_HOST_3D ctx=3; "
+        "SUBMIT_3D ctx=3 fence size=8 first=cmd8/len0 cmds=8,9; "
         "SUBMIT_3D ctx=3 fence size=52 first=cmd8/len12 cmds=8; "
-        "SUBMIT_3D ctx=3 fence size=0 x2; "
-        "RESOURCE_CREATE_3D ctx=3; "
-        "CTX_DESTROY ctx=3";
+        "SUBMIT_3D ctx=3 fence size=0 x2";
     require(text.find(expected) != std::string::npos, "the log of the held commands is not as expected: " + text);
-    require(text.find("request gate opened with 6 request(s) waiting") != std::string::npos,
+    require(text.find("request gate opened with 5 request(s) waiting") != std::string::npos,
             "the opening line is missing: " + text);
     /* What arrived while the gate held, as it arrived. */
-    require(text.find("request gate held: queue 0, 6 parked now, 6 new: ") != std::string::npos,
+    require(text.find("request gate held: queue 0, 5 parked now, 5 new: ") != std::string::npos,
             "the line of the parked requests is missing: " + text);
     /* The line of what the hold did, with the first request that waited. */
-    require(text.find("held requests: waited=6 answered=0 spooled=0 peak_entries=0 peak_bytes=0 "
-                      "first_parked=TRANSFER_FROM_HOST_3D ctx=3") != std::string::npos,
+    require(text.find("held requests: waited=5 answered=0 spooled=2 peak_entries=2 peak_bytes=") != std::string::npos &&
+                text.find(" first_parked=TRANSFER_FROM_HOST_3D ctx=3") != std::string::npos,
             "the line of what the hold did is missing: " + text);
 }
 
@@ -385,9 +715,19 @@ int main(int argc, char** argv)
         {"answers-empty-fenced-submit", anEmptyFencedSubmitIsAnsweredWhileHeld},
         {"answers-sync-only-fenced-submit", aSyncOnlyFencedSubmitIsAnsweredWhileHeld},
         {"answers-teardown", aTeardownIsAnsweredWhileHeld},
-        {"waiting-request-keeps-order", aWaitingRequestKeepsTheOnesBehindItInOrder},
+        {"parked-request-keeps-order", theRequestsBehindAParkedOneAreAnsweredAndRunInItsOrder},
+        {"new-client-waits", aNewClientsFirstRequestsWaitAndTheGlFinishBehindThemIsAnswered},
+        {"new-client-behind-fenced", aNewClientsFirstRequestsWaitBehindAFencedParkedRequest},
+        {"teardown-behind-parked", aTeardownBehindAParkedRequestIsAnswered},
+        {"fenced-parked-holds-fences", aFencedParkedRequestStillHoldsLaterFences},
+        {"suspend-with-parked", aSuspendWhileRequestsAreParkedKeepsTheirOrder},
+        {"kept-before-parked", aKeptRequestRunsAheadOfAParkedOneThatCameAfterIt},
+        {"stopped-ring", aStoppedRingRetiresItsParkedRequestsAndTheKeptDrawStillRuns},
+        {"stopped-cursor-ring", aStoppedCursorRingLeavesTheControlRingsParkedRequestAlone},
+        {"end-with-parked", aGuestThatEndsWithRequestsParkedIsAnsweredOnce},
         {"idle-trim-waits", theIdleTrimWaitsForTheGate},
         {"fence-poll-waits", theFencePollWaitsForTheGate},
+        {"closing-mid-batch", aClosingInTheMiddleOfABatchAnswersTheFencesInOrder},
         {"memory-evaluation-waits", theMemoryEvaluationWaitsForTheGate},
         {"timer-does-not-postpone-hold", aDevicesTimerDoesNotPostponeAQuietHold},
         {"guest-ends-while-held", aGuestThatEndsWhileHeldIsAnsweredWithoutTheGpu},

@@ -394,6 +394,21 @@ public:
         return 0;
     }
 
+    [[nodiscard]] int transferResourceFromBytes(
+        std::uint32_t,
+        std::uint32_t,
+        std::uint32_t,
+        std::uint32_t,
+        std::uint32_t,
+        const VirglRenderer::Box&,
+        std::span<const std::uint8_t>) noexcept override
+    {
+        if (reject(Operation::transfer))
+            return EIO;
+        ++transferCount;
+        return 0;
+    }
+
     int readResourceRectangle(
         std::uint32_t resourceId,
         std::span<std::uint8_t> destination,

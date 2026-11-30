@@ -1117,7 +1117,9 @@ partly pending, is asked for again every 100 ms until it is claimed in full.
 **Request gate.** A service can be given a request gate, which another thread
 closes to hold the device's requests back: a closed gate lets no request reach
 the device, waits a bounded time for the one the device is running, and leaves
-later requests in their rings. Kernarium closes the GPU's gate as it enters the
+later requests in their rings, except that a device that parks (the GPU) has
+the requests it cannot answer taken out of the ring and kept in order with the
+ones it answered, so that those behind them are answered. Kernarium closes the GPU's gate as it enters the
 background, because a request that reached Metal after iOS revokes the host GPU
 would make the renderer's Vulkan device lost for good. A guest that ends cannot
 wait behind a held gate: the kernel reports its end through
@@ -1132,7 +1134,9 @@ began or ended. `holdWhenQuiet()` closes the gate once none runs, none is owed
 and none began or ended for the quiet time, or at the caller's deadline, and
 reports which (quiet counts only if its time was complete by the deadline); the
 decision and the closing are one step under the gate's lock, and the gate is
-open until then. A call that closes the gate ends the wait of the others.
+open until then. A call that closes the gate ends the wait of the others. A
+device that asks (`wantsHoldNotice()`) is told of each closing on the server's
+thread (`holdBegun()`); the GPU answers the fences it owes then.
 
 The [Virtio video devices](../darwin/device/video/README.md) bridge the shared
 V4L2 drivers to the platform VideoToolbox decoder and encoder over their own
@@ -1228,7 +1232,7 @@ host-visible blob starts zeroed.
 The sound device is the guest's one playback stream. The application that hosts
 the guest sets how the output behaves while it is not in front and hears what the
 guest's sound does, through the runtime API (`set_audio_background`, with the
-front, paused and media modes, and `set_audio_activity_callback`). Both belong to
+front, paused and media modes, `set_audio_media_paused` and `set_audio_activity_callback`). Both belong to
 the process and not to a boot: a setting made between two guests reaches the
 next. Paused plays nothing and holds no audio session while the device paces the
 guest on its clock, so the system can suspend the application; media keeps the

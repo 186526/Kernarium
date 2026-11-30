@@ -36,4 +36,28 @@ struct GuestRunClockObserverTests {
         clock.resume()
         #expect(heard.count == 2 && !clock.isPaused)
     }
+
+    @Test func anObserverHearsEveryPauseOfARunningClockAfterItHasStoppedAndNothingElse() {
+        let clock = GuestRunClock()
+        let heard = Count()
+        // What the observer sees of the clock when it is called: it has stopped.
+        let stoppedWhenHeard = Count()
+        let remove = clock.observePause {
+            heard.bump()
+            if clock.isPaused { stoppedWhenHeard.bump() }
+        }
+        // A paused clock does not pause again, and resuming is not a pause.
+        clock.pause()
+        clock.pause()
+        #expect(heard.count == 1 && stoppedWhenHeard.count == 1)
+        clock.resume()
+        clock.resume()
+        #expect(heard.count == 1)
+        clock.pause()
+        #expect(heard.count == 2 && stoppedWhenHeard.count == 2)
+        remove()
+        clock.resume()
+        clock.pause()
+        #expect(heard.count == 2 && clock.isPaused)
+    }
 }

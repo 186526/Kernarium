@@ -55,13 +55,17 @@ public struct MediaBridgeModel: Sendable {
     private var picture: Held?
     /// The token of the last picture taken.
     public private(set) var lastToken: UInt32 = 0
+    /// The token of the last frame applied (`MediaSession.frame`).
+    public private(set) var lastFrame: UInt32 = 0
     /// The package of the session that is shown, for the commands that name it.
     public private(set) var shownPackage: String?
 
-    /// `tokensAfter` is the last token of an earlier stream of the same run:
-    /// a token is never given twice while an image or a card may hold one.
-    public init(tokensAfter last: UInt32 = 0) {
+    /// `tokensAfter` and `framesAfter` are the last picture and frame tokens
+    /// of an earlier stream of the same run: a token is never given twice
+    /// while an image, a card or the policy's position may hold one.
+    public init(tokensAfter last: UInt32 = 0, framesAfter lastFrame: UInt32 = 0) {
         lastToken = last
+        self.lastFrame = lastFrame
     }
 
     /// Whether the tool has said anything of the session yet.
@@ -186,12 +190,14 @@ public struct MediaBridgeModel: Sendable {
             named = nil
         }
         shownPackage = playing.package
+        lastFrame &+= 1
+        if lastFrame == 0 { lastFrame = 1 }
         known = .session(MediaSession(
             package: playing.package, state: playing.state, positionMs: playing.positionMs,
             speed: Double(playing.speed), updatedMs: 0, actions: MediaActions(rawValue: playing.actions),
             usage: playing.usage, playbackType: playing.playbackType, title: playing.title,
             artist: playing.artist, album: playing.album, durationMs: playing.durationMs, artworkID: named,
-            source: .bridge))
+            source: .bridge, frame: lastFrame))
     }
 
     /// Whether serial `a` is older than `b` on a counter that wraps at 2^32: it

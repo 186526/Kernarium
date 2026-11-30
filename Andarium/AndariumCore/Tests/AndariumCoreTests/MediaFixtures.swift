@@ -9,12 +9,12 @@ func musicSession(
     playbackType: Int = MediaSession.localPlayback, actions: MediaActions = [.play, .pause, .skipToNext, .skipToPrevious],
     title: String = "Tone", artist: String = "Probe", album: String = "Album", positionMs: Int64 = 1_000,
     updatedMs: Int64 = 0, speed: Double = 1, durationMs: Int64 = -1, artworkID: UInt32? = nil,
-    source: MediaSession.Source = .dump
+    source: MediaSession.Source = .dump, frame: UInt32? = nil
 ) -> MediaSession {
     MediaSession(
         package: package, state: state, positionMs: positionMs, speed: speed, updatedMs: updatedMs,
         actions: actions, usage: usage, playbackType: playbackType, title: title, artist: artist, album: album,
-        durationMs: durationMs, artworkID: artworkID, source: source)
+        durationMs: durationMs, artworkID: artworkID, source: source, frame: frame)
 }
 
 /// A state whose session was read at `at` (when Android's clock read

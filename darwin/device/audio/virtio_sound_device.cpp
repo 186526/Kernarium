@@ -2,6 +2,7 @@
 
 #include "virtio_sound_device.hpp"
 
+#include "pcm_silence.hpp"
 #include "protocol.hpp"
 
 #include <algorithm>
@@ -73,24 +74,6 @@ using uml::virtio::toBytes;
     return query.count != 0 && query.startId < protocol::streamCount &&
         query.count <= protocol::streamCount - query.startId &&
         query.size == entrySize;
-}
-
-/* Whether every sample of the period is zero. */
-[[nodiscard]] bool digitalSilence(std::span<const std::uint8_t> pcm) noexcept
-{
-    std::size_t offset = 0;
-    for (; offset + sizeof(std::uint64_t) <= pcm.size();
-         offset += sizeof(std::uint64_t)) {
-        std::uint64_t word {};
-        std::memcpy(&word, pcm.data() + offset, sizeof(word));
-        if (word != 0)
-            return false;
-    }
-    for (; offset < pcm.size(); ++offset) {
-        if (pcm[offset] != 0)
-            return false;
-    }
-    return true;
 }
 
 /* The idle count is exact: a span of time is that many nanoseconds times the

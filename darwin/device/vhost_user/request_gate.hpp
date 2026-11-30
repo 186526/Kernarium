@@ -20,7 +20,9 @@ namespace uml::gpu {
  * Closing the gate does not touch the guest's rings: a request that arrives
  * while it is closed stays in its ring, unconsumed, whatever the ring's
  * enabled state does meanwhile, and runs in arrival order once the gate
- * opens. A guest that suspends and resumes while the gate is closed finds
+ * opens, unless the device parks what it does not answer
+ * (VhostUserDevice::parksRequestsWhileHeld), which the server then keeps in
+ * the same order. A guest that suspends and resumes while the gate is closed finds
  * every request it queued still waiting. Only the device calls the server
  * makes for a request, and for the device's own event source (its timers), are
  * gated: the server leaves that source unread, a deferred request completing
@@ -106,6 +108,7 @@ public:
         std::unique_lock lock(mutex_);
         if (state_.load(std::memory_order_relaxed) == State::open) {
             state_.store(State::held, std::memory_order_release);
+            announceHold();
             /* A holdWhenQuiet() that waits meanwhile has nothing left to
              * wait for. */
             if (quietWaiters_ != 0)
@@ -145,6 +148,7 @@ public:
         QuietHold result;
         const auto closed = [&](Quiet outcome) {
             state_.store(State::held, std::memory_order_release);
+            announceHold();
             if (quietWaiters_ > 1)
                 idle_.notify_all();
             result.outcome = outcome;
@@ -323,7 +327,24 @@ public:
             idle_.notify_all();
     }
 
-    /* A descriptor that polls readable after release() or discard(), until
+    /* For the server: whether the device asks to be told when the gate closes
+     * (VhostUserDevice::wantsHoldNotice), which wakes the server then. A gate
+     * that has not been asked wakes it only at release() and discard(). */
+    void noticeHolds(bool wanted) noexcept
+    {
+        noticeHolds_.store(wanted, std::memory_order_release);
+    }
+
+    /* How many times the gate has closed from open, which only grows: a server
+     * that has told its device of a closing sees a later one by the count,
+     * whatever the gate did between. */
+    [[nodiscard]] std::uint64_t holds() const noexcept
+    {
+        return holds_.load(std::memory_order_acquire);
+    }
+
+    /* A descriptor that polls readable after release() or discard(), and after
+     * a closing when the server asked for it (noticeHolds()), until
      * acknowledgeWake(). */
     [[nodiscard]] int wakeDescriptor() const noexcept
     {
@@ -333,6 +354,14 @@ public:
     void acknowledgeWake() const noexcept { (void)wake_.drain(); }
 
 private:
+    /* The gate has just closed from open, under the lock. */
+    void announceHold() noexcept
+    {
+        holds_.fetch_add(1, std::memory_order_acq_rel);
+        if (noticeHolds_.load(std::memory_order_acquire))
+            (void)wake_.notify();
+    }
+
     void leave(Activity activity) noexcept
     {
         {
@@ -348,6 +377,8 @@ private:
     std::mutex mutex_;
     std::condition_variable idle_;
     std::atomic<State> state_ {State::open};
+    std::atomic<std::uint64_t> holds_ {};
+    std::atomic<bool> noticeHolds_ {false};
     unsigned active_ {};
     /* Requests the device deferred and has not completed (setOwed). */
     std::size_t owed_ {};
