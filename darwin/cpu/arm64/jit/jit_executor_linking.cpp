@@ -125,6 +125,12 @@ void JitExecutor::Implementation::deactivate_links() noexcept {
        link = link->next_active)
     arena_.deactivate_links({&link, 1});
   discard_links();
+  /* The records of a context that is given to another space, or to other
+   * code, go (prepare_links): so do its v2 patches and entries, now and not
+   * at the next v2 dispatch in it, which a run that has none (a series of
+   * AOT entries, a single step) never makes. */
+  if (v2_context_ != nullptr)
+    v2_forget_link_context();
 }
 
 void JitExecutor::Implementation::deactivate_links_overlapping(

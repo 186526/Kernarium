@@ -274,6 +274,24 @@ void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
   context.code_changes = code_changes;
 }
 
+void JitExecutor::Implementation::v2_forget_link_context() noexcept {
+  auto &links = *v2_context_->links;
+  const auto index =
+      static_cast<unsigned>(link_context_ - link_contexts_.data());
+  auto &context = links.patches.context(index);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  cache_validation_diagnostics_.v2_link_wipes += context.epoch != 0;
+#endif
+  links.patches.wipe_context(links.writer(), index);
+  v2::IndirectTable::drop_tags(context);
+  /* The next sync finds an owner that is not the context's and brings it up
+   * to date as a new one. */
+  context.epoch = 0;
+  context.owner_epoch = 0;
+  context.code_changes = 0;
+  links.pending = {};
+}
+
 [[nodiscard]] bool JitExecutor::Implementation::v2_unit_dead(
     const CompiledBlock &block) const noexcept {
   return v2_context_->links->patches.dead(
