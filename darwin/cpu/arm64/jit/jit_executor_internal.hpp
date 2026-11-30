@@ -17,7 +17,6 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -530,12 +529,13 @@ private:
   JitCacheValidationDiagnostics cache_validation_diagnostics_{};
   JitIndirectLinkDiagnostics indirect_link_diagnostics_{};
   bool dispatch_reserved_{};
-  /* The code of the v2 units that hold a memory access: what the count of
-   * v2_memory_units asks of a unit it enters. */
-  std::unordered_set<std::uintptr_t> v2_memory_unit_code_;
-  /* The code of the v2 units that are a fused exclusive run, likewise for
-   * v2_exclusive_run_entries. */
-  std::unordered_set<std::uintptr_t> v2_exclusive_run_code_;
+  /* What the counts of the units a dispatch enters ask of each unit, by the
+   * unit's number: whether it holds a memory access (v2_memory_units) and
+   * whether it is a fused exclusive run (v2_exclusive_run_entries). One byte
+   * read on a dispatch; a unit past the end has neither. */
+  static constexpr std::uint8_t v2_unit_memory = 1;
+  static constexpr std::uint8_t v2_unit_exclusive_run = 2;
+  std::vector<std::uint8_t> v2_unit_kinds_;
   /* diagnostics.before_v2_history_read and its argument. */
   void (*v2_before_history_read_)(void *){};
   void *v2_before_history_read_context_{};

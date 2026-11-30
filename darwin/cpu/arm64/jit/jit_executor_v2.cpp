@@ -160,13 +160,14 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   if (links.patches.units() > cache_validation_diagnostics_.v2_unit_high_water)
     cache_validation_diagnostics_.v2_unit_high_water = links.patches.units();
+  if (v2_unit_kinds_.size() <= id)
+    v2_unit_kinds_.resize(static_cast<std::size_t>(id) + 1U);
   if (!unit.sites().empty())
-    v2_memory_unit_code_.insert(reinterpret_cast<std::uintptr_t>(installed.code));
+    v2_unit_kinds_[id] |= v2_unit_memory;
   ++cache_validation_diagnostics_.v2_units;
   if (v2::decode_exclusive_run(fetched.first(length))) {
     ++cache_validation_diagnostics_.v2_exclusive_runs;
-    v2_exclusive_run_code_.insert(
-        reinterpret_cast<std::uintptr_t>(installed.code));
+    v2_unit_kinds_[id] |= v2_unit_exclusive_run;
   }
   cache_validation_diagnostics_.v2_guest_instructions += length;
   cache_validation_diagnostics_.v2_words += unit.words().size();
@@ -461,10 +462,15 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   if (v2_context_->entries.refill != &counting_refill)
     v2_context_->entries = {&counting_refill, &counting_terminal};
-  cache_validation_diagnostics_.v2_memory_units +=
-      v2_memory_unit_code_.contains(reinterpret_cast<std::uintptr_t>(code));
-  cache_validation_diagnostics_.v2_exclusive_run_entries +=
-      v2_exclusive_run_code_.contains(reinterpret_cast<std::uintptr_t>(code));
+  {
+    const auto id = static_cast<std::size_t>(block.internal_entry);
+    const auto kinds = id < v2_unit_kinds_.size() ? v2_unit_kinds_[id]
+                                                  : std::uint8_t{};
+    cache_validation_diagnostics_.v2_memory_units +=
+        (kinds & v2_unit_memory) != 0U;
+    cache_validation_diagnostics_.v2_exclusive_run_entries +=
+        (kinds & v2_unit_exclusive_run) != 0U;
+  }
   counting = &cache_validation_diagnostics_;
 #endif
   /* The AOT step never chains and runs only what the unit holds. */
