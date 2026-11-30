@@ -236,6 +236,9 @@ private:
         // next continues behind it (`adopted`: the sink is not set up again).
         bool heldRelease {};
         bool adopted {};
+        // A period of the stream was left on the guest's ring until its START
+        // (the transport offers it again when the device wakes it).
+        bool awaitsStart {};
         ClockTime heldReleaseAt {};
         // The hub's flush generation this stream has acted on.
         std::uint64_t flushesSeen {};

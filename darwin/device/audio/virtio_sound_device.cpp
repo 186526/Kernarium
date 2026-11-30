@@ -641,12 +641,14 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             parameters.periodBytes == stream.parameters.periodBytes) {
             dropPreparedPeriods(stream);
             stream.adopted = true;
+            stream.awaitsStart = false;
             stream.state = StreamState::configured;
             return status(protocol::Status::ok, responseCapacity);
         }
         // New parameters end what the media cushion was playing out, and
         // every period it counted.
         abandonPlayout(stream, clock_->now());
+        stream.awaitsStart = false;
         stream.cushion.clear();
         stream.cushionCapable = false;
         stream.reserved = 0;
@@ -675,12 +677,14 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
     case protocol::Request::pcmStart:
     case protocol::Request::pcmStop: {
         const auto command = static_cast<protocol::Request>(code);
+        const bool waitedForStart = stream.adopted;
         if (command == protocol::Request::pcmPrepare) {
             // A stream the guest ended while the host held its media may
             // prepare again without new parameters: it continues the same way.
             if (!stream.adopted && stream.heldRelease &&
                 stream.releaseDeferred && stream.state == StreamState::released) {
                 stream.adopted = true;
+                stream.awaitsStart = false;
             }
             // A stream that continues behind the held sound finds its sink
             // prepared.
@@ -718,6 +722,7 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             if (!stream.holdApplied)
                 stream.heldRelease = false;
             stream.adopted = false;
+            stream.awaitsStart = false;
             stream.state = StreamState::running;
             timePacedTransfers(stream);
             // The output starts when its first stream does.
@@ -823,6 +828,12 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             }
             settleLevel();
         }
+        // What the guest offered while the stream waited for its START is on
+        // the ring: the transport asks for it again when it is woken.
+        if (waitedForStart && (command == protocol::Request::pcmStart ||
+                                  command == protocol::Request::pcmRelease)) {
+            clock_->notify();
+        }
         rearmClock();
         return status(protocol::Status::ok, responseCapacity);
     }
@@ -846,6 +857,17 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processTransmit(
     const auto transfer = fromBytes<protocol::PcmTransfer>(request);
     const auto pcm = request.subspan(sizeof(transfer));
     const auto index = playbackIndex(transfer.streamId);
+    // What the guest offered while its stream waited for the START, and still
+    // lies on its ring when the stream is released, is returned as the
+    // released stream's periods are: played, at no delay.
+    if (index && playback_[*index].awaitsStart &&
+        playback_[*index].state == StreamState::released &&
+        pcm.size() == playback_[*index].parameters.periodBytes) {
+        return complete(toBytes(protocol::PcmStatus {
+            .status = protocol::Status::ok,
+            .latencyBytes = 0,
+        }));
+    }
     if (!index ||
         (playback_[*index].state != StreamState::prepared &&
          playback_[*index].state != StreamState::running) ||
@@ -858,8 +880,10 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processTransmit(
     auto& stream = playback_[*index];
     // A stream that continues behind the held sound plays nothing of its own
     // before it starts: its periods wait for the START.
-    if (stream.adopted && stream.state != StreamState::running)
+    if (stream.adopted && stream.state != StreamState::running) {
+        stream.awaitsStart = true;
         return {};
+    }
     // The guest has its buffer's worth of periods outstanding at most, whoever
     // holds them: a sink that discards, or a stream that waits to start, takes
     // no more than one that plays.
@@ -962,6 +986,7 @@ void VirtioSoundDevice::reset() noexcept
         stream.releaseDeferred = false;
         stream.heldRelease = false;
         stream.adopted = false;
+        stream.awaitsStart = false;
         if (background_)
             stream.flushesSeen = background_->cushionFlushes();
     }

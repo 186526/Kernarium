@@ -335,10 +335,21 @@ struct Rig final {
     }
 
     /* The guest hands in one period; false when the device leaves it
-     * waiting (the guest's ring is full). */
+     * waiting (the guest's ring is full). With `transportRetries` the period
+     * stays on the guest's ring, as the transport keeps it, and is offered
+     * again when the device wakes the transport (`serve`). */
     bool give(std::uint8_t value = 0x5a,
         std::uint32_t stream = protocol::streamId,
         std::uint32_t period = periodBytes)
+    {
+        if (offer(value, stream, period))
+            return true;
+        if (transportRetries)
+            ring.push_back({value, stream, period});
+        return false;
+    }
+
+    bool offer(std::uint8_t value, std::uint32_t stream, std::uint32_t period)
     {
         const std::uint64_t id = nextId;
         const protocol::PcmTransfer transfer {.streamId = stream};
@@ -346,6 +357,18 @@ struct Rig final {
         request.resize(request.size() + period, value);
         const auto result = device->processQueue(
             protocol::transmitQueue, id, request, sizeof(protocol::PcmStatus));
+        if (result.action == uml::virtio::VhostUserQueueAction::complete) {
+            // Answered at once, as a stream that is gone answers: played.
+            const auto status = load<protocol::PcmStatus>(result.response);
+            require(status.status == protocol::Status::ok,
+                "a period returned with the released stream is played");
+            ++nextId;
+            given.push_back(id);
+            finished.insert(id);
+            all.push_back({id, status.latencyBytes / protocol::frameBytes,
+                clock->time});
+            return true;
+        }
         if (result.action != uml::virtio::VhostUserQueueAction::defer) {
             // The ring is full: the guest waits.
             require(result.action == uml::virtio::VhostUserQueueAction::retry);
@@ -362,6 +385,15 @@ struct Rig final {
     {
         clock->fire();
         device->drainEventSource();
+        // The transport asks for what lies on the guest's ring when the
+        // device woke it, and not otherwise.
+        if (transportRetries && clock->notifyCount != wokenAt) {
+            wokenAt = clock->notifyCount;
+            while (!ring.empty() &&
+                offer(ring.front().value, ring.front().stream, ring.front().period)) {
+                ring.pop_front();
+            }
+        }
         std::vector<Completed> out;
         uml::virtio::VhostUserQueueCompletion completion;
         while (device->takeQueueCompletion(completion)) {
@@ -420,8 +452,17 @@ struct Rig final {
         return queued > outstanding() ? queued - outstanding() : 0;
     }
 
+    struct OnTheRing final {
+        std::uint8_t value {};
+        std::uint32_t stream {};
+        std::uint32_t period {};
+    };
+
     std::shared_ptr<TestClock> clock;
     std::shared_ptr<AudioBackground> background;
+    bool transportRetries {};
+    std::deque<OnTheRing> ring;
+    unsigned wokenAt {};
     PlayerSink* sink {};
     PlayerSink* second {};
     std::unique_ptr<uml::audio::VirtioSoundDevice> device;
@@ -1024,16 +1065,15 @@ void theGuestSetsItsStreamUpAgain(Rig& rig,
     rig.setUp(period);
     // The ring behind the held sound has room only as the output plays it, and
     // a stream that continues behind it takes nothing before its start: what
-    // waits is offered again once it has started.
-    std::uint32_t waiting = 0;
-    for (std::uint32_t index = 0; index < ringPeriods; ++index) {
-        if (!rig.give(0x5a, protocol::streamId, period))
-            ++waiting;
-    }
-    rig.start();
-    for (std::uint32_t index = 0; index < waiting; ++index)
+    // waits stays on the guest's ring, and the transport offers it again when
+    // the start wakes it.
+    rig.transportRetries = true;
+    for (std::uint32_t index = 0; index < ringPeriods; ++index)
         (void)rig.give(0x5a, protocol::streamId, period);
+    rig.start();
     (void)rig.serve();
+    rig.transportRetries = false;
+    rig.ring.clear();
 }
 
 void aStreamTheGuestEndsWhileTheMediaIsHeldKeepsItsSoundForThePlay()
@@ -1545,6 +1585,61 @@ void aStartAloneDoesNotCancelTheBoundOfTheHeldSound()
             "none of the old sound plays on a later Play");
 }
 
+void thePeriodsOnTheRingWaitForTheStartAndTheStartWakesTheTransport()
+{
+    Rig rig;
+    aHeldReleaseOf(rig);
+    const auto givenBefore = rig.given.size();
+    rig.transportRetries = true;
+    rig.setUp();
+    for (std::uint32_t index = 0; index < ringPeriods; ++index)
+        require(!rig.give(), "its periods stay on the guest's ring");
+    require(rig.ring.size() == ringPeriods);
+    // The Play: the held sound plays out, and the periods still wait.
+    rig.background->setPlaybackHeld(false);
+    (void)rig.serve();
+    (void)rig.advance(period * 90);
+    require(rig.ring.size() == ringPeriods && rig.outstanding() == 0,
+        "the transport has no reason to ask again before the start");
+    // The start wakes the transport; no kick of the guest's is needed.
+    const auto before = rig.clock->notifyCount;
+    rig.start();
+    require(rig.clock->notifyCount != before, "the start wakes the transport");
+    (void)rig.serve();
+    require(rig.ring.empty(), "and what lay on the ring is offered again");
+    require(rig.given.size() == givenBefore + ringPeriods, "and taken");
+}
+
+void thePeriodsOnTheRingOfAnAbandonedStreamAreReturnedAtTheRelease()
+{
+    Rig rig;
+    aHeldReleaseOf(rig);
+    const auto finishedBefore = rig.finished.size();
+    const auto completedBefore = rig.all.size();
+    rig.transportRetries = true;
+    rig.setUp();
+    for (std::uint32_t index = 0; index < ringPeriods; ++index)
+        require(!rig.give());
+    require(rig.ring.size() == ringPeriods);
+    const auto before = rig.clock->notifyCount;
+    rig.command(protocol::Request::pcmRelease);
+    require(rig.clock->notifyCount != before, "the release wakes the transport");
+    const auto completed = rig.serve();
+    // The periods are returned as the released stream's are: played, at no
+    // delay (serve requires the status to be ok).
+    require(rig.ring.empty() &&
+            rig.finished.size() == finishedBefore + ringPeriods,
+        "every period the guest offered is returned");
+    for (auto entry = rig.all.begin() +
+             static_cast<std::ptrdiff_t>(completedBefore);
+         entry != rig.all.end(); ++entry) {
+        require(entry->latencyFrames == 0, "at no delay");
+    }
+    (void)completed;
+    // The sound the pause kept is still the pause's.
+    require(rig.sink->releases == 0 && rig.sink->flushes == 0);
+}
+
 void aFlushReachesTheSoundAReleasedStreamPlaysOut()
 {
     // An ordinary stop and release, the sink playing the cushion out.
@@ -1603,8 +1698,8 @@ void aLateWorkerReportsTheSoundThatIsReallyAhead()
             (done[index].latencyFrames - outputLatencyFrames) / periodFrames;
         const auto really = static_cast<long>(before + index + 1) -
             static_cast<long>(played);
-        require(std::labs(static_cast<long>(reported) - really) <= 1,
-            "the reply says what is ahead after the backlog");
+        require(static_cast<long>(reported) == really,
+            "the reply says exactly what is ahead after the backlog");
     }
 }
 
@@ -1743,6 +1838,8 @@ int main()
     aStreamThatContinuesBehindTheHeldSoundPlaysNothingBeforeItsStart();
     theBoundOfTheHeldSoundEndsOnceAndASecondReleaseGivesTheSinkUp();
     aStartAloneDoesNotCancelTheBoundOfTheHeldSound();
+    thePeriodsOnTheRingWaitForTheStartAndTheStartWakesTheTransport();
+    thePeriodsOnTheRingOfAnAbandonedStreamAreReturnedAtTheRelease();
     aFlushReachesTheSoundAReleasedStreamPlaysOut();
     aLateWorkerReportsTheSoundThatIsReallyAhead();
     theNullOutputAndThePlayerAgreeAtAnAdoption();

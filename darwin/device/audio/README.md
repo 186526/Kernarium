@@ -309,7 +309,10 @@ sink holds the sound.
   while the hold lasts). A flush also reaches sound that plays out after a
   release, and one that arrives with the replacement of a held session is
   applied before the sound plays. The adopted stream's new periods wait for its
-  start, and a second release before the start gives the sink up. Back at the
+  start, on the guest's ring, and the start wakes the transport to ask for
+  them; a second release before the start gives the sink up, wakes the
+  transport, and returns them as the released stream's periods (played, at no
+  delay). Back at the
   front the held sound waits for the resume like the guest's own and then
   drains. A stream that ends with no hold plays out as above and is not
   continued. The null output keeps the guest's ring at such a release as the

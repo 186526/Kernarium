@@ -641,7 +641,9 @@ the device runs, over two playback streams), `audio-background-hold` (the output
 hold, over fakes) and `audio-background-hold-device` (the host's hold against
 the real device). The media cushion is checked by `audio-media-cushion` (its
 account), `audio-media-cushion-device` (the device over a player model on a
-test clock, with the held sound of a stream the guest ends), the cushion rows
+test clock, with the held sound of a stream the guest ends),
+`audio-media-cushion-transport` (the periods such a stream offers before its
+START, behind the real transport), the cushion rows
 of `audio-output-rest` and `kernarium-loader-api-table`, and, for when the
 policy tells it to hold, resume or flush, by `andarium-core`
 (`MediaCushionPlanTests`). The output's own handling of the modes, the claim and the

@@ -93,6 +93,22 @@ if(TARGET uml_audio_device)
     uml_add_unit_test(NAME audio-media-cushion-device
         COMMAND uml_audio_media_cushion_device_tests LABELS audio)
 
+    # The periods a stream that continues behind the held sound offers before
+    # its START, behind the real transport: the START and an abandoning
+    # RELEASE wake it to ask for them.
+    add_executable(uml_audio_media_cushion_transport_tests
+        media_cushion_transport_tests.cpp)
+    target_include_directories(uml_audio_media_cushion_transport_tests BEFORE
+        PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${PROJECT_SOURCE_DIR}/tests/unit/gpu
+        ${PROJECT_SOURCE_DIR}/tests/unit/vhost_user
+        ${PROJECT_SOURCE_DIR}/darwin/device/gpu)
+    target_link_libraries(uml_audio_media_cushion_transport_tests PRIVATE
+        UML::AudioDevice)
+    uml_add_unit_test(NAME audio-media-cushion-transport
+        COMMAND uml_audio_media_cushion_transport_tests LABELS audio)
+
     # The thread that serves the guest's sound runs above the default quality
     # of service: the production factory over the null output.
     add_executable(uml_audio_service_thread_tests service_thread_tests.cpp)
