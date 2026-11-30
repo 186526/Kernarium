@@ -40,11 +40,14 @@ that stays missing until it is redrawn, and host memory stays safe.
 A ring the front end stops while it is closed ends the chains it parked and
 nothing else, and the base the front end is given counts them as taken; the
 device is not reset, so nothing reaches the renderer.
+While it is closed the gate names the guest processes that own a request it
+left waiting (`RequestGate::waiters`, read through the runtime's
+`read_gpu_waiters`), for the application to freeze until it opens.
 The device's own timers (the idle trim, the memory evaluation,
 the fence poll) wait for the gate too, also while it discards for a guest that
 is ending, which the device then answers without the renderer.
 
 ## Build and test
 
-`gpu-device-held-gate` and `gpu-device-held-spool` (`ctest -R gpu-device-held`
-in the `macos-unit-gpu` tree) hold the contract above.
+`gpu-device-held-gate`, `gpu-device-held-spool` and `gpu-device-held-waiters`
+(`ctest -R gpu-device-held` in the `macos-unit-gpu` tree) hold the contract above.

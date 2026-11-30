@@ -10,8 +10,9 @@
  * 52 adds hold_gpu_when_idle at the end of the table; 53 adds
  * android_display_edges to the boot request and set_android_display_edges at
  * the end of the table; 54 adds set_background_qos at the end of the table;
- * 55 adds set_audio_media_paused at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 55U
+ * 55 adds set_audio_media_paused at the end of the table; 56 adds
+ * read_gpu_waiters at the end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 56U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -816,6 +817,51 @@ typedef struct kernarium_runtime_graphics_memory {
 typedef int (*kernarium_runtime_read_graphics_memory_function)(
     kernarium_runtime_graphics_memory* memory);
 
+/* How many processes one reading of the guest processes that wait on a held
+ * GPU carries, and the room for a process's command name (the guest kernel's,
+ * at most 15 characters). */
+#define KERNARIUM_RUNTIME_GPU_WAITERS 16U
+#define KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES 16U
+
+/* One guest process with a GPU request waiting behind the held gate. */
+typedef struct kernarium_runtime_gpu_waiter {
+    /* The guest process, as its kernel numbers it; never 0. */
+    uint32_t pid;
+    /* Its command name as the guest kernel gave it when the process made its
+     * graphics context, truncated and null-terminated. It is data the guest
+     * chose: a caller compares it and puts it in no command or format. */
+    char command[KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES];
+} kernarium_runtime_gpu_waiter;
+
+/* The guest processes that wait on the GPU the application holds. The caller
+ * sets struct_size; the rest is the answer. */
+typedef struct kernarium_runtime_gpu_waiters {
+    /* Set by the caller to sizeof the structure. */
+    uint32_t struct_size;
+    /* 1 while the guest's GPU requests are held (set_gpu_hold, and the hold of
+     * hold_gpu_when_idle once it has landed), 0 otherwise. */
+    uint32_t held;
+    /* How many entries of `waiters` are filled: 0 when the gate is open. */
+    uint32_t count;
+    uint32_t reserved;
+    kernarium_runtime_gpu_waiter waiters[KERNARIUM_RUNTIME_GPU_WAITERS];
+} kernarium_runtime_gpu_waiters;
+/* Fills `waiters` with the guest processes that have a request left waiting
+ * behind the held gate (runtime API 56): the owners, as the guest kernel names
+ * the process of each graphics context (the guest kernel's process naming; a
+ * kernel without it names none), of the contexts whose requests the gate did
+ * not answer, each process once, at most KERNARIUM_RUNTIME_GPU_WAITERS of them
+ * in the order they began to wait. A request the gate kept (answered and left
+ * to run at the release) does not count, a context that the guest destroyed
+ * while the gate was held no longer does, and the set is empty from the
+ * release, and when the guest's connection ends, until the next hold. Returns
+ * 0, -ENODEV with no guest running or before its GPU starts, or -EINVAL for a
+ * null or short structure. It reads small tables; it may wait for a hold that
+ * is being taken (the call that takes it holds the runtime's GPU mutex while
+ * the guest's requests quiet), so any thread but the main one. */
+typedef int (*kernarium_runtime_read_gpu_waiters_function)(
+    kernarium_runtime_gpu_waiters* waiters);
+
 typedef struct kernarium_runtime_guest_memory {
     /* Set by the caller to sizeof the structure. */
     uint32_t struct_size;
@@ -1466,6 +1512,7 @@ typedef struct kernarium_runtime_api {
         set_android_display_edges;
     kernarium_runtime_set_background_qos_function set_background_qos;
     kernarium_runtime_set_audio_media_paused_function set_audio_media_paused;
+    kernarium_runtime_read_gpu_waiters_function read_gpu_waiters;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

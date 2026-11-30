@@ -201,7 +201,9 @@ polls the fences it holds; `gpu-device-held-gate` what the device answers while 
 request gate is closed, that its own timers wait for the gate, and the log of
 what waited (`UML_GPU_HELD_REQUEST_LOG`); `gpu-device-held-spool` the commands
 it keeps and runs at the opening, the ones that wait, and the spool's order,
-bounds and discard, each counting what the renderer was asked meanwhile. A driver path that only a
+bounds and discard, each counting what the renderer was asked meanwhile;
+`gpu-device-held-waiters` the processes whose requests wait behind the closed
+gate, and when that set ends. A driver path that only a
 misbehaving device reaches, such as a device that was reset during a suspend
 (`guest-video-camera-reset`) or is late to stop a stream
 (`guest-video-camera-slow-clear`, `guest-video-camera-slow-stop`), is reached by

@@ -14,12 +14,15 @@
 #include "held_request_harness.hpp"
 #include "request_gate.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <memory>
 #include <random>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -388,6 +391,90 @@ void theReleaseLetsParkedWorkGo()
     require(static_cast<bool>(gate.enter()));
 }
 
+/* ---- The requesters whose requests wait. */
+
+std::vector<std::uint32_t> waitersOf(const RequestGate& gate)
+{
+    std::array<std::uint32_t, RequestGate::maximumWaiters> out {};
+    const auto count = gate.waiters(out);
+    return {out.begin(), out.begin() + static_cast<std::ptrdiff_t>(count)};
+}
+
+/* A requester is named only while the gate is closed, once, in the order it
+ * began to wait; one that is forgotten leaves the rest in their order; none is
+ * named for the number 0.
+ * Mutant: an open gate names a requester, or a requester is named twice. */
+void theGateNamesItsWaitersOnceAndInOrder()
+{
+    RequestGate gate;
+    gate.noteWaiter(7);
+    require(waitersOf(gate).empty(), "an open gate named a waiter");
+    require(gate.hold(0ms));
+    gate.noteWaiter(7);
+    gate.noteWaiter(0);
+    gate.noteWaiter(9);
+    gate.noteWaiter(7);
+    gate.noteWaiter(4);
+    gate.noteWaiter(2);
+    require(waitersOf(gate) == std::vector<std::uint32_t> {7, 9, 4, 2},
+        "the waiters were not named once each in the order they began to wait");
+    gate.forgetWaiter(9);
+    gate.forgetWaiter(12);
+    require(waitersOf(gate) == std::vector<std::uint32_t> {7, 4, 2}, "a forgotten waiter left the others out of order");
+    std::array<std::uint32_t, 1> room {};
+    require(gate.waiters(room) == 1 && room[0] == 7, "more waiters than the room were copied");
+    require(gate.waiters(std::span<std::uint32_t> {}) == 0);
+}
+
+/* The set is bounded: a guest that makes more requesters than the bound is
+ * named the first of them, and the gate takes no more memory.
+ * Mutant: the bound is not honoured. */
+void theSetOfWaitersIsBounded()
+{
+    RequestGate gate;
+    require(gate.hold(0ms));
+    for (std::uint32_t requester = 1; requester <= RequestGate::maximumWaiters + 10; ++requester)
+        gate.noteWaiter(requester);
+    const auto named = waitersOf(gate);
+    require(named.size() == RequestGate::maximumWaiters && named.front() == 1 &&
+                named.back() == RequestGate::maximumWaiters,
+        "the set of waiters passed its bound");
+    gate.forgetWaiter(1);
+    gate.noteWaiter(1000);
+    require(waitersOf(gate).back() == 1000, "a forgotten waiter did not make room");
+}
+
+/* The set lasts as long as the closing: the release, the discard of a guest
+ * that is ending, the return to a plain hold for the next guest, and the
+ * server's own clear (the end of its connection) all empty it.
+ * Mutant: one of them leaves the set. */
+void theSetOfWaitersLastsAsLongAsTheClosing()
+{
+    RequestGate gate;
+    require(gate.hold(0ms));
+    gate.noteWaiter(3);
+    gate.release();
+    require(waitersOf(gate).empty(), "the release left a waiter");
+    gate.noteWaiter(3);
+    require(waitersOf(gate).empty(), "a gate that opened took a waiter");
+
+    require(gate.hold(0ms));
+    gate.noteWaiter(3);
+    require(gate.discard());
+    require(waitersOf(gate).empty(), "the discard of a guest that ends left a waiter");
+    gate.noteWaiter(5);
+    require(waitersOf(gate).empty(), "a discarding gate took a waiter");
+    gate.returnToHold();
+    gate.noteWaiter(5);
+    require(waitersOf(gate) == std::vector<std::uint32_t> {5});
+    gate.returnToHold();
+    require(waitersOf(gate).empty(), "the next guest's plain hold kept the last one's waiter");
+
+    gate.noteWaiter(6);
+    gate.clearWaiters();
+    require(waitersOf(gate).empty() && gate.held(), "the clear opened the gate or left a waiter");
+}
+
 /* ---- The server and the answers it owes. */
 
 /* A device that defers the guest's request is the guest waiting behind a
@@ -472,6 +559,9 @@ int main(int argc, char** argv)
         {"applied-once", theHoldIsAppliedOnce},
         {"no-slip", noRequestSlipsBetweenTheDecisionAndTheHold},
         {"release-lets-work-go", theReleaseLetsParkedWorkGo},
+        {"waiters-once-in-order", theGateNamesItsWaitersOnceAndInOrder},
+        {"waiters-bounded", theSetOfWaitersIsBounded},
+        {"waiters-last-as-long-as-closing", theSetOfWaitersLastsAsLongAsTheClosing},
         {"server-owes-answers", aRequestTheDeviceHoldsIsOwedAndAnswered},
     };
     try {

@@ -4,6 +4,7 @@
 
 #include "gpu_vhost_user_server.hpp"
 #include "guest_end.hpp"
+#include "held_waiters.hpp"
 #include "platform/descriptor.hpp"
 #include "request_gate.hpp"
 #include "unique_descriptor.hpp"
@@ -190,6 +191,14 @@ public:
             memory.usageBytes = pool->usageBytes;
         }
         return memory;
+    }
+
+    std::size_t heldWaiters(std::span<ProcessIdentity> out) const noexcept
+    {
+        std::lock_guard lock(displayMutex_);
+        if (!display_)
+            return 0;
+        return heldWaiterProcesses(*requestGate_, display_->graphicsLedger(), out);
     }
 
     std::string takeConnectionName()
@@ -488,6 +497,12 @@ std::optional<Display::GuestScanoutMode> InProcessGpuService::guestScanoutMode()
     const noexcept
 {
     return implementation_->guestScanoutMode();
+}
+
+std::size_t InProcessGpuService::heldWaiters(
+    std::span<ProcessIdentity> out) const noexcept
+{
+    return implementation_->heldWaiters(out);
 }
 
 std::optional<std::uint16_t> InProcessGpuService::vncPort() const noexcept

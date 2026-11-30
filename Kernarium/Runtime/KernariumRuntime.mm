@@ -3381,6 +3381,38 @@ int runtimeReadGraphicsMemory(kernarium_runtime_graphics_memory* memory)
     return 0;
 }
 
+int runtimeReadGpuWaiters(kernarium_runtime_gpu_waiters* waiters)
+{
+    if (waiters == nullptr || waiters->struct_size < sizeof(*waiters))
+        return -EINVAL;
+    std::array<uml::gpu::ProcessIdentity, KERNARIUM_RUNTIME_GPU_WAITERS> found;
+    std::size_t count = 0;
+    bool held = false;
+    {
+        std::lock_guard lock(activeGpuMutex);
+        if (activeGpu == nullptr)
+            return -ENODEV;
+        held = activeGpu->requestsHeld();
+        count = activeGpu->heldWaiters(found);
+    }
+    std::array<kernarium::statistics::GpuWaiterFigures,
+        KERNARIUM_RUNTIME_GPU_WAITERS> figures;
+    count = std::min(count, figures.size());
+    for (std::size_t index = 0; index < count; ++index) {
+        /* The name ends at its terminator, or at the end of the room. */
+        figures[index] = {
+            .pid = found[index].pid,
+            .command = std::string_view {
+                found[index].command.data(),
+                ::strnlen(found[index].command.data(),
+                          found[index].command.size())},
+        };
+    }
+    *waiters = kernarium::statistics::gpuWaitersReading(
+        held, std::span {figures.data(), count});
+    return 0;
+}
+
 int runtimeReadGuestMemory(kernarium_runtime_guest_memory* memory)
 {
     if (memory == nullptr || memory->struct_size < sizeof(*memory))
@@ -3848,6 +3880,7 @@ const kernarium_runtime_api runtimeApi {
     .set_android_display_edges = runtimeSetAndroidDisplayEdges,
     .set_background_qos = runtimeSetBackgroundQos,
     .set_audio_media_paused = runtimeSetAudioMediaPaused,
+    .read_gpu_waiters = runtimeReadGpuWaiters,
 };
 
 } // namespace

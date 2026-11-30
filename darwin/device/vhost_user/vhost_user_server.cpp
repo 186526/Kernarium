@@ -628,6 +628,9 @@ void VhostUserServer::resetDeviceState() noexcept
     pendingRequests_.clear();
     parked_.clear();
     parkedBytes_ = 0;
+    /* What waited went with it. */
+    if (requestGate_)
+        requestGate_->clearWaiters();
     parkedBlocking_ = 0;
     parkedCounts_ = {};
     parkedReadbacks_ = 0;
@@ -1928,6 +1931,25 @@ void VhostUserServer::forgetParkedEffect(const ParkedRequest& request) noexcept
     }
 }
 
+void VhostUserServer::trackWaiter(
+    std::uint32_t index,
+    std::span<const std::uint8_t> request,
+    bool answered) noexcept
+{
+    if (!requestGate_)
+        return;
+    const auto requester = device_->requesterOf(index, request);
+    if (requester.id == 0)
+        return;
+    if (requester.ends) {
+        if (answered)
+            requestGate_->forgetWaiter(requester.id);
+        return;
+    }
+    if (!answered)
+        requestGate_->noteWaiter(requester.id);
+}
+
 void VhostUserServer::forgetParkedFront() noexcept
 {
     const auto& front = parked_.front();
@@ -2227,6 +2249,7 @@ void VhostUserServer::processQueue(std::uint32_t index)
                 {.fenced = parkedBlocking_ != 0,
                  .readback = parkedReadbacks_ != 0,
                  .resources = &parkedResources_});
+            trackWaiter(index, request, answer.answered);
             if (answer.answered && answer.response.size() <= responseCapacity) {
                 const PendingRequest answered {
                     .requestId = 0,

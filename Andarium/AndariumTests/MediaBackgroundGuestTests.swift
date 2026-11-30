@@ -518,6 +518,92 @@ struct MediaBackgroundGuestTests {
         }
     }
 
+    /// A process that already has a GPU context when the GPU is held and
+    /// draws during the hold (the composer's HAL, and an activity of Settings
+    /// started again while the screen is off) has a request waiting behind the
+    /// closed gate, and the runtime names its process to the application
+    /// (`read_gpu_waiters`): the pid and the command name the guest's kernel
+    /// gave it, which are the process's own; none is named while the gate is
+    /// open or after the release. A process whose context is made during the
+    /// hold is not named: its owner is not known until the creation runs. The
+    /// activity manager's list says which processes host activities, in the
+    /// field the application's policy reads.
+    ///
+    /// It needs `TEST_RUNNER_ANDARIUM_GPU_HOLD_TESTS=1`.
+    @Test(.timeLimit(.minutes(15)))
+    func aRequestWaitingBehindTheHeldGPUNamesItsProcessToTheApplication() async throws {
+        guard Self.gpuHoldEnabled else { return }
+        var runtime: LiveRuntime?
+        var offered = false
+        defer { Self.restore(runtime, offered: offered) }
+        try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
+            offered = model.mediaPassthroughOffered
+            model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
+            model.guest?.background = .media
+            runtime = try #require(model.driver as? LiveRuntime)
+            runtime?.makeMediaSource = { DumpMediaSource(shell: AdbGuestShell(operations: $0)) }
+        }) { model, operations in
+            let runtime = try #require(runtime)
+            try await Self.playTone(operations)
+            try await Self.requireSound(runtime)
+            let open = LiveRuntime.gpuWaitersReading()
+            #expect(open?.held == false && open?.waiters.isEmpty == true, "the open gate names waiters: \(String(describing: open))")
+
+            // Settings draws once in front, so that its process has a context.
+            let package = "com.android.settings"
+            _ = try await operations.shell("am start -W -n \(package)/.Settings; sleep 3", limit: .seconds(60))
+
+            Self.leave()
+            try #require(
+                await Self.eventually(.seconds(60)) { runtime.pause.phase == .media },
+                "the guest was not kept: \(runtime.pause.phase) \(Self.soundState())")
+            let held = LiveRuntime.gpuWaitersReading()
+            #expect(held?.held == true, "the GPU was not held: \(String(describing: held))")
+
+            // An activity of Settings is started while the screen is off: its
+            // first frame is a request the held GPU leaves waiting. The
+            // composer's own requests wait too, whatever else does.
+            _ = try await operations.shell("am start -n \(package)/.Settings", limit: .seconds(30))
+            var named: [GPUWaiter] = []
+            let seen = await Self.eventually(.seconds(30)) {
+                named = LiveRuntime.gpuWaitersReading()?.waiters ?? []
+                return !named.isEmpty
+            }
+            try #require(seen, "no process waits behind the held GPU: \(String(describing: LiveRuntime.gpuWaitersReading()))")
+            try await Task.sleep(for: .seconds(4))
+            named = LiveRuntime.gpuWaitersReading()?.waiters ?? named
+            Self.say("waiters while held: \(named)")
+            // Each is the process of that pid, under the name the kernel gave it.
+            for waiter in named {
+                #expect(waiter.pid > 1 && !waiter.command.isEmpty)
+                let comm = try await operations.shell("cat /proc/\(waiter.pid)/comm", limit: .seconds(30))
+                #expect(comm.text.trimmingCharacters(in: .whitespacesAndNewlines) == waiter.command,
+                        "pid \(waiter.pid) is \(comm.text), the runtime said \(waiter.command)")
+            }
+            // What the activity manager says of the processes that host activities
+            // (the policy reads its `act:` field).
+            let listing = try await operations.shell("dumpsys activity lru | grep -E 'act:'", limit: .seconds(30))
+            Self.say("lru lines with an act field: \(listing.text.replacingOccurrences(of: "\n", with: " | "))")
+            #expect(AndroidProcessList.parse(listing.text).contains { $0.hostsActivities }, "no process hosts activities: \(listing.text)")
+            // The services' records (the policy reads them for a foreground
+            // service): the guest's own dump is one the parser knows.
+            let services = try await operations.shell(ServiceHosts.command, limit: .seconds(60))
+            let records = ServiceHosts.parse(services.text)
+            Self.say("service records: \(records?.count ?? 0) processes, exit \(String(describing: services.exitCode))")
+            #expect(services.exitCode == 0 && (records?.count ?? 0) > 5, "the services' records are not recognized: \(services.text.prefix(400))")
+
+            Self.returnToForeground()
+            try #require(
+                await Self.eventually(.seconds(60)) { runtime.pause.phase == .foreground },
+                "no foreground: \(runtime.pause.phase)")
+            let released = LiveRuntime.gpuWaitersReading()
+            #expect(released?.held == false && released?.waiters.isEmpty == true, "the release left waiters: \(String(describing: released))")
+            let answered = try await operations.shell("echo back", limit: .seconds(30))
+            #expect(answered.text.contains("back"))
+        }
+    }
+
     /// On an image that carries the media reader tool, with the application's
     /// own client (nothing is replaced): the host reads the session through
     /// the tool, which gives what `dumpsys` cannot (the duration, so the

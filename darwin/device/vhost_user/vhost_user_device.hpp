@@ -172,6 +172,23 @@ public:
     {
         return {};
     }
+    /* Who a request belongs to, in the device's own numbering (the GPU's
+     * context), for the requesters the gate says are waiting
+     * (RequestGate::waiters): `id` is nonzero for a request the device can
+     * name the requester of, and `ends` says the request ends the requester
+     * (a context's destruction), so that nobody waits on its behalf. Reads the
+     * request and changes nothing; called on the server's thread for each
+     * request it offers to answerWhileHeld(), whose answer it is given. */
+    struct Requester final {
+        std::uint32_t id {};
+        bool ends {};
+    };
+    [[nodiscard]] virtual Requester requesterOf(
+        std::uint32_t /* queueIndex */,
+        std::span<const std::uint8_t> /* request */) const noexcept
+    {
+        return {};
+    }
     /* Whether the device asks to be told when the request gate closes, on the
      * server's thread: it wants to settle what it owes the guest before it
      * answers a request while held. A device that does not ask is not told,

@@ -218,6 +218,13 @@ public:
     {
         return !spool_.empty();
     }
+    /* Whether the kept commands made or ended the context, which the ledger
+     * (and so the process it names) learns only when they run: its owner, as
+     * the ledger has it now, is not the owner of the context the guest means. */
+    [[nodiscard]] bool contextChangedWhileHeld(std::uint32_t contextId) const noexcept
+    {
+        return heldContexts_.contains(contextId);
+    }
     /* How many commands the spool has taken and run or dropped in all. */
     [[nodiscard]] std::uint64_t spoolAdded() const noexcept { return spoolAdded_; }
     [[nodiscard]] std::uint64_t spoolRun() const noexcept { return spoolRun_; }
