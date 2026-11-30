@@ -365,7 +365,7 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         // freeze still in flight) does not hold the return. The thaw goes on
         // by itself after the bound.
         let finished = DispatchSemaphore(value: 0)
-        Task.detached {
+        Task.detached(priority: .userInitiated) {
             await session.unfreeze()
             finished.signal()
         }
