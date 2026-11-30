@@ -838,7 +838,10 @@ address space holds, so this is a fallback.
   session through the media channel (`MediaChannel`); a command is for the card
   that stood when iOS handed it over (`RemoteCardBinding`) and reaches nobody if
   another session or run became current while it waited; a card that waits to be
-  taken away or replaced keeps the run it was shown for. The guest pauses once the
+  taken away or replaced keeps the run it was shown for. While the GPU is held
+  for a guest that keeps running, the guest processes with a GPU request waiting
+  are frozen with Android's freezer and thawed at every release
+  (`HeldGPUFreezeSession`). The guest pauses once the
   media has ended, or once the guest has not told its session for 40 s (a read
   that stalls, fails or cannot be read renews nothing). The person's Play from
   iOS that reaches a guest in that grace runs its vCPUs at full speed until the

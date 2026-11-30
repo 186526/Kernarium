@@ -73,6 +73,26 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// Asks Android's media session of `package` for `op`. The package names
     /// the session the host chose, so the command reaches it and no other.
     func dispatchMedia(_ op: AndroidMediaOp, package: String)
+    /// The GPU is held and the guest keeps running behind it (Keep media
+    /// playing, or Picture in Picture before its window shows): the guest
+    /// processes that wait on it are frozen with Android's freezer until the
+    /// release (`HeldGPUFreezeSession`). Asked only after a hold of such a
+    /// guest, never for a guest that is paused.
+    func watchHeldGPUWaiters()
+    /// The GPU was released and the guest can be asked something: thaws what
+    /// was frozen, and what an earlier release could not thaw. It waits
+    /// (bounded) for the thaw only when something is frozen.
+    func unfreezeHeldGPUWaiters()
+    /// The run ended or the guest restarted: what was frozen is forgotten.
+    func forgetHeldGPUWaiters()
+}
+
+extension MediaBackgroundEffects {
+    // An application that freezes nothing (the tests of the policy that are
+    // not about it) takes the defaults.
+    public func watchHeldGPUWaiters() {}
+    public func unfreezeHeldGPUWaiters() {}
+    public func forgetHeldGPUWaiters() {}
 }
 
 /// A timer or an assertion that can be withdrawn.

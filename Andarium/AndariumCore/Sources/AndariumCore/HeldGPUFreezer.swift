@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+
+/// A guest process with a request waiting behind the held GPU, as the runtime
+/// reports it (`kernarium_runtime_read_gpu_waiters`).
+public struct GPUWaiter: Equatable, Hashable, Sendable {
+    public var pid: UInt32
+    /// The command name the guest kernel gave the process, at most 15 bytes.
+    /// It is the guest's own text: it is compared, and never put in a command.
+    public var command: String
+
+    public init(pid: UInt32, command: String) {
+        self.pid = pid
+        self.command = command
+    }
+}
+
+/// What the runtime says of the held GPU's waiters at one instant.
+public struct GPUWaiterReading: Equatable, Sendable {
+    /// Whether the GPU is held: nobody waits behind an open gate.
+    public var held: Bool
+    public var waiters: [GPUWaiter]
+
+    public init(held: Bool, waiters: [GPUWaiter]) {
+        self.held = held
+        self.waiters = waiters
+    }
+}
+
+/// The audio service's player list: what `dumpsys audio` prints of each player
+/// ("AudioPlaybackConfiguration piid:71 deviceIds:[] type:android.media.AudioTrack
+/// u/pid:10129/4160 state:started attr:...").
+public enum AudioPlaybackList {
+    public static let command = "dumpsys audio | grep 'AudioPlaybackConfiguration piid'"
+
+    /// The processes with a player that is started now.
+    public static func startedPlayers(_ text: String) -> Set<UInt32> {
+        var pids: Set<UInt32> = []
+        for line in text.split(whereSeparator: \.isNewline) where line.contains("AudioPlaybackConfiguration") {
+            let tokens = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard tokens.contains("state:started"),
+                let owner = tokens.first(where: { $0.hasPrefix("u/pid:") })
+            else { continue }
+            // "u/pid:10129/4160": the user, then the process.
+            let parts = owner.dropFirst("u/pid:".count).split(separator: "/")
+            if parts.count == 2, let pid = UInt32(parts[1]) { pids.insert(pid) }
+        }
+        return pids
+    }
+}
+
+/// Which guest processes the app freezes while it holds the guest's GPU, and
+/// the commands that do it.
+///
+/// A guest process that waits on the held GPU for longer than its own watchdog
+/// allows ends itself (Chrome's GPU process, 110 seconds in). Android's own
+/// freezer stops such a process without the watchdog's clock running, and the
+/// app thaws it when the GPU is released. Only a process that can be frozen
+/// without the person or the media noticing is: it is an app's, not persistent,
+/// hosts no activity, plays no sound, and is still the process the runtime
+/// named (a pid the guest reused is another process).
+public enum HeldGPUFreezePolicy {
+    /// The most processes frozen in one hold.
+    public static let freezesPerHold = 8
+    /// The tries to thaw a process at one release.
+    public static let unfreezeAttempts = 3
+    /// How often the waiters are read while the GPU is held.
+    public static let readInterval = Duration.seconds(1)
+    /// How long the guest's shell gets for one freeze or thaw, and for one
+    /// listing.
+    public static let commandLimit = Duration.seconds(5)
+    public static let listingLimit = Duration.seconds(10)
+    /// How long the release waits for the thaw before the return goes on.
+    public static let thawWait = Duration.milliseconds(1500)
+
+    public enum Refusal: Equatable, Sendable {
+        /// The process is not in the activity manager's list.
+        case notListed
+        /// The pid is another process's now: its name is not the waiter's.
+        case anotherProcess
+        /// Not an app's process: the system's, or the shell's.
+        case notAnApp
+        case persistent
+        case hostsActivities
+        case playsSound
+        /// The hold's freezes are used up.
+        case limit
+    }
+
+    public enum Verdict: Equatable, Sendable {
+        case freeze
+        case refuse(Refusal)
+    }
+
+    /// An app's uid ("u0a118"), not a system one.
+    public static func isApp(_ process: AndroidProcess) -> Bool {
+        process.user != nil
+    }
+
+    /// Whether the command name the kernel gave a process is the one the
+    /// activity manager's name for it leaves: the kernel keeps the last 15
+    /// bytes of a process name. An empty command names nothing.
+    public static func commandMatches(command: String, processName: String) -> Bool {
+        let wanted = Array(command.utf8)
+        guard !wanted.isEmpty, wanted.count <= 15 else { return false }
+        let name = Array(processName.utf8)
+        return name.suffix(15) == wanted[...]
+    }
+
+    /// Whether to freeze `waiter`: every condition holds, in the order of the
+    /// cheapest to read.
+    public static func verdict(
+        for waiter: GPUWaiter, processes: [AndroidProcess], playing: Set<UInt32>
+    ) -> Verdict {
+        guard let process = processes.first(where: { $0.pid == waiter.pid }) else { return .refuse(.notListed) }
+        guard commandMatches(command: waiter.command, processName: process.name) else { return .refuse(.anotherProcess) }
+        guard isApp(process) else { return .refuse(.notAnApp) }
+        guard !process.isPersistent else { return .refuse(.persistent) }
+        guard !process.hostsActivities else { return .refuse(.hostsActivities) }
+        guard !playing.contains(process.pid) else { return .refuse(.playsSound) }
+        return .freeze
+    }
+
+    /// The commands are made of the pid, a number, and nothing the guest says.
+    public static func freezeCommand(pid: UInt32) -> String { "am freeze --sticky \(pid)" }
+    public static func unfreezeCommand(pid: UInt32) -> String { "am unfreeze \(pid)" }
+
+    /// "Freezing process NAME (4160) sticky=true".
+    public static func freezeConfirmed(_ output: GuestShellOutput) -> Bool {
+        output.exitCode == 0 && output.text.contains("Freezing process")
+    }
+
+    /// "Unfreezing process NAME (4160) sticky=false".
+    public static func unfreezeConfirmed(_ output: GuestShellOutput) -> Bool {
+        output.exitCode == 0 && output.text.contains("Unfreezing process")
+    }
+}
+
+/// What the app has frozen in one guest run, and what it has decided of the
+/// waiters of the hold under way. Pure: the session carries it out.
+public struct HeldGPUFreezeBook: Equatable, Sendable {
+    /// What the run has done, as counts: nothing here names a process.
+    public struct Counts: Equatable, Sendable {
+        /// Freezes that Android confirmed, and freezes that were issued and
+        /// not confirmed (counted frozen: the command may have taken effect).
+        public var freezes = 0
+        public var unconfirmedFreezes = 0
+        /// Waiters the policy refused.
+        public var refusals = 0
+        /// Thaws that Android confirmed, tries that were repeated, and
+        /// processes left frozen after their tries.
+        public var unfreezes = 0
+        public var unfreezeRetries = 0
+        public var unfreezeFailures = 0
+
+        public init() {}
+    }
+
+    /// A process the app froze: its pid and the command name it was named by.
+    public struct Frozen: Equatable, Sendable {
+        public var pid: UInt32
+        public var command: String
+    }
+
+    /// Frozen, or issued a freeze that was not confirmed, and not thawed yet:
+    /// in the order they were frozen.
+    public private(set) var frozen: [Frozen] = []
+    /// The waiters the hold under way has decided: frozen or refused.
+    private var decided: Set<GPUWaiter> = []
+    public private(set) var freezesThisHold = 0
+    public private(set) var counts = Counts()
+
+    public init() {}
+
+    public var freezeRoom: Int { max(HeldGPUFreezePolicy.freezesPerHold - freezesThisHold, 0) }
+
+    /// A hold begins: it decides its waiters afresh and has its own freezes.
+    public mutating func beginHold() {
+        decided = []
+        freezesThisHold = 0
+    }
+
+    /// The waiters nothing was decided of in this hold, and that are not
+    /// frozen already.
+    public func undecided(_ waiters: [GPUWaiter]) -> [GPUWaiter] {
+        waiters.filter { waiter in
+            !decided.contains(waiter) && !frozen.contains(where: { $0.pid == waiter.pid })
+        }
+    }
+
+    public mutating func refuse(_ waiter: GPUWaiter) {
+        decided.insert(waiter)
+        counts.refusals += 1
+    }
+
+    /// A freeze was issued for `waiter`: it counts as frozen whatever Android
+    /// answered, because a command that was not confirmed may have run.
+    public mutating func froze(_ waiter: GPUWaiter, confirmed: Bool) {
+        decided.insert(waiter)
+        freezesThisHold += 1
+        if confirmed { counts.freezes += 1 } else { counts.unconfirmedFreezes += 1 }
+        if !frozen.contains(where: { $0.pid == waiter.pid }) {
+            frozen.append(Frozen(pid: waiter.pid, command: waiter.command))
+        }
+    }
+
+    /// A thaw was confirmed.
+    public mutating func thawed(_ pid: UInt32) {
+        frozen.removeAll { $0.pid == pid }
+        counts.unfreezes += 1
+    }
+
+    public mutating func retriedThaw() { counts.unfreezeRetries += 1 }
+    public mutating func leftFrozen() { counts.unfreezeFailures += 1 }
+
+    /// The run ended or the guest restarted: nothing of it holds.
+    public mutating func forget() {
+        self = HeldGPUFreezeBook()
+    }
+}
+
+/// What a thaw came to.
+public struct HeldGPUThaw: Equatable, Sendable {
+    public var thawed = 0
+    /// The processes still frozen after their tries.
+    public var unconfirmed = 0
+    public var retries = 0
+}
+
+/// Freezes the waiters of the held GPU and thaws them, over the guest's shell.
+///
+/// `beginHold` starts reading the waiters once a second and freezing the new
+/// ones that the policy allows; `unfreeze` thaws everything frozen, with
+/// `HeldGPUFreezePolicy.unfreezeAttempts` tries each; the processes that
+/// stay frozen are tried again at the next `unfreeze` of the run. A freeze and
+/// a thaw never overlap: a thaw waits for the freeze in flight and takes the
+/// process it froze, and a freeze that has not begun when the hold ends does
+/// not begin. Whatever fails (the guest cannot be asked, the shell throws) leaves
+/// the hold as it is without a freeze.
+public actor HeldGPUFreezeSession {
+    public typealias Log = @Sendable (String) -> Void
+
+    /// The hold the session is watching, and the one it has decided waiters
+    /// of. Read from outside the actor: the hold ends at the release, and a
+    /// tick that has not begun must see it.
+    private final class Signals: @unchecked Sendable {
+        private let lock = NSLock()
+        private var holdGeneration = 0
+        private var watching = false
+        private var loop: Task<Void, Never>?
+        private var frozen = 0
+
+        func begin() -> Int {
+            lock.withLock {
+                loop?.cancel()
+                holdGeneration += 1
+                watching = true
+                return holdGeneration
+            }
+        }
+
+        func attach(_ task: Task<Void, Never>, to generation: Int) {
+            lock.withLock {
+                if holdGeneration == generation, watching { loop = task } else { task.cancel() }
+            }
+        }
+
+        func end() {
+            lock.withLock {
+                holdGeneration += 1
+                watching = false
+                loop?.cancel()
+                loop = nil
+            }
+        }
+
+        func isCurrent(_ generation: Int) -> Bool {
+            lock.withLock { watching && holdGeneration == generation }
+        }
+
+        var currentGeneration: Int { lock.withLock { holdGeneration } }
+
+        /// A freeze is about to be issued for `generation`, and says whether
+        /// it may: it may not once the hold has ended. The mark is made in the
+        /// same step as the check, so that a release that finds nothing marked
+        /// is followed by no freeze.
+        func beginFreeze(_ generation: Int) -> Bool {
+            lock.withLock {
+                guard watching, holdGeneration == generation else { return false }
+                frozen += 1
+                return true
+            }
+        }
+
+        var hasFrozen: Bool { lock.withLock { frozen > 0 } }
+        func setFrozen(_ count: Int) { lock.withLock { frozen = count } }
+    }
+
+    private let shell: any GuestShell
+    private let readWaiters: @Sendable () async -> GPUWaiterReading?
+    private let guestCanBeAsked: @Sendable () async -> Bool
+    private let wait: @Sendable (Duration) async -> Void
+    private let log: Log
+    private let signals = Signals()
+    private var book = HeldGPUFreezeBook()
+    /// The hold the book has begun, to begin it once.
+    private var bookGeneration = 0
+    private var busy = false
+    private var queued: [CheckedContinuation<Void, Never>] = []
+
+    /// `readWaiters` reads the runtime off the main thread; `guestCanBeAsked`
+    /// says whether the guest answers a shell now; `wait` is how the loop
+    /// waits between readings (real time unless a test says otherwise).
+    public init(
+        shell: any GuestShell,
+        readWaiters: @escaping @Sendable () async -> GPUWaiterReading?,
+        guestCanBeAsked: @escaping @Sendable () async -> Bool = { true },
+        wait: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+        log: @escaping Log = { _ in }
+    ) {
+        self.shell = shell
+        self.readWaiters = readWaiters
+        self.guestCanBeAsked = guestCanBeAsked
+        self.wait = wait
+        self.log = log
+    }
+
+    // MARK: From outside the actor
+
+    /// The GPU is held and the guest keeps running: reads the waiters once a
+    /// second until the hold ends.
+    public nonisolated func beginHold() {
+        let generation = openHold()
+        let task = Task { [self] in
+            while !Task.isCancelled, signals.isCurrent(generation) {
+                await tick(generation: generation)
+                guard !Task.isCancelled, signals.isCurrent(generation) else { return }
+                await wait(HeldGPUFreezePolicy.readInterval)
+            }
+        }
+        signals.attach(task, to: generation)
+    }
+
+    /// The hold begins, with no reading loop: a test reads by hand (`tick`).
+    nonisolated func openHold() -> Int {
+        signals.begin()
+    }
+
+    /// The hold ends: nothing more is frozen for it.
+    public nonisolated func endHold() {
+        signals.end()
+    }
+
+    /// Whether anything may be frozen: when not, a release has nothing to
+    /// thaw and issues no command.
+    public nonisolated var mayHaveFrozen: Bool { signals.hasFrozen }
+
+    // MARK: Reading and freezing
+
+    /// One reading of the waiters, and the freezes it brings. The loop calls
+    /// it; a test calls it by hand.
+    public func tick(generation: Int? = nil) async {
+        await enter()
+        defer { leave() }
+        let generation = generation ?? currentGeneration
+        guard signals.isCurrent(generation) else { return }
+        if bookGeneration != generation {
+            bookGeneration = generation
+            book.beginHold()
+        }
+        guard await guestCanBeAsked(), signals.isCurrent(generation) else { return }
+        guard let reading = await readWaiters(), reading.held, signals.isCurrent(generation) else { return }
+        let fresh = book.undecided(reading.waiters)
+        guard !fresh.isEmpty else { return }
+        guard book.freezeRoom > 0 else {
+            for waiter in fresh { book.refuse(waiter) }
+            log("Andarium: guest GPU waiters not frozen: the freezes of this hold are used up (\(fresh.count))")
+            return
+        }
+        // Both listings, or neither: a process is judged on what the guest
+        // says of both, and a listing that failed is read again next time.
+        guard let processes = await processList(), let playing = await playbackList(),
+            signals.isCurrent(generation)
+        else { return }
+        var frozenNow = 0
+        var refusedNow = 0
+        for waiter in fresh {
+            switch HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: playing) {
+            case .refuse:
+                book.refuse(waiter)
+                refusedNow += 1
+            case .freeze:
+                guard book.freezeRoom > 0 else {
+                    book.refuse(waiter)
+                    refusedNow += 1
+                    continue
+                }
+                guard signals.beginFreeze(generation) else { break }
+                let output = try? await shell.run(
+                    HeldGPUFreezePolicy.freezeCommand(pid: waiter.pid), limit: HeldGPUFreezePolicy.commandLimit)
+                book.froze(waiter, confirmed: output.map(HeldGPUFreezePolicy.freezeConfirmed) ?? false)
+                signals.setFrozen(book.frozen.count)
+                frozenNow += 1
+            }
+        }
+        log("Andarium: guest GPU waiters: \(frozenNow) frozen, \(refusedNow) refused by the policy (\(book.counts.freezes) confirmed, \(book.counts.unconfirmedFreezes) unconfirmed in this run)")
+    }
+
+    private var currentGeneration: Int { signals.currentGeneration }
+
+    private func processList() async -> [AndroidProcess]? {
+        guard let output = try? await shell.run(AndroidProcessList.command, limit: HeldGPUFreezePolicy.listingLimit),
+            output.exitCode == 0
+        else { return nil }
+        return AndroidProcessList.parse(output.text)
+    }
+
+    /// A pipeline's status is the filter's: 1 says no player is started.
+    private func playbackList() async -> Set<UInt32>? {
+        guard let output = try? await shell.run(AudioPlaybackList.command, limit: HeldGPUFreezePolicy.listingLimit),
+            output.exitCode == 0 || output.exitCode == 1
+        else { return nil }
+        return AudioPlaybackList.startedPlayers(output.text)
+    }
+
+    // MARK: Thawing
+
+    /// Thaws every process the run froze, with its tries, after the freeze in
+    /// flight. The ones that stay frozen are left for the next call.
+    @discardableResult
+    public func unfreeze() async -> HeldGPUThaw {
+        signals.end()
+        await enter()
+        defer { leave() }
+        var thaw = HeldGPUThaw()
+        for process in book.frozen {
+            var confirmed = false
+            for attempt in 1...HeldGPUFreezePolicy.unfreezeAttempts {
+                let output = try? await shell.run(
+                    HeldGPUFreezePolicy.unfreezeCommand(pid: process.pid), limit: HeldGPUFreezePolicy.commandLimit)
+                if let output, HeldGPUFreezePolicy.unfreezeConfirmed(output) {
+                    confirmed = true
+                    break
+                }
+                if attempt < HeldGPUFreezePolicy.unfreezeAttempts {
+                    book.retriedThaw()
+                    thaw.retries += 1
+                }
+            }
+            if confirmed {
+                book.thawed(process.pid)
+                thaw.thawed += 1
+            } else {
+                book.leftFrozen()
+                thaw.unconfirmed += 1
+            }
+        }
+        signals.setFrozen(book.frozen.count)
+        if thaw.thawed > 0 || thaw.unconfirmed > 0 {
+            log("Andarium: guest GPU waiters thawed: \(thaw.thawed), left frozen \(thaw.unconfirmed), retried \(thaw.retries) (\(book.counts.unfreezes) thawed, \(book.counts.unfreezeFailures) failed in this run)")
+        }
+        return thaw
+    }
+
+    /// The run ended, or its guest restarted: nothing of it is held, and
+    /// nothing is thawed (the guest the processes were frozen in is gone).
+    public func forget() async {
+        signals.end()
+        await enter()
+        defer { leave() }
+        book.forget()
+        bookGeneration = 0
+        signals.setFrozen(0)
+    }
+
+    /// What the run has frozen, for a test and for the report's counts.
+    public var frozenPids: [UInt32] { book.frozen.map(\.pid) }
+    public var counts: HeldGPUFreezeBook.Counts { book.counts }
+
+    // MARK: One at a time
+
+    /// Freezing and thawing take turns: the actor lets another call in while a
+    /// shell command waits, so the turn is kept by hand.
+    private func enter() async {
+        if busy {
+            await withCheckedContinuation { queued.append($0) }
+        } else {
+            busy = true
+        }
+    }
+
+    private func leave() {
+        if queued.isEmpty {
+            busy = false
+        } else {
+            queued.removeFirst().resume()
+        }
+    }
+}

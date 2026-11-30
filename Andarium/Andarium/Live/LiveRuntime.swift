@@ -399,6 +399,7 @@ final class LiveRuntime: RuntimeDriver {
         calls.onChange = { [weak pause] in pause?.callStateChanged() }
         background.window.wanted = { [weak self] in self?.windowWanted ?? false }
         mediaEffects.stopWindow = { [background] in background.window.stop() }
+        mediaEffects.makeFreezing = { [weak self] in self?.makeHeldGPUFreezing() }
         settings.mode = { [weak self] in self?.effectiveBackgroundMode ?? .pause }
         settings.run = { [weak self] in self?.mediaRunConditions ?? MediaRunConditions(booted: false) }
         pause.onMediaChanged = { [weak self] in self?.mediaChanged() }
@@ -1845,6 +1846,23 @@ final class LiveRuntime: RuntimeDriver {
         await policy.reclaim(from: reading, shell: AdbGuestShell(operations: operations))
     }
 
+    /// The freezer of the processes that wait on the held GPU, for the run
+    /// that holds it: its shell is the guest's, its readings come off the main
+    /// thread from the runtime, and it asks the guest only while the guest can
+    /// be asked.
+    func makeHeldGPUFreezing() -> HeldGPUFreezeSession {
+        let queue = statsQueue
+        return HeldGPUFreezeSession(
+            shell: AdbGuestShell(operations: operations),
+            readWaiters: {
+                await withCheckedContinuation { continuation in
+                    queue.async { continuation.resume(returning: Self.gpuWaitersReading()) }
+                }
+            },
+            guestCanBeAsked: { [weak self] in await MainActor.run { self?.pause.guestCanBeAsked ?? false } },
+            log: { print($0) })
+    }
+
     func readGuestMemory() async -> GuestMemorySample? {
         await withCheckedContinuation { continuation in
             statsQueue.async { continuation.resume(returning: Self.guestMemoryReading()) }
@@ -1875,6 +1893,27 @@ final class LiveRuntime: RuntimeDriver {
         return GraphicsMemoryReading(
             budgetBytes: reading.budget_bytes, usageBytes: reading.usage_bytes, contextBytes: reading.context_bytes,
             refusals: reading.memory_refusals, guestReclaims: reading.guest_reclaims != 0, holders: holders)
+    }
+
+    /// The processes with a request waiting behind the held GPU: the guest's
+    /// own names, cut to the room the runtime gave them.
+    private nonisolated static func gpuWaitersReading() -> GPUWaiterReading? {
+        var reading = kernarium_runtime_gpu_waiters()
+        reading.struct_size = UInt32(MemoryLayout<kernarium_runtime_gpu_waiters>.size)
+        guard kernarium_runtime_loader_read_gpu_waiters(&reading) == 0 else { return nil }
+        let count = Int(min(reading.count, UInt32(KERNARIUM_RUNTIME_GPU_WAITERS)))
+        let waiters = withUnsafeBytes(of: &reading.waiters) { raw -> [GPUWaiter] in
+            let table = raw.bindMemory(to: kernarium_runtime_gpu_waiter.self)
+            return (0..<count).compactMap { index in
+                var entry = table[index]
+                guard entry.pid != 0 else { return nil }
+                let command = withUnsafeBytes(of: &entry.command) { bytes in
+                    String(decoding: bytes.prefix(Int(KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES) - 1).prefix { $0 != 0 }, as: UTF8.self)
+                }
+                return GPUWaiter(pid: entry.pid, command: command)
+            }
+        }
+        return GPUWaiterReading(held: reading.held != 0, waiters: waiters)
     }
 
     private nonisolated static func graphicsRefusalsReading() -> UInt64? {

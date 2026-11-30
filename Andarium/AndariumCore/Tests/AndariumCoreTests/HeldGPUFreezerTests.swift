@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import Testing
+
+@testable import AndariumCore
+
+// MARK: Fixtures
+
+/// What `dumpsys activity lru` prints of a few processes: Chrome's GPU service
+/// (a client of an activity, no activities of its own), the browser (activities),
+/// a persistent app service, and the system's.
+private func lruText(_ entries: [(pid: UInt32, name: String, uid: String, label: String, act: String)]) -> String {
+    let lines = entries.map { entry in
+        let suffix = entry.act.isEmpty ? "" : " act:\(entry.act)"
+        return "  #\(entry.pid % 90): \(entry.label) TRNB -------TI \(entry.pid):\(entry.name)/\(entry.uid)\(suffix)"
+    }
+    return (["ACTIVITY MANAGER LRU PROCESSES (dumpsys activity lru)", "  Other:"] + lines).joined(separator: "\n")
+}
+
+private let chromeGpu = (pid: UInt32(4160), name: "com.android.chrome:privileged_process0", uid: "u0a126", label: "prcl")
+
+private func gpuProcess(act: String = "client") -> (pid: UInt32, name: String, uid: String, label: String, act: String) {
+    (chromeGpu.pid, chromeGpu.name, chromeGpu.uid, chromeGpu.label, act)
+}
+
+/// The comm the kernel gives that process: the last 15 bytes of its name.
+private let chromeGpuCommand = "ileged_process0"
+
+private func command(of name: String) -> String { String(name.suffix(15)) }
+
+private func playerLine(pid: UInt32, state: String, uid: UInt32 = 10129) -> String {
+    "  AudioPlaybackConfiguration piid:71 deviceIds:[] type:android.media.AudioTrack u/pid:\(uid)/\(pid) state:\(state) attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x0 tags= bundle=null sessionId:0 mutedState:none"
+}
+
+private func freezeReply(_ pid: UInt32) -> GuestShellOutput {
+    GuestShellOutput(text: "Freezing process com.example (\(pid)) sticky=true\n", exitCode: 0)
+}
+
+private func unfreezeReply(_ pid: UInt32) -> GuestShellOutput {
+    GuestShellOutput(text: "Unfreezing process com.example (\(pid)) sticky=false\n", exitCode: 0)
+}
+
+private struct ShellFailure: Error {}
+
+/// A guest shell that answers from a script and keeps every command it was
+/// given, in order. A command can be held until a test lets it go.
+private final class ScriptedShell: GuestShell, @unchecked Sendable {
+    typealias Script = @Sendable (_ command: String, _ nth: Int) throws -> GuestShellOutput
+
+    private let lock = NSLock()
+    private var history: [String] = []
+    private var gates: [String: AsyncGate] = [:]
+    private var script: Script = { _, _ in GuestShellOutput(text: "", exitCode: 0) }
+
+    var commands: [String] { lock.withLock { history } }
+    func count(of command: String) -> Int { commands.filter { $0 == command }.count }
+
+    func answer(_ script: @escaping Script) { lock.withLock { self.script = script } }
+    func hold(_ command: String) -> AsyncGate {
+        let gate = AsyncGate()
+        lock.withLock { gates[command] = gate }
+        return gate
+    }
+
+    func run(_ command: String, limit: Duration) async throws -> GuestShellOutput {
+        let (nth, gate, script) = lock.withLock { () -> (Int, AsyncGate?, Script) in
+            history.append(command)
+            return (history.filter { $0 == command }.count - 1, gates[command], self.script)
+        }
+        if let gate { await gate.pass() }
+        return try script(command, nth)
+    }
+}
+
+/// Holds a caller until a test opens it.
+private actor AsyncGate {
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func pass() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        for continuation in waiting { continuation.resume() }
+        waiting = []
+    }
+}
+
+private final class WaiterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: GPUWaiterReading? = GPUWaiterReading(held: true, waiters: [])
+    private var reads = 0
+    var readCount: Int { lock.withLock { reads } }
+    var reading: GPUWaiterReading? {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
+    func read() -> GPUWaiterReading? { lock.withLock { reads += 1; return current } }
+}
+
+/// A session over a scripted shell, with the listings every row needs.
+private final class Harness: @unchecked Sendable {
+    let shell = ScriptedShell()
+    let waiters = WaiterBox()
+    let session: HeldGPUFreezeSession
+    private let lock = NSLock()
+    private var logLines: [String] = []
+    var lines: [String] { lock.withLock { logLines } }
+    let canAsk = AskBox()
+
+    init(processes: [(pid: UInt32, name: String, uid: String, label: String, act: String)] = [gpuProcess()],
+         playing: [UInt32] = []) {
+        let box = waiters
+        let canAsk = canAsk
+        let sink = LogSink()
+        session = HeldGPUFreezeSession(
+            shell: shell, readWaiters: { box.read() }, guestCanBeAsked: { canAsk.value },
+            wait: { _ in try? await Task.sleep(for: .milliseconds(20)) }, log: { sink.add($0) })
+        self.sink = sink
+        shell.answer(Self.script(processes: processes, playing: playing))
+    }
+
+    private let sink: LogSink
+    var logged: [String] { sink.lines }
+
+    static func script(
+        processes: [(pid: UInt32, name: String, uid: String, label: String, act: String)], playing: [UInt32]
+    ) -> ScriptedShell.Script {
+        let listing = lruText(processes)
+        let players = playing.map { playerLine(pid: $0, state: "started") }.joined(separator: "\n")
+        return { command, _ in
+            if command == AndroidProcessList.command { return GuestShellOutput(text: listing, exitCode: 0) }
+            if command == AudioPlaybackList.command {
+                return GuestShellOutput(text: players, exitCode: players.isEmpty ? 1 : 0)
+            }
+            if command.hasPrefix("am freeze --sticky "), let pid = UInt32(command.dropFirst("am freeze --sticky ".count)) {
+                return freezeReply(pid)
+            }
+            if command.hasPrefix("am unfreeze "), let pid = UInt32(command.dropFirst("am unfreeze ".count)) {
+                return unfreezeReply(pid)
+            }
+            return GuestShellOutput(text: "", exitCode: 127)
+        }
+    }
+
+    /// The hold begins and the runtime names `waiters`.
+    func hold(_ waiters: [GPUWaiter]) {
+        _ = session.openHold()
+        self.waiters.reading = GPUWaiterReading(held: true, waiters: waiters)
+    }
+
+    var freezeCommands: [String] { shell.commands.filter { $0.hasPrefix("am freeze") } }
+    var unfreezeCommands: [String] { shell.commands.filter { $0.hasPrefix("am unfreeze") } }
+}
+
+private final class LogSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [String] = []
+    var lines: [String] { lock.withLock { all } }
+    func add(_ line: String) { lock.withLock { all.append(line) } }
+}
+
+private final class AskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answer = true
+    var value: Bool {
+        get { lock.withLock { answer } }
+        set { lock.withLock { answer = newValue } }
+    }
+}
+
+private let gpuWaiter = GPUWaiter(pid: chromeGpu.pid, command: chromeGpuCommand)
+
+/// Waits, bounded, for something that happens on its own.
+private func eventually(_ condition: @escaping @Sendable () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while ContinuousClock.now < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return condition()
+}
+
+// MARK: The lists and the policy
+
+struct HeldGPUFreezePolicyTests {
+    /// Red: a parser that does not read the `act:` field leaves every process
+    /// without activities, and a browser would be frozen.
+    @Test func theProcessListSaysWhichProcessesHostActivities() {
+        let text = """
+              #30: fg       TOP  LCMNFUATI 1133:com.android.launcher3/u0a83 act:activities|recents
+              #29: prcl     TRNB -------TI 4160:com.android.chrome:privileged_process0/u0a126 act:client
+              #28: psvc     PER  LCMNFUATI 1385:com.android.providers.media.module/u0a99
+              #21: cch  +15 CAC  --------- 2285:org.lineageos.jelly/u0a118 act:recents
+              #17: cch      LAST --------- 2267:org.lineageos.etar/u0a74 act:recents|client
+            """
+        let processes = AndroidProcessList.parse(text)
+        #expect(processes.map(\.pid) == [1133, 4160, 1385, 2285, 2267])
+        #expect(processes[0].hostsActivities, "act:activities was not read")
+        #expect(!processes[1].hostsActivities, "a client of an activity hosts none")
+        #expect(!processes[2].hostsActivities, "a process with no act field hosts none")
+        #expect(!processes[3].hostsActivities && !processes[4].hostsActivities, "recent tasks are not activities")
+        #expect(processes[1].name == "com.android.chrome:privileged_process0" && processes[1].uid == "u0a126")
+    }
+
+    /// Red: the label of a persistent process or service not read as one.
+    @Test func persistentProcessesAreTheOnesLabelledSo() {
+        func process(_ label: String) -> AndroidProcess {
+            AndroidProcess(pid: 1, name: "p", uid: "u0a1", label: label, state: "PER")
+        }
+        #expect(process("pers").isPersistent && process("psvc").isPersistent)
+        for label in ["fg", "vis", "prcl", "cch", "prev", "home", "svc"] { #expect(!process(label).isPersistent, "\(label)") }
+    }
+
+    /// Red: a started player not found, or an idle or released one counted.
+    @Test func theAudioListNamesTheProcessesWithAStartedPlayer() {
+        let text = [
+            playerLine(pid: 4160, state: "started"),
+            playerLine(pid: 5000, state: "idle"),
+            playerLine(pid: 5100, state: "paused"),
+            playerLine(pid: 5200, state: "released"),
+            playerLine(pid: 5300, state: "started", uid: 1000),
+            "  AudioPlaybackConfiguration piid:9 deviceIds:[] type:android.media.AudioTrack state:started",
+            "not a player line u/pid:1/2 state:started",
+            "",
+        ].joined(separator: "\n")
+        #expect(AudioPlaybackList.startedPlayers(text) == [4160, 5300])
+        #expect(AudioPlaybackList.startedPlayers("").isEmpty)
+        #expect(AudioPlaybackList.command == "dumpsys audio | grep 'AudioPlaybackConfiguration piid'")
+    }
+
+    /// Red: a pid the guest reused (another name) frozen, or a name compared
+    /// in full or not at all.
+    @Test func aCommandMatchesTheLastFifteenBytesOfTheProcessName() {
+        #expect(HeldGPUFreezePolicy.commandMatches(command: "ileged_process0", processName: "com.android.chrome:privileged_process0"))
+        #expect(HeldGPUFreezePolicy.commandMatches(command: "droid.launcher3", processName: "com.android.launcher3"))
+        #expect(HeldGPUFreezePolicy.commandMatches(command: "system", processName: "system"))
+        #expect(!HeldGPUFreezePolicy.commandMatches(command: "other.process", processName: "com.android.chrome:privileged_process0"))
+        #expect(!HeldGPUFreezePolicy.commandMatches(command: "process0", processName: "com.android.chrome:privileged_process0"), "a part of the tail named the process")
+        #expect(!HeldGPUFreezePolicy.commandMatches(command: "", processName: "system"), "an empty command named a process")
+        #expect(!HeldGPUFreezePolicy.commandMatches(command: "sixteen-bytes-ab", processName: "sixteen-bytes-ab"), "a command longer than the kernel keeps named a process")
+    }
+
+    private func verdict(
+        _ waiter: GPUWaiter = gpuWaiter,
+        processes: [(pid: UInt32, name: String, uid: String, label: String, act: String)] = [gpuProcess()],
+        playing: Set<UInt32> = []
+    ) -> HeldGPUFreezePolicy.Verdict {
+        HeldGPUFreezePolicy.verdict(for: waiter, processes: AndroidProcessList.parse(lruText(processes)), playing: playing)
+    }
+
+    @Test func aWaiterThatPassesEveryRuleIsFrozen() {
+        #expect(verdict() == .freeze)
+    }
+
+    /// Red: the rule removed, the waiter is frozen.
+    @Test func eachRuleRefusesOnItsOwn() {
+        #expect(verdict(processes: []) == .refuse(.notListed), "a process the list lacks")
+        #expect(verdict(GPUWaiter(pid: 4160, command: "other.process")) == .refuse(.anotherProcess), "a reused pid")
+        #expect(verdict(GPUWaiter(pid: 4160, command: "system"), processes: [(4160, "system", "1000", "prcl", "")]) == .refuse(.notAnApp), "a system uid")
+        #expect(verdict(processes: [gpuProcess(label: "pers")]) == .refuse(.persistent), "a persistent process")
+        #expect(verdict(processes: [gpuProcess(label: "psvc")]) == .refuse(.persistent), "a persistent service")
+        #expect(verdict(processes: [gpuProcess(act: "activities|recents")]) == .refuse(.hostsActivities), "a process with activities")
+        #expect(verdict(playing: [4160]) == .refuse(.playsSound), "a process with a started player")
+        #expect(verdict(playing: [4161]) == .freeze, "another process's player")
+    }
+
+    @Test func theLimitsAreTheNamedConstants() {
+        #expect(HeldGPUFreezePolicy.freezesPerHold == 8)
+        #expect(HeldGPUFreezePolicy.unfreezeAttempts == 3)
+        #expect(HeldGPUFreezePolicy.readInterval == .seconds(1))
+    }
+
+    /// Red: a command built from the guest's text instead of an integer.
+    @Test func theCommandsAreMadeOfTheNumberAlone() {
+        #expect(HeldGPUFreezePolicy.freezeCommand(pid: 4160) == "am freeze --sticky 4160")
+        #expect(HeldGPUFreezePolicy.unfreezeCommand(pid: 4160) == "am unfreeze 4160")
+        #expect(HeldGPUFreezePolicy.freezeCommand(pid: UInt32.max) == "am freeze --sticky 4294967295")
+    }
+
+    @Test func androidsAnswersConfirmOnlyWhatTheyName() {
+        let frozen = GuestShellOutput(text: "Freezing process com.android.chrome:privileged_process0 (4160) sticky=true\n", exitCode: 0)
+        let thawed = GuestShellOutput(text: "Unfreezing process com.android.chrome:privileged_process0 (4160) sticky=false\n", exitCode: 0)
+        #expect(HeldGPUFreezePolicy.freezeConfirmed(frozen) && !HeldGPUFreezePolicy.freezeConfirmed(thawed))
+        #expect(HeldGPUFreezePolicy.unfreezeConfirmed(thawed) && !HeldGPUFreezePolicy.unfreezeConfirmed(frozen))
+        #expect(!HeldGPUFreezePolicy.freezeConfirmed(GuestShellOutput(text: "Freezing process x (1)", exitCode: 1)))
+        #expect(!HeldGPUFreezePolicy.freezeConfirmed(GuestShellOutput(text: "Error: no such process", exitCode: 0)))
+        #expect(!HeldGPUFreezePolicy.unfreezeConfirmed(GuestShellOutput(text: "", exitCode: nil)))
+    }
+}
+
+private func gpuProcess(label: String) -> (pid: UInt32, name: String, uid: String, label: String, act: String) {
+    (chromeGpu.pid, chromeGpu.name, chromeGpu.uid, label, "client")
+}
+
+// MARK: The session
+
+struct HeldGPUFreezeSessionTests {
+    /// Red: the freeze not issued, or issued with anything but the number.
+    @Test func aWaiterThatPassesIsFrozenWithTheExactCommands() async {
+        let harness = Harness()
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        #expect(harness.shell.commands == [
+            "dumpsys activity lru", "dumpsys audio | grep 'AudioPlaybackConfiguration piid'", "am freeze --sticky 4160",
+        ])
+        #expect(await harness.session.frozenPids == [4160])
+        #expect(await harness.session.counts.freezes == 1 && harness.session.mayHaveFrozen)
+        #expect(harness.logged.count == 1)
+    }
+
+    /// Red: a hostile name reaches a command or a log line.
+    @Test func whatTheGuestCalledAProcessIsNeverPartOfACommandOrALine() async {
+        let hostile = "x;reboot'$(id)"
+        let name = "com.example:" + hostile
+        let harness = Harness(processes: [(4160, name, "u0a126", "prcl", "client")])
+        harness.hold([GPUWaiter(pid: 4160, command: command(of: name))])
+        await harness.session.tick()
+        let allowed = Set(["dumpsys activity lru", "dumpsys audio | grep 'AudioPlaybackConfiguration piid'", "am freeze --sticky 4160"])
+        #expect(Set(harness.shell.commands).isSubset(of: allowed))
+        #expect(harness.shell.commands.contains("am freeze --sticky 4160"))
+        for line in harness.logged { #expect(!line.contains("reboot") && !line.contains("com.example")) }
+    }
+
+    /// Red: a shell command or a read in a hold nobody waits in.
+    @Test func nobodyWaitingAskedNothingOfTheGuest() async {
+        let harness = Harness()
+        harness.hold([])
+        await harness.session.tick()
+        harness.waiters.reading = GPUWaiterReading(held: false, waiters: [gpuWaiter])
+        await harness.session.tick()
+        harness.waiters.reading = nil
+        await harness.session.tick()
+        #expect(harness.shell.commands.isEmpty)
+        #expect(await harness.session.frozenPids.isEmpty)
+    }
+
+    /// Red: the listings asked again for a waiter that was decided.
+    @Test func aWaiterIsDecidedOnceInAHold() async {
+        let harness = Harness()
+        harness.hold([gpuWaiter, GPUWaiter(pid: 4200, command: "sh")])
+        await harness.session.tick()
+        let first = harness.shell.commands.count
+        #expect(await harness.session.counts.refusals == 1, "the waiter the list lacks was not refused")
+        await harness.session.tick()
+        await harness.session.tick()
+        #expect(harness.shell.commands.count == first, "a decided waiter was asked about again")
+    }
+
+    /// Red: no cap, nine or more freezes.
+    @Test func aHoldFreezesNoMoreThanEight() async {
+        let pids = (0..<10).map { UInt32(5000 + $0) }
+        let harness = Harness(processes: pids.map { ($0, "com.example.p\($0)", "u0a1", "cch", "") })
+        harness.hold(pids.map { GPUWaiter(pid: $0, command: command(of: "com.example.p\($0)")) })
+        await harness.session.tick()
+        #expect(harness.freezeCommands.count == HeldGPUFreezePolicy.freezesPerHold)
+        #expect(await harness.session.frozenPids.count == 8)
+        #expect(await harness.session.counts.refusals == 2)
+        // The next hold has eight of its own, and what is frozen stays so.
+        await harness.session.unfreeze()
+        harness.hold(pids.map { GPUWaiter(pid: $0, command: command(of: "com.example.p\($0)")) })
+        await harness.session.tick()
+        #expect(harness.freezeCommands.count == 8 + 8)
+    }
+
+    /// Red: a listing that failed is taken as a decision, or a freeze follows a
+    /// listing that failed.
+    @Test func aListingThatFailsLeavesTheWaiterForTheNextReading() async {
+        let harness = Harness()
+        let good = Harness.script(processes: [gpuProcess()], playing: [])
+        harness.shell.answer { command, nth in
+            if command == AndroidProcessList.command, nth == 0 { return GuestShellOutput(text: "", exitCode: 255) }
+            return try good(command, nth)
+        }
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        #expect(harness.freezeCommands.isEmpty && harness.shell.count(of: AudioPlaybackList.command) == 0)
+        await harness.session.tick()
+        #expect(harness.freezeCommands == ["am freeze --sticky 4160"])
+        // The audio listing that throws is the same.
+        let throwing = Harness()
+        throwing.shell.answer { command, _ in
+            if command == AudioPlaybackList.command { throw ShellFailure() }
+            return GuestShellOutput(text: lruText([gpuProcess()]), exitCode: 0)
+        }
+        throwing.hold([gpuWaiter])
+        await throwing.session.tick()
+        #expect(throwing.freezeCommands.isEmpty)
+    }
+
+    /// Red: a pid the guest reused, a browser, a player, the system's: frozen.
+    @Test func theSessionFreezesOnlyWhatThePolicyAllows() async {
+        let processes = [
+            gpuProcess(),
+            (UInt32(4170), "org.lineageos.jelly", "u0a118", "cch", "activities|recents"),
+            (UInt32(4180), "com.example.player", "u0a119", "cch", ""),
+            (UInt32(4190), "com.android.systemui", "1000", "pers", ""),
+        ]
+        let harness = Harness(processes: processes, playing: [4180])
+        harness.hold([
+            GPUWaiter(pid: 4160, command: "other.process"),
+            GPUWaiter(pid: 4170, command: command(of: "org.lineageos.jelly")),
+            GPUWaiter(pid: 4180, command: command(of: "com.example.player")),
+            GPUWaiter(pid: 4190, command: command(of: "com.android.systemui")),
+        ])
+        await harness.session.tick()
+        #expect(harness.freezeCommands.isEmpty)
+        #expect(await harness.session.counts.refusals == 4)
+    }
+
+    /// Red: a freeze that failed, or was not confirmed, is forgotten and the
+    /// process is left frozen.
+    @Test func aFreezeThatIsNotConfirmedCountsAsFrozenForTheThaw() async {
+        let harness = Harness()
+        let good = Harness.script(processes: [gpuProcess()], playing: [])
+        harness.shell.answer { command, nth in
+            if command.hasPrefix("am freeze") { throw ShellFailure() }
+            return try good(command, nth)
+        }
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        #expect(await harness.session.frozenPids == [4160])
+        #expect(await harness.session.counts.unconfirmedFreezes == 1 && harness.session.mayHaveFrozen)
+        harness.shell.answer(good)
+        let thaw = await harness.session.unfreeze()
+        #expect(harness.unfreezeCommands == ["am unfreeze 4160"] && thaw.thawed == 1)
+        #expect(await harness.session.frozenPids.isEmpty && !harness.session.mayHaveFrozen)
+    }
+
+    /// Red: the release thaws a refused process, misses a frozen one, or
+    /// thaws before it ends the hold.
+    @Test func theReleaseThawsExactlyWhatWasFrozen() async {
+        let processes = [
+            gpuProcess(),
+            (UInt32(4170), "com.example.two", "u0a119", "cch", ""),
+            (UInt32(4180), "org.lineageos.jelly", "u0a118", "cch", "activities"),
+        ]
+        let harness = Harness(processes: processes)
+        harness.hold([
+            gpuWaiter, GPUWaiter(pid: 4170, command: "com.example.two"),
+            GPUWaiter(pid: 4180, command: command(of: "org.lineageos.jelly")),
+        ])
+        await harness.session.tick()
+        #expect(harness.freezeCommands == ["am freeze --sticky 4160", "am freeze --sticky 4170"])
+        let thaw = await harness.session.unfreeze()
+        #expect(harness.unfreezeCommands == ["am unfreeze 4160", "am unfreeze 4170"])
+        #expect(thaw == HeldGPUThaw(thawed: 2, unconfirmed: 0, retries: 0))
+        #expect(await harness.session.frozenPids.isEmpty && !harness.session.mayHaveFrozen)
+        // The hold is over: a reading after the release freezes nothing.
+        await harness.session.tick()
+        #expect(harness.freezeCommands.count == 2)
+        // Nothing frozen, nothing to say to the guest.
+        let before = harness.shell.commands.count
+        await harness.session.unfreeze()
+        #expect(harness.shell.commands.count == before)
+    }
+
+    /// Red: one try only, more than three, or a process that stays frozen
+    /// forgotten; and no retry at a later release.
+    @Test func aThawIsTriedThreeTimesAndTheProcessThatStaysIsTriedAtTheNextRelease() async {
+        let processes = [gpuProcess(), (UInt32(4170), "com.example.two", "u0a119", "cch", "")]
+        let harness = Harness(processes: processes)
+        let good = Harness.script(processes: processes, playing: [])
+        harness.shell.answer { command, nth in
+            // 4160 answers on its third try, 4170 not until its fourth.
+            if command == "am unfreeze 4160", nth < 2 { return GuestShellOutput(text: "", exitCode: 1) }
+            if command == "am unfreeze 4170", nth < 3 { throw ShellFailure() }
+            return try good(command, nth)
+        }
+        harness.hold([gpuWaiter, GPUWaiter(pid: 4170, command: "com.example.two")])
+        await harness.session.tick()
+        let first = await harness.session.unfreeze()
+        #expect(harness.shell.count(of: "am unfreeze 4160") == 3 && harness.shell.count(of: "am unfreeze 4170") == 3)
+        #expect(first == HeldGPUThaw(thawed: 1, unconfirmed: 1, retries: 4))
+        #expect(await harness.session.frozenPids == [4170] && harness.session.mayHaveFrozen)
+        #expect(await harness.session.counts.unfreezeFailures == 1)
+        // The later return of the same run: only the process that stayed.
+        let later = await harness.session.unfreeze()
+        #expect(harness.shell.count(of: "am unfreeze 4160") == 3, "a thawed process was thawed again")
+        #expect(harness.shell.count(of: "am unfreeze 4170") == 4)
+        #expect(later == HeldGPUThaw(thawed: 1, unconfirmed: 0, retries: 0))
+        #expect(await harness.session.frozenPids.isEmpty)
+    }
+
+    /// Red: a thaw that does not wait for the freeze in flight leaves that
+    /// process frozen after the release.
+    @Test func aFreezeInFlightAtTheReleaseIsThawedAfterIt() async {
+        let harness = Harness()
+        let gate = harness.shell.hold("am freeze --sticky 4160")
+        harness.hold([gpuWaiter])
+        let reading = Task { await harness.session.tick() }
+        #expect(await eventually { harness.shell.commands.contains("am freeze --sticky 4160") })
+        // The release comes while the command waits: the hold ends first, as
+        // the application does, and the thaw is asked for.
+        harness.session.endHold()
+        #expect(harness.session.mayHaveFrozen, "the freeze in flight was not marked before the release looked")
+        let thawing = Task { await harness.session.unfreeze() }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(harness.unfreezeCommands.isEmpty, "the thaw did not wait for the freeze")
+        await gate.open()
+        await reading.value
+        let thaw = await thawing.value
+        #expect(harness.unfreezeCommands == ["am unfreeze 4160"] && thaw.thawed == 1)
+        #expect(await harness.session.frozenPids.isEmpty)
+    }
+
+    /// Red: a freeze that begins after the hold ended.
+    @Test func noFreezeBeginsOnceTheHoldEnded() async {
+        let harness = Harness()
+        harness.hold([gpuWaiter])
+        harness.session.endHold()
+        await harness.session.tick()
+        #expect(harness.shell.commands.isEmpty && !harness.session.mayHaveFrozen)
+        // A reading of an earlier hold does not freeze in the one that follows.
+        let first = harness.session.openHold()
+        _ = harness.session.openHold()
+        await harness.session.tick(generation: first)
+        #expect(harness.shell.commands.isEmpty)
+    }
+
+    /// Red: a freeze that begins after the release, though the release came
+    /// while an earlier freeze of the same reading was being issued.
+    @Test func aHoldThatEndsBetweenTwoFreezesFreezesNoMore() async {
+        let processes = [gpuProcess(), (UInt32(4170), "com.example.two", "u0a119", "cch", "")]
+        let harness = Harness(processes: processes)
+        let good = Harness.script(processes: processes, playing: [])
+        let session = harness.session
+        harness.shell.answer { command, nth in
+            // The release arrives while the first process is being frozen.
+            if command == "am freeze --sticky 4160" { session.endHold() }
+            return try good(command, nth)
+        }
+        harness.hold([gpuWaiter, GPUWaiter(pid: 4170, command: "com.example.two")])
+        await session.tick()
+        #expect(harness.freezeCommands == ["am freeze --sticky 4160"], "a freeze began after the hold ended")
+        #expect(session.mayHaveFrozen, "the process frozen as the hold ended was not marked")
+        let thaw = await session.unfreeze()
+        #expect(harness.unfreezeCommands == ["am unfreeze 4160"] && thaw.thawed == 1)
+    }
+
+    /// Red: the set kept at the run's end, or a thaw sent to a guest that is
+    /// gone.
+    @Test func theRunEndForgetsWhatWasFrozen() async {
+        let harness = Harness()
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        #expect(await harness.session.frozenPids == [4160])
+        await harness.session.forget()
+        #expect(await harness.session.frozenPids.isEmpty && !harness.session.mayHaveFrozen)
+        let before = harness.shell.commands.count
+        await harness.session.unfreeze()
+        #expect(harness.shell.commands.count == before, "a thaw was sent after the run ended")
+        #expect(await harness.session.counts == HeldGPUFreezeBook.Counts())
+    }
+
+    /// Red: the guest asked while it sleeps.
+    @Test func aGuestThatCannotBeAskedIsNotAsked() async {
+        let harness = Harness()
+        harness.canAsk.value = false
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        #expect(harness.shell.commands.isEmpty && harness.waiters.readCount == 0)
+        harness.canAsk.value = true
+        await harness.session.tick()
+        #expect(harness.freezeCommands == ["am freeze --sticky 4160"])
+    }
+
+    /// Red: one reading in a hold, or a loop that goes on after the hold.
+    @Test func theLoopReadsEverySecondUntilTheHoldEnds() async {
+        let wait = WaitRecorder()
+        let box = WaiterBox()
+        let shell = ScriptedShell()
+        let session = HeldGPUFreezeSession(
+            shell: shell, readWaiters: { box.read() }, wait: { await wait.wait($0) })
+        session.beginHold()
+        #expect(await eventually { box.readCount >= 3 })
+        #expect(wait.durations.allSatisfy { $0 == .seconds(1) })
+        session.endHold()
+        try? await Task.sleep(for: .milliseconds(100))
+        let reads = box.readCount
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(box.readCount == reads, "the loop read after the hold ended")
+        #expect(shell.commands.isEmpty, "a reading of nobody asked the guest")
+    }
+}
+
+private final class WaitRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Duration] = []
+    var durations: [Duration] { lock.withLock { recorded } }
+
+    func wait(_ duration: Duration) async {
+        lock.withLock { recorded.append(duration) }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+}

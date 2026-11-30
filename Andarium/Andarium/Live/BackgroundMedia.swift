@@ -201,6 +201,13 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     var dispatch: @MainActor (AndroidMediaOp, String) -> Void = { _, _ in }
     /// Closes the Picture in Picture window, which the runtime owns.
     var stopWindow: @MainActor () -> Void = {}
+    /// Makes the run's freezer of the processes that wait on the held GPU,
+    /// which needs the guest's shell and the runtime's reading: the runtime
+    /// that owns these effects sets it.
+    var makeFreezing: @MainActor () -> HeldGPUFreezeSession? = { nil }
+    /// The run's freezer, made at its first hold that keeps the guest running
+    /// and dropped when the run ends.
+    private var freezing: HeldGPUFreezeSession?
 
     init(
         queue: DispatchQueue, bound: GuestGPUHoldBound, owner: GuestRunOwner = GuestRunOwner(),
@@ -340,6 +347,46 @@ final class LiveMediaEffects: MediaBackgroundEffects {
 
     func dispatchMedia(_ op: AndroidMediaOp, package: String) {
         dispatch(op, package)
+    }
+
+    func watchHeldGPUWaiters() {
+        if freezing == nil { freezing = makeFreezing() }
+        freezing?.beginHold()
+    }
+
+    func unfreezeHeldGPUWaiters() {
+        guard let session = freezing else { return }
+        // No more freezes for this hold, whatever happens next.
+        session.endHold()
+        // Nothing frozen, nothing to say to the guest.
+        guard session.mayHaveFrozen else { return }
+        // The thaw comes before the wake key, so the return waits for it, for
+        // a bounded time: a guest that cannot be reached (or a thaw behind a
+        // freeze still in flight) does not hold the return. The thaw goes on
+        // by itself after the bound.
+        let finished = DispatchSemaphore(value: 0)
+        Task.detached {
+            await session.unfreeze()
+            finished.signal()
+        }
+        let (seconds, attoseconds) = HeldGPUFreezePolicy.thawWait.components
+        let bound = DispatchTimeInterval.milliseconds(Int(seconds * 1000 + attoseconds / 1_000_000_000_000_000))
+        if finished.wait(timeout: .now() + bound) == .timedOut {
+            print("Andarium: guest GPU waiters: the thaw is still running after the release")
+        }
+    }
+
+    func forgetHeldGPUWaiters() {
+        guard let session = freezing else { return }
+        freezing = nil
+        session.endHold()
+        Task.detached {
+            await session.forget()
+            let counts = await session.counts
+            if counts != HeldGPUFreezeBook.Counts() {
+                print("Andarium: guest GPU waiters in this run: \(counts.freezes) frozen, \(counts.unconfirmedFreezes) frozen unconfirmed, \(counts.refusals) refused by the policy, \(counts.unfreezes) thawed, \(counts.unfreezeRetries) thaw retries, \(counts.unfreezeFailures) left frozen")
+            }
+        }
     }
 }
 

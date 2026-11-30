@@ -76,6 +76,11 @@ public struct AndroidProcess: Equatable, Sendable {
     public var label: String
     /// Its process state: "TOP", "LAST", "CAC", "CEM".
     public var state: String
+    /// Whether the process hosts activities: the list's `act:` field names
+    /// "activities" for it. A process with no `act:` field, or one that names
+    /// only recent tasks or a client's activities ("act:client", which a
+    /// process that serves an activity's client has), hosts none.
+    public var hostsActivities: Bool
 
     /// Decided by the importance label alone: "cch" is adj 900 and above,
     /// whatever its state ("CEM", "CAC", and "LAST" for the cached activity
@@ -104,12 +109,21 @@ public struct AndroidProcess: Equatable, Sendable {
         return Int(number)
     }
 
-    public init(pid: UInt32, name: String, uid: String, label: String, state: String) {
+    /// Whether the activity manager keeps the process in its own right: the
+    /// importance labels of a persistent process and of a persistent service.
+    public var isPersistent: Bool {
+        label == "pers" || label == "psvc"
+    }
+
+    public init(
+        pid: UInt32, name: String, uid: String, label: String, state: String, hostsActivities: Bool = false
+    ) {
         self.pid = pid
         self.name = name
         self.uid = uid
         self.label = label
         self.state = state
+        self.hostsActivities = hostsActivities
     }
 }
 
@@ -140,12 +154,21 @@ public enum AndroidProcessList {
         guard index < tokens.count else { return nil }
         let state = tokens[index]
         index += 1
-        for token in tokens[index...] {
-            if let identity = identity(token) {
-                return AndroidProcess(pid: identity.pid, name: identity.name, uid: identity.uid, label: label, state: state)
+        for position in index..<tokens.count {
+            if let identity = identity(tokens[position]) {
+                return AndroidProcess(
+                    pid: identity.pid, name: identity.name, uid: identity.uid, label: label, state: state,
+                    hostsActivities: hostsActivities(tokens[(position + 1)...]))
             }
         }
         return nil
+    }
+
+    /// The `act:` field that follows a process in the list names what its
+    /// activities are, separated by "|": "act:activities|recents".
+    private static func hostsActivities(_ tokens: ArraySlice<String>) -> Bool {
+        guard let field = tokens.first(where: { $0.hasPrefix("act:") }) else { return false }
+        return field.dropFirst("act:".count).split(separator: "|").contains("activities")
     }
 
     private static func isOffset(_ token: String) -> Bool {
