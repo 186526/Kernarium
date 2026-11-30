@@ -9,10 +9,60 @@
  */
 #include "arm64_jit_v2_rows.hpp"
 
+#include "cpu/arm64/jit/v2/v2_runtime.hpp"
+
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <cstring>
+#include <new>
 
 using namespace uml::emulator::tests;
+
+/*
+ * The heap this program holds in blocks of a mebibyte or more, and the most it
+ * held at once: a row reads what a table of the executor allocated while it
+ * ran. The replacement keeps each block's size in front of it and changes
+ * nothing else.
+ */
+namespace large_heap {
+constexpr std::size_t threshold = std::size_t{1} << 20;
+constexpr std::size_t header = 16;
+std::atomic<std::size_t> live{0};
+std::atomic<std::size_t> peak{0};
+} // namespace large_heap
+
+void *operator new(std::size_t size)
+{
+	auto *raw = static_cast<std::byte *>(std::malloc(size + large_heap::header));
+	if (raw == nullptr)
+		throw std::bad_alloc{};
+	std::memcpy(raw, &size, sizeof(size));
+	if (size >= large_heap::threshold) {
+		const auto now = large_heap::live.fetch_add(size) + size;
+		auto seen = large_heap::peak.load();
+		while (now > seen && !large_heap::peak.compare_exchange_weak(seen, now)) {
+		}
+	}
+	return raw + large_heap::header;
+}
+
+void operator delete(void *pointer) noexcept
+{
+	if (pointer == nullptr)
+		return;
+	auto *raw = static_cast<std::byte *>(pointer) - large_heap::header;
+	std::size_t size;
+	std::memcpy(&size, raw, sizeof(size));
+	if (size >= large_heap::threshold)
+		large_heap::live.fetch_sub(size);
+	std::free(raw);
+}
+
+void operator delete(void *pointer, std::size_t) noexcept
+{
+	operator delete(pointer);
+}
 
 namespace {
 
@@ -949,6 +999,43 @@ void sixty_four_alternating_base_loads_compile()
 	require(result.v2.v2_counts.units == 1);
 }
 
+/*
+ * The table of the stubs' records holds one buffer, of the capacity the
+ * geometry charged (a site for each 48 bytes of arena), taken when the first
+ * unit needs it: a table that grew would hold the old buffer and the new at
+ * once, above what was funded. 2,049 overlapping units of 64 loads on two
+ * alternating bases put 131,136 sites in a table of 235,000, past the point
+ * where a table that doubled has to take the funded capacity beside the half
+ * it holds.
+ */
+void the_table_of_sites_never_holds_two_buffers()
+{
+	namespace v2 = ::uml::cpu::arm64::jit::v2;
+	constexpr std::size_t units = 2049;
+	constexpr std::size_t arena = 11'281'631;
+	std::vector<std::uint32_t> words;
+	for (unsigned index = 0; index < units + 63; ++index)
+		words.push_back(ldr_x(2 + index % 4, index % 2 == 0 ? 1 : 7,
+				      8 * (index % 64)));
+	words.push_back(svc);
+	Machine machine{next_generation++, words, data_pages, true, 3};
+	auto executor = make_executor(JitBackend::v2, arena);
+	const auto before = large_heap::live.load();
+	large_heap::peak.store(before);
+	for (std::size_t entry = 0; entry < units; ++entry) {
+		auto cpu = initial_state();
+		cpu.registers[1] = data_base + 0x100;
+		cpu.registers[7] = data_base + 0x700;
+		cpu.pc = code_base + 4 * entry;
+		const auto result = run(executor, machine, cpu, 64);
+		require(result.event == Event::system_call);
+	}
+	const auto charge = v2::site_capacity(arena) * sizeof(v2::MemSite);
+	/* The table is the one large block the run took (the rest are small). */
+	require(large_heap::peak.load() - before <= charge + 256 * 1024);
+	require(large_heap::peak.load() - before >= charge / 2);
+}
+
 /* Sixty-four SP releases (STLUR, which ordered accesses guard for alignment
  * and which an SP base checks) compile as one unit. */
 void sixty_four_sp_stlur_compile()
@@ -1235,6 +1322,7 @@ int main(int argc, char **argv)
 	ROW(adjacent_accesses_through_one_base_are_one_probe);
 	ROW(sixty_four_alternating_base_loads_compile);
 	ROW(sixty_four_sp_stlur_compile);
+	ROW(the_table_of_sites_never_holds_two_buffers);
 	ROW(a_change_on_either_page_a_superblock_spans_runs_the_new_code);
 	ROW(a_superblock_at_the_end_of_the_code_stops_before_the_unmapped_page);
 	ROW(an_undecodable_word_after_a_superblock_is_the_legacy_backends);
