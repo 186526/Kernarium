@@ -663,6 +663,97 @@ void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
 	}
 }
 
+/* At no budget does an executor of the v2 backend retain more than the legacy
+ * geometry of the same budget: where the v2 tables cannot be funded the
+ * rebalance gives no geometry (the executor runs the legacy backend, which
+ * needs none). Scanned from the minimum budget up, for every executor count,
+ * under the ordinary cap and a tight one. */
+void the_v2_geometry_is_funded_at_every_budget_or_there_is_none()
+{
+	constexpr std::size_t kib = 1024U;
+	std::size_t funded = 0;
+	std::size_t fallbacks = 0;
+	for (const unsigned executors : {1U, 2U, 4U, 6U, 8U, 10U}) {
+		const auto minimum = arm64::minimum_jit_cache_budget(executors);
+		for (std::size_t total = minimum;
+		     total <= minimum + executors * 64U * mib;
+		     total += executors * 16U * kib) {
+			for (const std::size_t cap : {256U * mib, 32U * mib}) {
+				const auto legacy =
+					arm64::derive_jit_cache_geometry(total, executors, cap);
+				if (!legacy.valid())
+					continue;
+				const auto v2_geometry =
+					arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+				if (!v2_geometry.valid()) {
+					++fallbacks;
+					continue;
+				}
+				++funded;
+				require(arm64::jit_v2_total_bytes(v2_geometry) <=
+						legacy.total_bytes(),
+					"a v2 geometry exceeds the legacy total of its budget");
+			}
+		}
+	}
+	/* Both outcomes occur in the range: it starts below where v2 is funded
+	 * and ends well above it. */
+	require(fallbacks != 0 && funded != 0,
+		"the scan did not cross the budget where v2 becomes funded");
+}
+
+/* The edges of the budgets that fund v2, in bytes, for one executor under the
+ * ordinary cap: the smallest, the window where the legacy geometry's cache
+ * takes a step and leaves no arena for the tables, and the budget from which
+ * every one is funded. */
+void the_budgets_that_fund_v2_are_pinned_in_bytes()
+{
+	const auto funded = [](std::size_t total) {
+		const auto legacy = arm64::derive_jit_cache_geometry(total, 1, 256U * mib);
+		return legacy.valid() &&
+		       arm64::rebalance_jit_cache_geometry_for_v2(legacy).valid();
+	};
+	constexpr std::size_t smallest = 985'432U;
+	constexpr std::size_t window_begins = 3'643'992U;
+	constexpr std::size_t funded_from = 3'803'480U;
+	require(arm64::minimum_jit_cache_budget(1) == 825'944U,
+		"the legacy minimum budget moved");
+	require(!funded(smallest - 1U) && funded(smallest),
+		"the smallest budget that funds v2 moved");
+	require(funded(window_begins - 1U) && !funded(window_begins),
+		"the window with no v2 geometry begins elsewhere");
+	require(!funded(funded_from - 1U) && funded(funded_from),
+		"the budget from which v2 is always funded moved");
+	for (std::size_t total = funded_from; total < funded_from + 16U * mib;
+	     total += 4096U)
+		require(funded(total), "a budget above the window is not funded");
+	/* At the smallest budget the arena is at its floor, and the total is
+	 * within the legacy executor's by 272 bytes. */
+	const auto legacy = arm64::derive_jit_cache_geometry(smallest, 1, 256U * mib);
+	const auto v2_geometry = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+	require(legacy.total_bytes() == 985'432U && legacy.arena_bytes == 98'304U &&
+			v2_geometry.arena_bytes == 16'384U &&
+			arm64::jit_v2_total_bytes(v2_geometry) <= legacy.total_bytes(),
+		"the geometry at the smallest funded budget moved");
+}
+
+/* One tight ordinary cap, in bytes: ten executors of 4 GiB under 32 MiB each,
+ * where the v2 total is the legacy total to within 24 bytes. */
+void a_tight_cap_is_pinned_in_bytes()
+{
+	const auto legacy = arm64::derive_jit_cache_geometry(4096U * mib, 10, 32U * mib);
+	const auto v2_geometry = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
+	const auto tables = arm64::jit_v2_tables(v2_geometry.arena_bytes);
+	require(legacy.total_bytes() == 33'551'896U &&
+			legacy.arena_bytes == 22'085'632U && legacy.block_links == 55'214U,
+		"the legacy geometry of the tight cap moved");
+	require(v2_geometry.arena_bytes == 19'893'439U &&
+			v2_geometry.block_links == 12'433U && tables.units == 62'166U &&
+			tables.edges == 93'249U &&
+			arm64::jit_v2_total_bytes(v2_geometry) == 33'551'872U,
+		"the v2 geometry of the tight cap moved");
+}
+
 } // namespace
 
 int main()
@@ -673,6 +764,9 @@ int main()
 		saved_words_are_charged_by_set_and_the_arena_takes_the_rest();
 		the_indirect_target_table_is_charged();
 		the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone();
+		the_v2_geometry_is_funded_at_every_budget_or_there_is_none();
+		the_budgets_that_fund_v2_are_pinned_in_bytes();
+		a_tight_cap_is_pinned_in_bytes();
 		the_budget_splits_by_executor_count_alone();
 		the_aot_tables_are_charged_only_where_the_budget_funds_them();
 		publication_is_an_atomic_first_valid_pair();

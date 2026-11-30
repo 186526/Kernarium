@@ -163,9 +163,10 @@ struct JitV2Tables final {
 /* The geometry of an executor of the v2 backend, from the legacy geometry of
  * the same budget: the same total bytes at most (jit_v2_total_bytes), with the
  * v2 tables paid for out of the code arena and the legacy link records, which
- * the legacy blocks that remain need less of. A budget too small for the
- * tables gets the legacy geometry's arena at its minimum and the tables
- * regardless. */
+ * the legacy blocks that remain need less of. A budget that does not fund the
+ * tables beside the smallest arena has no v2 geometry (the result is not
+ * valid): the executor of such a budget runs the legacy backend, which needs
+ * none. */
 [[nodiscard]] JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 	const JitCacheGeometry &legacy) noexcept;
 

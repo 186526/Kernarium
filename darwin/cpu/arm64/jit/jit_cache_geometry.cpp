@@ -7,6 +7,7 @@
 #include "jit_runtime_contract.hpp"
 #include "v2/v2_fixups.hpp"
 #include "v2/v2_indirect.hpp"
+#include "v2/v2_links.hpp"
 #include "v2/v2_patch_table.hpp"
 #include "memory/tlb.hpp"
 #if UML_AOT
@@ -234,12 +235,15 @@ std::size_t jit_v2_total_bytes(const JitCacheGeometry &geometry) noexcept
 {
 	const auto tables = jit_v2_tables(geometry.arena_bytes);
 	auto total = geometry.total_bytes();
-	/* The v2 backend's tables are each one allocation. */
+	/* The link state is one allocation, and holds the table of units and the
+	 * table of links (two arrays) and the table of indirect targets (four:
+	 * its entries, owners, dirty list and listed bits). */
+	checked_add(total, sizeof(::uml::cpu::arm64::jit::v2::LinkState));
 	checked_add(total, ::uml::cpu::arm64::jit::v2::PatchTable::
 			allocation_bytes(tables.units, tables.edges));
 	checked_add(total, ::uml::cpu::arm64::jit::v2::IndirectTable::
 			allocation_bytes());
-	checked_add(total, 2U * allocation_allowance);
+	checked_add(total, 7U * allocation_allowance);
 	return total;
 }
 
@@ -256,11 +260,15 @@ JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 				 v2_legacy_record_divisor));
 		return geometry;
 	};
-	/* The largest arena that fits where the legacy geometry did. */
+	/* The largest arena that fits where the legacy geometry did. A budget
+	 * that does not fund the tables beside the smallest arena has no v2
+	 * geometry. */
 	auto low = minimum_arena_bytes;
 	auto high = legacy.arena_bytes;
 	if (low > high)
 		low = high;
+	if (!legacy.valid() || jit_v2_total_bytes(with_arena(low)) > target)
+		return {};
 	while (low < high) {
 		const auto candidate = low + (high - low + 1U) / 2U;
 		if (jit_v2_total_bytes(with_arena(candidate)) <= target)
