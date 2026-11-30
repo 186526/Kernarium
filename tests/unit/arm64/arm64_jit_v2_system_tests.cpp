@@ -146,6 +146,51 @@ void the_thread_register_follows_the_guest_registers()
 	require(result.cpu.tls == 0x2424'2424'2424'2424ULL);
 }
 
+/* The guest's FPSR is the live one in a unit that holds no other floating
+ * point word: MRS FPSR reads the status the run began with, and MSR FPSR
+ * writes the one the next read and the run's end see. */
+void fpsr_is_the_guests_in_a_unit_of_system_words_alone()
+{
+	const std::vector<std::uint32_t> words{
+		0xd53b'4420,  // mrs x0, fpsr
+		0xd280'03e1,  // movz x1, #0x1f
+		0xd51b'4421,  // msr fpsr, x1
+		0xd53b'4422,  // mrs x2, fpsr
+		svc,
+	};
+	const auto cpu = fp_state(0, 0x0000'0090);
+	const auto runs = twice(words, cpu);
+	const auto &result = runs.v2_cold;
+	require(result.event == Event::system_call);
+	require_v2_ran_warm(runs, words.size() - 1);
+	require(result.cpu.registers[0] == 0x90 && result.cpu.registers[2] == 0x1f);
+	require(result.cpu.fpsr == 0x1f);
+}
+
+/* A write of FPCR or FPSR keeps the fields the guest may write, and the
+ * guest reads them back so. */
+void a_write_of_fpcr_or_fpsr_keeps_the_writable_fields()
+{
+	const std::vector<std::uint32_t> words{
+		0x9293'e000,  // movn x0, #0x9f00     (every bit but the trap enables)
+		0xd51b'4400,  // msr fpcr, x0
+		0xd53b'4401,  // mrs x1, fpcr
+		0xd51b'4420,  // msr fpsr, x0
+		0xd53b'4423,  // mrs x3, fpsr
+		svc,
+	};
+	const auto cpu = fp_state(0);
+	const auto runs = twice(words, cpu);
+	const auto &result = runs.v2_cold;
+	require(result.event == Event::system_call);
+	require_v2_ran_warm(runs, words.size() - 1);
+	require(result.cpu.registers[1] != ~std::uint64_t{0} &&
+		result.cpu.registers[1] == result.cpu.fpcr && result.cpu.fpcr != 0);
+	require(result.cpu.registers[3] == result.cpu.fpsr &&
+		(result.cpu.fpsr & 0x0800'009fU) == result.cpu.fpsr &&
+		result.cpu.fpsr != 0);
+}
+
 /* An MSR FPCR that enables an exception trap makes the next floating-point
  * word trap, as it does on the legacy backend: the unit ends after the write,
  * and the dispatcher's check sees the enable and gives the word, and the
@@ -384,6 +429,8 @@ int main(int argc, char **argv)
 	std::signal(SIGABRT, &report_row);
 	ROW(every_system_form_matches_the_legacy_backend);
 	ROW(the_thread_register_follows_the_guest_registers);
+	ROW(fpsr_is_the_guests_in_a_unit_of_system_words_alone);
+	ROW(a_write_of_fpcr_or_fpsr_keeps_the_writable_fields);
 	ROW(an_msr_fpcr_that_enables_a_trap_makes_the_next_fp_word_trap);
 	ROW(dc_zva_zeroes_its_block_or_faults_at_its_word);
 	ROW(dc_zva_of_the_zero_register_faults_at_zero);
