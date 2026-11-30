@@ -523,6 +523,220 @@ void a_taken_conditional_exit_of_a_superblock_links_to_its_target()
 	require(warm[1].v2_counts.dispatches == 1 && warm[1].v2_counts.units == 0);
 }
 
+struct Rng final {
+	std::uint64_t state;
+	[[nodiscard]] std::uint64_t next() noexcept
+	{
+		state ^= state << 13U;
+		state ^= state >> 7U;
+		state ^= state << 17U;
+		return state;
+	}
+	[[nodiscard]] std::size_t below(std::size_t limit) noexcept
+	{
+		return static_cast<std::size_t>(next() % limit);
+	}
+};
+
+[[nodiscard]] constexpr std::uint32_t alu_register(std::uint32_t base, unsigned rd,
+						   unsigned rn, unsigned rm) noexcept
+{
+	return base | (rm << 16U) | (rn << 5U) | rd;
+}
+
+/* A program of straight-line integer words, loads and stores through three
+ * bases, conditional branches of every form to later words, and counted loops
+ * whose counters nothing else touches, ending in an SVC. A forward branch
+ * never enters a loop from outside or lands between a loop's decrement and
+ * its branch, so every program ends. */
+[[nodiscard]] std::vector<std::uint32_t> random_program(Rng &rng)
+{
+	struct Loop final {
+		std::size_t head, tail;
+		unsigned counter;
+	};
+	const std::size_t length = 8 + rng.below(110);
+	std::vector<std::uint32_t> words(length + 1, 0);
+	std::vector<bool> reserved(length + 1, false);
+	std::vector<Loop> loops;
+	bool has_long_loop = false;
+	for (unsigned attempt = 0; attempt < 12 && loops.size() < 3; ++attempt) {
+		const std::size_t head = 1 + rng.below(length - 4);
+		const std::size_t tail = head + 2 + rng.below(std::min<std::size_t>(30, length - head - 2));
+		if (tail >= length)
+			continue;
+		bool fits = !reserved[head - 1] && !reserved[tail - 1] && !reserved[tail];
+		for (const auto &other : loops) {
+			const bool apart = tail < other.head - 1 || other.tail < head - 1;
+			const bool inside = head - 1 > other.head - 1 && tail < other.tail &&
+					    head > other.head && tail - 1 > other.head;
+			const bool around = other.head - 1 > head - 1 && other.tail < tail &&
+					    other.head > head;
+			fits = fits && (apart || inside || around);
+		}
+		if (!fits)
+			continue;
+		const unsigned counter = 10 + static_cast<unsigned>(loops.size());
+		loops.push_back({head, tail, counter});
+		reserved[head - 1] = reserved[tail - 1] = reserved[tail] = true;
+		/* Most loops run a few times; a program has one that outlasts a
+		 * dispatch now and then. */
+		const bool long_loop = !has_long_loop && rng.below(8) == 0;
+		has_long_loop = has_long_loop || long_loop;
+		const unsigned passes = long_loop
+						? 1500 + static_cast<unsigned>(rng.below(2000))
+						: 1 + static_cast<unsigned>(rng.below(4));
+		words[head - 1] = mov_imm(counter, passes);
+		words[tail - 1] = sub_imm(counter, counter, 1);
+		words[tail] = cbnz(counter, -static_cast<int>(tail - head));
+	}
+	const auto data_register = [&] {
+		static constexpr unsigned registers[]{0, 2, 3, 4, 5, 6, 7, 8, 9};
+		return registers[rng.below(std::size(registers))];
+	};
+	const auto base_register = [&]() -> unsigned {
+		static constexpr unsigned bases[]{1, 13, 31};
+		return bases[rng.below(3)];
+	};
+	const auto allowed_target = [&](std::size_t from, std::size_t to) {
+		for (const auto &loop : loops) {
+			const bool source_in = from >= loop.head - 1 && from <= loop.tail;
+			const bool target_in = to >= loop.head - 1 && to <= loop.tail;
+			if ((target_in && !source_in) || to == loop.head || to == loop.tail)
+				return false;
+		}
+		return true;
+	};
+	for (std::size_t index = 0; index < length; ++index) {
+		if (reserved[index])
+			continue;
+		const auto kind = rng.below(100);
+		if (kind < 30) {
+			const auto rd = data_register(), rn = data_register(), rm = data_register();
+			switch (rng.below(5)) {
+			case 0:
+				words[index] = add_imm(rd, rn, static_cast<unsigned>(rng.below(4096)));
+				break;
+			case 1:
+				words[index] = sub_imm(rd, rn, static_cast<unsigned>(rng.below(4096)));
+				break;
+			case 2:
+				words[index] = alu_register(0xca00'0000U, rd, rn, rm);  // eor
+				break;
+			case 3:
+				words[index] = alu_register(0x8a00'0000U, rd, rn, rm);  // and
+				break;
+			default:
+				words[index] = alu_register(0xaa00'0000U, rd, rn, rm);  // orr
+				break;
+			}
+		} else if (kind < 40) {
+			words[index] = alu_register(0xeb00'001fU, 31, data_register(),
+						    data_register()) & ~0x3e0U;  // cmp
+			words[index] = 0xeb00'001fU | (data_register() << 16U) |
+				       (data_register() << 5U);
+		} else if (kind < 70) {
+			const auto offset = 8U * static_cast<unsigned>(rng.below(64));
+			const auto base = base_register();
+			if (rng.below(4) == 0) {
+				/* A pair names two registers; one that is loaded twice is
+				 * unpredictable. */
+				const auto first = data_register();
+				auto second = data_register();
+				if (second == first)
+					second = first == 0 ? 2 : 0;
+				words[index] = (rng.below(2) == 0 ? 0xa940'0000U : 0xa900'0000U) |
+					       ((offset / 8U & 0x3fU) << 15U) |
+					       (second << 10U) | (base << 5U) | first;
+			} else if (rng.below(2) == 0)
+				words[index] = ldr_x(data_register(), base, offset);
+			else
+				words[index] = str_x(data_register(), base, offset);
+		} else {
+			/* A conditional branch to a later word. */
+			std::size_t target = 0;
+			bool found = false;
+			for (unsigned attempt = 0; attempt < 6 && !found; ++attempt) {
+				target = index + 1 + rng.below(std::min<std::size_t>(40, length - index));
+				found = target <= length && allowed_target(index, target);
+			}
+			if (!found) {
+				words[index] = add_imm(0, 0, 1);
+				continue;
+			}
+			const int displacement = static_cast<int>(target) - static_cast<int>(index);
+			switch (rng.below(5)) {
+			case 0:
+				words[index] = cbz(data_register(), displacement);
+				break;
+			case 1:
+				words[index] = cbnz(data_register(), displacement);
+				break;
+			case 2:
+				words[index] = tbz(data_register(),
+						   static_cast<unsigned>(rng.below(32)), displacement);
+				break;
+			case 3:
+				words[index] = tbnz(data_register(),
+						    static_cast<unsigned>(rng.below(32)), displacement);
+				break;
+			default:
+				words[index] = b_cond(static_cast<unsigned>(rng.below(14)),
+						      displacement);
+				break;
+			}
+		}
+	}
+	words[length] = svc;
+	return words;
+}
+
+/* Programs of every shape the compiler cuts into superblocks, run by both
+ * backends from the same random registers: the same registers, memory,
+ * retired count and event, however the units were cut, linked and recycled
+ * between them. */
+void random_programs_match_the_legacy_backend()
+{
+	Rng rng{std::getenv("UML_V2_ROW_SEED") != nullptr
+			? std::strtoull(std::getenv("UML_V2_ROW_SEED"), nullptr, 0)
+			: 0x9e37'79b9'7f4a'7c15ULL};
+	const auto count = std::getenv("UML_V2_ROW_PROGRAMS") != nullptr
+				   ? std::strtoul(std::getenv("UML_V2_ROW_PROGRAMS"), nullptr, 0)
+				   : 400UL;
+	auto legacy = make_executor(JitBackend::legacy);
+	auto v2 = make_executor(JitBackend::v2);
+	std::uint64_t superblocks = 0, units = 0, loops_run = 0;
+	for (unsigned long program = 0; program < count; ++program) {
+		const auto words = random_program(rng);
+		auto cpu = initial_state();
+		for (const unsigned index : {0U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U})
+			cpu.registers[index] = rng.next();
+		cpu.registers[1] = data_base + 0x400;
+		cpu.registers[13] = data_base + 0x900;
+		cpu.sp = data_base + 0xe00;
+		cpu.nzcv = static_cast<std::uint32_t>(rng.next()) & 0xf000'0000U;
+		Result results[2];
+		for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+			Machine machine{next_generation++, words};
+			auto state = cpu;
+			/* A unit without stores cannot link to one with them (the
+			 * dispatch opens the store publication only for the latter),
+			 * so a loop between the two returns to the dispatcher on each
+			 * pass: the block count is not the retired count's bound. */
+			results[backend == JitBackend::v2 ? 1 : 0] =
+				run(backend == JitBackend::v2 ? v2 : legacy, machine, state,
+				    60000);
+		}
+		require_same(results[0], results[1]);
+		require(results[1].event == Event::system_call);
+		units += results[1].v2_counts.units;
+		superblocks += results[1].v2_counts.superblock_units;
+		loops_run += results[1].executed > words.size();
+	}
+	/* The programs were the shapes the row is about. */
+	require(count < 400 || (units > 400 && superblocks * 2 > units && loops_run > 20));
+}
+
 /* A loop inside a loop that outlasts a dispatch leaves at the head of the
  * loop it was in, whichever of the two the budget ran out in, and the guest
  * goes on from there: the result is the legacy backend's whatever the counts. */
@@ -1011,6 +1225,7 @@ int main(int argc, char **argv)
 	ROW(nested_loops_and_two_back_edges_to_one_target_retire_exactly);
 	ROW(a_full_unit_of_six_conditionals_and_ordered_accesses_compiles);
 	ROW(a_unit_of_six_back_edges_and_ordered_accesses_compiles);
+	ROW(random_programs_match_the_legacy_backend);
 	ROW(a_taken_conditional_exit_of_a_superblock_links_to_its_target);
 	ROW(the_superblock_counts_follow_the_interior_conditionals);
 	ROW(a_nested_loop_that_outlasts_a_dispatch_resumes_at_the_head_it_left);
