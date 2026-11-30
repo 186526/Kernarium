@@ -9,6 +9,7 @@
 #include "v2/v2_indirect.hpp"
 #include "v2/v2_links.hpp"
 #include "v2/v2_patch_table.hpp"
+#include "v2/v2_runtime.hpp"
 #include "memory/tlb.hpp"
 #if UML_AOT
 #include "cpu/arm64/aot/aot_runtime.hpp"
@@ -243,7 +244,15 @@ std::size_t jit_v2_total_bytes(const JitCacheGeometry &geometry) noexcept
 			allocation_bytes(tables.units, tables.edges));
 	checked_add(total, ::uml::cpu::arm64::jit::v2::IndirectTable::
 			allocation_bytes());
-	checked_add(total, 7U * allocation_allowance);
+	/* The context the units reach through the frame is one allocation (the
+	 * builder the compiles lower into among its members), and the table of
+	 * the cold stubs' records another, which holds at most site_capacity of
+	 * them and is grown up to that. */
+	checked_add(total, sizeof(::uml::cpu::arm64::jit::v2::RuntimeContext));
+	checked_add_product(total,
+		::uml::cpu::arm64::jit::v2::site_capacity(geometry.arena_bytes),
+		sizeof(::uml::cpu::arm64::jit::v2::MemSite));
+	checked_add(total, 9U * allocation_allowance);
 	return total;
 }
 

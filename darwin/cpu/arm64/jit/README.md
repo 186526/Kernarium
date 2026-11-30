@@ -184,9 +184,10 @@ load or store probes the TLB inline; a miss refills and resumes in the unit,
 a crossing or a fault takes the legacy terminal helper, and a unit with
 stores runs as the legacy tracked variant while a reservation is held; the
 table of the stubs' records is bounded by the arena's size, and a unit that
-would pass it stays on the backend above. The linking tables are charged to
-the executor's budget, and one whose budget cannot fund them beside the
-smallest code arena runs the legacy backend.
+would pass it stays on the backend above. The linking tables, the context the
+units reach through the frame and that table of records, at its capacity, are
+charged to the executor's budget, and one whose budget cannot fund them beside
+the smallest code arena runs the legacy backend.
 Every other word, a guest in an SME mode, a single step and trapped floating
 point stay on that backend too, which is the default (`legacy`).
 
