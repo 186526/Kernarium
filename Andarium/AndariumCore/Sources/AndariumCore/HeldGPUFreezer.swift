@@ -213,6 +213,9 @@ public struct HeldGPUFreezeBook: Equatable, Sendable {
     public struct Frozen: Equatable, Sendable {
         public var pid: UInt32
         public var command: String
+        /// The hold it was frozen in (`HeldGPUFreezeSession` numbers them): a
+        /// release thaws the processes of the holds that ended before it.
+        public var generation: Int
     }
 
     /// Frozen, or issued a freeze that was not confirmed, and not thawed yet:
@@ -248,13 +251,19 @@ public struct HeldGPUFreezeBook: Equatable, Sendable {
 
     /// A freeze was issued for `waiter`: it counts as frozen whatever Android
     /// answered, because a command that was not confirmed may have run.
-    public mutating func froze(_ waiter: GPUWaiter, confirmed: Bool) {
+    public mutating func froze(_ waiter: GPUWaiter, confirmed: Bool, generation: Int) {
         decided.insert(waiter)
         freezesThisHold += 1
         if confirmed { counts.freezes += 1 } else { counts.unconfirmedFreezes += 1 }
         if !frozen.contains(where: { $0.pid == waiter.pid }) {
-            frozen.append(Frozen(pid: waiter.pid, command: waiter.command))
+            frozen.append(Frozen(pid: waiter.pid, command: waiter.command, generation: generation))
         }
+    }
+
+    /// The processes frozen in holds that ended before `limit`: the ones a
+    /// release has asked to thaw.
+    public func released(before limit: Int) -> [Frozen] {
+        frozen.filter { $0.generation < limit }
     }
 
     /// A thaw was confirmed.
@@ -308,6 +317,9 @@ public actor HeldGPUFreezeSession {
     private final class Signals: @unchecked Sendable {
         private let lock = NSLock()
         private var holdGeneration = 0
+        /// The holds numbered below this have been released: what they froze
+        /// is to be thawed. A hold that begins later is not.
+        private var released = 0
         private var watching = false
         private var loop: Task<Void, Never>?
         private var frozen = 0
@@ -335,6 +347,19 @@ public actor HeldGPUFreezeSession {
                 loop = nil
             }
         }
+
+        /// The hold ends at a release.
+        func release() {
+            lock.withLock {
+                holdGeneration += 1
+                watching = false
+                loop?.cancel()
+                loop = nil
+                released = holdGeneration
+            }
+        }
+
+        var releasedBefore: Int { lock.withLock { released } }
 
         func isCurrent(_ generation: Int) -> Bool {
             lock.withLock { watching && holdGeneration == generation }
@@ -369,6 +394,8 @@ public actor HeldGPUFreezeSession {
     private var bookGeneration = 0
     private var busy = false
     private var queued: [CheckedContinuation<Void, Never>] = []
+    /// The thaw that runs, which a call that comes meanwhile joins.
+    private var thawing: Task<HeldGPUThaw, Never>?
 
     /// `readWaiters` reads the runtime off the main thread; `guestCanBeAsked`
     /// says whether the guest answers a shell now; `wait` is how the loop
@@ -411,6 +438,14 @@ public actor HeldGPUFreezeSession {
     /// The hold ends: nothing more is frozen for it.
     public nonisolated func endHold() {
         signals.end()
+    }
+
+    /// The hold ends at a release: nothing more is frozen for it. Says whether
+    /// anything may be frozen, which is whether a thaw is due.
+    @discardableResult
+    public nonisolated func release() -> Bool {
+        signals.release()
+        return signals.hasFrozen
     }
 
     /// Whether anything may be frozen: when not, a release has nothing to
@@ -485,7 +520,8 @@ public actor HeldGPUFreezeSession {
                 guard signals.beginFreeze(generation) else { break }
                 let output = try? await shell.run(
                     HeldGPUFreezePolicy.freezeCommand(pid: waiter.pid), limit: HeldGPUFreezePolicy.commandLimit)
-                book.froze(waiter, confirmed: output.map(HeldGPUFreezePolicy.freezeConfirmed) ?? false)
+                book.froze(
+                    waiter, confirmed: output.map(HeldGPUFreezePolicy.freezeConfirmed) ?? false, generation: generation)
                 signals.setFrozen(book.frozen.count)
                 frozenNow += 1
             }
@@ -531,15 +567,33 @@ public actor HeldGPUFreezeSession {
 
     // MARK: Thawing
 
-    /// Thaws every process the run froze, with its tries, after the freeze in
-    /// flight. The ones that stay frozen are left for the next call.
+    /// Thaws the processes that releases asked to thaw (`release`), with
+    /// `HeldGPUFreezePolicy.unfreezeAttempts` tries each, after the freeze in
+    /// flight. The ones that stay frozen are left for the next call. A hold
+    /// that began since is neither ended nor thawed, and a call that comes
+    /// while a thaw runs joins it and gets its result.
     @discardableResult
     public func unfreeze() async -> HeldGPUThaw {
-        signals.end()
+        if let running = thawing {
+            log("Andarium: guest GPU waiters: a thaw is already running")
+            return await running.value
+        }
+        let task = Task { await thawReleased() }
+        thawing = task
+        return await task.value
+    }
+
+    private func thawReleased() async -> HeldGPUThaw {
         await enter()
         defer { leave() }
         var thaw = HeldGPUThaw()
-        for process in book.frozen {
+        // The processes of the holds released so far, as they are when the
+        // turn comes (the freeze in flight has ended by then) and as each
+        // next one is taken: a release that comes while this runs is thawed
+        // by it. A process that stays frozen is tried once in a pass.
+        var tried: Set<UInt32> = []
+        while let process = book.released(before: signals.releasedBefore).first(where: { !tried.contains($0.pid) }) {
+            tried.insert(process.pid)
             var confirmed = false
             var gone = false
             for attempt in 1...HeldGPUFreezePolicy.unfreezeAttempts {
@@ -581,6 +635,9 @@ public actor HeldGPUFreezeSession {
         if thaw.thawed > 0 || thaw.unconfirmed > 0 || thaw.gone > 0 {
             log("Andarium: guest GPU waiters thawed: \(thaw.thawed), left frozen \(thaw.unconfirmed), gone \(thaw.gone), retried \(thaw.retries) (\(book.counts.unfreezes) thawed, \(book.counts.unfreezeFailures) failed in this run)")
         }
+        // Cleared in the turn that found nothing more to thaw, so that a call
+        // after it starts a thaw of its own.
+        thawing = nil
         return thaw
     }
 

@@ -149,6 +149,23 @@ private final class Harness: @unchecked Sendable {
 
     private let sink: LogSink
     var logged: [String] { sink.lines }
+    /// Whether a line with `text` was logged. The wait is the signal; the
+    /// minute only ends a test that would otherwise wait for ever.
+    func logLine(containing text: String) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { [sink] in
+                await sink.line(containing: text)
+                return !Task.isCancelled
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(60))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+    }
 
     static func script(
         processes: [(pid: UInt32, name: String, uid: String, label: String, act: String)], playing: [UInt32]
@@ -182,6 +199,13 @@ private final class Harness: @unchecked Sendable {
         self.waiters.reading = GPUWaiterReading(held: true, waiters: waiters)
     }
 
+    /// The release, and the thaw it asks for.
+    @discardableResult
+    func thaw() async -> HeldGPUThaw {
+        session.release()
+        return await session.unfreeze()
+    }
+
     var freezeCommands: [String] { shell.commands.filter { $0.hasPrefix("am freeze") } }
     var unfreezeCommands: [String] { shell.commands.filter { $0.hasPrefix("am unfreeze") } }
 }
@@ -189,8 +213,41 @@ private final class Harness: @unchecked Sendable {
 private final class LogSink: @unchecked Sendable {
     private let lock = NSLock()
     private var all: [String] = []
+    private var waiting: [(id: Int, text: String, continuation: CheckedContinuation<Void, Never>)] = []
+    private var nextID = 0
     var lines: [String] { lock.withLock { all } }
-    func add(_ line: String) { lock.withLock { all.append(line) } }
+
+    func add(_ line: String) {
+        let ready = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            all.append(line)
+            let ready = waiting.filter { line.contains($0.text) }.map(\.continuation)
+            waiting.removeAll { line.contains($0.text) }
+            return ready
+        }
+        for continuation in ready { continuation.resume() }
+    }
+
+    /// Returns once a line that holds `text` was logged, with no clock; a
+    /// wait that is cancelled returns at once (the caller bounds it).
+    func line(containing text: String) async {
+        let id = lock.withLock { () -> Int in nextID += 1; return nextID }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let done = lock.withLock { () -> Bool in
+                    if all.contains(where: { $0.contains(text) }) { return true }
+                    waiting.append((id, text, continuation))
+                    return false
+                }
+                if done { continuation.resume() }
+            }
+        } onCancel: {
+            let entry = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                guard let index = waiting.firstIndex(where: { $0.id == id }) else { return nil }
+                return waiting.remove(at: index).continuation
+            }
+            entry?.resume()
+        }
+    }
 }
 
 private final class AskBox: @unchecked Sendable {
@@ -448,7 +505,7 @@ struct HeldGPUFreezeSessionTests {
         #expect(await harness.session.frozenPids.count == 8)
         #expect(await harness.session.counts.refusals == 2)
         // The next hold has eight of its own, and what is frozen stays so.
-        await harness.session.unfreeze()
+        await harness.thaw()
         harness.hold(pids.map { GPUWaiter(pid: $0, command: command(of: "com.example.p\($0)")) })
         await harness.session.tick()
         #expect(harness.freezeCommands.count == 8 + 8)
@@ -513,7 +570,7 @@ struct HeldGPUFreezeSessionTests {
         #expect(await harness.session.frozenPids == [4160])
         #expect(await harness.session.counts.unconfirmedFreezes == 1 && harness.session.mayHaveFrozen)
         harness.shell.answer(good)
-        let thaw = await harness.session.unfreeze()
+        let thaw = await harness.thaw()
         #expect(harness.unfreezeCommands == ["am unfreeze 4160"] && thaw.thawed == 1)
         #expect(await harness.session.frozenPids.isEmpty && !harness.session.mayHaveFrozen)
     }
@@ -533,7 +590,7 @@ struct HeldGPUFreezeSessionTests {
         ])
         await harness.session.tick()
         #expect(harness.freezeCommands == ["am freeze --sticky 4160", "am freeze --sticky 4170"])
-        let thaw = await harness.session.unfreeze()
+        let thaw = await harness.thaw()
         #expect(harness.unfreezeCommands == ["am unfreeze 4160", "am unfreeze 4170"])
         #expect(thaw == HeldGPUThaw(thawed: 2, unconfirmed: 0, retries: 0))
         #expect(await harness.session.frozenPids.isEmpty && !harness.session.mayHaveFrozen)
@@ -542,7 +599,7 @@ struct HeldGPUFreezeSessionTests {
         #expect(harness.freezeCommands.count == 2)
         // Nothing frozen, nothing to say to the guest.
         let before = harness.shell.commands.count
-        await harness.session.unfreeze()
+        await harness.thaw()
         #expect(harness.shell.commands.count == before)
     }
 
@@ -560,13 +617,13 @@ struct HeldGPUFreezeSessionTests {
         }
         harness.hold([gpuWaiter, GPUWaiter(pid: 4170, command: "com.example.two")])
         await harness.session.tick()
-        let first = await harness.session.unfreeze()
+        let first = await harness.thaw()
         #expect(harness.shell.count(of: "am unfreeze 4160") == 3 && harness.shell.count(of: "am unfreeze 4170") == 3)
         #expect(first == HeldGPUThaw(thawed: 1, unconfirmed: 1, retries: 4))
         #expect(await harness.session.frozenPids == [4170] && harness.session.mayHaveFrozen)
         #expect(await harness.session.counts.unfreezeFailures == 1)
         // The later return of the same run: only the process that stayed.
-        let later = await harness.session.unfreeze()
+        let later = await harness.thaw()
         #expect(harness.shell.count(of: "am unfreeze 4160") == 3, "a thawed process was thawed again")
         #expect(harness.shell.count(of: "am unfreeze 4170") == 4)
         #expect(later == HeldGPUThaw(thawed: 1, unconfirmed: 0, retries: 0))
@@ -587,7 +644,7 @@ struct HeldGPUFreezeSessionTests {
         // the application does, and the thaw is asked for.
         harness.session.endHold()
         #expect(harness.session.mayHaveFrozen, "the freeze in flight was not marked before the release looked")
-        let thawing = Task { await harness.session.unfreeze() }
+        let thawing = Task { await harness.thaw() }
         try? await Task.sleep(for: .milliseconds(50))
         #expect(harness.unfreezeCommands.isEmpty, "the thaw did not wait for the freeze")
         await gate.open()
@@ -620,7 +677,7 @@ struct HeldGPUFreezeSessionTests {
         let session = harness.session
         harness.shell.answer { command, nth in
             // The release arrives while the first process is being frozen.
-            if command == "am freeze --sticky 4160" { session.endHold() }
+            if command == "am freeze --sticky 4160" { session.release() }
             return try good(command, nth)
         }
         harness.hold([gpuWaiter, GPUWaiter(pid: 4170, command: "com.example.two")])
@@ -629,6 +686,83 @@ struct HeldGPUFreezeSessionTests {
         #expect(session.mayHaveFrozen, "the process frozen as the hold ended was not marked")
         let thaw = await session.unfreeze()
         #expect(harness.unfreezeCommands == ["am unfreeze 4160"] && thaw.thawed == 1)
+    }
+
+    /// Red: the thaw of an earlier release, started late, ends the watch of a
+    /// newer hold or thaws what that hold froze.
+    @Test func aThawOfAnEarlierReleaseNeitherEndsNorThawsANewerHold() async {
+        let processes = [
+            gpuProcess(), (UInt32(4170), "com.example.two", "u0a119", "cch", ""),
+            (UInt32(4180), "com.example.three", "u0a120", "cch", ""),
+        ]
+        let harness = Harness(processes: processes)
+        let two = GPUWaiter(pid: 4170, command: "com.example.two")
+        let three = GPUWaiter(pid: 4180, command: command(of: "com.example.three"))
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        #expect(harness.session.release(), "a release with a process frozen said there was nothing to thaw")
+        // The next hold begins before the thaw of that release has started.
+        harness.hold([gpuWaiter, two])
+        await harness.session.tick()
+        #expect(harness.freezeCommands == ["am freeze --sticky 4160", "am freeze --sticky 4170"])
+        // The late thaw takes what the first release froze, and nothing else.
+        let late = await harness.session.unfreeze()
+        #expect(harness.unfreezeCommands == ["am unfreeze 4160"], "\(harness.unfreezeCommands)")
+        #expect(late.thawed == 1, "\(late)")
+        #expect(await harness.session.frozenPids == [4170] && harness.session.mayHaveFrozen)
+        // That hold is still watched, and its release thaws what it froze.
+        harness.waiters.reading = GPUWaiterReading(held: true, waiters: [two, three])
+        await harness.session.tick()
+        #expect(harness.freezeCommands.last == "am freeze --sticky 4180", "the late thaw ended the watch of the newer hold")
+        let second = await harness.thaw()
+        #expect(second.thawed == 2 && harness.unfreezeCommands == ["am unfreeze 4160", "am unfreeze 4170", "am unfreeze 4180"], "\(harness.unfreezeCommands)")
+    }
+
+    /// Red: a release that comes while a thaw runs is left frozen by it, and
+    /// the call that joined the thaw is told it is done.
+    @Test func aReleaseThatComesWhileAThawRunsIsThawedByIt() async {
+        let processes = [gpuProcess(), (UInt32(4170), "com.example.two", "u0a119", "cch", "")]
+        let harness = Harness(processes: processes)
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        harness.session.release()
+        // The next hold froze its process before the first thaw began.
+        harness.hold([GPUWaiter(pid: 4170, command: "com.example.two")])
+        await harness.session.tick()
+        let gate = harness.shell.hold("am unfreeze 4160")
+        let thawing = Task { await harness.session.unfreeze() }
+        await gate.callerHasCome()
+        // Its release comes while the thaw of the first waits on the guest.
+        harness.session.release()
+        await gate.open()
+        let thaw = await thawing.value
+        #expect(thaw.thawed == 2 && harness.unfreezeCommands == ["am unfreeze 4160", "am unfreeze 4170"], "\(thaw) \(harness.unfreezeCommands)")
+        #expect(await harness.session.frozenPids.isEmpty && !harness.session.mayHaveFrozen)
+    }
+
+    /// Red: a thaw asked for while one runs is a second thaw of the same
+    /// process, with its own tries.
+    @Test func overlappingThawsAreOneThaw() async {
+        let harness = Harness()
+        let good = Harness.script(processes: [gpuProcess()], playing: [])
+        harness.shell.answer { command, nth in
+            // Android does not confirm: every try of the pass is made.
+            if command == "am unfreeze 4160" { return GuestShellOutput(text: "", exitCode: 0) }
+            return try good(command, nth)
+        }
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        let gate = harness.shell.hold("am unfreeze 4160")
+        harness.session.release()
+        let first = Task { await harness.session.unfreeze() }
+        await gate.callerHasCome()
+        let second = Task { await harness.session.unfreeze() }
+        #expect(await harness.logLine(containing: "a thaw is already running"), "the second thaw did not join the first")
+        await gate.open()
+        let one = await first.value
+        let other = await second.value
+        #expect(harness.shell.count(of: "am unfreeze 4160") == HeldGPUFreezePolicy.unfreezeAttempts, "the second thaw made its own tries")
+        #expect(one == other && one.unconfirmed == 1, "\(one) \(other)")
     }
 
     /// Red: the set kept at the run's end, or a thaw sent to a guest that is
@@ -641,7 +775,7 @@ struct HeldGPUFreezeSessionTests {
         await harness.session.forget()
         #expect(await harness.session.frozenPids.isEmpty && !harness.session.mayHaveFrozen)
         let before = harness.shell.commands.count
-        await harness.session.unfreeze()
+        await harness.thaw()
         #expect(harness.shell.commands.count == before, "a thaw was sent after the run ended")
         #expect(await harness.session.counts == HeldGPUFreezeBook.Counts())
     }
@@ -751,12 +885,12 @@ struct HeldGPUFreezeSessionTests {
         await harness.session.tick()
         #expect(await harness.session.frozenPids == [4160])
         gone.value = true
-        let thaw = await harness.session.unfreeze()
+        let thaw = await harness.thaw()
         #expect(harness.shell.count(of: "am unfreeze 4160") == 1, "a process that is gone was tried more than once")
         #expect(thaw == HeldGPUThaw(thawed: 0, unconfirmed: 0, retries: 0, gone: 1), "\(thaw)")
         #expect(await harness.session.frozenPids.isEmpty && !harness.session.mayHaveFrozen)
         let before = harness.shell.commands.count
-        await harness.session.unfreeze()
+        await harness.thaw()
         #expect(harness.shell.commands.count == before, "a later release asked about a process that is gone")
     }
 
@@ -789,7 +923,7 @@ struct HeldGPUFreezeSessionTests {
         atThaw.hold([gpuWaiter])
         await atThaw.session.tick()
         changed.value = true
-        let thaw = await atThaw.session.unfreeze()
+        let thaw = await atThaw.thaw()
         #expect(atThaw.shell.count(of: "am unfreeze 4160") == 1, "a process that replaced the frozen one was thawed again")
         #expect(thaw.gone == 1 && thaw.thawed == 0 && thaw.unconfirmed == 0, "\(thaw)")
         #expect(await atThaw.session.frozenPids.isEmpty && !atThaw.session.mayHaveFrozen)
@@ -825,7 +959,7 @@ struct HeldGPUFreezeSessionTests {
         atThaw.hold([gpuWaiter])
         await atThaw.session.tick()
         failing.value = true
-        let thaw = await atThaw.session.unfreeze()
+        let thaw = await atThaw.thaw()
         #expect(atThaw.shell.count(of: "am unfreeze 4160") == HeldGPUFreezePolicy.unfreezeAttempts)
         #expect(thaw == HeldGPUThaw(thawed: 0, unconfirmed: 1, retries: 2, gone: 0), "\(thaw)")
         #expect(await atThaw.session.frozenPids == [4160] && atThaw.session.mayHaveFrozen)

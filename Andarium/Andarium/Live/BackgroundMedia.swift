@@ -360,10 +360,9 @@ final class LiveMediaEffects: MediaBackgroundEffects {
 
     func unfreezeHeldGPUWaiters() {
         guard let session = freezing else { return }
-        // No more freezes for this hold, whatever happens next.
-        session.endHold()
-        // Nothing frozen, nothing to say to the guest.
-        guard session.mayHaveFrozen else { return }
+        // No more freezes for this hold, whatever happens next; nothing frozen,
+        // nothing to say to the guest.
+        guard session.release() else { return }
         // The thaw comes before the wake key, so the return waits for it, for
         // a bounded time: a guest that cannot be reached (or a thaw behind a
         // freeze still in flight) does not hold the return. The thaw goes on
