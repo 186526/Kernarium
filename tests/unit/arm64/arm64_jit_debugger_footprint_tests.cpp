@@ -387,8 +387,15 @@ int run_patched()
 		"the region was not prepared");
 	jit::ExecutableArena arena{4U * mib};
 	require(arena.valid(), "no arena for the patches");
-	std::vector<std::uint32_t> words;
-	constant(words, 5, 253);
+	/* `mov w0, #5; nop; ret; mov w0, #9; ret`, then nops: the nop is the
+	 * exit site of a unit, and a patch that branches over the first ret
+	 * selects the second return value. */
+	std::vector<std::uint32_t> words(255, 0xd503201fU);
+	words[0] = 0x52800000U | (5U << 5U);
+	words[2] = 0xd65f03c0U;
+	words[3] = 0x52800000U | (9U << 5U);
+	words[4] = 0xd65f03c0U;
+	constexpr std::uint32_t branch_over_the_ret = 0x1400'0002U;
 	std::vector<std::byte *> blocks;
 	for (std::size_t stored = 0; stored + kib < 4U * mib; stored += kib) {
 		void *code = arena.store(words);
@@ -409,6 +416,7 @@ int run_patched()
 	constexpr std::size_t wanted = 235;
 	std::size_t patched = 0;
 	std::size_t last_page = ~std::size_t{0};
+	std::vector<std::byte *> patched_blocks;
 	for (auto *block : blocks) {
 		if (patched == wanted)
 			break;
@@ -416,13 +424,19 @@ int run_patched()
 		if (page == last_page)
 			continue;
 		last_page = page;
-		/* The second nop of the block becomes a branch to the next word. */
-		require(writer.write(writer.self, block + 8, 0x1400'0001U),
+		/* The nop of the block becomes a branch over its ret. */
+		require(writer.write(writer.self, block + 4, branch_over_the_ret),
 			"a word of the arena was not patched");
 		++patched;
-		require(call(block) == 5, "a patched block did not run");
+		patched_blocks.push_back(block);
+		require(call(block) == 9, "a patched block did not take its patch");
 	}
 	require(patched == wanted, "too few pages were patched");
+	/* The first pages' writable entries have been given back by now: their
+	 * patches are in the executable mapping all the same. */
+	for (auto *block : patched_blocks)
+		require(call(block) == 9,
+			"a patch was lost when its writable page was given back");
 	const auto grown = footprint() - before;
 	/* Fourteen batches of sixteen pages are given back, and eleven wait. */
 	require(hooks::retirement_attempts() - asked_before == 224,
