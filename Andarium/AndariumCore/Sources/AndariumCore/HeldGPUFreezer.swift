@@ -62,6 +62,146 @@ public enum AudioPlaybackList {
     }
 }
 
+/// What the activity manager says of the services its processes run: whether a
+/// process runs a foreground service of its own, and which process its
+/// importance comes from. The lru list cannot tell a process that runs a
+/// foreground service from one that is "FGS" only because another app's
+/// foreground service is bound to it (Chrome's GPU process while the browser
+/// plays), and this dump can.
+public enum ServiceHosts {
+    /// The dump's process records, with the lines of each that say what its
+    /// services are, and the importance section that says where each
+    /// process's importance comes from. The filter keeps nothing the guest can
+    /// put in the command.
+    public static let command =
+        #"dumpsys activity processes | grep -E '^  \*[A-Z]+\* UID|mHasForegroundServices=|currentHostingComponentTypes=|^    (Proc|PERS) *#|<=Proc\{'"#
+
+    /// The process that gives another its importance: "585:system/1000".
+    public struct Source: Equatable, Sendable {
+        public var pid: UInt32
+        public var uid: String
+
+        public init(pid: UInt32, uid: String) {
+            self.pid = pid
+            self.uid = uid
+        }
+    }
+
+    public struct Host: Equatable, Sendable {
+        /// The process runs a foreground service of its own.
+        public var runsForegroundService: Bool
+        /// The process its importance comes from, when the dump names one.
+        public var source: Source?
+
+        public init(runsForegroundService: Bool, source: Source? = nil) {
+            self.runsForegroundService = runsForegroundService
+            self.source = source
+        }
+    }
+
+    /// The bit of `currentHostingComponentTypes` that says a foreground
+    /// service runs in the process.
+    private static let foregroundServiceType: UInt64 = 0x100
+
+    private struct Record {
+        var types: [UInt64] = []
+        var flagged = false
+        var malformed = false
+    }
+
+    /// The records the dump holds, by pid, or nil when it holds none the
+    /// parser knows. A record is known when it has exactly one hosting line
+    /// and no line the parser cannot read; a pid that two records claim is
+    /// known to nobody. A process runs a foreground service of its own when
+    /// either the hosting bit or the `mHasForegroundServices=true` line says
+    /// so. Its source is the one the line right after its first line of the
+    /// importance section names (the dump prints that section twice).
+    public static func parse(_ text: String) -> [UInt32: Host]? {
+        var records: [UInt32: Record] = [:]
+        var claimed: Set<UInt32> = []
+        var sources: [UInt32: Source] = [:]
+        var listed: Set<UInt32> = []
+        var current: UInt32?
+        var awaiting: UInt32?
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if let pid = awaiting {
+                awaiting = nil
+                if let source = source(in: line) {
+                    sources[pid] = source
+                    continue
+                }
+            }
+            if line.hasPrefix("*APP* UID ") || line.hasPrefix("*PERS* UID ") {
+                guard let token = line.split(separator: " ").last, token.hasSuffix("}"),
+                    let identity = identity(token.dropLast())
+                else {
+                    current = nil
+                    continue
+                }
+                current = identity.pid
+                if records[identity.pid] != nil { claimed.insert(identity.pid) }
+                records[identity.pid] = Record()
+                continue
+            }
+            if line.hasPrefix("Proc #") || line.hasPrefix("PERS #") {
+                current = nil
+                if let pid = pid(ofImportanceLine: line), listed.insert(pid).inserted { awaiting = pid }
+                continue
+            }
+            guard let pid = current else { continue }
+            if line.hasPrefix("currentHostingComponentTypes=") {
+                let value = line.dropFirst("currentHostingComponentTypes=".count).prefix { $0 != " " }
+                if value.hasPrefix("0x"), let types = UInt64(value.dropFirst(2), radix: 16) {
+                    records[pid]?.types.append(types)
+                } else {
+                    records[pid]?.malformed = true
+                }
+            } else if line.hasPrefix("mHasForegroundServices=") {
+                switch line.dropFirst("mHasForegroundServices=".count).prefix(while: { $0 != " " }) {
+                case "true": records[pid]?.flagged = true
+                case "false": break
+                default: records[pid]?.malformed = true
+                }
+            }
+        }
+        var hosts: [UInt32: Host] = [:]
+        for (pid, record) in records where !claimed.contains(pid) && !record.malformed && record.types.count == 1 {
+            let own = record.types[0] & foregroundServiceType != 0 || record.flagged
+            hosts[pid] = Host(runsForegroundService: own, source: sources[pid])
+        }
+        return hosts.isEmpty ? nil : hosts
+    }
+
+    /// "1797:android.ext.services/u0a114".
+    private static func identity(_ token: Substring) -> (pid: UInt32, name: String, uid: String)? {
+        guard let colon = token.firstIndex(of: ":"), let pid = UInt32(token[..<colon]),
+            let slash = token.lastIndex(of: "/"), colon < slash
+        else { return nil }
+        let name = token[token.index(after: colon)..<slash]
+        let uid = token[token.index(after: slash)...]
+        guard !name.isEmpty, !uid.isEmpty else { return nil }
+        return (pid, String(name), String(uid))
+    }
+
+    /// The process an importance line ("Proc #17: vis  F/ /BFGS  LCMNFUATI
+    /// t: 0 1797:android.ext.services/u0a114 (service)") is of.
+    private static func pid(ofImportanceLine line: String) -> UInt32? {
+        for token in line.split(separator: " ") where !token.hasPrefix("#") {
+            if let identity = identity(token) { return identity.pid }
+        }
+        return nil
+    }
+
+    /// "android.ext.services/.notification.Assistant<=Proc{585:system/1000}".
+    private static func source(in line: String) -> Source? {
+        guard let start = line.range(of: "<=Proc{"), let end = line[start.upperBound...].firstIndex(of: "}"),
+            let identity = identity(line[start.upperBound..<end])
+        else { return nil }
+        return Source(pid: identity.pid, uid: identity.uid)
+    }
+}
+
 /// Which guest processes the app freezes while it holds the guest's GPU, and
 /// the commands that do it.
 ///
