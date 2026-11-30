@@ -1179,6 +1179,32 @@ void a_run_under_a_held_reservation_is_tracked()
 	}
 }
 
+/* While a reservation is held, a unit whose legacy tracked variant ends
+ * before it at a word that is not a conditional branch has no tracked
+ * variant: the variant is the load-exclusive alone here (the legacy block
+ * runs out of shadow registers after it), its mask has no store, and the
+ * helper that runs the load would run inside the publication that the unit's
+ * own store opens. The dispatch takes the single instruction instead, which
+ * publishes nothing, and the run goes on from there as legacy's does. */
+void a_tracked_variant_that_stops_at_the_load_is_one_instruction()
+{
+	const std::vector<std::uint32_t> words{
+		load_exclusive(3, false, 0, 1),
+		add_sub_register(true, false, false, 2, 3, 4),
+		add_sub_register(true, false, false, 5, 6, 7),
+		store_exclusive(3, false, 8, 0, 1),
+		system_call};
+	const auto cpu = start({{1, slot}, {3, 3}, {4, 4}, {6, 6}, {7, 7}});
+	const auto runs = sequence(words, {{0x1234U, 0, cpu}}, {}, true);
+	const auto &result = runs[0].v2;
+	require(result.event == Event::system_call);
+	require(result.cpu.registers[0] == 0x1234U);
+	require(result.cpu.registers[2] == 7U && result.cpu.registers[5] == 13U);
+	require(slot_value(result, 3) == 0x1234U);
+	require(result.v2_counts.tracked == 0);
+	require(result.v2_counts.tracked_single == 1);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1209,6 +1235,7 @@ int main(int argc, char **argv)
 	ROW(pair_faults_are_the_semantic_paths);
 	ROW(every_size_of_the_access_fuses);
 	ROW(a_run_under_a_held_reservation_is_tracked);
+	ROW(a_tracked_variant_that_stops_at_the_load_is_one_instruction);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;
