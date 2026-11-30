@@ -123,10 +123,13 @@ struct Write final {
 	std::uint32_t word;
 };
 
+/* The most words one node of the generated graph holds. */
+constexpr std::size_t node_capacity = 8;
+
 /* The words of a block from its first: the count-down, the exit at zero, the
  * add, and a terminator of one of five kinds. */
 struct BlockWords final {
-	std::array<std::uint32_t, 8> words{};
+	std::array<std::uint32_t, node_capacity> words{};
 	std::size_t count{};
 };
 
@@ -276,6 +279,8 @@ struct Totals final {
 	std::uint64_t runs{};
 	std::uint64_t retired{};
 	std::uint64_t dispatches{};
+	/* The most instructions a run of the backend retired per dispatch. */
+	std::uint64_t widest_dispatch{};
 	V2Counts v2;
 };
 
@@ -341,6 +346,10 @@ void add(V2Counts &sum, const V2Counts &counts)
 			if (totals != nullptr) {
 				++totals->runs;
 				totals->retired += result.executed;
+				if (result.v2_counts.dispatches != 0)
+					totals->widest_dispatch = std::max<std::uint64_t>(
+						totals->widest_dispatch,
+						result.executed / result.v2_counts.dispatches);
 				add(totals->v2, result.v2_counts);
 			}
 		}
@@ -420,6 +429,16 @@ void fuzz(const char *name, std::size_t mutations, std::uint64_t seed,
 		c.link_wipes > 0 && c.indirect_clears > 0 &&
 		c.retired_lookups > 0);
 	require(legacy_totals.v2.units == 0 && legacy_totals.v2.links == 0);
+	/* And the links were taken: a dispatch of a unit is at most one node's
+	 * words, so a run that retires more per dispatch than a node holds went
+	 * through the links (a patch that branched to the next word, or an
+	 * indirect hit that fell through to the miss, would make the same
+	 * counts of links and trains and retire no more than a node). */
+	std::printf("v2 smc fuzzer %s: widest dispatch %llu instructions, a node "
+		    "holds %zu words\n",
+		    name, static_cast<unsigned long long>(v2_totals.widest_dispatch),
+		    node_capacity);
+	require(v2_totals.widest_dispatch > node_capacity);
 	require(!recycles || (c.edge_pool_resets > 0 && c.unit_pool_resets > 0));
 }
 
