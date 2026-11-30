@@ -659,10 +659,12 @@ struct Observed final {
 class Stream final {
 public:
     explicit Stream(
-        std::shared_ptr<uml::audio::AudioBackground> background = {})
+        std::shared_ptr<uml::audio::AudioBackground> background = {},
+        uml::audio::PlaybackOutput output = uml::audio::PlaybackOutput::first)
         : clock_(uml::audio::makePeriodClock())
         , background_(std::move(background))
-        , sinkOwner_(uml::audio::makeApplePlaybackSink(clock_, background_))
+        , sinkOwner_(uml::audio::makeApplePlaybackSink(
+              clock_, background_, output))
         , sink_(*sinkOwner_)
     {
         // The device does this in production: a mode the host sets wakes the
@@ -1478,6 +1480,45 @@ void noActivationWhileInterrupted()
     seen = stream.window(100ms, 1500ms);
     check(seen.playing(), "and plays", seen.text());
     stream.close();
+}
+
+// The guest opens its second stream while another app holds the session: the
+// output made for it knows the interruption, as one that was there when it
+// began would. It asks for no session during it and plays when it ends.
+void aSecondOutputMadeDuringAnInterruptionJoinsIt()
+{
+    otherAudioPlaying = false;
+    Stream first;
+    check(first.open(), "the first output opens");
+    (void)first.window(300ms, 300ms);
+    otherAudioPlaying = true;
+    postInterruptionBegan();
+    auto seen = first.window(400ms, 1000ms);
+    check(seen.muted(), "an interruption mutes the first output", seen.text());
+
+    const auto mark = activations.load();
+    Stream second({}, uml::audio::PlaybackOutput::second);
+    check(second.open(), "the second output opens during the interruption");
+    seen = second.window(500ms, 3000ms);
+    check(seen.muted() && activations.load() == mark,
+        "an output made during an interruption asks for no session",
+        seen.text() + ", " + std::to_string(activations.load() - mark) +
+            " activation(s)");
+    check(second.healthy(), "the second output failed no period");
+
+    // The interrupter lets go, and the system advises resuming: both play.
+    otherAudioPlaying = false;
+    postInterruptionEnded(true);
+    const auto taken = second.untilPlayed(recoveryLimit);
+    check(taken < recoveryLimit,
+        "the second output plays once the interruption ends",
+        std::to_string(taken.count()) + " ms");
+    seen = second.window(500ms, 1500ms);
+    check(seen.playing() && seen.nominal(),
+        "and plays at the rate of audio", seen.text());
+    check(second.healthy(), "the second output failed no period after it");
+    second.close();
+    first.close();
 }
 
 // The interruption arrives while the stream is stopped, and the stream opens
@@ -3538,6 +3579,7 @@ int main(int argc, char** argv)
         {"thePausedModePlaysNothingAndHoldsNoSession", thePausedModePlaysNothingAndHoldsNoSession},
         {"aPauseThatEndsDuringAnInterruptionStaysMuted", aPauseThatEndsDuringAnInterruptionStaysMuted},
         {"enteringPausedStopsTheOutputBeforeTheSessionGoesBack", enteringPausedStopsTheOutputBeforeTheSessionGoesBack},
+        {"aSecondOutputMadeDuringAnInterruptionJoinsIt", aSecondOutputMadeDuringAnInterruptionJoinsIt},
         {"aMediaClaimDoesNotOutliveAnOutputThatFailed", aMediaClaimDoesNotOutliveAnOutputThatFailed},
         {"aModeChangeDuringASlowResumptionDoesNotStallTheClock", aModeChangeDuringASlowResumptionDoesNotStallTheClock},
         {"aModeSetBeforeTheOutputExistsIsInForceFromItsFirstUse", aModeSetBeforeTheOutputExistsIsInForceFromItsFirstUse},

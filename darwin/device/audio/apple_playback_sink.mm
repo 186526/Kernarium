@@ -4,6 +4,7 @@
 
 #include "audio_background.hpp"
 #include "audio_session.hpp"
+#include "interruption_record.hpp"
 #include "output_claim.hpp"
 #include "playback_mute_clock.hpp"
 #include "playback_output_cycle.hpp"
@@ -85,6 +86,8 @@ struct NotificationFlags final {
     struct InterruptionEvent final {
         bool began {};
         bool resumeRecommended {};
+        // For a beginning, the number the session's record gave it.
+        std::uint64_t number {};
     };
 
     /* A notice that invalidates the session is in the ring before the epoch
@@ -501,6 +504,9 @@ public:
 #if TARGET_OS_IPHONE
         const std::weak_ptr<NotificationFlags> weakNotifications =
             notifications_;
+        // Each beginning is counted in the session's record by the
+        // notification itself, so that an output made later finds it there.
+        const session::Client client = sessionClient(output);
         routeObserver_ = [[NSNotificationCenter defaultCenter]
             addObserverForName:AVAudioSessionRouteChangeNotification
                         object:[AVAudioSession sharedInstance]
@@ -531,7 +537,9 @@ public:
                               notification.userInfo[
                                   AVAudioSessionDeactivationContextKey];
                           if (context.interruptionContext != nil)
-                              flags->report({.began = true});
+                              flags->report({.began = true,
+                                  .number = session::interruptions()
+                                                .posted(client)});
                           else if (context.source ==
                                    AVAudioSessionDeactivationSourceSystem)
                               flags->invalidateSession();
@@ -573,7 +581,9 @@ public:
                               AVAudioSessionInterruptionTypeKey];
                           if (type.unsignedIntegerValue ==
                               AVAudioSessionInterruptionTypeBegan) {
-                              flags->report({.began = true});
+                              flags->report({.began = true,
+                                  .number = session::interruptions()
+                                                .posted(client)});
                               return;
                           }
                           const NSNumber* options = notification.userInfo[
@@ -1278,7 +1288,7 @@ private:
         for (const auto& event : notifications_->takeInterruptionEvents()) {
             if (event.began) {
                 began = true;
-                interrupted_ = true;
+                interrupted_.began(event.number);
                 ++interruptions_;
                 endPending_ = false;
                 continue;
@@ -1352,7 +1362,7 @@ private:
     void endMute() noexcept
     {
         endStreamMute();
-        interrupted_ = false;
+        interrupted_.settle();
     }
 
     /* The system says the interrupter let go. Taking the session back
@@ -1368,7 +1378,7 @@ private:
         if (!resumeRecommended && session::otherAudioPlaying())
             return;
         if (!muted_) {
-            interrupted_ = false;
+            interrupted_.settle();
             return;
         }
         // A command that is tearing the stream down does not start a thread
@@ -1599,7 +1609,7 @@ private:
                 // The engine stopped between the hand-back and now, as it does
                 // when the route goes: a start of this engine would fail for
                 // good. Ask again, with a fresh one and the wait's deadline.
-                interrupted_ = false;
+                interrupted_.settle();
                 (void)waitForOutput(WaitCause::route);
                 nextHintPoll_ = Clock::now();
                 armMute();
@@ -1710,7 +1720,7 @@ private:
                 case HandbackAction::waitForRoute:
                     // The session is ours again, so the interruption is over;
                     // the output has no route, and the wait for it is bounded.
-                    interrupted_ = false;
+                    interrupted_.settle();
                     (void)waitForOutput(WaitCause::route);
                     nextHintPoll_ = now + hintPollInterval;
                     break;
@@ -1718,7 +1728,7 @@ private:
                     // The engine is gone with the route; ask again at once,
                     // with the wait's deadline so that a route that keeps
                     // changing cannot keep the sink asking for good.
-                    interrupted_ = false;
+                    interrupted_.settle();
                     (void)waitForOutput(WaitCause::route);
                     nextHintPoll_ = now;
                     break;
@@ -1952,9 +1962,12 @@ private:
             const auto frames = static_cast<UInt32>(std::clamp(
                 std::lround(cycle * rate),
                 std::lround(range.mMinimum), std::lround(range.mMaximum)));
-            (void)AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize,
-                kAudioUnitScope_Global, 0, &frames, sizeof(frames));
-            processOutputCycles().applied(cycle);
+            // A write the device refused leaves it where it was: the cycle is
+            // asked for again at the next change of a request.
+            if (AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize,
+                    kAudioUnitScope_Global, 0, &frames, sizeof(frames)) ==
+                noErr)
+                processOutputCycles().applied(cycle);
         } @catch (NSException*) {
         }
     }
@@ -2234,7 +2247,7 @@ private:
             // Nothing is taken back while paused; the interruption is over
             // when the system says so, or no other app plays.
             if (resumeAdvised || !session::otherAudioPlaying())
-                sink.interrupted_ = false;
+                sink.interrupted_.settle();
 #else
             (void)resumeAdvised;
 #endif
@@ -2715,8 +2728,13 @@ private:
     id __strong deactivationObserver_;
     id __strong resumptionObserver_;
     id __strong interruptionObserver_;
-    // The system has the session, and no end has come yet.
-    bool interrupted_ {};
+    // The system has the session, and no end has come yet. An output made
+    // while the first one is interrupted joins its interruption.
+    session::Interrupted interrupted_ {session::interruptions(),
+        sessionClient(output_),
+        output_ == PlaybackOutput::first
+            ? std::nullopt
+            : std::optional {session::Client::playback}};
     // How many interruptions have begun.
     std::uint64_t interruptions_ {};
     // An end of an interruption that no beginning overtook, not acted on yet,

@@ -129,6 +129,21 @@ void aStreamThatStartsAgainAsksAgain()
         "an ask for the cycle the device runs at changes nothing");
 }
 
+// A write the device refused leaves it at the cycle it had: the output that
+// asked is not told the device is where it asked, and asks again.
+void aRefusedCycleIsAskedAgain()
+{
+    OutputCycles cycles;
+    const double quick = OutputCycle::seconds(stream(240, 4));
+    require(cycles.set(0, quick) == quick);
+    // The device refused: nothing is recorded as applied.
+    require(cycles.set(0, quick) == quick,
+        "the cycle is asked for again until the device takes it");
+    cycles.applied(quick);
+    require(cycles.set(0, quick) == 0.0,
+        "and not again once it has");
+}
+
 } // namespace
 
 int main()
@@ -139,5 +154,6 @@ int main()
     theProcessRunsAtTheShortestCycleAsked();
     aWithdrawnRequestLetsTheSurvivorApply();
     aStreamThatStartsAgainAsksAgain();
+    aRefusedCycleIsAskedAgain();
     return 0;
 }

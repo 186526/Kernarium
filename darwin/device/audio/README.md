@@ -130,9 +130,13 @@ the guest's periods as `played` on the schedule the hardware would have kept
 takes the session back when the system recommends resuming or once no other app
 plays primary audio, and it never takes the session from an app that still
 plays. The interruption belongs to the session, not the stream: a stream that
-starts during one, or the guest suspending and resuming, joins the mute. Taking
-the session back runs on another thread while the mute clock goes on, so no
-guest write waits longer than its stream's buffer lasts.
+starts during one, or the guest suspending and resuming, joins the mute. The
+interruptions are on record in the session layer (`interruption_record.hpp`),
+counted by each output's observer in the notification itself, so the second
+output, made when the guest first opens its stream, joins an interruption that
+began before it existed: it asks for no session until the interruption is over.
+Taking the session back runs on another thread while the mute clock goes on, so
+no guest write waits longer than its stream's buffer lasts.
 
 iOS 27 reports an interruption through the session becoming inactive, which
 carries an interruption context for the system's own, and the system's
@@ -394,7 +398,8 @@ changes are absent, since nothing is played.
 `virtio-sound-protocol` (with the activity events), `virtio-sound-microphone`
 (over fakes, never opening the microphone or showing a prompt),
 `audio-background-hold` (the mode, the observer, the session lease and the
-release that waits for a start, over a fake session), `audio-mute-clock`, `audio-output-cycle`, `audio-underrun` (when the output has run dry),
+release that waits for a start, over a fake session), `audio-mute-clock`, `audio-output-cycle`, `audio-interruption-record` (what an
+output made during an interruption knows), `audio-underrun` (when the output has run dry),
 `audio-service-thread` (the worker's quality of service),
 `audio-session-category` (the session's category and options),
 `audio-output-rest` (when the engine rests and restarts for a paused media
