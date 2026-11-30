@@ -898,12 +898,18 @@ channel reads at most once
   Picture window, and not for a run that ends), the output is told so
   (`set_audio_media_paused`, from the machine after the guest's own answer) and
   rests its engine for the guest's silence. While the output keeps a media
-  cushion (`MediaCushionPlan`, carried by the machine), a Pause the person gives
-  holds it at once and a Play resumes it, a session that pauses in the middle of
-  a track holds it and one that plays again resumes it, and a skip, a seek, a
-  stop, another application's session and a track change that did not end its
-  track flush it; a Pause the guest does not answer within three seconds ends
-  the hold, and the end of the run ends it too. A Toggle follows the Play or Pause
+  cushion (`MediaCushionPlan`, carried by the machine), what the machine asked
+  of the guest (a person's command, a Toggle or a queued command: one decision)
+  and the guest's own session decide what it does. A Pause holds it at once, a
+  Play resumes it, and a session that pauses, at any point of a track, holds it
+  and one that plays again resumes it. A skip, a seek (the guest's own too, read
+  by the host's clock where the media bridge states none of Android's),
+  another application's session, a track change and a session that is gone
+  before its track ended flush it; a new length of the track and a track that
+  played to its end flush nothing. A stop of a playing session plays its sound
+  out, and sound held for a pause is dropped, as it is when the session stops or
+  is gone, the mode stops passing media through, or the run ends. A Pause the
+  guest does not answer within three seconds ends the hold. A Toggle follows the Play or Pause
   the host last sent, or kept waiting for a wake, until the guest answers with
   another session or contradicts it, or 2 s pass, so two taps in a row ask for
   the opposite things. A card looks again when it may change with

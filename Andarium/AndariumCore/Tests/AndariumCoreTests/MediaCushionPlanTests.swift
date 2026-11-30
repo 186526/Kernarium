@@ -27,45 +27,36 @@ struct MediaCushionPlanTests {
         plan.session(from: old, to: new, depthMilliseconds: Self.depth, at: now)
     }
 
-    // MARK: What the person asks
+    // MARK: What the host asked
 
     @Test func aPauseHoldsAtOnceAndAPlayResumes() {
         var plan = CushionPlan()
-        #expect(plan.person(.pause, togglePlays: false, at: 1) == [.hold])
+        #expect(plan.sent(.pause, at: 1) == [.hold])
         #expect(plan.held && plan.awaitingGuest)
-        #expect(plan.person(.pause, togglePlays: false, at: 2) == [], "a second Pause holds nothing more")
-        #expect(plan.person(.play, togglePlays: true, at: 3) == [.resume])
+        #expect(plan.sent(.pause, at: 2) == [], "a second Pause holds nothing more")
+        #expect(plan.sent(.play, at: 3) == [.resume])
         #expect(!plan.held && !plan.awaitingGuest)
-        #expect(plan.person(.play, togglePlays: true, at: 4) == [], "a Play of what is not held says nothing")
-    }
-
-    @Test func aToggleHoldsWhatPlaysAndResumesWhatIsHeld() {
-        var plan = CushionPlan()
-        #expect(plan.person(.togglePlayPause, togglePlays: false, at: 1) == [.hold])
-        #expect(plan.person(.togglePlayPause, togglePlays: true, at: 2) == [.resume])
+        #expect(plan.sent(.play, at: 4) == [], "a Play of what is not held says nothing")
     }
 
     @Test func aSkipAndASeekFlushAndTouchNoHold() {
-        for command: RemoteCommand in [
-            .nextTrack, .previousTrack, .skipForward(seconds: 15), .skipBackward(seconds: 15),
-            .changePlaybackPosition(seconds: 90),
-        ] {
+        for op: AndroidMediaOp in [.next, .previous, .fastForward, .rewind, .seek(positionMs: 90_000)] {
             var plan = CushionPlan()
-            #expect(plan.person(command, togglePlays: false, at: 1) == [.flush])
+            #expect(plan.sent(op, at: 1) == [.flush])
             #expect(!plan.held)
         }
         // A seek of a held cushion keeps the hold: the Play resumes the new sound.
         var plan = CushionPlan()
-        _ = plan.person(.pause, togglePlays: false, at: 1)
-        #expect(plan.person(.nextTrack, togglePlays: false, at: 2) == [.flush])
+        _ = plan.sent(.pause, at: 1)
+        #expect(plan.sent(.next, at: 2) == [.flush])
         #expect(plan.held)
     }
 
-    @Test func aStopFlushesAndEndsTheHold() {
+    @Test func aStopPlaysOutQuietlyAndDropsWhatIsHeld() {
         var plan = CushionPlan()
-        #expect(plan.person(.stop, togglePlays: false, at: 1) == [.flush])
-        _ = plan.person(.pause, togglePlays: false, at: 2)
-        #expect(plan.person(.stop, togglePlays: false, at: 3) == [.flush, .resume])
+        #expect(plan.sent(.stop, at: 1) == [], "the sound of a stop is not cut")
+        _ = plan.sent(.pause, at: 2)
+        #expect(plan.sent(.stop, at: 3) == [.flush, .resume])
         #expect(!plan.held)
     }
 
@@ -82,23 +73,33 @@ struct MediaCushionPlanTests {
         #expect(!plan.held)
     }
 
-    @Test func aPauseNearTheEndOfATrackPlaysTheSoundOut() {
+    @Test func anActualPauseHoldsAlsoNearTheEndOfATrack() {
         var plan = CushionPlan()
         // 2 s from the end, inside the depth and the margin.
         let playing = track(position: 238_000)
         let paused = track(state: AndroidPlayback.paused, position: 239_500, updated: 101_500)
-        #expect(read(&plan, playing, paused) == [])
-        #expect(!plan.held)
-        // And so does a stop.
-        let stopped = track(state: AndroidPlayback.stopped, position: 70_000, updated: 110_000)
-        #expect(read(&plan, track(), stopped) == [])
+        #expect(read(&plan, playing, paused) == [.hold])
+        #expect(plan.held)
+        // A pause of a session that states no length holds as well.
+        var unknown = CushionPlan()
+        let first = musicSession(state: AndroidPlayback.playing, positionMs: 5_000, updatedMs: 100_000)
+        let second = musicSession(state: AndroidPlayback.paused, positionMs: 6_000, updatedMs: 101_000)
+        #expect(read(&unknown, first, second) == [.hold])
     }
 
-    @Test func aPauseWhereThePositionOrTheLengthIsNotKnownHoldsNothing() {
+    @Test func aStopOfAPlayingSessionPlaysOutAndOneOfAHeldSessionDropsItsSound() {
         var plan = CushionPlan()
-        let playing = musicSession(state: AndroidPlayback.playing, positionMs: 5_000, updatedMs: 100_000)
-        let paused = musicSession(state: AndroidPlayback.paused, positionMs: 6_000, updatedMs: 101_000)
-        #expect(read(&plan, playing, paused) == [], "a session with no length cannot tell the middle from the end")
+        let stopped = track(state: AndroidPlayback.stopped, position: 70_000, updated: 110_000)
+        #expect(read(&plan, track(), stopped) == [], "a stop that plays out is quiet")
+        // A session that is held, and then reported stopped: its sound is not
+        // for a later Play.
+        var held = CushionPlan()
+        let paused = track(state: AndroidPlayback.paused, position: 70_000, updated: 110_000)
+        #expect(read(&held, track(), paused) == [.hold])
+        let gone = track(state: AndroidPlayback.stopped, position: 70_000, updated: 120_000)
+        #expect(read(&held, paused, gone) == [.flush, .resume])
+        #expect(!held.held)
+        #expect(read(&held, gone, track(position: 0, updated: 130_000)) == [], "a later Play finds nothing held")
     }
 
     @Test func aSeekTheSessionReportsFlushesOnce() {
@@ -113,6 +114,35 @@ struct MediaCushionPlanTests {
         // A reading a little off is not a seek.
         let drift = track(position: 171_000, updated: 130_000)
         #expect(read(&plan, later, drift) == [])
+    }
+
+    /// A reading of the media bridge: no Android clock, a frame token.
+    private func frame(
+        _ token: UInt32, position: Int64, state: Int = AndroidPlayback.playing, title: String = "Tone",
+        duration: Int64 = 240_000
+    ) -> MediaSession {
+        musicSession(
+            state: state, title: title, positionMs: position, updatedMs: 0, durationMs: duration, source: .bridge,
+            frame: token)
+    }
+
+    @Test func aSeekOnTheMediaBridgeFlushesAndANewLengthOfTheTrackDoesNot() {
+        var plan = CushionPlan()
+        let one = frame(1, position: 60_000)
+        #expect(read(&plan, nil, one, at: 1) == [])
+        // Two seconds on in the host's time the guest says 150 s: a seek.
+        let sought = frame(2, position: 150_000)
+        #expect(read(&plan, one, sought, at: 3) == [.flush])
+        // The track's length corrected, its position where it was going.
+        let corrected = frame(3, position: 152_500, duration: 241_000)
+        #expect(read(&plan, sought, corrected, at: 5) == [], "a new length alone is no seek")
+        // A reading of the frame the plan holds says nothing new.
+        #expect(read(&plan, corrected, corrected, at: 9) == [])
+        // A track that ended and went on to the next flushes nothing.
+        let ending = frame(4, position: 238_000)
+        #expect(read(&plan, corrected, ending, at: 10) == [.flush], "from 157 s to 238 s in five seconds is a seek")
+        let following = frame(5, position: 0, title: "Next", duration: 180_000)
+        #expect(read(&plan, ending, following, at: 12) == [], "the last seconds of a track are heard")
     }
 
     @Test func aSeekWhilePausedFlushesAndKeepsTheHold() {
@@ -138,7 +168,7 @@ struct MediaCushionPlanTests {
 
     @Test func anotherApplicationsSessionFlushesAndEndsTheHold() {
         var plan = CushionPlan()
-        _ = plan.person(.pause, togglePlays: false, at: 1)
+        _ = plan.sent(.pause, at: 1)
         let other = track(package: "com.example.other")
         #expect(read(&plan, track(), other) == [.flush, .resume])
         #expect(!plan.held)
@@ -149,19 +179,25 @@ struct MediaCushionPlanTests {
         #expect(read(&plan, nil, track()) == [])
     }
 
-    @Test func aSessionThatEndsWhileHeldDropsTheSoundAndOneThatPlaysEndsPlaysOut() {
+    @Test func aSessionThatIsGoneDropsItsSoundUnlessItPlayedToItsEnd() {
         var held = CushionPlan()
-        _ = held.person(.pause, togglePlays: false, at: 1)
+        _ = held.sent(.pause, at: 1)
         #expect(read(&held, track(), nil) == [.flush, .resume])
-        var playing = CushionPlan()
-        #expect(read(&playing, track(), nil) == [], "the end of a track is played out")
+        // One cut off in the middle of its track: its sound is no one's.
+        var cut = CushionPlan()
+        #expect(read(&cut, track(), nil) == [.flush])
+        // The end of the last track is played out.
+        var ended = CushionPlan()
+        #expect(read(&ended, track(position: 239_000), nil) == [])
+        // Another session that arrives after the gap flushes nothing more.
+        #expect(read(&cut, nil, track(package: "com.example.other")) == [])
     }
 
     // MARK: A Pause the guest does not answer
 
     @Test func aReadingThatStillPlaysRightAfterThePauseIsFromBeforeIt() {
         var plan = CushionPlan()
-        _ = plan.person(.pause, togglePlays: false, at: 1)
+        _ = plan.sent(.pause, at: 1)
         let stale = track(position: 61_000, updated: 101_000)
         #expect(read(&plan, track(), stale, at: 1.2) == [], "the pause is still on its way")
         #expect(plan.held)
@@ -175,7 +211,7 @@ struct MediaCushionPlanTests {
 
     @Test func aPauseTheGuestNeverAnswersEndsAtItsBound() {
         var plan = CushionPlan()
-        _ = plan.person(.pause, togglePlays: false, at: 10)
+        _ = plan.sent(.pause, at: 10)
         let playing = track()
         #expect(plan.recheck(playing, at: 11) == [], "not yet")
         #expect(plan.held)
@@ -183,7 +219,7 @@ struct MediaCushionPlanTests {
         #expect(!plan.held)
         // A guest that did answer by then leaves the hold alone.
         var answered = CushionPlan()
-        _ = answered.person(.pause, togglePlays: false, at: 10)
+        _ = answered.sent(.pause, at: 10)
         let paused = track(state: AndroidPlayback.paused)
         _ = read(&answered, playing, paused, at: 10.5)
         #expect(answered.recheck(paused, at: 20) == [])
@@ -192,11 +228,11 @@ struct MediaCushionPlanTests {
 
     // MARK: The run
 
-    @Test func theEndOfTheRunEndsTheHold() {
+    @Test func theEndOfTheRunDropsWhatIsHeldAndEndsTheHold() {
         var plan = CushionPlan()
         #expect(plan.runEnded() == [])
-        _ = plan.person(.pause, togglePlays: false, at: 1)
-        #expect(plan.runEnded() == [.resume])
+        _ = plan.sent(.pause, at: 1)
+        #expect(plan.runEnded() == [.flush, .resume], "held sound does not play as the run ends")
         #expect(!plan.held)
     }
 }
@@ -208,6 +244,7 @@ struct MediaCushionMachineTests {
         var machine = BackgroundMediaMachine()
         var env = BackgroundMediaMachine.Environment()
         env.cushionMilliseconds = depth
+        env.mode = .media
         _ = machine.handle(.guestDidStart, env: env, at: 0)
         return (machine, env)
     }
@@ -261,13 +298,85 @@ struct MediaCushionMachineTests {
         #expect(cushions(effects) == [.resume])
     }
 
-    @Test func aSeekFromTheLockScreenAndOneTheSessionReportsFlushTwice() {
+    @Test func aSkipFromTheLockScreenAndASeekTheSessionReportsFlushTwice() {
         var (machine, env) = machine(depth: 3_000)
         let run = machine.runGeneration
         _ = machine.handle(.mediaSession(session(), uptimeMs: 100_000, guestRun: run), env: env, at: 1)
-        #expect(cushions(machine.handle(.remote(.changePlaybackPosition(seconds: 150)), env: env, at: 2)) == [.flush])
+        #expect(cushions(machine.handle(.remote(.nextTrack), env: env, at: 2)) == [.flush])
         let sought = session(position: 150_000, updated: 102_000)
         #expect(cushions(machine.handle(.mediaSession(sought, uptimeMs: 102_000, guestRun: run), env: env, at: 2.2)) == [.flush])
+    }
+
+    @Test func aCommandTheSessionDoesNotOfferFlushesNothing() {
+        var (machine, env) = machine(depth: 3_000)
+        let run = machine.runGeneration
+        let noSkip = musicSession(
+            state: AndroidPlayback.playing, actions: [.play, .pause], title: "Tone", positionMs: 60_000,
+            updatedMs: 100_000, durationMs: 240_000, source: .bridge)
+        _ = machine.handle(.mediaSession(noSkip, uptimeMs: 100_000, guestRun: run), env: env, at: 1)
+        let effects = machine.handle(.remote(.nextTrack), env: env, at: 2)
+        #expect(!effects.contains { if case .dispatch = $0 { true } else { false } }, "nothing goes to the guest")
+        #expect(cushions(effects).isEmpty, "and the cushion keeps its sound")
+    }
+
+    @Test func switchingTheMediaOffDropsAHeldCushion() {
+        var (machine, env) = machine(depth: 3_000)
+        let run = machine.runGeneration
+        _ = machine.handle(.mediaSession(session(), uptimeMs: 100_000, guestRun: run), env: env, at: 1)
+        _ = machine.handle(.remote(.pause), env: env, at: 2)
+        #expect(machine.cushion.held)
+        env.mode = .pause
+        let effects = machine.handle(.modeChanged, env: env, at: 3)
+        #expect(cushions(effects).suffix(2) == [.flush, .resume], "no stale sound waits for a later Play")
+        #expect(!machine.cushion.held)
+    }
+
+    /// The frames of the media bridge as the host applies them (no Android
+    /// clock on the session, a token for the frame).
+    private func bridgeSession(
+        _ model: inout MediaBridgeModel, _ serial: UInt32, position: Int64, duration: Int64 = 240_000, at now: Double
+    ) throws -> MediaSession {
+        let playing = MediaBridgeNow.Playing(
+            package: "com.example.music", state: AndroidPlayback.playing, positionMs: position, speed: 1,
+            actions: MediaActions([.play, .pause, .skipToNext]).rawValue, usage: 1, contentType: 2, playbackType: 1,
+            title: "Track", artist: "", album: "", durationMs: duration, artworkID: 0)
+        _ = model.receive(.now(MediaBridgeNow(serial: serial, session: playing)), at: now)
+        guard case .session(let value) = model.reading.outcome else { throw BridgeProbeError.unreadable }
+        return try #require(value)
+    }
+
+    private enum BridgeProbeError: Error { case unreadable }
+
+    @Test func aSeekOnTheShippingBridgeFlushesAndANewLengthDoesNot() throws {
+        var (machine, env) = machine(depth: 3_000)
+        let run = machine.runGeneration
+        var bridge = MediaBridgeModel()
+        let first = try bridgeSession(&bridge, 1, position: 60_000, at: 1)
+        _ = machine.handle(.mediaSession(first, uptimeMs: nil, guestRun: run), env: env, at: 1)
+        let sought = try bridgeSession(&bridge, 2, position: 150_000, at: 3)
+        #expect(sought.updatedMs == 0, "the bridge states no Android clock")
+        #expect(cushions(machine.handle(.mediaSession(sought, uptimeMs: nil, guestRun: run), env: env, at: 3)) == [.flush])
+        let longer = try bridgeSession(&bridge, 3, position: 152_000, duration: 241_000, at: 5)
+        #expect(cushions(machine.handle(.mediaSession(longer, uptimeMs: nil, guestRun: run), env: env, at: 5)).isEmpty,
+            "a new length is no seek")
+    }
+
+    @Test func twoQuickTogglesAskTheGuestAndTheCushionTheSameThings() throws {
+        var (machine, env) = machine(depth: 3_000)
+        let run = machine.runGeneration
+        var bridge = MediaBridgeModel()
+        let session = try bridgeSession(&bridge, 1, position: 60_000, at: 1)
+        _ = machine.handle(.mediaSession(session, uptimeMs: nil, guestRun: run), env: env, at: 1)
+        _ = machine.handle(.audio(.outputStarted), env: env, at: 1.2)
+        func ops(_ effects: [BackgroundMediaMachine.Effect]) -> [AndroidMediaOp] {
+            effects.compactMap { if case .dispatch(let op, _) = $0 { op } else { nil } }
+        }
+        let first = machine.handle(.remote(.togglePlayPause), env: env, at: 4)
+        #expect(ops(first) == [.pause])
+        #expect(cushions(first) == [.hold])
+        let second = machine.handle(.remote(.togglePlayPause), env: env, at: 4.1)
+        #expect(ops(second) == [.play])
+        #expect(cushions(second) == [.resume], "what goes to the guest is what the cushion does")
     }
 
     @Test func aCommandForAnotherCardIsNotTheCushions() {
@@ -288,12 +397,12 @@ struct MediaCushionMachineTests {
         #expect(cushions(stale).isEmpty)
     }
 
-    @Test func theEndOfTheRunResumesAHeldOutput() {
+    @Test func theEndOfTheRunDropsAndResumesAHeldOutput() {
         var (machine, env) = machine(depth: 3_000)
         let run = machine.runGeneration
         _ = machine.handle(.mediaSession(session(), uptimeMs: 100_000, guestRun: run), env: env, at: 1)
         _ = machine.handle(.remote(.pause), env: env, at: 2)
-        #expect(cushions(machine.handle(.guestDidEnd, env: env, at: 3)) == [.resume])
+        #expect(cushions(machine.handle(.guestDidEnd, env: env, at: 3)) == [.flush, .resume])
         #expect(!machine.cushion.held)
     }
 }

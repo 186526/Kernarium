@@ -16,8 +16,9 @@ public enum CushionCommand: Int, Equatable, Sendable {
 }
 
 /// When the host tells the output's media cushion to hold, resume or flush,
-/// from what the person asks of the media (the Lock Screen and Control Center
-/// commands) and what the guest's own session says. Like the rest of the
+/// from what the host asks of the guest's media (the operation the machine
+/// sent, whoever wanted it: a Lock Screen command, a wake, an interruption)
+/// and what the guest's own session says. Like the rest of the
 /// policy it is a pure value: nothing here calls the runtime, a timer or the
 /// clock.
 ///
@@ -27,24 +28,28 @@ public enum CushionCommand: Int, Equatable, Sendable {
 /// rules, which `BackgroundMediaMachine` asks at every input while the output
 /// keeps a cushion:
 ///
-/// - A Pause the person gives holds at once, and a Play (or a toggle of what
-///   does not play) resumes at once. The guest's session answers the Pause
-///   with a paused state; a session that still says playing after
-///   `pauseAnswerBound` is a Pause the guest did not obey, and the hold ends
-///   (`recheck`), so a refused Pause never leaves the output silent.
-/// - A session that goes from playing to paused in the middle of a track holds
-///   too, whoever paused it (the guest's own controls, a call, an interruption
-///   the policy answered), and one that plays again resumes. A pause in the
-///   last seconds of a track, and a stop, hold nothing: the sound plays out.
-/// - A skip, a seek and a stop from the person flush at once; a session that
-///   reports a seek (its position is not where the last reading put it), a
+/// - A Pause that goes out holds at once, and a Play that goes out resumes at
+///   once. The guest's session answers the Pause with a paused state; a session
+///   that still says playing after `pauseAnswerBound` is a Pause the guest did
+///   not obey, and the hold ends (`recheck`), so a refused Pause never leaves
+///   the output silent.
+/// - A session that goes from playing to paused holds too, whoever paused it
+///   (the guest's own controls, a call, an interruption the policy answered),
+///   also within the last seconds of a track, and one that plays again
+///   resumes.
+/// - A skip, a seek and a fast forward that go out flush at once; a session
+///   that reports a seek (its position is not where the last reading put it,
+///   the readings of the media bridge being anchored at the host's clock), a
 ///   track change in the middle of a track or another session flushes again,
 ///   because the guest wrote more of the old sound while the command was on its
 ///   way. A track that ended and went on to the next flushes nothing: its last
-///   seconds are heard.
-/// - A session that ends while held ends the hold and drops the sound (it
-///   belongs to a session that is gone); one that ends while playing is
-///   played out. The end of the run ends the hold.
+///   seconds are heard. A new length of the same track is a correction, no
+///   seek.
+/// - A Stop that goes out while the media plays plays out quietly. Held sound
+///   is dropped (and the hold ends) by a stop, a session that is gone, another
+///   application's session, the end of the run and the mode that switches the
+///   media off; a session that is gone in the middle of a track drops its
+///   sound too, and one that ends at its end plays out.
 struct CushionPlan: Equatable, Sendable {
     /// How long the guest has to answer the person's Pause with a paused
     /// state, in seconds.
@@ -63,21 +68,24 @@ struct CushionPlan: Equatable, Sendable {
     /// reading from before the Pause.
     private(set) var awaitingGuest = false
     private var heldAt = 0.0
+    /// The host's time at which the reading the plan holds was first seen
+    /// (`seenFrame`): the position of a bridge reading, which carries no
+    /// Android clock, counts on from there.
+    private var seenAt = 0.0
+    private var seenFrame: UInt32?
 
-    /// What the person asked of the media (`togglePlays`: whether a toggle
-    /// plays what is paused, or pauses what plays).
-    mutating func person(_ command: RemoteCommand, togglePlays: Bool, at now: Double) -> [CushionCommand] {
-        switch command {
+    /// What the host asked of the guest's media, the operation the machine
+    /// accepted: the one decision of a command, a toggle or a queued wake.
+    mutating func sent(_ op: AndroidMediaOp, at now: Double) -> [CushionCommand] {
+        switch op {
         case .pause:
             return hold(byPerson: true, at: now)
         case .play:
             return release()
-        case .togglePlayPause:
-            return togglePlays ? release() : hold(byPerson: true, at: now)
         case .stop:
-            // The sound stops now; nothing of it is kept for a Play.
-            return [.flush] + release()
-        case .nextTrack, .previousTrack, .skipForward, .skipBackward, .changePlaybackPosition:
+            // The sound plays out quietly; sound held for a pause is dropped.
+            return held ? discard() : []
+        case .next, .previous, .fastForward, .rewind, .seek:
             return [.flush]
         }
     }
@@ -87,11 +95,15 @@ struct CushionPlan: Equatable, Sendable {
     mutating func session(
         from old: MediaSession?, to new: MediaSession?, depthMilliseconds depth: Int, at now: Double
     ) -> [CushionCommand] {
+        let tail = Int64(depth) + Self.tailMarginMilliseconds
+        defer { note(new, at: now) }
         guard let new else {
-            // The session is gone. What it held is not for another, but one
-            // that played to its end has its last seconds heard.
-            guard held else { return [] }
-            return [.flush] + release()
+            // The session is gone. Sound held for a pause, and the sound of a
+            // track that was cut off in the middle, is not for another
+            // session; one that played to its end has its last seconds heard.
+            if held { return discard() }
+            guard let old, !Self.nearEnd(old, at: carried(old, at: now), within: tail) else { return [] }
+            return [.flush]
         }
         var commands: [CushionCommand] = []
         guard let old, old.package == new.package else {
@@ -101,18 +113,23 @@ struct CushionPlan: Equatable, Sendable {
             commands += release()
             return commands
         }
-        let tail = Int64(depth) + Self.tailMarginMilliseconds
-        let ended = Self.nearEnd(old, at: new.updatedMs, within: tail)
-        if (Self.trackChanged(old, new) || Self.seeked(old, new)) && !ended {
+        let position = carried(old, to: new, at: now)
+        let ended = Self.nearEnd(old, at: position, within: tail)
+        // What was stopped has no sound to cut: a Play after it starts afresh.
+        let continuing = old.isPlaying || old.state == AndroidPlayback.paused
+        if continuing, !ended, Self.trackChanged(old, new) || Self.seeked(old, new, expected: position) {
             commands.append(.flush)
         }
         if new.isPlaying {
             if held, !awaitingGuest { commands += release() }
         } else {
             awaitingGuest = false
-            if !held, old.isPlaying, new.state == AndroidPlayback.paused,
-               !Self.nearEnd(new, at: new.updatedMs, within: tail), Self.knowsPosition(new) {
-                commands += hold(byPerson: false, at: now)
+            if new.state == AndroidPlayback.paused {
+                if !held, old.isPlaying { commands += hold(byPerson: false, at: now) }
+            } else if held {
+                // The guest stopped (or lost) what was paused: its sound is
+                // not for a later Play.
+                commands += discard()
             }
         }
         return commands
@@ -130,7 +147,15 @@ struct CushionPlan: Equatable, Sendable {
     /// The guest's run began, ended or restarted: nothing of what was held
     /// belongs to the next one.
     mutating func runEnded() -> [CushionCommand] {
-        release()
+        discard()
+    }
+
+    /// The media is no more the cushion's (the Keep media playing mode is
+    /// off, a stop, a session that is gone): what it holds is dropped, and
+    /// the hold ends, so that no Play finds sound that is no one's.
+    mutating func discard() -> [CushionCommand] {
+        guard held else { return [] }
+        return [.flush] + release()
     }
 
     private mutating func hold(byPerson: Bool, at now: Double) -> [CushionCommand] {
@@ -150,14 +175,8 @@ struct CushionPlan: Equatable, Sendable {
 
     // MARK: What a reading says
 
-    /// Whether the reading states a position and a duration: a pause is held
-    /// only where the host can tell the middle of a track from its end.
-    private static func knowsPosition(_ session: MediaSession) -> Bool {
-        session.positionMs >= 0 && session.durationMs > 0
-    }
-
-    /// The session's position when `ms` of Android's clock struck: its reading
-    /// carried on at the rate it plays, or nil when it states none.
+    /// The position of `session` when `ms` of Android's clock struck: its
+    /// reading carried on at the rate it plays, or nil when it states none.
     private static func position(_ session: MediaSession, at ms: Int64) -> Int64? {
         guard session.positionMs >= 0 else { return nil }
         guard session.isPlaying, session.updatedMs > 0, ms > session.updatedMs else { return session.positionMs }
@@ -165,24 +184,54 @@ struct CushionPlan: Equatable, Sendable {
         return session.positionMs + Int64((elapsed * session.playbackRate).rounded())
     }
 
+    /// Where `old` was going when `new` was read: by Android's clock when both
+    /// carry it, else (the media bridge states none) by the host's clock from
+    /// the time `old` was first seen.
+    private func carried(_ old: MediaSession, to new: MediaSession, at now: Double) -> Int64? {
+        if old.updatedMs > 0, new.updatedMs > 0 { return Self.position(old, at: new.updatedMs) }
+        return carried(old, at: now)
+    }
+
+    /// The position of `old` at the host's time `now`.
+    private func carried(_ old: MediaSession, at now: Double) -> Int64? {
+        guard old.positionMs >= 0 else { return nil }
+        guard old.isPlaying, old.updatedMs <= 0, now > seenAt else { return old.positionMs }
+        return old.positionMs + Int64(((now - seenAt) * 1000 * old.playbackRate).rounded())
+    }
+
+    /// Remembers when the reading was first seen: a reading of a frame the
+    /// plan has seen states no new position.
+    private mutating func note(_ session: MediaSession?, at now: Double) {
+        guard let session else {
+            seenFrame = nil
+            return
+        }
+        if session.frame == nil || session.frame != seenFrame {
+            seenAt = now
+            seenFrame = session.frame
+        }
+    }
+
     /// Whether the reading's track is within `tail` milliseconds of its end at
-    /// `ms`: a track whose length the host does not know has no end to be
+    /// `position`: a track whose length the host does not know has no end to be
     /// near.
-    private static func nearEnd(_ session: MediaSession, at ms: Int64, within tail: Int64) -> Bool {
-        guard session.durationMs > 0, let position = position(session, at: ms) else { return false }
+    private static func nearEnd(_ session: MediaSession, at position: Int64?, within tail: Int64) -> Bool {
+        guard session.durationMs > 0, let position else { return false }
         return session.durationMs - position <= tail
     }
 
+    /// The track changed when what names it did: a new length alone is its
+    /// metadata arriving late.
     private static func trackChanged(_ old: MediaSession, _ new: MediaSession) -> Bool {
         old.title != new.title || old.artist != new.artist || old.album != new.album
-            || old.durationMs != new.durationMs
     }
 
     /// Whether the new reading's position is not where the old one's was going.
-    private static func seeked(_ old: MediaSession, _ new: MediaSession) -> Bool {
-        guard new.updatedMs > 0, old.updatedMs > 0, new.updatedMs >= old.updatedMs,
-              let expected = position(old, at: new.updatedMs), new.positionMs >= 0
-        else { return false }
+    private static func seeked(_ old: MediaSession, _ new: MediaSession, expected: Int64?) -> Bool {
+        // A reading of the frame the plan holds says nothing new.
+        if new.frame != nil, new.frame == old.frame { return false }
+        guard let expected, new.positionMs >= 0 else { return false }
+        if old.updatedMs > 0, new.updatedMs > 0, new.updatedMs < old.updatedMs { return false }
         return abs(new.positionMs - expected) > seekSlackMilliseconds
     }
 }

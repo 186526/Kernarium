@@ -515,6 +515,9 @@ struct BackgroundMediaMachine {
     private(set) var mediaPaused = false
     /// What the output's media cushion was last told (`CushionPlan`).
     private(set) var cushion = CushionPlan()
+    /// What `send` dispatched while the input was handled: the cushion follows
+    /// the same operations the guest was asked for.
+    private var sentOps: [AndroidMediaOp] = []
     private(set) var armedTimers: [TimerKind: Int] = [:]
     private(set) var assertions: Set<AssertionKind> = []
     private(set) var markerArmed = false
@@ -756,8 +759,7 @@ struct BackgroundMediaMachine {
         // whichever input comes first after it.
         ledger.expire(at: now)
         let sessionBefore = media.session
-        // What a toggle means is read before the input changes what plays.
-        let togglePlays = media.togglePlays(at: now)
+        sentOps = []
         switch input {
         case .guestDidStart: guestDidStart()
         case .guestDidEnd: guestDidEnd()
@@ -788,7 +790,7 @@ struct BackgroundMediaMachine {
         syncThrottle()
         media.held = heldPackage
         syncMediaPaused()
-        syncCushion(input, before: sessionBefore, togglePlays: togglePlays)
+        syncCushion(input, before: sessionBefore)
         let effects = out
         out = []
         return effects
@@ -812,25 +814,27 @@ struct BackgroundMediaMachine {
         out.append(.setMediaPaused(paused))
     }
 
-    /// The output's media cushion is told what the person and the guest's
-    /// session did to the media (`CushionPlan`), when the output keeps one.
-    private mutating func syncCushion(_ input: Input, before: MediaSession?, togglePlays: Bool) {
+    /// The output's media cushion is told what the host asked of the guest's
+    /// media and what the guest's session did (`CushionPlan`), when the output
+    /// keeps one. What the host asked is what `send` dispatched: the one
+    /// decision, whoever wanted it and whenever a queued command went out.
+    private mutating func syncCushion(_ input: Input, before: MediaSession?) {
+        let ops = sentOps
+        sentOps = []
         let depth = env.cushionMilliseconds
         guard depth > 0 else { return }
         var commands: [CushionCommand] = []
         let waited = cushion.awaitingGuest
+        for op in ops { commands += cushion.sent(op, at: now) }
         switch input {
         case .mediaSession(_, _, let guestRun):
             guard guestRunning, guestRun == runGeneration else { break }
-            commands = cushion.session(from: before, to: media.session, depthMilliseconds: depth, at: now)
-        case .remote(let command, let card):
-            // The command the machine passed on: for the session it was given
-            // for, to a guest that runs.
-            if let card, card.package != media.session?.package || card.run != runGeneration { break }
-            guard guestRunning else { break }
-            commands = cushion.person(command, togglePlays: togglePlays, at: now)
+            commands += cushion.session(from: before, to: media.session, depthMilliseconds: depth, at: now)
         case .guestDidStart, .guestDidEnd, .guestDidRestart, .willTerminate:
-            commands = cushion.runEnded()
+            commands += cushion.runEnded()
+        case .modeChanged:
+            // The mode that passes no media through keeps no cushion.
+            if !env.mode.passesMediaThrough { commands += cushion.discard() }
         default:
             break
         }
@@ -1085,6 +1089,7 @@ struct BackgroundMediaMachine {
               let op = NowPlayingPlan.op(for: command, state: media, now: now)
         else { return false }
         out.append(.dispatch(op, package: package))
+        sentOps.append(op)
         media.commandSent(op, at: now)
         // What ends the playback pays a route loss that was carried.
         if op == .pause || op == .stop { ledger.settle(package: package) }
