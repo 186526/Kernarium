@@ -750,6 +750,80 @@ void a_displaced_owner_returning_does_not_make_a_unit_list_loop()
 	require(final_x0[0] == 3 && final_x0[1] == final_x0[0]);
 }
 
+/* A fused exclusive run with a side exit puts the registers it wrote and
+ * the flags it set back from CpuState when the exit is taken, and CpuState is
+ * where a dispatch left them: so only a dispatch may enter the unit. The
+ * caller stores (so that the run's store publication is one it sets up),
+ * writes a register or the flags the run writes too, and transfers to the run
+ * by a direct branch or a register one; the run's load is non-zero, so its
+ * branch leaves it. Two passes: the second is the one a link or an indirect
+ * entry would serve. */
+void a_run_with_a_side_exit_enters_from_the_dispatcher_only(bool flags,
+							    bool through_register)
+{
+	constexpr std::uint32_t str_x9_x1_16 = 0xf900'0829U;
+	constexpr std::uint32_t add_x7_10 = 0x9100'28e7U;
+	constexpr std::uint32_t add_x7_1 = 0x9100'04e7U;
+	constexpr std::uint32_t cmp_x7_0 = 0xf100'00ffU;
+	constexpr std::uint32_t cmp_x3_0 = 0xf100'007fU;
+	constexpr std::uint32_t ldxr_x3_x1 = 0xc85f'7c23U;
+	constexpr std::uint32_t stxr_w5_x7_x1 = 0xc805'7c27U;
+	constexpr std::uint32_t cbnz_x3_3 = 0xb500'0063U;
+	constexpr std::uint32_t cbnz_x3_4 = 0xb500'0083U;
+	Image image;
+	image.put(0, {str_x9_x1_16, flags ? cmp_x7_0 : add_x7_10,
+		      through_register ? branch_register(2)
+				       : branch_to(at(8), at(page))});
+	if (flags)
+		image.put(page, {ldxr_x3_x1, cbnz_x3_4, cmp_x3_0, stxr_w5_x7_x1,
+				 svc, svc});
+	else
+		image.put(page, {ldxr_x3_x1, add_x7_1, cbnz_x3_3, stxr_w5_x7_x1,
+				 svc, svc});
+	std::uint64_t x7[2][2]{};
+	std::uint32_t nzcv[2][2]{};
+	std::size_t executed[2][2]{};
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		Machine machine{next_generation++, image.words, data_pages, true, 2};
+		auto executor = make_executor(backend);
+		for (int pass = 0; pass < 2; ++pass) {
+			auto cpu = initial_state();
+			cpu.registers[2] = at(page);
+			cpu.registers[7] = flags ? 5U : 0x107U;
+			/* Z is set at the entry. */
+			cpu.nzcv = flags ? 0x4000'0000U : 0U;
+			const auto result = run(executor, machine, cpu);
+			x7[index][pass] = result.cpu.registers[7];
+			nzcv[index][pass] = result.cpu.nzcv;
+			executed[index][pass] = result.executed;
+		}
+	}
+	for (int pass = 0; pass < 2; ++pass) {
+		require(x7[1][pass] == x7[0][pass]);
+		require(nzcv[1][pass] == nzcv[0][pass]);
+		require(executed[1][pass] == executed[0][pass]);
+	}
+	/* The register is the caller's and the run's, and the flags the run left
+	 * are the caller's (the run's own comparison is after its exit). */
+	require(flags ? nzcv[0][1] == 0x2000'0000U : x7[0][1] == 0x112U);
+}
+
+void a_run_with_a_side_exit_is_not_entered_through_a_branch_with_a_register_the_caller_wrote()
+{
+	a_run_with_a_side_exit_enters_from_the_dispatcher_only(false, false);
+}
+
+void a_run_with_a_side_exit_is_not_entered_through_a_register_branch()
+{
+	a_run_with_a_side_exit_enters_from_the_dispatcher_only(false, true);
+}
+
+void a_run_with_a_side_exit_is_not_entered_with_the_flags_the_caller_set()
+{
+	a_run_with_a_side_exit_enters_from_the_dispatcher_only(true, false);
+}
+
 /* More changes than the history holds are the wipe: every patch of the
  * address space is restored, so a caller that was linked to a callee whose
  * code changed runs the callee's new code. */
@@ -809,6 +883,9 @@ int main(int argc, char **argv)
 	ROW(a_change_on_a_units_second_page_clears_its_entries);
 	ROW(an_entry_beyond_the_list_is_cleared_when_its_unit_is_retired);
 	ROW(a_lost_history_wipe_restores_the_link_to_a_changed_callee);
+	ROW(a_run_with_a_side_exit_is_not_entered_through_a_branch_with_a_register_the_caller_wrote);
+	ROW(a_run_with_a_side_exit_is_not_entered_through_a_register_branch);
+	ROW(a_run_with_a_side_exit_is_not_entered_with_the_flags_the_caller_set);
 	ROW(a_displaced_owners_patches_are_gone_before_it_runs_again);
 	ROW(a_displaced_owner_returning_does_not_make_a_unit_list_loop);
 	if (rows_run == 0) {

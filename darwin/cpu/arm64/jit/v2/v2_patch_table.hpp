@@ -59,6 +59,10 @@ struct UnitInfo final {
 	/* What a dispatch of the unit sets up (JitLinkCapability bits): a unit is
 	 * linked to only from a unit that sets up everything it needs. */
 	std::uint8_t needs{};
+	/* Only a dispatch may enter the unit: it restores guest state from
+	 * CpuState on a path out, which a link or an indirect hit does not
+	 * leave current. */
+	bool dispatch_only{};
 };
 
 struct CodeRange final {
@@ -84,6 +88,8 @@ enum class LinkOutcome : std::uint8_t {
 	/* The target needs something the source does not set up, or is of
 	 * another mode. */
 	requirements,
+	/* The target is entered from the dispatcher only. */
+	dispatch_only,
 	/* The target is out of the reach of `b`. */
 	out_of_reach,
 	/* The word could not be written. */
@@ -132,6 +138,7 @@ public:
 	[[nodiscard]] std::uint64_t key_of(UnitId unit) const noexcept;
 	[[nodiscard]] const void *entry_of(UnitId unit) const noexcept;
 	[[nodiscard]] std::uint8_t needs_of(UnitId unit) const noexcept;
+	[[nodiscard]] bool dispatch_only(UnitId unit) const noexcept;
 	[[nodiscard]] bool dead(UnitId unit) const noexcept;
 	/* Whether the unit is a link target in `epoch`. */
 	[[nodiscard]] bool active(UnitId unit, std::uint64_t epoch) const noexcept;
@@ -215,6 +222,7 @@ private:
 		std::uint8_t needs;
 		std::uint8_t context;
 		bool dead;
+		bool dispatch_only;
 	};
 	struct Edge final {
 		std::uint32_t site;

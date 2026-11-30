@@ -317,6 +317,15 @@ public:
 	{
 		return fp_environment_;
 	}
+	/* Whether the unit puts guest registers or flags back from CpuState on a
+	 * path out (a fused exclusive run's side exit): CpuState is where a
+	 * dispatch left them, so only a dispatch may enter the unit, not a link
+	 * or an indirect hit. */
+	[[nodiscard]] bool restores_entry_state() const noexcept
+	{
+		return restores_entry_state_;
+	}
+	void note_restores_entry_state() noexcept { restores_entry_state_ = true; }
 	void note_vectors() noexcept { vectors_ = true; }
 	void note_fp_environment() noexcept
 	{
@@ -401,6 +410,7 @@ private:
 	bool tbi_{};
 	bool vectors_{};
 	bool fp_environment_{};
+	bool restores_entry_state_{};
 	bool failed_{true};
 };
 

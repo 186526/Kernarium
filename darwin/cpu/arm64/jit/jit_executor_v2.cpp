@@ -149,7 +149,8 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
        .entry = installed.code,
        .code_bytes = static_cast<std::uint32_t>(unit.words().size_bytes()),
        .span_bytes = static_cast<std::uint16_t>(4U * length),
-       .needs = needs});
+       .needs = needs,
+       .dispatch_only = unit.restores_entry_state()});
   if (id == v2::no_unit) {
     /* An arena that was reset without the cache (it never is): start over. */
     clear_cache();
@@ -322,6 +323,7 @@ void JitExecutor::Implementation::v2_prepare_entry(
         break;
       case v2::LinkOutcome::not_linkable:
       case v2::LinkOutcome::requirements:
+      case v2::LinkOutcome::dispatch_only:
       case v2::LinkOutcome::out_of_reach:
       case v2::LinkOutcome::write_failed:
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -335,7 +337,7 @@ void JitExecutor::Implementation::v2_prepare_entry(
       ++cache_validation_diagnostics_.v2_indirect_misses;
 #endif
       /* The entry is for a dispatch that sets up what the unit needs. */
-      if ((needs & ~pending.setup) == 0U &&
+      if (!links.patches.dispatch_only(unit) && (needs & ~pending.setup) == 0U &&
           links.indirect.train(translation_key_pc(block_key),
                                pending.tag_bits,
                                links.patches.entry_of(unit), unit)) {

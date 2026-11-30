@@ -129,6 +129,35 @@ void a_unit_is_listed_in_one_context_only()
 	require(table.dead(a));
 }
 
+/* A unit only a dispatch may enter (it restores guest state from CpuState on
+ * a path out) is not a link target: the site stays a nop and no edge is
+ * made. */
+void a_unit_only_a_dispatch_may_enter_is_not_linked_to()
+{
+	Memory memory;
+	v2::PatchTable table{16, 16, memory.words.data()};
+	const auto a = add(table, memory, 0, 16, pc_a);
+	for (std::size_t index = 0; index < 16; ++index)
+		memory.words[32 + index] = v2::site_nop;
+	const auto b = table.add_unit({.key = pc_b,
+				       .entry = memory.at(32),
+				       .code_bytes = 64,
+				       .span_bytes = 64,
+				       .needs = 0,
+				       .dispatch_only = true});
+	require(b != v2::no_unit && table.dispatch_only(b) && !table.dispatch_only(a));
+	activate(table, a);
+	activate(table, b);
+	memory.written.clear();
+	require(table.link(memory.writer(), a, memory.at(7), b, epoch) ==
+		LinkOutcome::dispatch_only);
+	require(memory.written.empty() && memory.words[7] == v2::site_nop);
+	require(table.edges() == 0);
+	/* It links onward as a source as any unit does. */
+	require(table.link(memory.writer(), b, memory.at(39), a, epoch) ==
+		LinkOutcome::linked);
+}
+
 /* A source that is retired gets no write when its target is retired later:
  * its edge went with it. */
 void a_retired_source_receives_no_unpatch_write()
@@ -557,6 +586,7 @@ int main(int argc, char **argv)
 	ROW(a_link_patches_its_site_and_a_retirement_restores_it);
 	ROW(a_retired_source_receives_no_unpatch_write);
 	ROW(a_unit_is_listed_in_one_context_only);
+	ROW(a_unit_only_a_dispatch_may_enter_is_not_linked_to);
 	ROW(an_edge_is_reserved_before_the_word_is_written);
 	ROW(a_wipe_restores_every_patch_of_its_context_only);
 	ROW(a_change_on_either_page_of_a_unit_retires_it);

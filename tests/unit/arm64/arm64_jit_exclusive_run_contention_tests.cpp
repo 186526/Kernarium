@@ -492,7 +492,7 @@ void run_workers(World &world, const Config &config,
  * otherwise a native worker entered fused runs (a forced-semantic copy
  * has none, and may meet a reservation of its own now and then). */
 void require_v2_path(const Config &config, bool forced, const Stats &stats) {
-  if (backend_under_test != JitBackend::v2 || forced || links_under_test)
+  if (backend_under_test != JitBackend::v2 || forced)
     return;
   if (config.holder) {
     require(stats.fused_entries == 0U);
@@ -727,8 +727,7 @@ constexpr std::uint64_t upper_value = 0x1122'3344'5566'7788ULL;
     strikes.join();
   Stats counted;
   count_v2(executor, warm, counted);
-  require(backend_under_test != JitBackend::v2 || links_under_test ||
-          counted.fused_entries > 0U);
+  require(backend_under_test != JitBackend::v2 || counted.fused_entries > 0U);
   executor.end_execution();
   require(world.backing().get64(pair_offset) == operations);
   require(world.backing().get64(pair_offset + 8U) == upper_value);

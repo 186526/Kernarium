@@ -63,6 +63,7 @@ UnitId PatchTable::add_unit(const UnitInfo &info) noexcept
 		.needs = info.needs,
 		.context = 0,
 		.dead = false,
+		.dispatch_only = info.dispatch_only,
 	};
 	return static_cast<UnitId>(++unit_count_);
 }
@@ -104,6 +105,11 @@ const void *PatchTable::entry_of(UnitId unit) const noexcept
 std::uint8_t PatchTable::needs_of(UnitId unit) const noexcept
 {
 	return unit_at(unit).needs;
+}
+
+bool PatchTable::dispatch_only(UnitId unit) const noexcept
+{
+	return unit_at(unit).dispatch_only;
 }
 
 bool PatchTable::dead(UnitId unit) const noexcept
@@ -182,6 +188,8 @@ LinkOutcome PatchTable::link(const WordWriter &writer, UnitId source,
 	std::memcpy(&word, at, sizeof(word));
 	if (word != site_nop)
 		return LinkOutcome::not_linkable;
+	if (to.dispatch_only)
+		return LinkOutcome::dispatch_only;
 	/* A target's mode is its source's, and everything it needs is set up. */
 	if (translation_key_mode(from.key) != translation_key_mode(to.key) ||
 	    (to.needs & ~from.needs) != 0U)

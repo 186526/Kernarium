@@ -407,6 +407,7 @@ void lower_exclusive_run(UnitBuilder &unit, std::span<const std::uint32_t> words
 	 * the semantic instruction. */
 	std::uint16_t rollback_exit = no_word;
 	if (run.side_exits) {
+		unit.note_restores_entry_state();
 		for (std::size_t index = 0; index < leaving_count; ++index)
 			unit.bind_forward(leaving[index]);
 		unit.emit(clrex);
