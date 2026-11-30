@@ -915,7 +915,11 @@ channel reads at most once
   from the session's paused reading until 2 x (depth + 2 s) after the resume a
   position is judged against where the held sound starts (carried on from the
   resume), and is a seek only if more than 1.5 s behind it or more than the
-  depth and 1.5 s ahead. A stop of a playing session plays its sound out, through the session's
+  depth and 1.5 s ahead. A flush a reading decides is followed by no other
+  that a reading decides for 2 x (depth + 2 s) after each such reading, because
+  the sound it dropped makes the next reading jump; a skip or seek the host
+  sent, another session, a discard and the end of the run are not held back.
+  A stop of a playing session plays its sound out, through the session's
   stopped reading and its removal (the stop is for that session, and another
   one ends it), and sound held for a pause is dropped, as it
   is when the session stops or is gone, the mode stops passing media through,

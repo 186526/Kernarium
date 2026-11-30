@@ -185,11 +185,13 @@ struct MediaCushionPlanTests {
         #expect(read(&plan, sought, corrected, at: 5) == [], "a new length alone is no seek")
         // A reading of the frame the plan holds says nothing new.
         #expect(read(&plan, corrected, corrected, at: 9) == [])
-        // A track that ended and went on to the next flushes nothing.
+        // A second seek, well after the first (the readings that follow a
+        // flush are held back for a while, see the cascade row below).
         let ending = frame(4, position: 238_000)
-        #expect(read(&plan, corrected, ending, at: 10) == [.flush], "from 157 s to 238 s in five seconds is a seek")
+        #expect(read(&plan, corrected, ending, at: 20) == [.flush], "from 167 s to 238 s in 15 s is a seek")
+        // A track that ended and went on to the next flushes nothing.
         let following = frame(5, position: 0, title: "Next", duration: 180_000)
-        #expect(read(&plan, ending, following, at: 12) == [], "the last seconds of a track are heard")
+        #expect(read(&plan, ending, following, at: 22) == [], "the last seconds of a track are heard")
     }
 
     @Test func aTrackOfNoKnownLengthChangesItsNamesWithTheSoundGoingOn() {
@@ -338,6 +340,46 @@ struct MediaCushionPlanTests {
         #expect(plan.sent(.pause, at: 67.6) == [.hold])
         let again = frame(4, position: 59_327, state: AndroidPlayback.paused)
         #expect(read(&plan, resumed, again, at: 67.7) == [], "the next pause is where the sound played to")
+    }
+
+    /// The readings of a phone run after a 30 s hold (host time in seconds from
+    /// the Play), without the anchor: the first is the timestamp frozen at the
+    /// head, and every later one is the guest's account jumping by the sound
+    /// the flush before it dropped, five seconds apart. Judged one by one each
+    /// flushes; the sound is dropped once.
+    @Test func aFlushTheReadingsDecidedIsNotFollowedByTheJumpItCaused() {
+        var plan = CushionPlan()
+        let readings: [(Double, Int64)] = [
+            (0.149, 65_237), (2.274, 65_237), (7.249, 72_235), (12.280, 80_212), (17.294, 88_150),
+            (22.306, 96_128),
+        ]
+        var previous: MediaSession?
+        var flushes: [Double] = []
+        for (index, reading) in readings.enumerated() {
+            let session = frame(UInt32(index + 1), position: reading.1)
+            if !read(&plan, previous, session, at: 30.082 + reading.0).isEmpty { flushes.append(reading.0) }
+            previous = session
+        }
+        #expect(flushes == [2.274], "one flush, at the frozen reading")
+        // The pause that follows, and its reading, are no further cut.
+        #expect(plan.sent(.pause, at: 55.181) == [.hold])
+        let paused = frame(7, position: 101_931, state: AndroidPlayback.paused)
+        #expect(read(&plan, previous, paused, at: 55.346) == [])
+    }
+
+    @Test func aFlushTheHostAsksForOrAnotherSessionCausesIsNotHeldBack() {
+        var plan = CushionPlan()
+        let one = frame(1, position: 60_000)
+        _ = read(&plan, nil, one, at: 1)
+        let sought = frame(2, position: 150_000)
+        #expect(read(&plan, one, sought, at: 3) == [.flush])
+        // Right after a flush the readings decided: a skip the host sends, a
+        // session of another application, a discard and the end of the run.
+        #expect(plan.sent(.next, at: 4) == [.flush])
+        let other = track(position: 10_000, updated: 106_000, package: "com.example.other")
+        #expect(read(&plan, sought, other, at: 5) == [.flush])
+        #expect(plan.sent(.pause, at: 5.5) == [.hold])
+        #expect(plan.runEnded() == [.flush, .resume])
     }
 
     @Test func theAnchorEndsOnceTheHeldSoundIsHeard() {

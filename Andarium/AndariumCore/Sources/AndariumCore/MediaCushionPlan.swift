@@ -50,7 +50,9 @@ public enum CushionCommand: Int, Equatable, Sendable {
 ///   position is judged against where the held sound starts (carried on from
 ///   the resume), not against the last reading: up to the depth ahead of it is
 ///   the guest's own account of the held sound, behind it or further ahead a
-///   seek.
+///   seek. A flush that a reading decides is followed by no other that a
+///   reading decides for twice the depth and the tail margin after each such
+///   reading: the sound it dropped makes the next reading jump by as much.
 /// - A Stop that goes out while the media plays plays out quietly. Held sound
 ///   is dropped (and the hold ends) by a stop, a session that is gone, another
 ///   application's session, the end of the run and the mode that switches the
@@ -91,6 +93,11 @@ struct CushionPlan: Equatable, Sendable {
     /// output holds, and again after the hold until that sound is heard. While
     /// the anchor stands, a reading that far ahead of it is no seek.
     private var anchor: Anchor?
+    /// The host's time at which a reading last decided a flush (or would have,
+    /// had `flushFromReading` not held it back): the sound that flush dropped
+    /// makes the guest's next reading jump by as much, and that jump is not a
+    /// seek.
+    private var readingFlushedAt: Double?
 
     private struct Anchor: Equatable, Sendable {
         var positionMs: Int64
@@ -146,6 +153,7 @@ struct CushionPlan: Equatable, Sendable {
             // was for the session it was sent to.
             stoppedAt = nil
             anchor = nil
+            readingFlushedAt = nil
             if old != nil { commands.append(.flush) }
             commands += release()
             return commands
@@ -162,7 +170,7 @@ struct CushionPlan: Equatable, Sendable {
         if continuing, goesOn {
             if Self.trackChanged(old, new) {
                 // A track that ended and went on to the next is no cut.
-                if !ended { commands.append(.flush) }
+                if !ended { commands += flushFromReading(at: now, depthMilliseconds: depth) }
             } else if Self.startsNewTrack(old, new) {
                 // A track of no known length has no end to tell a skip from
                 // an advance by; a title that begins at the start is the next
@@ -174,7 +182,7 @@ struct CushionPlan: Equatable, Sendable {
                 if departs(old, new, from: anchor, depthMilliseconds: depth, at: now),
                     !(ended && new.positionMs <= Self.seekSlackMilliseconds)
                 {
-                    commands.append(.flush)
+                    commands += flushFromReading(at: now, depthMilliseconds: depth)
                 }
             } else if Self.seeked(old, new, expected: position) {
                 // The end of a track excuses its transition only: a jump
@@ -182,7 +190,7 @@ struct CushionPlan: Equatable, Sendable {
                 // jump back to its start from inside its tail is a track that
                 // repeats, and its last seconds play out.
                 if !(ended && new.positionMs <= Self.seekSlackMilliseconds) {
-                    commands.append(.flush)
+                    commands += flushFromReading(at: now, depthMilliseconds: depth)
                 }
             }
         }
@@ -225,6 +233,7 @@ struct CushionPlan: Equatable, Sendable {
     mutating func runEnded() -> [CushionCommand] {
         stoppedAt = nil
         anchor = nil
+        readingFlushedAt = nil
         return discard()
     }
 
@@ -234,7 +243,19 @@ struct CushionPlan: Equatable, Sendable {
     mutating func discard() -> [CushionCommand] {
         guard held else { return [] }
         anchor = nil
+        readingFlushedAt = nil
         return [.flush] + release()
+    }
+
+    /// A flush a reading decides: not while the readings that follow the last
+    /// one are still the jump it caused. Each reading that would flush again
+    /// keeps the window open, so a run of them is cut once; flushes the host
+    /// asked for, another session, a discard and the end of the run are not
+    /// held back.
+    private mutating func flushFromReading(at now: Double, depthMilliseconds depth: Int) -> [CushionCommand] {
+        let following = readingFlushedAt.map { now - $0 <= Self.settleSeconds(depth) } ?? false
+        readingFlushedAt = now
+        return following ? [] : [.flush]
     }
 
     private mutating func hold(byPerson: Bool, at now: Double) -> [CushionCommand] {
