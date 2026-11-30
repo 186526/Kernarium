@@ -10,8 +10,6 @@
 #include "arm64_jit_v2_rows.hpp"
 
 #include "cpu/arm64/detail/floating_complex.hpp"
-#include "cpu/arm64/jit/jit_test_api.hpp"
-#include "platform/apple/host_features.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 
@@ -23,7 +21,6 @@ namespace {
 
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
-namespace jit_test = uml::cpu::arm64::jit::testing;
 
 /* A guest program's vector file, from a fixed generator, with the values
  * that the corner cases need in the first registers. */
@@ -176,52 +173,6 @@ const std::vector<std::uint32_t> &every_class()
 		return list;
 	}();
 	return words;
-}
-
-/* The program on each backend twice, the second time from the executor's
- * cache. */
-struct Twice final {
-	Result legacy_cold;
-	Result legacy_warm;
-	Result v2_cold;
-	Result v2_warm;
-};
-
-/* `same_twice` is whether the program leaves the state it began from alone,
- * so that its second run on the same memory must equal its first. */
-[[nodiscard]] Twice twice(const std::vector<std::uint32_t> &words,
-			  const arm64::CpuState &initial, bool same_twice = true)
-{
-	Twice both_runs;
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		Machine machine{next_generation++, words};
-		auto executor = make_executor(backend);
-		auto cold_cpu = initial;
-		auto cold = run(executor, machine, cold_cpu);
-		auto warm_cpu = initial;
-		auto warm = run(executor, machine, warm_cpu);
-		(backend == JitBackend::legacy ? both_runs.legacy_cold
-					       : both_runs.v2_cold) = std::move(cold);
-		(backend == JitBackend::legacy ? both_runs.legacy_warm
-					       : both_runs.v2_warm) = std::move(warm);
-	}
-	require_same(both_runs.legacy_cold, both_runs.v2_cold);
-	require_same(both_runs.legacy_warm, both_runs.v2_warm);
-	if (same_twice)
-		require_same(both_runs.v2_cold, both_runs.v2_warm);
-	return both_runs;
-}
-
-/* Whether v2 ran the program's words from its cache: no unit compiled, none
- * refused, and the units that ran cold ran again. */
-void require_v2_ran_warm(const Twice &runs, std::size_t instructions)
-{
-	require_v2_ran(runs.v2_cold, instructions);
-	require(runs.v2_warm.v2_counts.units == 0);
-	require(runs.v2_warm.v2_counts.refused == 0);
-	require(runs.v2_warm.v2_counts.dispatches ==
-		runs.v2_cold.v2_counts.dispatches);
-	require(runs.v2_cold.v2_counts.dispatches != 0);
 }
 
 void every_class_matches_the_legacy_backend_under_each_fp_environment()
@@ -382,60 +333,12 @@ void a_unit_ends_before_a_floating_point_word_it_does_not_lower()
 	require(result.v2_counts.refused == 0);
 }
 
-/* What the legacy backend does with a word: it translates it (and the
- * system call after it) or it does not, the word being reserved, unimplemented
- * or without a native form on the host. */
-struct LegacyTranslation final {
-	bool translated{};
-};
-
-[[nodiscard]] LegacyTranslation legacy_translation(std::uint32_t word)
-{
-	const std::array<std::uint32_t, 2> guest{word, svc};
-	const auto compiled = jit_test::compile_block(0x5b00'0000, guest);
-	LegacyTranslation result;
-	result.translated = compiled.guest_instructions == 2 && !compiled.guest_illegal;
-	return result;
-}
-
 /* FJCVTZS, FCADD and FCMLA: the legacy backend translates them with more
  * than their registers renamed, which v2 does not do yet. */
 [[nodiscard]] bool left_to_the_legacy_backend_by_design(std::uint32_t word)
 {
 	return (word & 0xffff'fc00U) == 0x1e7e'0000U ||
 	       uml::cpu::arm64::detail::decode_floating_complex(word).recognized;
-}
-
-/* The profiles the decision is checked on: the host's own, the baseline of
- * the Apple ABI, and the host's with one capability taken away. */
-[[nodiscard]] std::vector<uml::cpu::HostCapabilities> capability_profiles()
-{
-	using Host = uml::cpu::HostCapabilities;
-	using Feature = uml::cpu::ArmFeature;
-	const Host probed = uml::platform::apple::probed_host_capabilities();
-	std::vector<Host> profiles{probed, uml::cpu::baseline_host_capabilities()};
-	const auto without_flag = [&](bool Host::*flag) {
-		auto host = probed;
-		host.*flag = false;
-		profiles.push_back(host);
-	};
-	without_flag(&Host::floating_point);
-	without_flag(&Host::advanced_simd);
-	without_flag(&Host::fp16);
-	without_flag(&Host::aes);
-	without_flag(&Host::pmull);
-	without_flag(&Host::sha1);
-	without_flag(&Host::sha2);
-	without_flag(&Host::sha3);
-	without_flag(&Host::sha512);
-	for (const auto feature :
-	     {Feature::bf16, Feature::i8mm, Feature::dotprod, Feature::rdm,
-	      Feature::fhm, Feature::frintts, Feature::fcma, Feature::jscvt}) {
-		auto host = probed;
-		host.supported.reset(static_cast<std::size_t>(feature));
-		profiles.push_back(host);
-	}
-	return profiles;
 }
 
 /* The decision of v2 is the legacy backend's: over words made by changing a
