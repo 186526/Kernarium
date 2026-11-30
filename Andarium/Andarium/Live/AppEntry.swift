@@ -216,6 +216,7 @@ struct AppEntry {
         // (`HapticsLaunch`); the person's switch stays as stored.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
+        model.bluetoothLE = BluetoothLELaunch.availability(in: environment)
 
         let markerDirectory = launch.instance == nil ? Self.supportDirectory() : locations.directory
         let marker = PauseMarker(url: markerDirectory.appendingPathComponent("pause.json"))
@@ -256,8 +257,9 @@ struct AppEntry {
             // The boot that told it and did not reach Android's completion is remembered across a relaunch.
             model.edgesBootMarker = model.releaseTakesEdgesAtBoot
                 ? PauseMarker(url: markerDirectory.appendingPathComponent("edges-boot.json")) : nil
-            // Home shows the Bluetooth row only in a build that has it, for a release that names it.
-            model.bluetoothOffered = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
+            // Home shows the Bluetooth row only in a build that has it, for a release that names it, in a launch that
+            // offers Bluetooth LE (`AppModel.bluetoothOffered`).
+            model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
             model.driver = runtime
             // A start with root that the last session's record shows ended
             // before Android booted was found before there was a driver.
@@ -338,6 +340,7 @@ struct AppEntry {
         // phone silent does so on this path as on the ordinary one.
         model.hapticsSilencedByLaunch = HapticsLaunch.silences(in: environment)
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
+        model.bluetoothLE = BluetoothLELaunch.availability(in: environment)
         let probe = InputProbe()
         model.inputProbe = probe
         // A probe that states iOS's thermal state runs the thermal session

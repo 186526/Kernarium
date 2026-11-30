@@ -20,6 +20,11 @@ import Foundation
 ///   exchange ends, with the shape the scene needs then.
 /// - **An answer counts** only with the id of the request in flight in this boot (`finished(_:_:)`). A reply of
 ///   another boot, an earlier request or another id changes nothing.
+/// - **Android going down** (`androidGoingDown()`): once Android has begun to power off or restart, its adb goes
+///   first, so a failure then is no screen-shape failure. Nothing more is sent in the boot, a reply to an exchange
+///   in flight changes nothing, and what the boot came to and what Android holds stand: the area, the notice and
+///   the shape a restart in place tells its boot are those of the boot as it ran. A failure recorded before keeps
+///   its notice. The next boot starts clean, and so does one that Android completes again (`androidIsUp`).
 /// - **What Android holds** (`held`) is what its last answer confirmed, and is forgotten by a failure, by a
 ///   trigger whose need it or the exchange in flight does not cover, by a change of the scene that it does not cover
 ///   (`sceneNeeds`, once Android is up), and by a start, unless the start tells Android the shape at its boot
@@ -110,6 +115,11 @@ public struct EdgesLink: Equatable, Sendable {
     public private(set) var again = false
     /// The requests of this boot so far.
     private var count = 0
+    /// Android has begun to power off or restart (`androidGoingDown()`): nothing more is asked of this boot.
+    public private(set) var goingDown = false
+    /// The shape of the exchange `androidGoingDown()` let go, which Android may hold: it bounds `covered` as the
+    /// exchange did, so that letting it go raises nothing.
+    public private(set) var letGo: EdgesPayload?
 
     public init() {}
 
@@ -124,6 +134,21 @@ public struct EdgesLink: Equatable, Sendable {
         up = false
         outcome = .none
         held = nil
+        sending = nil
+        again = false
+        goingDown = false
+        letGo = nil
+    }
+
+    /// Android has begun to power off or restart. An exchange that runs into it fails for that alone: the exchange in
+    /// flight is let go, so that its reply is not the one in flight and changes nothing, and nothing more is sent in
+    /// this boot. What the boot came to and what Android is taken to hold stand, so the area, the notice and the
+    /// shape a restart in place tells its boot are those of the boot as it ran; the exchange let go still bounds
+    /// what covers the need, as it did in flight (`letGo`).
+    public mutating func androidGoingDown() {
+        guard !goingDown else { return }
+        goingDown = true
+        letGo = sending?.request.payload
         sending = nil
         again = false
     }
@@ -141,7 +166,11 @@ public struct EdgesLink: Equatable, Sendable {
     /// Android has finished booting; `need` is what the scene needs told now.
     @discardableResult
     public mutating func androidIsUp(_ need: EdgesPayload?, makeID: () -> String = EdgesRequest.randomID) -> Ticket? {
-        guard !up else { return nil }
+        guard !up || goingDown else { return nil }
+        // Android completes again after it began to go down, which only a restart of its userspace that the guest
+        // survives does: it is a new boot, which nothing of the one before survives (`guestStarted`), and what
+        // Android held is unknown.
+        if goingDown { guestStarted() }
         up = true
         return request(need, makeID: makeID)
     }
@@ -175,8 +204,8 @@ public struct EdgesLink: Equatable, Sendable {
         // the guest then takes the area of a shape that is told but not covered, and the exchange after boot states
         // the new need.
         if outcome == .boot, let need, !covered(need) { held = nil }
-        // 2. Nothing before Android is up.
-        guard up else { return nil }
+        // 2. Nothing before Android is up, nor once it is going down.
+        guard up, !goingDown else { return nil }
         // 3. A trigger for a need that what Android holds does not cover, or that the exchange in flight does not
         // cover (`covered`), forgets it: Android is about to be told another shape, and the old answer says nothing
         // of that one. So Whole screen, once dropped, is not raised again by coverage before an answer to a check
@@ -238,7 +267,7 @@ public struct EdgesLink: Equatable, Sendable {
     /// new one.
     public func covered(_ need: EdgesPayload?) -> Bool {
         guard let need else { return false }
-        return Self.covers(held, need) && (sending.map { $0.request.payload.covers(need) } ?? true)
+        return Self.covers(held, need) && ((sending?.request.payload ?? letGo)?.covers(need) ?? true)
     }
 
     /// Whether `held` tells Android at least what `need` does. An unknown shape covers nothing, and nothing

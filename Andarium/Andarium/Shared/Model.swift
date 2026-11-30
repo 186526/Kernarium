@@ -161,12 +161,11 @@ final class AppModel {
     /// (`MediaPassthrough`): the system's own answer, which a preview or a test
     /// that plays another sets.
     var mediaPassthroughOffered: Bool
-    /// Whether the launch makes the two modes that keep Android running behind
-    /// the screen available (`BackgroundModeAvailability`): off in every
-    /// shipped build, on only where a harness launch says so. It is the only
-    /// thing that lets the guest's stored choice reach the mode in force and
-    /// the section that offers it.
-    var backgroundModes = BackgroundModeAvailability.off
+    /// Whether the two modes that keep Android running behind the screen are
+    /// offered (`BackgroundModeAvailability`): on, unless a test's launch turns
+    /// them off. Off, nothing lets the guest's stored choice reach the mode in
+    /// force or the section that offers it.
+    var backgroundModes = BackgroundModeAvailability.on
     /// What the runtime behind the screens can do; a screen shows only the
     /// controls whose capability exists.
     var capabilities: Capabilities
@@ -567,12 +566,18 @@ final class AppModel {
     /// How long a start that no person asked for waits for the scene's first reading before it starts as it is
     /// (`awaitSceneReading`).
     var sceneReadingBound = Duration.milliseconds(500)
+    /// How long, in all, it waits where the reading is of a folding iPhone whose hinge has not reported
+    /// (`FoldReportWait`).
+    var hingeReportBound = FoldReportWait.bound
 
     /// Whether a start in `mode` would tell Android nothing at boot only because the scene has not been read yet: the
-    /// release takes the shape, the host is offered one, and the readings that need is made from are not here.
+    /// release takes the shape, the host is offered one, and the readings that need is made from are not here. A
+    /// folding iPhone's reading is not complete before its hinge has reported: without it the pose is plain, and the
+    /// shape made from it is not the one the display's pose needs.
     func edgesBootAwaitsScene(for mode: StartMode) -> Bool {
-        guard releaseTakesEdgesAtBoot, mode == .normal, displayEdges >= 1, screenArea != .safeArea, edgesNeed == nil
-        else { return false }
+        guard releaseTakesEdgesAtBoot, mode == .normal, displayEdges >= 1, screenArea != .safeArea else { return false }
+        if FoldReportWait.awaitsHinge(screen) { return true }
+        guard edgesNeed == nil else { return false }
         guard let screen else { return true }
         return GuestEdges.isOffered(screen)
     }
@@ -580,15 +585,25 @@ final class AppModel {
     /// A start at launch (the automated one, a request to open an Android app) comes before the scene's first layout,
     /// which brings the reading the shape is made from. It waits for the reading, within `sceneReadingBound`: with it
     /// the start tells Android the shape at its boot, and without it the start is today's (nothing is told, the
-    /// exchange after boot is the only way) and nothing records a shape as told. A person's tap on Home is after the
-    /// first layout, and a release, a host or a mode that is told nothing waits for nothing.
+    /// exchange after boot is the only way) and nothing records a shape as told. On a folding iPhone it waits for the
+    /// hinge's first report and for a settled reading with it, within `hingeReportBound` in all; without them the
+    /// start is made from the reading it has. A person's tap on Home is after the first layout, and a release, a
+    /// host or a mode that is told nothing waits for nothing.
     func awaitSceneReading(for mode: StartMode) async {
         guard edgesBootAwaitsScene(for: mode) else { return }
         let began = ContinuousClock.now
+        // One bound serves the whole wait: once it has seen a folding phone without its hinge it stays the hinge's,
+        // so that a hinge that reports late, with a reading that has not settled, is still waited for.
+        var bound = sceneReadingBound
         while edgesBootAwaitsScene(for: mode), !Task.isCancelled {
             let waited = ContinuousClock.now - began
-            if waited >= sceneReadingBound {
-                print("Andarium: the scene was not read within \(Self.milliseconds(waited)) ms: this start tells Android nothing at boot")
+            if FoldReportWait.awaitsHinge(screen) { bound = max(bound, hingeReportBound) }
+            if waited >= bound {
+                if FoldReportWait.awaitsHinge(screen) {
+                    print("Andarium: the hinge did not report within \(Self.milliseconds(waited)) ms: this start is made from the scene as it is")
+                } else {
+                    print("Andarium: the scene was not read within \(Self.milliseconds(waited)) ms: this start tells Android nothing at boot")
+                }
                 return
             }
             try? await Task.sleep(for: .milliseconds(10))
@@ -1135,11 +1150,20 @@ final class AppModel {
     /// mode" only then. The device application reads it from the staged
     /// release; nothing else sets it.
     var rootSafeModeAvailable = false
+    /// Whether the launch offers Bluetooth LE for the guest
+    /// (`BluetoothLEAvailability`): off in every shipped build, on only where a
+    /// harness launch says so. Without it nothing shows the row or makes a
+    /// session, iOS is never asked, and the guest's stored switch is neither
+    /// read into behaviour nor changed.
+    var bluetoothLE = BluetoothLEAvailability.off
     /// The build has Bluetooth for the guest and the release this copy carries
-    /// names it (`ReleaseBootOptions.bluetooth`): Home shows the Bluetooth row
-    /// only then. The device application reads it from the staged release; a
-    /// preview screen sets it.
-    var bluetoothOffered = false
+    /// names it (`ReleaseBootOptions.bluetooth`). The device application reads
+    /// it from the staged release; a preview screen sets it.
+    var bluetoothReleaseOffers = false
+    /// Whether Bluetooth LE is offered here: the launch makes it available and
+    /// the build and release have it. Home shows the Bluetooth row, and the
+    /// feedback says where it stands, only then.
+    var bluetoothOffered: Bool { bluetoothLE.isOn && bluetoothReleaseOffers }
     /// The alert that asks before a safe start is up (`Model+Root.swift`).
     var rootSafeStartAlertShowing = false
     /// The boot of `bootRun` that the person started in safe mode: Android's
@@ -1577,8 +1601,8 @@ final class AppModel {
     /// The background modes Home offers on this system, and the one in force
     /// for the guest's choice (`BackgroundModeOffer`). Every reader of the
     /// mode in force goes through it (`backgroundModeInForce`, Home's and
-    /// Settings' section, the runtime's `effectiveBackgroundMode`): without the
-    /// modes available it is Pause alone.
+    /// Settings' section, the runtime's `effectiveBackgroundMode`): with the
+    /// modes off it is Pause alone.
     var backgroundOffer: BackgroundModeOffer {
         BackgroundModeOffer(
             mediaPassthrough: mediaPassthroughOffered, pictureInPicture: host.supportsPictureInPicture,
@@ -1595,8 +1619,8 @@ final class AppModel {
     /// Android runs, the runtime lets go of what stood on the old choice at
     /// once (a window the new choice does not want).
     func setBackgroundMode(_ mode: BackgroundMode) {
-        // With the modes not available nothing draws the row, and what the
-        // guest stored stays as it is for the version that offers it.
+        // With the modes off nothing draws the row, and what the guest stored
+        // stays as it is.
         guard backgroundModes.isOn, guest != nil, guest?.background != mode else { return }
         let before = backgroundModeInForce
         guest?.background = mode
@@ -3095,7 +3119,7 @@ final class AppModel {
     /// question is under way. Access that was refused or taken away, or a
     /// device without Bluetooth, shows it off.
     var bluetoothShownOn: Bool {
-        guard guest?.bluetooth == true else { return false }
+        guard bluetoothLE.isOn, guest?.bluetooth == true else { return false }
         switch bluetoothAccess {
         case .allowed: return true
         case .notDetermined: return bluetoothAsking
@@ -3109,7 +3133,9 @@ final class AppModel {
     /// told why and, where Settings has the way out, offered Andarium's page
     /// there.
     func setBluetooth(_ on: Bool) {
-        guard guest != nil else { return }
+        // With Bluetooth LE not available nothing draws the row, and what the
+        // guest stored stays as it is for the version that offers it.
+        guard bluetoothLE.isOn, guest != nil else { return }
         guard on else {
             bluetoothAwaitsSettings = false
             bluetoothAsking = false
@@ -3141,6 +3167,9 @@ final class AppModel {
     /// device without Bluetooth keeps it; access the person went to Settings to
     /// give turns the switch they tapped on.
     func bluetoothAccessChanged(_ access: BluetoothAccess) {
+        // Nothing reads iOS's access without the launch's value, and a stored
+        // switch is not taken back by an access nobody asked about.
+        guard bluetoothLE.isOn else { return }
         bluetoothAccess = access
         switch access {
         case .unavailable:

@@ -18,10 +18,13 @@ final class BluetoothRowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// Bluetooth LE is not available unless the launch says so (`-bluetoothLE on`, as the application's
+    /// `ANDARIUM_BLUETOOTH_LE=on`): the rows of the row itself run with it.
     @MainActor
-    private func launch(_ screen: String, _ arguments: [String] = []) -> XCUIApplication {
+    private func launch(_ screen: String, _ arguments: [String] = [], available: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = previewTestLanguage + ["-screen", screen] + arguments
+        app.launchArguments = previewTestLanguage + ["-screen", screen] + (available ? ["-bluetoothLE", "on"] : [])
+            + arguments
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "\(screen) did not open")
         return app
@@ -191,6 +194,35 @@ final class BluetoothRowUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         XCTAssertEqual(value(bluetooth), "0", "a tap turned the disabled switch on")
         XCTAssertFalse(app.alerts.firstMatch.exists, "a tap on the disabled switch raised an alert")
+    }
+
+    /// Every shipped build: Home has no Bluetooth row, whatever the release, the device and iOS's answer would have
+    /// made of it, and nothing on it names Bluetooth LE.
+    @MainActor
+    func testWithBluetoothLEOffHomeHasNoBluetoothRow() {
+        for screen in ["home-capabilities", "home-bluetooth-on", "home-bluetooth-denied", "home-bluetooth-unavailable"] {
+            let app = launch(screen, available: false)
+            XCTAssertTrue(app.staticTexts["Capabilities"].waitForExistence(timeout: 20), "\(screen): Capabilities did not open")
+            let camera = app.switches["home-camera-switch"].firstMatch
+            XCTAssertTrue(camera.waitForExistence(timeout: 10), "\(screen): Camera is missing")
+            XCTAssertFalse(app.switches[Self.identifier].firstMatch.exists, "\(screen): the Bluetooth row is there")
+            for label in ["Bluetooth LE", Self.note, Self.denied, Self.restricted, Self.unavailable] {
+                XCTAssertFalse(text(label, in: app).exists, "\(screen): \(label)")
+            }
+            app.terminate()
+        }
+    }
+
+    /// The alert that turning the switch on after a refusal raises is not raised either: nothing can turn it on.
+    @MainActor
+    func testWithBluetoothLEOffNoAlertAboutBluetoothComesUp() {
+        for screen in ["home-bluetooth-alert", "home-bluetooth-restricted-alert"] {
+            let app = launch(screen, available: false)
+            XCTAssertTrue(app.staticTexts["Capabilities"].waitForExistence(timeout: 20), "\(screen): Capabilities did not open")
+            Thread.sleep(forTimeInterval: 2)
+            XCTAssertFalse(app.alerts.firstMatch.exists, "\(screen): an alert came up")
+            app.terminate()
+        }
     }
 
     @MainActor

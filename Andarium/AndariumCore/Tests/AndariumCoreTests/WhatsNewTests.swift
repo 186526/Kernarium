@@ -443,18 +443,41 @@ struct WhatsNewCatalogTests {
         #expect(Set(named.compactMap(\.feature)) == Set(WhatsNewFeature.allCases))
     }
 
-    /// Build 19 (version 1.2) is shipped without the two background modes
-    /// (Keep media playing and Picture in Picture), so nothing in the notes
-    /// shipped through that build names them or what they do. A later build
-    /// that offers them says so in its own notes, which this row leaves alone.
-    @Test func versionOnePointTwoDoesNotNameTheBackgroundModes() throws {
+    /// Build 19 (version 1.2) offers the two background modes (Keep media
+    /// playing and Picture in Picture), and says so in two entries of its own,
+    /// after the JIT's and before Send feedback's. No earlier build's notes
+    /// name them.
+    @Test func versionOnePointTwoNamesTheTwoBackgroundModes() throws {
         let releases = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
         let current = try #require(releases.first { $0.build == 19 })
         #expect(current.version.hasPrefix("1.2"))
-        #expect(current.entries.map(\.id) == ["screen-area", "bluetooth-le", "jit", "send-feedback", "build-19-fixes"])
-        let shipped = releases.filter { $0.build <= 19 }
-        let words = shipped.flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
+        #expect(current.entries.map(\.id) == [
+            "screen-area", "jit", "keep-media-playing", "picture-in-picture", "send-feedback", "build-19-fixes",
+        ])
+        let media = try #require(current.entries.first { $0.id == "keep-media-playing" })
+        #expect(media.title == "Keep media playing" && media.symbol == "music.note")
+        #expect(media.text?.contains("Lock Screen") == true && media.text?.contains("Control Center") == true)
+        let window = try #require(current.entries.first { $0.id == "picture-in-picture" })
+        #expect(window.title == "Picture in Picture" && window.symbol == "pip.fill")
+        #expect(media.requirement == nil && window.requirement == nil)
+        let earlier = releases.filter { $0.build < 19 }
+        let words = earlier.flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
         for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Control Center"] {
+            let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
+            #expect(!named, Comment(rawValue: word))
+        }
+    }
+
+    /// Build 19 (version 1.2) is shipped without Bluetooth LE, so nothing in the notes shipped through that build
+    /// names it. A later build that offers it says so in its own notes, which this row leaves alone.
+    @Test func versionOnePointTwoDoesNotNameBluetoothLE() throws {
+        let releases = try WhatsNewCatalog.decode(Data(contentsOf: notesFile()))
+        let current = try #require(releases.first { $0.build == 19 })
+        #expect(current.version.hasPrefix("1.2"))
+        #expect(!current.entries.contains { $0.id == "bluetooth-le" })
+        let shipped = releases.filter { $0.build <= 19 }
+        let words = shipped.flatMap(\.entries).flatMap { [$0.id, $0.title, $0.text ?? ""] + $0.points }
+        for word in ["Bluetooth", "Low Energy", "bluetooth-le"] {
             let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
             #expect(!named, Comment(rawValue: word))
         }

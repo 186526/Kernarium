@@ -34,17 +34,16 @@ public enum MediaPassthrough {
 /// them, and the mode that is in force for the one the guest stores. A mode is
 /// offered only where it works: Pause everywhere, Keep media playing where the
 /// image's media is passed through (`MediaPassthrough`), Picture in Picture
-/// where the device supports it, whatever the image. Both are offered only
-/// where the launch makes them available (`BackgroundModeAvailability`, off
-/// unless a harness says so): without it the offer is Pause alone, so that
-/// every guest's mode in force is Pause whatever it stores, and there is no
-/// choice to show.
+/// where the device supports it, whatever the image. Both are offered unless
+/// the launch turns them off (`BackgroundModeAvailability`, a test's setting):
+/// then the offer is Pause alone, so that every guest's mode in force is Pause
+/// whatever it stores, and there is no choice to show.
 public struct BackgroundModeOffer: Equatable, Sendable {
     public private(set) var modes: [BackgroundMode]
 
     public init(
         mediaPassthrough: Bool, pictureInPicture: Bool = false,
-        availability: BackgroundModeAvailability = .off
+        availability: BackgroundModeAvailability = .on
     ) {
         modes = [.pause]
         guard availability.isOn else { return }
@@ -54,7 +53,7 @@ public struct BackgroundModeOffer: Equatable, Sendable {
 
     public init(
         system: SystemInfo, pictureInPicture: Bool = false,
-        availability: BackgroundModeAvailability = .off
+        availability: BackgroundModeAvailability = .on
     ) {
         self.init(
             mediaPassthrough: MediaPassthrough.isOffered(system: system), pictureInPicture: pictureInPicture,
