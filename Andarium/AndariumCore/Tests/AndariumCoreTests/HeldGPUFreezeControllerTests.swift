@@ -57,6 +57,7 @@ private final class MediaFake: MediaBackgroundEffects {
     func stopPictureInPicture() {}
     func dispatchMedia(_ op: AndroidMediaOp, package: String) {}
     func watchHeldGPUWaiters() { log.calls.append("watch") }
+    func stopWatchingHeldGPUWaiters() { log.calls.append("stop-watching") }
     func unfreezeHeldGPUWaiters() { log.calls.append("unfreeze") }
     func forgetHeldGPUWaiters() { log.calls.append("forget") }
 }
@@ -169,7 +170,7 @@ private struct Rig {
     }
 
     /// The calls that are the freezing's, in order.
-    var freezingCalls: [String] { calls.filter { ["watch", "unfreeze", "forget"].contains($0) } }
+    var freezingCalls: [String] { calls.filter { ["watch", "stop-watching", "unfreeze", "forget"].contains($0) } }
     var touchedFreezing: Bool { !freezingCalls.isEmpty }
 
     func index(_ call: String) -> Int? { calls.firstIndex(of: call) }
@@ -288,6 +289,29 @@ struct HeldGPUFreezeControllerTests {
         let thaw = try #require(rig.index("unfreeze"), "the thaw never came after the resume")
         if let key = rig.index("power-key") { #expect(thaw < key, "the wake key came before the thaw") }
         #expect(rig.calls.filter { $0 == "unfreeze" }.count == 1)
+    }
+
+    /// Red: the loop reads on after the media ended and the stay became a
+    /// paused one behind the held GPU, or the book is dropped with it.
+    @Test func theLoopEndsWhenTheMediaEndsAndTheStayIsPausedBehindTheHeldGPU() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.clearCalls()
+        rig.controller.audioEvent(.outputStopped)
+        rig.controller.audioEvent(.outputReleased)
+        rig.timers.advance(by: 120)
+        #expect(rig.controller.phase == .paused, "the guest was not paused")
+        #expect(rig.freezingCalls == ["stop-watching"], "the loop did not end once, and nothing else: \(rig.calls)")
+        // The book is kept: the release thaws, and the loop is not ended twice.
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        #expect(rig.freezingCalls == ["unfreeze"], "\(rig.calls)")
+        // A stay that never lost its media does not end the loop before the release.
+        let playing = try Rig()
+        playing.leaveWhilePlaying()
+        playing.controller.willEnterForeground()
+        #expect(!playing.calls.contains("stop-watching"), "the loop ended with the media still kept: \(playing.calls)")
     }
 
     /// Red: the second release does not try again what the first could not

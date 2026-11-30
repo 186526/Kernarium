@@ -79,6 +79,10 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// release (`HeldGPUFreezeSession`). Asked only after a hold of such a
     /// guest, never for a guest that is paused.
     func watchHeldGPUWaiters()
+    /// The guest no longer keeps running behind the held GPU (the media ended
+    /// and it is paused): the waiters are read no more. What is frozen stays
+    /// booked for the release.
+    func stopWatchingHeldGPUWaiters()
     /// The GPU was released and the guest can be asked something: thaws what
     /// was frozen, and what an earlier release could not thaw. It waits
     /// (bounded) for the thaw only when something is frozen.
@@ -91,6 +95,7 @@ extension MediaBackgroundEffects {
     // An application that freezes nothing (the tests of the policy that are
     // not about it) takes the defaults.
     public func watchHeldGPUWaiters() {}
+    public func stopWatchingHeldGPUWaiters() {}
     public func unfreezeHeldGPUWaiters() {}
     public func forgetHeldGPUWaiters() {}
 }

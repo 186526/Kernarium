@@ -354,6 +354,10 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         freezing?.beginHold()
     }
 
+    func stopWatchingHeldGPUWaiters() {
+        freezing?.endHold()
+    }
+
     func unfreezeHeldGPUWaiters() {
         guard let session = freezing else { return }
         // No more freezes for this hold, whatever happens next.

@@ -178,6 +178,9 @@ public final class PauseController {
     /// when the run ends. False for every run that never held its GPU for
     /// media or a window: the controller then does nothing about freezing.
     private var freezeOutstanding = false
+    /// A hold that keeps the guest running is being watched: its read loop
+    /// runs until the release, or until the guest stops being kept.
+    private var watchingHeldWaiters = false
     /// A release is waiting for the guest to be asked: the thaw follows at the
     /// first input that leaves it awake, before the screen is woken.
     private var thawPending = false
@@ -474,6 +477,7 @@ public final class PauseController {
         // The wait for the screen may have outlasted the sound window.
         if waited { queued.append((.look, media?.now() ?? 0)) }
         thawIfReady()
+        stopWatchingIfNotKept()
         // A completion the machine accepted that leaves the guest of this run
         // awake, and only that: one of an earlier run changes nothing, and a
         // guest that was awake already did not just wake.
@@ -505,6 +509,7 @@ public final class PauseController {
             }
         case .releaseGPU:
             effects.releaseGuestGPU()
+            watchingHeldWaiters = false
             // Before anything else of the return, the wake key above all:
             // what waited on the GPU is thawed as soon as the gate is open.
             if freezeOutstanding {
@@ -592,7 +597,17 @@ public final class PauseController {
     private func watchHeldWaitersIfKept() {
         guard keepsGuestRunning, let media else { return }
         freezeOutstanding = true
+        watchingHeldWaiters = true
         media.effects.watchHeldGPUWaiters()
+    }
+
+    /// The media ended and the guest is paused behind the GPU that is still
+    /// held: nobody reads the waiters any more, and what is frozen stays
+    /// booked for the release.
+    private func stopWatchingIfNotKept() {
+        guard watchingHeldWaiters, !keepsGuestRunning else { return }
+        watchingHeldWaiters = false
+        media?.effects.stopWatchingHeldGPUWaiters()
     }
 
     /// Thaws what the run froze, once a release has asked for it and the guest
@@ -606,6 +621,7 @@ public final class PauseController {
     private func forgetFrozenWaiters() {
         guard freezeOutstanding else { return }
         freezeOutstanding = false
+        watchingHeldWaiters = false
         thawPending = false
         media?.effects.forgetHeldGPUWaiters()
     }
