@@ -466,6 +466,30 @@ void a_full_unit_of_six_conditionals_and_ordered_accesses_compiles()
 	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.superblock_units == 1);
 }
 
+/* Six back-edges and ordered accesses in the rest of the unit: each
+ * back-edge carries three branches of its own beside the accesses' guards. It
+ * compiles in one unit of sixty and runs the legacy backend's result. */
+void a_unit_of_six_back_edges_and_ordered_accesses_compiles()
+{
+	std::vector<std::uint32_t> words;
+	for (unsigned block = 0; block < 6; ++block) {
+		for (unsigned index = 0; index < 9; ++index)
+			words.push_back(0xd900'0023U | (((block * 9 + index) % 31) * 8U << 12U));
+		words.push_back(cbz(9, -9));   // x9 is not zero: never taken
+	}
+	for (unsigned index = 0; index < 4; ++index)
+		words.push_back(0xd900'0023U | (index * 8U << 12U));
+	words.push_back(svc);
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base + 0x100;
+	cpu.registers[9] = 1;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require_v2_ran(result.v2, 64);
+	require(result.v2.v2_counts.units == 2 &&
+		result.v2.v2_counts.superblock_units == 1);
+}
+
 /* The taken side of a conditional branch is a linked exit like any other: the
  * first run goes through the dispatcher to the target and links the site, and
  * the second goes from one unit to the other in one dispatch. */
@@ -986,6 +1010,7 @@ int main(int argc, char **argv)
 	ROW(every_conditional_form_loops_as_a_back_edge);
 	ROW(nested_loops_and_two_back_edges_to_one_target_retire_exactly);
 	ROW(a_full_unit_of_six_conditionals_and_ordered_accesses_compiles);
+	ROW(a_unit_of_six_back_edges_and_ordered_accesses_compiles);
 	ROW(a_taken_conditional_exit_of_a_superblock_links_to_its_target);
 	ROW(the_superblock_counts_follow_the_interior_conditionals);
 	ROW(a_nested_loop_that_outlasts_a_dispatch_resumes_at_the_head_it_left);
