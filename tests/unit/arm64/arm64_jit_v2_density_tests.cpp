@@ -13,6 +13,7 @@
  * accounting on synthetic code, which is what the registered row runs.
  */
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/arm64/jit/v2/v2_patch_table.hpp"
 #include "require.hpp"
 
 #include <algorithm>
@@ -42,6 +43,8 @@ struct Density final {
 	std::uint64_t placed_bytes{};
 	/* Memory accesses' cold stubs. */
 	std::uint64_t sites{};
+	/* The exits that link (a nop that the dispatcher patches to a branch). */
+	std::uint64_t link_sites{};
 	/* Words that no unit holds: v2 does not lower them, or its lowering
 	 * refused the unit. */
 	std::uint64_t unlowered{};
@@ -78,6 +81,8 @@ struct Density final {
 		density.words += unit.words().size();
 		density.placed_bytes += (unit.words().size_bytes() + 15U) & ~std::size_t{15};
 		density.sites += unit.sites().size();
+		for (const auto word : unit.words())
+			density.link_sites += word == v2::site_nop;
 		density.widest = std::max<std::uint64_t>(density.widest, length);
 		for (std::size_t word = 0; word + 1 < length; ++word)
 			if (v2::is_conditional_branch(rest[word])) {
@@ -98,7 +103,9 @@ void report(const char *label, const Density &density, std::size_t total)
 	std::printf("%s: %zu guest words; units %llu (%.2f g/u, widest %llu, "
 		    "superblocks %llu), lowered %llu (%.1f %%), unlowered %llu, "
 		    "refused units %llu (%llu guest)\n"
-		    "%s: words/guest %.3f, placed bytes/guest %.2f, sites/guest %.3f\n",
+		    "%s: words/guest %.3f, placed bytes/guest %.2f, sites/guest %.3f\n"
+		    "%s: placed bytes/unit %.1f, memory sites/unit %.2f, "
+		    "link sites/unit %.2f\n",
 		    label, total, static_cast<unsigned long long>(density.units),
 		    density.units == 0
 			    ? 0.0
@@ -111,7 +118,16 @@ void report(const char *label, const Density &density, std::size_t total)
 		    static_cast<unsigned long long>(density.unlowered),
 		    static_cast<unsigned long long>(density.refused_units),
 		    static_cast<unsigned long long>(density.refused_guest), label,
-		    per(density.words), per(density.placed_bytes), per(density.sites));
+		    per(density.words), per(density.placed_bytes), per(density.sites),
+		    label,
+		    density.units == 0 ? 0.0
+				       : static_cast<double>(density.placed_bytes) /
+						 density.units,
+		    density.units == 0 ? 0.0
+				       : static_cast<double>(density.sites) / density.units,
+		    density.units == 0
+			    ? 0.0
+			    : static_cast<double>(density.link_sites) / density.units);
 }
 
 int sample(const std::string &path, bool tbi)
