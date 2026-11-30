@@ -372,13 +372,15 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
            JIT_TEST STREQUAL "v2_fp" OR
            JIT_TEST STREQUAL "v2_ordered" OR
            JIT_TEST STREQUAL "v2_system" OR
-           JIT_TEST STREQUAL "v2_exclusive")
+           JIT_TEST STREQUAL "v2_exclusive" OR
+           JIT_TEST STREQUAL "exclusive_run_contention")
             set(_jit_test_objects ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS})
         endif()
         uml_add_arm64_unit_test(jit_${JIT_TEST} NAME arm64-jit-${JIT_TEST}
             WITHOUT_HARNESS OBJECTS ${_jit_test_objects})
     endforeach()
     foreach(JIT_DIAGNOSTIC_TEST IN ITEMS cache_validation a64_indirect_targets
+            exclusive_run_contention
             v2_executor v2_memory v2_fp v2_ordered v2_system v2_exclusive)
         target_compile_definitions(uml_arm64_jit_${JIT_DIAGNOSTIC_TEST}_tests
             PRIVATE UML_JIT_RUNTIME_DIAGNOSTICS=1)

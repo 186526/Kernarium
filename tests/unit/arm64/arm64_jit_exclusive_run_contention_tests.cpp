@@ -11,7 +11,9 @@
 #include <barrier>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <pthread.h>
 #include <span>
 #include <thread>
 #include <vector>
@@ -34,7 +36,9 @@ using ::uml::cpu::JitBackend;
  * failed mutual exclusion); a counter row's final value is exact. Every row
  * runs under the legacy backend and under the v2 backend, whose fused run is
  * the unit up to and including the store-exclusive, the retry being the next
- * unit.
+ * unit. The v2 workers' executors count the entries into fused runs, so that
+ * a native worker is required to have entered some, and under a held
+ * reservation to have entered none and run its units as tracked variants.
  */
 
 namespace {
@@ -44,9 +48,11 @@ using namespace a64;
 /* The backend of the executors the workers run. */
 JitBackend backend_under_test = JitBackend::legacy;
 
+/* The workers' executors count what v2 does with the fused runs. */
 [[nodiscard]] arm64::JitExecutor make_executor() {
   return arm64::JitExecutor{
-      arm64::JitExecutorOptions{.jit_backend = backend_under_test}};
+      arm64::JitExecutorOptions{.jit_backend = backend_under_test},
+      arm64::JitExecutorDiagnosticsOptions{}};
 }
 
 /* The widest block that retires a whole sequence of `length` words with its
@@ -107,7 +113,19 @@ struct Stats final {
   std::uint64_t retried{};
   std::uint64_t failed_attempts{};
   std::uint64_t operations{};
+  /* What a v2 executor counted: the entries into a fused run, and the
+   * units it gave to the legacy backend as a tracked variant or a single
+   * instruction because a reservation was held. */
+  std::uint64_t fused_entries{};
+  std::uint64_t tracked_variants{};
 };
+
+void count_v2(const arm64::JitExecutor &executor, Stats &stats) {
+  const auto diagnostics = executor.cache_validation_diagnostics();
+  stats.fused_entries = diagnostics.v2_exclusive_run_entries;
+  stats.tracked_variants = diagnostics.v2_handoffs_tracked +
+                           diagnostics.v2_handoffs_tracked_single;
+}
 
 /* The guest of one row: code at the start of the first page, data on the
  * next, a holder's granule on the fourth. */
@@ -313,6 +331,7 @@ void lock_worker(World &world, const LockFamily &family, std::size_t index,
       ++stats.operations;
     }
   }
+  count_v2(executor, stats);
   executor.end_execution();
 }
 
@@ -375,6 +394,7 @@ void counter_worker(World &world, const CounterFamily &family,
       }
     }
   }
+  count_v2(executor, stats);
   executor.end_execution();
 }
 
@@ -382,6 +402,32 @@ void counter_worker(World &world, const CounterFamily &family,
   static unsigned long generation = 11'000U;
   return generation++;
 }
+
+/* A worker's thread, with the main thread's stack: a diagnostics executor
+ * compiles on the stack of the thread that runs it, which a default
+ * secondary thread's does not hold. */
+class WorkerThread final {
+public:
+  explicit WorkerThread(std::function<void()> body)
+      : body_{std::move(body)} {
+    pthread_attr_t attributes;
+    require(pthread_attr_init(&attributes) == 0);
+    require(pthread_attr_setstacksize(&attributes, 8U * 1024U * 1024U) == 0);
+    require(pthread_create(&thread_, &attributes, &entry, this) == 0);
+    pthread_attr_destroy(&attributes);
+  }
+  WorkerThread(const WorkerThread &) = delete;
+  WorkerThread &operator=(const WorkerThread &) = delete;
+  void join() { require(pthread_join(thread_, nullptr) == 0); }
+
+private:
+  static void *entry(void *self) {
+    static_cast<WorkerThread *>(self)->body_();
+    return nullptr;
+  }
+  std::function<void()> body_;
+  pthread_t thread_{};
+};
 
 /* The workers, the writer and the holder of one configuration. */
 template <typename Worker>
@@ -402,15 +448,33 @@ void run_workers(World &world, const Config &config,
         world.backing().put64(lock_offset + 0x38U, value);
       }
     }};
-  std::vector<std::thread> threads;
+  std::vector<std::unique_ptr<WorkerThread>> threads;
   for (std::size_t index = 0; index < workers; ++index)
-    threads.emplace_back([&, index] { worker(index, start, stats[index]); });
+    threads.push_back(std::make_unique<WorkerThread>(
+        [&, index] { worker(index, start, stats[index]); }));
   for (auto &thread : threads)
-    thread.join();
+    thread->join();
   stop.store(true);
   if (writer.joinable())
     writer.join();
   world.release_holder();
+}
+
+/* Which way a native worker's units went under v2. The widest block
+ * says nothing: a fused run and its tracked variant retire the same
+ * instructions. While another vCPU holds a reservation every unit with a
+ * store runs as the legacy tracked variant and none enters a fused run;
+ * otherwise a native worker entered fused runs (a forced-semantic copy
+ * has none, and may meet a reservation of its own now and then). */
+void require_v2_path(const Config &config, bool forced, const Stats &stats) {
+  if (backend_under_test != JitBackend::v2 || forced)
+    return;
+  if (config.holder) {
+    require(stats.fused_entries == 0U);
+    require(stats.tracked_variants > 0U);
+  } else {
+    require(stats.fused_entries > 0U);
+  }
 }
 
 void check_paths(const Config &config, const std::array<Stats, workers> &stats,
@@ -430,6 +494,7 @@ void check_paths(const Config &config, const std::array<Stats, workers> &stats,
         require(native_widest(stats[index].release_widest, release->length));
     }
     require(stats[index].operations == iterations);
+    require_v2_path(config, forced, stats[index]);
     retried += stats[index].retried;
   }
   /* The writer's stores must have failed at least one host store-exclusive
@@ -538,6 +603,7 @@ void pair_worker(World &world, std::size_t index, std::barrier<> &start,
       ++stats.operations;
     }
   }
+  count_v2(executor, stats);
   executor.end_execution();
 }
 
@@ -566,6 +632,7 @@ void pair_row(const Config &config) {
     require(forced ? stats[index].acquire_widest < 5U
                    : native_widest(stats[index].acquire_widest, 5U));
     require(stats[index].operations == iterations);
+    require_v2_path(config, forced, stats[index]);
     retried += stats[index].retried;
   }
   if (config.writer)
@@ -631,6 +698,9 @@ constexpr std::uint64_t upper_value = 0x1122'3344'5566'7788ULL;
   stop.store(true);
   if (strikes.joinable())
     strikes.join();
+  Stats counted;
+  count_v2(executor, counted);
+  require(backend_under_test != JitBackend::v2 || counted.fused_entries > 0U);
   executor.end_execution();
   require(world.backing().get64(pair_offset) == operations);
   require(world.backing().get64(pair_offset + 8U) == upper_value);
