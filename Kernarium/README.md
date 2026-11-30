@@ -557,6 +557,8 @@ runtime API 27), which Andarium shows as VRAM; Kernarium reads none of them.
 process, and whether the guest's own low-memory killer reclaims them
 (`guest_reclaims`, API 29;
 [`docs/graphics.md`](../docs/graphics.md#device-memory-budget)).
+`read_gpu_waiters` (runtime API 56) names the guest processes with a request waiting
+behind a closed GPU hold.
 
 ## Simulator
 

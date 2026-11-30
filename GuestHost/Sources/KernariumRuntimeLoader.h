@@ -100,6 +100,12 @@ int kernarium_runtime_loader_read_statistics(
  * answer, or -ENODEV when no runtime is loaded. */
 int kernarium_runtime_loader_read_graphics_memory(
     kernarium_runtime_graphics_memory* memory);
+/* The guest processes that wait on the held GPU; see
+ * kernarium_runtime_read_gpu_waiters_function (runtime API 56). Returns the
+ * runtime's answer, or -ENODEV when no runtime is loaded. It may wait for a
+ * hold that is being taken: not on the main thread. */
+int kernarium_runtime_loader_read_gpu_waiters(
+    kernarium_runtime_gpu_waiters* waiters);
 /* The guest kernel's own memory figures; see
  * kernarium_runtime_read_guest_memory_function. Returns the runtime's answer,
  * or -ENODEV when no runtime is loaded. Call it away from the main thread: it
