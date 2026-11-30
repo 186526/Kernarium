@@ -659,15 +659,16 @@ void the_faults_of_a_run_are_the_semantic_paths()
 			require(result.v2_counts.terminals >= 1);
 		}
 	}
-	/* A stack pointer that is not aligned. */
-	{
+	/* A stack pointer that is not aligned to sixteen bytes, to the access or
+	 * to neither. */
+	for (const std::uint64_t misalignment : {4U, 8U}) {
 		const std::vector<std::uint32_t> sp_words{
 			load_exclusive(3, false, 0, 31),
 			add_sub_immediate(true, false, false, 0, 0, 1),
 			store_exclusive(3, false, 5, 0, 31),
 			compare_branch(false, true, 5, -3), system_call};
 		auto cpu = start({});
-		cpu.sp = slot + 4U;
+		cpu.sp = slot + misalignment;
 		const auto runs = sequence(sp_words, {{0U, 0, cpu}, {0U, 0, cpu}});
 		for (const auto &pair : runs) {
 			const auto &result = pair.v2;
