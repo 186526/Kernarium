@@ -377,6 +377,34 @@ void nested_loops_and_two_back_edges_to_one_target_retire_exactly()
 	}
 }
 
+/* A loop inside a loop that outlasts a dispatch leaves at the head of the
+ * loop it was in, whichever of the two the budget ran out in, and the guest
+ * goes on from there: the result is the legacy backend's whatever the counts. */
+void a_nested_loop_that_outlasts_a_dispatch_resumes_at_the_head_it_left()
+{
+	const std::vector<std::uint32_t> words{
+		mov_imm(5, 3000),    // outer head
+		add_imm(0, 0, 1),    // inner head
+		sub_imm(5, 5, 1),
+		cbnz(5, -2),
+		sub_imm(3, 3, 1),
+		cbnz(3, -5),
+		svc,
+	};
+	for (const std::uint64_t outer : {2U, 5U}) {
+		auto cpu = looping_state();
+		cpu.registers[3] = outer;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.cpu.registers[0] == 3000 * outer);
+		require(result.v2.cpu.registers[5] == 0 && result.v2.cpu.registers[3] == 0);
+		/* Several dispatches, none of more than 4,096: the loops are
+		 * longer than one. */
+		require(result.v2.v2_counts.dispatches > 1 &&
+			result.v2.v2_counts.dispatches * 4096 + 1 >= result.v2.executed);
+	}
+}
+
 /* A loop that runs longer than a dispatch returns after at most 4,096
  * instructions, whatever the unit holds, and goes on from its head: the
  * dispatches add up to the instructions the guest ran. */
@@ -660,6 +688,7 @@ int main(int argc, char **argv)
 	ROW(a_forward_conditional_inside_the_unit_skips_its_words);
 	ROW(every_conditional_form_loops_as_a_back_edge);
 	ROW(nested_loops_and_two_back_edges_to_one_target_retire_exactly);
+	ROW(a_nested_loop_that_outlasts_a_dispatch_resumes_at_the_head_it_left);
 	ROW(a_loop_longer_than_a_dispatch_returns_within_the_bound_and_goes_on);
 	ROW(sixty_four_alternating_base_loads_compile);
 	ROW(a_change_on_either_page_a_superblock_spans_runs_the_new_code);
