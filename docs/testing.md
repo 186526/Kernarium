@@ -718,11 +718,11 @@ reads. `HomePerformanceTests` pin the order of Home's Performance section
 (120 Hz, AOT, JIT) and JIT's note beneath the status in each of its states.
 `LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that
 states the row for a run.
-The two background modes are available only with `ANDARIUM_BACKGROUND_MODES=on`
-(`BackgroundModeAvailability`): the rows of the modes run with it, a hosted
-guest run of them gives `TEST_RUNNER_ANDARIUM_BACKGROUND_MODES=on`, and the rows
-of the modes off check Pause in force whatever a guest stores, no card, no
-section and the stored choice left as it was.
+The two background modes are offered unless `ANDARIUM_BACKGROUND_MODES=off`
+(`BackgroundModeAvailability`) turns them off: the rows of the modes run with
+the default, and the rows of the modes off give the setting (the Preview takes
+`-backgroundModes off`) and check Pause in force whatever a guest stores, no
+card, no section and the stored choice left as it was.
 `BackgroundSectionTests` and `BackgroundSectionUITests` (of
 `AndariumPreviewUITests`) check Home's Background section: one row, "When you
 leave", whose value is the choice in force (a mode that does not work is shown

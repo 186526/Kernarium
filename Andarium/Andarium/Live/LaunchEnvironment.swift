@@ -115,13 +115,13 @@ nonisolated enum BackgroundQoSLaunch {
     }
 }
 
-/// Whether a harness launch makes the two background modes that keep Android
-/// running behind the screen available (`ANDARIUM_BACKGROUND_MODES=on`;
+/// Whether a launch turns the two background modes that keep Android running
+/// behind the screen off (`ANDARIUM_BACKGROUND_MODES=off`;
 /// `BackgroundModeAvailability`). Anything else, and no setting, leaves them
-/// off, as in every shipped build: the mode in force is Pause, nothing names
-/// the others and the stored choice stays as it is. It is read once, at the
-/// launch, and is no setting that `LaunchOverrides` holds, so a launch that
-/// states only it is still the person's own.
+/// offered. Off, the mode in force is Pause, nothing names the others and the
+/// stored choice stays as it is. It is read once, at the launch, and is no
+/// setting that `LaunchOverrides` holds, so a launch that states only it is
+/// still the person's own.
 nonisolated enum BackgroundModesLaunch {
     static let environmentName = "ANDARIUM_BACKGROUND_MODES"
 

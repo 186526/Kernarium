@@ -21,10 +21,9 @@ import UIKit
 /// flags, which no person's own guest may ever receive. Without one, a case
 /// does nothing and says so.
 ///
-/// The two modes are not available unless the launch says so
-/// (`ANDARIUM_BACKGROUND_MODES=on`), so each case that keeps a guest running
-/// turns them on in its model, and the run is best given the setting as well
-/// (`TEST_RUNNER_ANDARIUM_BACKGROUND_MODES=on`).
+/// The two modes are offered unless the launch turns them off
+/// (`ANDARIUM_BACKGROUND_MODES=off`), so each case that keeps a guest running
+/// turns them on in its model, whatever the launch says.
 ///
 /// The image's music player plays a tone the test writes to the guest's
 /// storage. The accepted image carries the media reader tool (every release

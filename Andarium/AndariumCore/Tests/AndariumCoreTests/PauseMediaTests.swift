@@ -444,9 +444,8 @@ struct PauseMediaEdgeTests {
         #expect(rig.calls == plainPause)
     }
 
-    /// The modes are not available unless the launch says so
-    /// (`BackgroundModeAvailability`): a guest that stores each of the three
-    /// choices has Pause in force, pauses at the edge whatever plays, and no
+    /// A launch can turn the modes off (`BackgroundModeAvailability`): a guest
+    /// that stores each of the three choices has Pause in force, pauses at the edge whatever plays, and no
     /// Now Playing card is planned for what Android shows.
     @Test func withTheModesOffAGuestThatStoresAnyChoicePausesAndShowsNoCard() throws {
         let offer = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .off)
@@ -1428,11 +1427,11 @@ struct PauseMediaRestWordTests {
         #expect(rig.media.mediaPausedWords.isEmpty)
     }
 
-    /// With the background modes not available (`BackgroundModeAvailability.off`)
-    /// the mode in force is Pause for every stored choice: no card is planned
-    /// (and the plan carries the remote commands, so none is enabled), no remote
+    /// With the background modes off (`BackgroundModeAvailability.off`) the
+    /// mode in force is Pause for every stored choice: no card is planned (and
+    /// the plan carries the remote commands, so none is enabled), no remote
     /// command reaches Android, and the output is never told the session is
-    /// paused, exactly as on main.
+    /// paused, exactly as for a guest that stores Pause.
     @Test func withTheModesOffThereIsNoCardNoRemoteCommandAndNoLevel() throws {
         let offer = BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true, availability: .off)
         for stored in BackgroundMode.allCases {
