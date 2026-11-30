@@ -312,6 +312,19 @@ private:
   );
   void clear_cache() noexcept;
 
+  /* The v2 backend (jit_executor_v2.cpp). compile_v2_block lowers the words
+   * of `fetched` that v2 lowers and stores them as the cache's block for
+   * `key`, or returns null when v2 has none (the PC's first word is not one
+   * it lowers, or the unit cannot be placed) and the legacy backend compiles
+   * it. run_v2_block runs the block: a dispatch enters at the unit, and the
+   * AOT step (`one_block`) past its charge. compile_v2_block keeps its
+   * unit's few KiB out of the frame of the dispatch path. */
+  [[nodiscard, gnu::noinline]] CompiledBlock *compile_v2_block(
+      unsigned long generation, std::uint64_t changes, std::uint64_t key,
+      std::uint64_t pc, std::span<const std::uint32_t> fetched);
+  [[nodiscard]] Event run_v2_block(CpuState &cpu, CompiledBlock &block,
+                                   bool one_block, std::size_t &executed);
+
   // The AArch32 entry (jit_executor_a32.cpp), which stores, installs and
   // publishes through the A64 functions above; a T32 block counts its saved
   // halfwords apart from its instructions.
@@ -422,6 +435,22 @@ private:
       CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
       std::uint64_t code_changes, std::uint64_t block_key,
       std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
+      bool one_block, std::size_t &executed) {
+    return v2_ ? run_translated_block_of<true>(
+                     cpu, memory, generation, code_changes, block_key,
+                     pending_source, cells, one_block, executed)
+               : run_translated_block_of<false>(
+                     cpu, memory, generation, code_changes, block_key,
+                     pending_source, cells, one_block, executed);
+  }
+  /* The body of run_translated_block for an executor of one backend: the
+   * legacy instantiation holds no v2 code, so that the legacy cache hit
+   * costs the choice of instantiation and nothing in its own path. */
+  template <bool V2>
+  [[nodiscard, gnu::noinline]] Event run_translated_block_of(
+      CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
+      std::uint64_t code_changes, std::uint64_t block_key,
+      std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
       bool one_block, std::size_t &executed);
   /* The ahead-of-time component's state of this executor, made by the first
    * run that enters it (the member is there in every build, so that the
@@ -446,6 +475,8 @@ private:
       std::size_t &executed);
 #endif
   bool aot_selected_{};
+  /* The options selected the second A64 backend (cpu/arm64/jit/v2). */
+  bool v2_{};
   CpuState *current_cpu_{};
   std::uint32_t floating_point_syndrome_{};
 #if UML_JIT_RUNTIME_DIAGNOSTICS

@@ -39,18 +39,77 @@ bool ExecutableArena::valid() const noexcept
 	return mapping_ != nullptr;
 }
 
+void ExecutableArena::enable_slabs(std::span<const std::uint32_t> thunk,
+	std::size_t slab_bytes) noexcept
+{
+	thunk_ = thunk;
+	slab_bytes_ = slab_bytes;
+	slabs_written_ = 0;
+}
+
+std::size_t ExecutableArena::place(std::size_t bytes) const noexcept
+{
+	auto offset = (used_ + 15U) & ~std::size_t{15};
+	if (slab_bytes_ == 0)
+		return offset;
+	const auto first_free = (thunk_.size_bytes() + 15U) & ~std::size_t{15};
+	for (;;) {
+		const auto start = offset - offset % slab_bytes_;
+		if (offset < start + first_free)
+			offset = start + first_free;
+		if (offset > size_ || bytes > size_ - offset)
+			return std::numeric_limits<std::size_t>::max();
+		if (bytes <= start + slab_bytes_ - offset)
+			return offset;
+		offset = start + slab_bytes_;
+	}
+}
+
+ExecutableArena::Placement ExecutableArena::placement(
+	std::size_t bytes) const noexcept
+{
+	const auto offset = place(bytes);
+	if (mapping_ == nullptr || bytes == 0 || offset > size_ ||
+	    bytes > size_ - offset)
+		return {};
+	auto *base = static_cast<std::byte *>(mapping_);
+	return {
+		.code = base + offset,
+		.thunk = slab_bytes_ == 0 ? nullptr :
+			base + offset - offset % slab_bytes_,
+	};
+}
+
+ExecutableArena::ThunkWrite ExecutableArena::write_thunk(
+	std::size_t offset) noexcept
+{
+	if (slab_bytes_ == 0)
+		return {};
+	const auto slab = offset / slab_bytes_;
+	if (slab < slabs_written_)
+		return {};
+	const auto start = slab * slab_bytes_;
+	std::memcpy(writable_ + start, thunk_.data(), thunk_.size_bytes());
+	slabs_written_ = slab + 1U;
+	return {start, thunk_.size_bytes()};
+}
+
 void *ExecutableArena::store(
 	std::span<const std::uint32_t> words) noexcept
 {
 	const auto bytes = words.size_bytes();
-	const auto aligned = (used_ + 15U) & ~std::size_t{15};
+	const auto aligned = place(bytes);
 	if (mapping_ == nullptr || bytes == 0 || aligned > size_ ||
 	    bytes > size_ - aligned)
 		return nullptr;
 	auto *destination = static_cast<std::byte *>(mapping_) + aligned;
 	jit_memory::set_writable(true);
+	const auto thunk = write_thunk(aligned);
 	std::memcpy(writable_ + aligned, words.data(), bytes);
 	jit_memory::set_writable(false);
+	if (thunk.bytes != 0)
+		jit_memory::invalidate_instruction_cache(
+			static_cast<std::byte *>(mapping_) + thunk.offset, thunk.bytes);
 	jit_memory::invalidate_instruction_cache(destination, bytes);
 	used_ = aligned + bytes;
 	retire_completed();
@@ -69,7 +128,7 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	if (!values.empty() && relocations.size() != values.size())
 		return {};
 	const auto bytes = words.size_bytes();
-	const auto aligned = (used_ + 15U) & ~std::size_t{15};
+	const auto aligned = place(bytes);
 	std::array<std::uint64_t, maximum_block_instructions + 1U>
 		missing_keys{};
 	std::size_t missing_count = 0;
@@ -111,6 +170,7 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 		(void)links.find_or_create(missing_keys[index], generation);
 	auto *destination = static_cast<std::byte *>(mapping_) + aligned;
 	jit_memory::set_writable(true);
+	const auto thunk = write_thunk(aligned);
 	std::memcpy(writable_ + aligned, words.data(), bytes);
 	auto *stored = reinterpret_cast<std::uint32_t *>(writable_ + aligned);
 	auto *target_link = links.find(key, generation);
@@ -136,6 +196,9 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 			static_cast<std::uint32_t>(value >> 32U);
 	}
 	jit_memory::set_writable(false);
+	if (thunk.bytes != 0)
+		jit_memory::invalidate_instruction_cache(
+			static_cast<std::byte *>(mapping_) + thunk.offset, thunk.bytes);
 	jit_memory::invalidate_instruction_cache(destination, bytes);
 	used_ = code_end;
 	retire_completed();
@@ -197,6 +260,7 @@ void ExecutableArena::reset() noexcept
 	}
 	used_ = 0;
 	retired_ = 0;
+	slabs_written_ = 0;
 }
 
 bool ExecutableArena::available() noexcept

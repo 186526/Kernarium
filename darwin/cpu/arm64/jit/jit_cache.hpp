@@ -38,6 +38,9 @@ struct CompiledBlock final {
   bool link_target_safe{};
   bool native_fp{};
   bool guest_illegal{};
+  /* A unit of the v2 backend: its function is the code, entered through
+   * uml_arm64_jit_v2_enter, and it has no link record. */
+  bool v2{};
   /* The guest units the block covers, in what padding left: words for A64
    * and A32, halfwords for T32 (aarch32::isa_unit_bytes of the key's ISA),
    * at most twice maximum_block_instructions. For A64 and A32 it is

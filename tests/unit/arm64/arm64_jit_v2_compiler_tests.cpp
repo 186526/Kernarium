@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What the v2 compiler lowers and how: the words it accepts and refuses (a
+ * reserved or unimplemented encoding is left to the legacy backend, which
+ * reports it), where a unit ends, and the units of the register rules (the
+ * zero register and the stack pointer in register 31, the guest registers
+ * that live in the frame, the link register of BL and BLR) run through the
+ * trampoline against results worked out by hand.
+ */
+#include "jit_test_support.hpp"
+#include "cpu/arm64/jit/jit_runtime_contract.hpp"
+#include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/arm64/jit/v2/v2_runtime.hpp"
+
+#include <array>
+#include <cstdint>
+#include <initializer_list>
+#include <memory>
+#include <vector>
+
+using namespace uml::emulator::tests;
+
+namespace {
+
+namespace arm64 = uml::cpu::arm64;
+namespace v2 = uml::cpu::arm64::jit::v2;
+using arm64::CpuState;
+using uml::cpu::arm64::jit::detail::ExecutableArena;
+using Event = uml::cpu::EngineEvent;
+
+constexpr std::uint64_t unit_pc = 0x4f00'0000;
+
+struct Word final {
+	std::uint32_t word;
+	const char *what;
+};
+
+void these_words_are_lowered()
+{
+	const std::array words{
+		Word{0x9100'0400U, "add x0, x0, #1"},
+		Word{0xb100'0400U, "adds x0, x0, #1"},
+		Word{0xf100'041fU, "cmp x0, #1"},
+		Word{0x9140'041fU, "add sp, x0, #1, lsl #12"},
+		Word{0x0b02'0020U, "add w0, w1, w2"},
+		Word{0x8b02'0020U, "add x0, x1, x2"},
+		Word{0xeb1f'03ffU, "cmp xzr, xzr"},
+		Word{0x8b22'c020U, "add x0, x1, w2, sxtw"},
+		Word{0x9a02'0020U, "adc x0, x1, x2"},
+		Word{0xfa02'0020U, "sbcs x0, x1, x2"},
+		Word{0x9240'0c00U, "and x0, x0, #0xf"},
+		Word{0xf240'0c1fU, "tst x0, #0xf"},
+		Word{0xd280'0000U, "movz x0, #0"},
+		Word{0x9280'0000U, "movn x0, #0"},
+		Word{0xf280'0000U, "movk x0, #0"},
+		Word{0xd340'0c00U, "ubfx x0, x0, #0, #4"},
+		Word{0x9340'0c00U, "sbfx x0, x0, #0, #4"},
+		Word{0xb340'0c00U, "bfxil x0, x0, #0, #4"},
+		Word{0x93c1'0020U, "extr x0, x1, x1, #0"},
+		Word{0x8a02'0020U, "and x0, x1, x2"},
+		Word{0xaa22'0020U, "orn x0, x1, x2"},
+		Word{0x9a82'0020U, "csel x0, x1, x2, eq"},
+		Word{0xda82'0420U, "csneg x0, x1, x2, eq"},
+		Word{0x7a40'0800U, "ccmp w0, #0, #0, eq"},
+		Word{0xfa42'0000U, "ccmp x0, x2, #0, eq"},
+		Word{0x9b01'7c00U, "mul x0, x0, x1"},
+		Word{0x9b41'7c00U, "smulh x0, x0, x1"},
+		Word{0x9bc1'7c00U, "umulh x0, x0, x1"},
+		Word{0x9b21'0000U, "smaddl x0, w0, w1, x0"},
+		Word{0x9ac1'0800U, "udiv x0, x0, x1"},
+		Word{0x9ac1'0c00U, "sdiv x0, x0, x1"},
+		Word{0x9ac1'2000U, "lsl x0, x0, x1"},
+		Word{0x9ac1'2c00U, "ror x0, x0, x1"},
+		Word{0xdac0'0000U, "rbit x0, x0"},
+		Word{0xdac0'0c00U, "rev x0, x0"},
+		Word{0x5ac0'0800U, "rev w0, w0"},
+		Word{0xdac0'1000U, "clz x0, x0"},
+		Word{0xdac0'1400U, "cls x0, x0"},
+		Word{0x1000'0000U, "adr x0, ."},
+		Word{0x9000'0000U, "adrp x0, ."},
+		Word{0x1400'0000U, "b ."},
+		Word{0x9400'0000U, "bl ."},
+		Word{0x5400'0000U, "b.eq ."},
+		Word{0xb400'0000U, "cbz x0, ."},
+		Word{0x3500'0000U, "cbnz w0, ."},
+		Word{0x3600'0000U, "tbz w0, #0, ."},
+		Word{0xb738'0000U, "tbnz x0, #39, ."},
+		Word{0xd61f'0000U, "br x0"},
+		Word{0xd63f'0000U, "blr x0"},
+		Word{0xd65f'03c0U, "ret"},
+	};
+	for (const auto &word : words) {
+		if (!v2::lowers(word.word))
+			std::fprintf(stderr, "not lowered: %s\n", word.what);
+		require(v2::lowers(word.word));
+	}
+}
+
+void these_words_are_left_to_the_legacy_backend()
+{
+	const std::array words{
+		/* Words v2 has no lowering for yet. */
+		Word{0xd400'0001U, "svc #0"},
+		Word{0xd420'0000U, "brk #0"},
+		Word{0xd503'201fU, "nop"},
+		Word{0xd503'3fdfU, "isb"},
+		Word{0xf940'0000U, "ldr x0, [x0]"},
+		Word{0xf900'0000U, "str x0, [x0]"},
+		Word{0xc85f'7c00U, "ldxr x0, [x0]"},
+		Word{0x1e60'2800U, "fadd d0, d0, d0"},
+		Word{0x4e20'8400U, "add v0.16b, v0.16b, v0.16b"},
+		Word{0xd53b'4200U, "mrs x0, nzcv"},
+		Word{0xd51b'4200U, "msr nzcv, x0"},
+		Word{0x1ac0'4000U, "crc32b w0, w0, w0"},
+		Word{0x1ac0'6000U, "smax w0, w0, w0"},
+		Word{0x11c0'0000U, "smax w0, w0, #0"},
+		Word{0xdac0'2000U, "abs x0, x0"},
+		Word{0xdac0'1800U, "ctz x0, x0"},
+		Word{0xdac0'1c00U, "cnt x0, x0"},
+		/* Authenticated branches and the BC.cond of FEAT_HBC. */
+		Word{0xd61f'0800U, "braaz x0"},
+		Word{0xd65f'0bffU, "retaa"},
+		Word{0x5400'0010U, "bc.eq ."},
+		Word{0xd69f'03e0U, "eret"},
+		/* Reserved encodings of the classes v2 lowers. */
+		Word{0x8bc2'0020U, "add x0, x1, x2, ror #0 (reserved shift)"},
+		Word{0x0b02'8020U, "add w0, w1, w2, lsl #32"},
+		Word{0x8b22'5420U, "add x0, x1, w2, uxtw #5"},
+		Word{0x1240'0000U, "and w0, w0, #... with N = 1"},
+		Word{0x9240'fc00U, "and x0, x0, #... with every bit set"},
+		Word{0x52c0'0000U, "movz w0, #0, lsl #32"},
+		Word{0xb280'0000U, "move wide with opc 1"},
+		Word{0x3340'0000U, "bfm w0, w0 with N = 1"},
+		Word{0x7300'0000U, "bitfield with opc 3"},
+		Word{0x13c0'0000U, "extr w0, w0, w0, #0 with N = 1"},
+		Word{0x9a82'0820U, "csel with op2 bit 1"},
+		Word{0x7a40'0810U, "ccmp with bit 4 set"},
+		Word{0x9b40'0000U, "smulh with Ra != 31"},
+		Word{0x1b20'0000U, "smaddl, 32-bit form"},
+		Word{0x9b60'0000U, "unallocated op31 = 3"},
+		Word{0x5ac0'0c00U, "rev x0, 32-bit form of opcode 3"},
+		Word{0xd61f'0400U, "br with bits 15:10 set"},
+		Word{0xd63f'0010U, "blr with a bit set in 4:0"},
+	};
+	for (const auto &word : words) {
+		if (v2::lowers(word.word))
+			std::fprintf(stderr, "lowered: %s\n", word.what);
+		require(!v2::lowers(word.word));
+	}
+}
+
+void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
+{
+	constexpr std::uint32_t add = 0x9100'0400U;
+	constexpr std::uint32_t svc = 0xd400'0001U;
+	constexpr std::uint32_t load = 0xf940'0000U;
+	constexpr std::uint32_t branch = 0x1400'0004U;
+	const auto length = [](std::initializer_list<std::uint32_t> list) {
+		const std::vector<std::uint32_t> words{list};
+		return v2::unit_length(words);
+	};
+	require(length({}) == 0);
+	require(length({svc}) == 0);
+	require(length({load, add}) == 0);
+	require(length({add}) == 1);
+	require(length({add, add, svc, add}) == 2);
+	require(length({add, load, add}) == 1);
+	require(length({add, branch, add}) == 2);
+	require(length({branch}) == 1);
+	require(v2::ends_unit(branch) && v2::ends_unit(0xd65f'03c0U));
+	require(!v2::ends_unit(add));
+	/* The unit takes at most 64 instructions, a longer run in more. */
+	const std::vector<std::uint32_t> run(200, add);
+	require(v2::unit_length(run) == 64);
+	const std::vector<std::uint32_t> exact(64, add);
+	require(v2::unit_length(exact) == 64);
+}
+
+/* A unit of `words` at unit_pc, installed and run from `cpu`. */
+struct Outcome final {
+	Event event{};
+	std::size_t retired{};
+};
+
+class Runner final {
+public:
+	Runner() : arena{1024 * 1024}, tlb{std::make_unique<uml::memory::Tlb>()}
+	{
+		require(arena.valid());
+		v2::use_slabs(arena);
+	}
+
+	Outcome run(std::initializer_list<std::uint32_t> list, CpuState &cpu)
+	{
+		const std::vector<std::uint32_t> words{list};
+		const auto length = v2::unit_length(words);
+		require(length != 0);
+		v2::UnitBuilder unit{unit_pc, length};
+		v2::lower_unit(unit, std::span{words}.first(length));
+		require(unit.ok());
+		const auto installed = v2::install(arena, unit.words(), unit.fixups());
+		require(installed.status == v2::InstallStatus::installed);
+		const auto result = uml_arm64_jit_v2_enter(
+			&cpu, tlb.get(), installed.code, v2::dispatch_budget,
+			v2::dispatch_budget);
+		const auto [event, retired] = arm64::unpack_jit_result(result);
+		return {event, retired};
+	}
+
+	ExecutableArena arena;
+	std::unique_ptr<uml::memory::Tlb> tlb;
+};
+
+[[nodiscard]] CpuState state()
+{
+	CpuState cpu{};
+	for (unsigned index = 0; index < 31; ++index)
+		cpu.registers[index] = 0x1000U + index;
+	cpu.sp = 0x7000'0000'1230ULL;
+	cpu.pc = unit_pc;
+	return cpu;
+}
+
+/* Register 31 is the zero register where the form says so and the stack
+ * pointer where it says that, in a source and in a destination. */
+void register_31_is_the_zero_register_or_the_stack_pointer_by_form()
+{
+	Runner runner;
+	/* add x0, sp, #16 reads the stack pointer. */
+	auto cpu = state();
+	require(runner.run({0x9100'43e0U}, cpu).retired == 1);
+	require(cpu.registers[0] == cpu.sp + 16);
+	/* add sp, x1, #16 writes it; x1 is untouched. */
+	cpu = state();
+	runner.run({0x9100'403fU}, cpu);
+	require(cpu.sp == cpu.registers[1] + 16 && cpu.registers[1] == 0x1001);
+	/* adds xzr, x1, #16 (cmn) writes no register, only flags. */
+	cpu = state();
+	const auto before = cpu.sp;
+	runner.run({0xb100'403fU}, cpu);
+	require(cpu.sp == before);
+	/* add x0, xzr, x2 reads zero; add x0, x1, xzr too. */
+	cpu = state();
+	runner.run({0x8b02'03e0U}, cpu);
+	require(cpu.registers[0] == cpu.registers[2]);
+	/* add x0, sp, w2, uxtw: the extended form's Rn is the stack pointer. */
+	cpu = state();
+	runner.run({0x8b22'43e0U}, cpu);
+	require(cpu.registers[0] == cpu.sp + (cpu.registers[2] & 0xffff'ffffU));
+	/* add sp, sp, x2, lsl #1 (extended, Rd and Rn stack): and with the zero
+	 * register as its Rm. */
+	cpu = state();
+	runner.run({0x8b22'67ffU}, cpu);
+	require(cpu.sp == 0x7000'0000'1230ULL + (0x1002ULL << 1));
+	/* and sp, x1, #0xfffffffffffffff0 aligns the stack pointer: a logical
+	 * immediate's Rd is the stack pointer, its Rn the zero register. */
+	cpu = state();
+	runner.run({0x927c'ec3fU}, cpu);
+	require(cpu.sp == (cpu.registers[1] & ~std::uint64_t{15}));
+	/* ands xzr, x1, #1 (tst) leaves the stack pointer alone. */
+	cpu = state();
+	runner.run({0xf240'003fU}, cpu);
+	require(cpu.sp == 0x7000'0000'1230ULL);
+	/* movz xzr is a no-op, sub x0, xzr, x1 negates. */
+	cpu = state();
+	runner.run({0xd280'005fU, 0xcb01'03e0U}, cpu);
+	require(cpu.registers[0] == (0 - cpu.registers[1]));
+	/* csel x0, xzr, xzr, ne reads two zeros. */
+	cpu = state();
+	cpu.nzcv = 0;
+	runner.run({0x9a9f'13e0U}, cpu);
+	require(cpu.registers[0] == 0);
+}
+
+/* The registers that live in the frame (x18, x23-x29), as source, as
+ * destination, and in one word several times. */
+void the_guest_registers_of_the_frame_are_read_and_written_in_place()
+{
+	Runner runner;
+	for (const unsigned guest : {18U, 23U, 24U, 25U, 26U, 27U, 28U, 29U}) {
+		/* add xG, xG, #1 */
+		auto cpu = state();
+		cpu.registers[guest] = 0xfff0;
+		require(runner.run({0x9100'0400U | (guest << 5U) | guest}, cpu)
+				.retired == 1);
+		require(cpu.registers[guest] == 0xfff1);
+		for (unsigned other = 0; other < 31; ++other)
+			if (other != guest)
+				require(cpu.registers[other] == 0x1000U + other);
+		/* mov x0, xG; mov xG, x1 */
+		cpu = state();
+		cpu.registers[guest] = 0xabcd;
+		runner.run({0xaa00'03e0U | (guest << 16U),
+			    0xaa01'03e0U | guest}, cpu);
+		require(cpu.registers[0] == 0xabcd);
+		require(cpu.registers[guest] == 0x1001);
+	}
+	/* Three sources from the frame in one word: madd x25, x26, x27, x28. */
+	auto cpu = state();
+	cpu.registers[25] = 1;
+	cpu.registers[26] = 7;
+	cpu.registers[27] = 6;
+	cpu.registers[28] = 100;
+	runner.run({0x9b1b7359U}, cpu);
+	require(cpu.registers[25] == 142);
+	/* The same register twice: add x24, x24, x24. */
+	cpu = state();
+	cpu.registers[24] = 21;
+	runner.run({0x8b18'0318U}, cpu);
+	require(cpu.registers[24] == 42);
+	/* A bitfield insert reads and writes its destination: bfi x23, x1, #8, #8
+	 * keeps the other bits of x23. */
+	cpu = state();
+	cpu.registers[23] = 0xffff'ffff'ffff'ffffULL;
+	cpu.registers[1] = 0xab;
+	runner.run({0xb3781c37U}, cpu);
+	require(cpu.registers[23] == 0xffff'ffff'ffff'abffULL);
+	/* movk x29, #0x1234, lsl #16 keeps the rest of x29. */
+	cpu = state();
+	cpu.registers[29] = 0xffff'ffff'ffff'ffffULL;
+	runner.run({0xf2a2'469dU}, cpu);
+	require(cpu.registers[29] == 0xffff'ffff'1234'ffffULL);
+}
+
+/* The second operand of a conditional compare with an immediate is the
+ * immediate, even where its value names a register the frame holds, and the
+ * flags it sets are the word's own. */
+void a_conditional_compare_immediate_is_no_register()
+{
+	Runner runner;
+	for (const unsigned immediate : {0U, 18U, 23U, 25U, 29U, 31U}) {
+		/* ccmp x0, #imm, #0, eq with the compare equal. */
+		auto cpu = state();
+		cpu.registers[0] = immediate;
+		cpu.nzcv = 0x4000'0000U;
+		runner.run({0xfa40'0800U | (immediate << 16U)}, cpu);
+		require(cpu.nzcv == 0x6000'0000U);
+		/* The condition false, the flags are the word's nzcv field. */
+		cpu = state();
+		cpu.registers[0] = immediate;
+		cpu.nzcv = 0;
+		runner.run({0xfa40'0800U | (immediate << 16U) | 5U}, cpu);
+		require(cpu.nzcv == 0x5000'0000U);
+	}
+}
+
+/* The link register: BL writes it, BLR reads its target first, and RET
+ * through x30 leaves for the value x30 held. */
+void the_link_register_is_written_after_the_target_is_read()
+{
+	Runner runner;
+	auto cpu = state();
+	auto outcome = runner.run({0x9400'0010U}, cpu);
+	require(outcome.event == Event::continued && outcome.retired == 1);
+	require(cpu.registers[30] == unit_pc + 4);
+	require(cpu.pc == unit_pc + 0x40);
+	/* blr x30 branches to the old x30. */
+	cpu = state();
+	cpu.registers[30] = 0x5000'1000;
+	outcome = runner.run({0xd63f'03c0U}, cpu);
+	require(outcome.retired == 1 && cpu.pc == 0x5000'1000);
+	require(cpu.registers[30] == unit_pc + 4);
+	/* blr x24 (in the frame) too, and br xzr leaves for 0. */
+	cpu = state();
+	cpu.registers[24] = 0x5000'2000;
+	runner.run({0xd63f'0300U}, cpu);
+	require(cpu.pc == 0x5000'2000 && cpu.registers[30] == unit_pc + 4);
+	cpu = state();
+	runner.run({0xd61f'03e0U}, cpu);
+	require(cpu.pc == 0);
+	/* ret leaves for x30. */
+	cpu = state();
+	cpu.registers[30] = 0x5000'3000;
+	runner.run({0xd65f'03c0U}, cpu);
+	require(cpu.pc == 0x5000'3000);
+}
+
+/* Each conditional branch has two exits, a taken and a not taken, each of
+ * which counts the branch and the instructions before it. */
+void conditional_branches_leave_by_the_exit_their_condition_picks()
+{
+	Runner runner;
+	constexpr std::uint32_t add = 0x9100'0400U;
+	/* add; add; b.eq +0x20 */
+	for (const bool equal : {true, false}) {
+		auto cpu = state();
+		cpu.nzcv = equal ? 0x4000'0000U : 0U;
+		const auto outcome = runner.run({add, add, 0x5400'0100U}, cpu);
+		require(outcome.event == Event::continued && outcome.retired == 3);
+		require(cpu.registers[0] == 0x1002);
+		require(cpu.pc == (equal ? unit_pc + 8 + 0x20 : unit_pc + 12));
+		require(cpu.nzcv == (equal ? 0x4000'0000U : 0U));
+	}
+	/* cbz / cbnz / tbz / tbnz on a frame register and on xzr. */
+	struct Case {
+		std::uint32_t word;
+		unsigned reg;
+		std::uint64_t value;
+		bool taken;
+	};
+	const std::array cases{
+		Case{0xb400'0100U | 25U, 25, 0, true},	// cbz x25, +0x20
+		Case{0xb400'0100U | 25U, 25, 5, false},
+		Case{0xb500'0100U | 25U, 25, 5, true},	// cbnz x25
+		Case{0xb400'011fU, 31, 0, true},	// cbz xzr
+		Case{0xb500'011fU, 31, 0, false},	// cbnz xzr
+		Case{0x3500'0100U | 19U, 19, 0x1'0000'0000ULL, false}, // cbnz w19
+		Case{0x3600'0100U | 26U, 26, 1, false},	// tbz w26, #0
+		Case{0x3600'0100U | 26U, 26, 2, true},
+		Case{0x3700'0100U | 26U, 26, 1, true},	// tbnz w26, #0
+		Case{0xb738'0100U | 28U, 28, 1ULL << 39, true}, // tbnz x28, #39
+		Case{0xb638'0100U | 28U, 28, 1ULL << 39, false}, // tbz x28, #39
+		Case{0x3600'011fU, 31, 0, true},	// tbz wzr, #0
+	};
+	for (const auto &c : cases) {
+		auto cpu = state();
+		if (c.reg != 31)
+			cpu.registers[c.reg] = c.value;
+		const auto outcome = runner.run({add, c.word}, cpu);
+		require(outcome.retired == 2);
+		require(cpu.pc == (c.taken ? unit_pc + 4 + 0x20 : unit_pc + 8));
+	}
+}
+
+/* ADR and ADRP are constants of the unit's own address, and a backward branch
+ * target below the unit works as well as a forward one. */
+void pc_relative_words_and_branch_targets_are_computed_at_the_unit()
+{
+	Runner runner;
+	auto cpu = state();
+	/* adr x0, +0x123 at the unit's second word. */
+	const std::uint32_t adr = 0x1000'0000U | ((0x123U & 3U) << 29U) |
+				  ((0x123U >> 2U) << 5U);
+	runner.run({0x9100'0400U, adr}, cpu);
+	require(cpu.registers[0] == unit_pc + 4 + 0x123);
+	/* adrp x1, +3 pages, and adrp xzr is nothing. */
+	cpu = state();
+	const std::uint32_t adrp =
+		0x9000'0001U | ((3U & 3U) << 29U) | ((3U >> 2U) << 5U);
+	runner.run({adrp, 0x9000'001fU}, cpu);
+	require(cpu.registers[1] == (unit_pc & ~std::uint64_t{0xfff}) + 3 * 4096);
+	/* adr into a frame register. */
+	cpu = state();
+	runner.run({0x1000'0000U | 26U}, cpu);
+	require(cpu.registers[26] == unit_pc);
+	/* b to an address below, at the extremes of the displacement. */
+	cpu = state();
+	runner.run({0x1600'0000U}, cpu); /* b -128 MiB */
+	require(cpu.pc == unit_pc - 0x0800'0000ULL);
+	cpu = state();
+	runner.run({0x1400'0000U | 0x03ff'ffffU}, cpu); /* b .-4 */
+	require(cpu.pc == unit_pc - 4);
+	cpu = state();
+	runner.run({0x15ff'ffffU}, cpu); /* b +128 MiB - 4 */
+	require(cpu.pc == unit_pc + 0x07ff'fffcULL);
+}
+
+/* A direct branch to a target as far as the encoding reaches is no
+ * displacement of the unit: its unit has the fixups of a branch to the next
+ * word, and every one of them is to its own thunk, so a far target stays an
+ * unlinked exit through the dispatcher. */
+void a_far_direct_target_adds_no_displacement_of_its_own()
+{
+	const auto fixups_of = [](std::uint32_t word) {
+		const std::array words{word};
+		v2::UnitBuilder unit{unit_pc, 1};
+		v2::lower_unit(unit, words);
+		require(unit.ok());
+		std::vector<v2::Fixup> list;
+		for (const auto &fixup : unit.fixups().fixups())
+			list.push_back(fixup);
+		return std::pair{list, unit.words().size()};
+	};
+	const auto near_unit = fixups_of(0x1400'0001U);
+	const std::array targets{0x15ff'ffffU, 0x1600'0000U, 0x1400'0000U |
+							   0x03ff'ffffU,
+				 0x95ff'ffffU, 0x9600'0000U};
+	for (const auto word : targets) {
+		const auto far_unit = fixups_of(word);
+		/* The same fixups, to the same places, as the near one; a BL adds
+		 * only the link register's constant. */
+		require(far_unit.first.size() == near_unit.first.size());
+		for (std::size_t index = 0; index < near_unit.first.size(); ++index) {
+			const auto &near_fixup = near_unit.first[index];
+			const auto &far_fixup = far_unit.first[index];
+			require(near_fixup.kind == far_fixup.kind &&
+				near_fixup.external == far_fixup.external);
+			require(far_fixup.external
+					? far_fixup.target == near_fixup.target
+					: true);
+		}
+		for (const auto &fixup : far_unit.first)
+			require(fixup.kind == v2::FixupKind::test14 ||
+				fixup.kind == v2::FixupKind::branch26);
+	}
+}
+
+} // namespace
+
+int main()
+{
+	require(jit_available() == 1);
+	these_words_are_lowered();
+	these_words_are_left_to_the_legacy_backend();
+	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
+	register_31_is_the_zero_register_or_the_stack_pointer_by_form();
+	the_guest_registers_of_the_frame_are_read_and_written_in_place();
+	a_conditional_compare_immediate_is_no_register();
+	the_link_register_is_written_after_the_target_is_read();
+	conditional_branches_leave_by_the_exit_their_condition_picks();
+	pc_relative_words_and_branch_targets_are_computed_at_the_unit();
+	a_far_direct_target_adds_no_displacement_of_its_own();
+	return 0;
+}
