@@ -315,6 +315,79 @@ void a_unit_on_a_changed_page_with_its_own_words_unchanged_is_recompiled()
 	require(script[1][3].dispatches == 1 && script[1][3].x0 == 7);
 }
 
+/* A unit that needs more than the unit before it sets up (here the guest's
+ * vector file, which a unit with an FP word holds in registers) is not linked
+ * to from it; the unit after it, which needs nothing, is. */
+void a_unit_is_not_linked_from_a_unit_that_sets_up_less_than_it_needs()
+{
+	constexpr std::uint32_t fadd_d0_d0_d1 = 0x1e61'2800U;
+	Image image;
+	image.put(0, {add_x0(1), branch_to(at(4), at(page))});
+	image.put(page, {fadd_d0_d0_d1, branch_to(at(page + 4), at(page_two))});
+	image.put(page_two, {add_x0(4), svc});
+	Step script[2][2];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 3};
+		auto executor = make_executor(backend);
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		for (auto &entry : script[index]) {
+			auto cpu = from_start();
+			fill_vectors(cpu);
+			entry = step(executor, machine, cpu);
+		}
+	}
+	for (int index = 0; index < 2; ++index)
+		require_same_step(script[0][index], script[1][index]);
+	/* The first run passed both sites; the link of the second was refused
+	 * for the requirements, and the one of the third was made. */
+	require(script[1][0].counts.link_site_exits == 2 &&
+		script[1][0].counts.links == 1 &&
+		script[1][0].counts.link_refusals == 1);
+	/* The second run entered the FP unit by a dispatch and went on to the
+	 * unit after it in the same one: two dispatches for three units. */
+	require(script[1][1].dispatches == 2);
+}
+
+/* A site is linked only to a unit of its own mode: a guest whose top-byte
+ * setting changed between the unit and the next dispatch gets a unit of the
+ * other mode, which the site is not linked to. */
+void a_site_is_not_linked_to_a_unit_of_another_mode()
+{
+	const auto image = three_units();
+	std::uint64_t links[2]{};
+	std::uint64_t site_exits[2]{};
+	std::uint64_t refusals[2]{};
+	arm64::CpuState final_state[2];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 3};
+		auto executor = make_executor(backend);
+		StaticGuestMemory memory;
+		auto cpu = from_start();
+		require(executor.begin_execution(machine.generation(), cpu.pc));
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		const auto before = counts_of(executor);
+		Event event = Event::continued;
+		for (int block = 0; event == Event::continued && block < 8; ++block) {
+			std::size_t executed = 0;
+			/* The first unit ran with the setting off, the rest with it on. */
+			cpu.tbi_enabled = block != 0;
+			event = executor.run_block(cpu, memory, machine.generation(),
+						   executed);
+		}
+		executor.end_execution();
+		require(event == Event::system_call);
+		const auto counts = counts_of(executor) - before;
+		links[index] = counts.links;
+		site_exits[index] = counts.link_site_exits;
+		refusals[index] = counts.link_refusals;
+		final_state[index] = cpu;
+	}
+	require(final_state[1].registers == final_state[0].registers);
+	require(final_state[1].pc == final_state[0].pc);
+	/* The first site was never linked, and not even tried; the second was. */
+	require(links[1] == 1 && site_exits[1] == 1 && refusals[1] == 0);
+}
+
 /* The words of a call to a function and its return, which a RET leaves
  * through the table of indirect targets: a call on the last word of the
  * first page, the code after the return on the second page, and the
@@ -528,6 +601,8 @@ int main(int argc, char **argv)
 	ROW(a_pool_of_one_edge_refuses_the_second_link_and_the_dispatcher_resets);
 	ROW(a_changed_target_is_recompiled_and_its_source_unlinked);
 	ROW(a_unit_on_a_changed_page_with_its_own_words_unchanged_is_recompiled);
+	ROW(a_unit_is_not_linked_from_a_unit_that_sets_up_less_than_it_needs);
+	ROW(a_site_is_not_linked_to_a_unit_of_another_mode);
 	ROW(a_return_to_a_rewritten_target_runs_the_new_code);
 	ROW(a_target_trained_in_one_address_space_misses_in_another);
 	ROW(an_address_no_entry_may_name_is_the_dispatchers);
