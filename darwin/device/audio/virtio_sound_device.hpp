@@ -8,9 +8,11 @@
 #include "protocol.hpp"
 #include "vhost_user_device.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -18,13 +20,29 @@
 
 namespace uml::audio {
 
+/* Makes the output of the second playback stream, when the guest first sets
+ * that stream up. */
+using PlaybackSinkFactory = std::function<std::unique_ptr<PlaybackSink>()>;
+
+/* The guest's sound device: two playback streams (stream 0 and stream 2) and
+ * one capture stream (stream 1) in one function group. Each playback stream
+ * has an output of its own, and the host mixes them: the first for the guest's
+ * low-latency output, the second for another that plays at the same time. A
+ * guest that opens only the first behaves as it did when the device had no
+ * other: the second output does not exist until the guest sets its stream up
+ * (and again only after a reset), so that it takes no part in the audio
+ * session before then. */
 class VirtioSoundDevice final : public uml::virtio::VhostUserDevice {
 public:
-    /* `clock` is the one the sink signals its completions on. `background`,
-     * when given, is told how the guest's playback stream goes (see
-     * ActivityEvent) and wakes the clock when the host sets its mode. */
+    /* `sink` plays stream 0; `secondSink` makes the output that plays stream
+     * 2, when the guest first sets that stream up after the device was made or
+     * reset (the output is dropped at a reset). `clock` is the one the sinks
+     * signal their completions on. `background`, when given, is told how the
+     * guest's playback goes (see ActivityEvent) and wakes the clock when the
+     * host sets its mode. */
     VirtioSoundDevice(
         std::unique_ptr<PlaybackSink> sink,
+        PlaybackSinkFactory secondSink,
         std::unique_ptr<CaptureSource> capture,
         std::shared_ptr<PeriodClock> clock,
         std::shared_ptr<AudioBackground> background = {});
@@ -106,102 +124,38 @@ private:
         bool timed {};
     };
 
-    [[nodiscard]] std::chrono::nanoseconds playbackPeriod() const noexcept;
-    void pace(std::uint64_t requestId);
-    void timePacedTransfers();
-    void releasePacedTransfers(ClockTime now);
-    [[nodiscard]] std::chrono::nanoseconds capturePeriod() const noexcept;
-    void advanceCapture(ClockTime now);
-    void rearmClock();
-    void announce(ActivityEvent event, int detail = 0) noexcept;
-    // How many periods the guest may have outstanding: its buffer's worth.
-    [[nodiscard]] std::size_t outstandingLimit() const noexcept;
-    // The silence count: the frames of digital silence in a row, the part of
-    // a frame the idle time in them holds beyond the whole frames (in a
-    // billionth of a frame), and whether the output last published SILENT or
-    // SOUND. An audible period leaves nothing of it.
+    // The silence count of a stream: the frames of digital silence in a row,
+    // the part of a frame the idle time in them holds beyond the whole
+    // frames (in a billionth of a frame), and whether the stream last counted
+    // SILENT or SOUND. An audible period leaves nothing of it.
     struct SilenceTally final {
         std::uint64_t frames {};
         std::uint64_t carry {};
         ActivityEvent level {ActivityEvent::sound};
     };
-    // Folds `frames` frames, silent or audible, into a count; true when the
-    // level changed.
-    [[nodiscard]] bool fold(
-        SilenceTally& tally, bool silent, std::uint64_t frames) const noexcept;
-    // Folds frames into the output's count and publishes the level change.
-    void applySilence(bool silent, std::uint64_t frames) noexcept;
-    // One period the guest gave a running stream, silent or not (the silence
-    // count and the pair the output publishes), and the time it covers.
-    void countGiven(bool silent) noexcept;
-    // Counts into the silence the host's time in which the running stream was
-    // given nothing, from the last time it was counted to `now`.
-    void settleIdle(ClockTime now) noexcept;
-    // One span of that time in frames; less than a frame is carried over.
-    void countIdle(std::chrono::nanoseconds span) noexcept;
-    // When the running stream's idle time reaches the minute, if it is given
-    // nothing more; none while it does not run or the output is silent.
-    [[nodiscard]] std::optional<ClockTime> silenceDeadline() const noexcept;
-    // One period the guest handed in while the stream only prepared.
-    void countPrepared(bool silent) noexcept;
-    // The periods handed in while prepared are dropped: a release, new
-    // parameters or a reset ends the stream they were for.
-    void dropPreparedPeriods() noexcept { prepared_ = {}; }
 
-    // First, so that it is destroyed last: the device's teardown is busy from
-    // the first statement of its destructor to the end of it.
-    AudioBackground::TeardownBusy teardown_;
-    std::unique_ptr<PlaybackSink> sink_;
-    std::unique_ptr<CaptureSource> capture_;
-    std::shared_ptr<PeriodClock> clock_;
-    std::shared_ptr<AudioBackground> background_;
-    StreamState state_ {StreamState::unconfigured};
-    // Frames of digital silence the guest gave a running stream in a row,
-    // and frames' worth of the host's time in which the running stream was
-    // given nothing, across the streams it ran. Only a device reset clears
-    // them.
-    std::uint64_t silentFrames_ {};
-    // The part of a frame the idle time counted so far holds beyond the whole
-    // frames, in a billionth of a frame; the count's `carry`.
-    std::uint64_t idleCarry_ {};
-    // The running stream's idle time, on the host's clock: the time the
-    // periods the guest gave it cover (up to its buffer's worth ahead of now)
-    // ends at `fedUntil_`, and the time up to `settledAt_` is counted. The
-    // time after both is idle. `holdSeen_` is the host's hold as the last
-    // count found it. A stopped stream keeps what its periods still cover in
-    // `coverLeft_` for its start.
-    ClockTime settledAt_ {};
-    ClockTime fedUntil_ {};
-    std::chrono::nanoseconds coverLeft_ {};
-    AudioBackground::Hold holdSeen_ {};
-    // The pair the device published last: the stream's state and the silence.
-    ActivityEvent streamActivity_ {ActivityEvent::released};
-    ActivityEvent silenceActivity_ {ActivityEvent::sound};
-    // The periods handed in while the stream only prepared, folded in the
-    // order they came into the count they leave and the level changes they
-    // make. Every one has the stream's period length, so the count and the
-    // changes, which alternate, are all that a start replays. The output may
-    // give periods back before the start, so no bound of the periods
-    // outstanding bounds the periods accepted, and no record of each one
-    // could keep them all.
+    // The periods handed in while a stream only prepared, as the start
+    // replays them against the count the stream starts with, which is not
+    // known until then: the output's silence may change in between. Every one
+    // has the stream's period length, so what is left of them is the silent
+    // frames before the first audible period, and from that period on the
+    // count they leave (from a fresh sound count) and the level changes they
+    // make, which alternate. The output may give periods back before the
+    // start, so no bound of the periods outstanding bounds the periods
+    // accepted, and no record of each one could keep them all.
     struct PreparedPeriods final {
         bool any {};
-        SilenceTally tally;
+        // Frames of digital silence before the first audible period, or all
+        // of them when none came.
+        std::uint64_t leadFrames {};
+        bool audible {};
+        // The count after the first audible period and what followed it, and
+        // the level changes that made, the first of them to silent.
+        SilenceTally after;
         std::size_t changes {};
         std::size_t periods {};
     };
-    PreparedPeriods prepared_;
-    PlaybackParameters parameters_ {};
-    // Transfers handed to the sink, or held for pacing, whose completions
-    // have not been taken. Their buffers belong to the stream's current
-    // configuration, so new parameters are refused until they come back, as
-    // Linux itself does.
-    std::size_t deferredTransfers_ {};
-    // While the sink cannot play, the device completes playback on the
-    // period clock and drops the data. The guest's playback pointer follows
-    // its completions, so completing at once would drain it in no time and
-    // underrun every write.
-    std::deque<PacedTransfer> paced_;
+
     // The requests of periods the device completes itself, paced or
     // released. Nothing of theirs is heard after they complete, so their
     // status reports no latency. A paced period went through its time; a
@@ -209,9 +163,148 @@ private:
     struct ReadyTransfer final {
         std::uint64_t requestId {};
     };
-    std::deque<ReadyTransfer> ready_;
-    // When the paced data queued so far would finish playing.
-    ClockTime playHead_ {};
+
+    /* One of the guest's two playback streams: its output, its state and its
+     * parameters, its pacing, its silence count and the periods it holds. The
+     * streams share the device's clock, its capture stream and the output's
+     * published state (the pair of the stream's state and the silence). */
+    struct PlaybackStream final {
+        // The stream's output. A stream whose output is made when the guest
+        // first sets it up (`make`) has one that plays nothing and is never
+        // asked for anything until then, and again after a reset; `idle`
+        // holds whichever of the two is not in use.
+        std::unique_ptr<PlaybackSink> sink;
+        std::unique_ptr<PlaybackSink> idle;
+        PlaybackSinkFactory make;
+        bool made {};
+        StreamState state {StreamState::unconfigured};
+        PlaybackParameters parameters {};
+        // Frames of digital silence the guest gave the running stream in a
+        // row, and frames' worth of the host's time in which it was given
+        // nothing, across the streams it ran; the part of a frame the idle
+        // time counted so far holds beyond the whole frames is the carry. Only
+        // a device reset clears them.
+        SilenceTally tally;
+        // The running stream's idle time, on the host's clock: the time the
+        // periods the guest gave it cover (up to its buffer's worth ahead of
+        // now) ends at `fedUntil`, and the time up to `settledAt` is counted.
+        // The time after both is idle. `holdSeen` is the host's hold as the
+        // last count found it. A stopped stream keeps what its periods still
+        // cover in `coverLeft` for its start.
+        ClockTime settledAt {};
+        ClockTime fedUntil {};
+        std::chrono::nanoseconds coverLeft {};
+        AudioBackground::Hold holdSeen {};
+        PreparedPeriods prepared;
+        // Transfers handed to the sink, or held for pacing, whose completions
+        // have not been taken. Their buffers belong to the stream's current
+        // configuration, so new parameters are refused until they come back,
+        // as Linux itself does.
+        std::size_t deferredTransfers {};
+        // While the sink cannot play, the device completes playback on the
+        // period clock and drops the data. The guest's playback pointer
+        // follows its completions, so completing at once would drain it in no
+        // time and underrun every write.
+        std::deque<PacedTransfer> paced;
+        std::deque<ReadyTransfer> ready;
+        // When the paced data queued so far would finish playing.
+        ClockTime playHead {};
+    };
+
+    [[nodiscard]] static std::optional<std::size_t> playbackIndex(
+        std::uint32_t streamId) noexcept;
+    [[nodiscard]] static std::chrono::nanoseconds playbackPeriod(
+        const PlaybackStream& stream) noexcept;
+    void pace(PlaybackStream& stream, std::uint64_t requestId);
+    void timePacedTransfers(PlaybackStream& stream);
+    void releasePacedTransfers(ClockTime now);
+    [[nodiscard]] bool takeStreamCompletion(
+        PlaybackStream& stream,
+        uml::virtio::VhostUserQueueCompletion& completion);
+    [[nodiscard]] std::chrono::nanoseconds capturePeriod() const noexcept;
+    void advanceCapture(ClockTime now);
+    void rearmClock();
+    void announce(ActivityEvent event, int detail = 0) noexcept;
+    // How many periods the guest may have outstanding: its buffer's worth.
+    [[nodiscard]] static std::size_t outstandingLimit(
+        const PlaybackStream& stream) noexcept;
+
+    // The output's state is one pair for both streams. The stream half is
+    // the most active stream's: started while either runs, else stopped while
+    // either is stopped, else released. The silence half is SOUND from the
+    // first audible period of any running stream, and SILENT once every
+    // running stream has counted its minute (see the README); only a running
+    // stream's audible period ends it, and a stream that starts while the
+    // output is silent joins the silence.
+    [[nodiscard]] bool anyRunning() const noexcept;
+    // Whether any stream is live: running, prepared or stopped.
+    [[nodiscard]] bool anyLive() const noexcept;
+    // Whether a stream runs and every running stream's count is silent.
+    [[nodiscard]] bool runningSilent() const noexcept;
+    // Folds `frames` frames, silent or audible, into a count; true when the
+    // level changed.
+    [[nodiscard]] bool fold(
+        SilenceTally& tally, bool silent, std::uint64_t frames) const noexcept;
+    // Folds frames into the stream's count and publishes the level change it
+    // makes.
+    void applySilence(
+        PlaybackStream& stream, bool silent, std::uint64_t frames) noexcept;
+    // The stream's level has changed: publishes what the output's silence
+    // becomes.
+    void levelChanged(const PlaybackStream& stream) noexcept;
+    // A running stream left (stopped, released or reset): the silence of the
+    // streams still running may be all that is left of the output's.
+    void settleLevel() noexcept;
+    // The count a stream starts with: its own when it agrees with the output's
+    // silence, the silence the output is in when the stream is not in it yet
+    // (only its own audible period ends it), and a fresh count when the output
+    // is sound and the stream's own is silent (an audible period anywhere
+    // restarts the minute).
+    [[nodiscard]] SilenceTally entryTally(
+        const PlaybackStream& stream) const noexcept;
+    // Replays the periods handed in while the stream prepared, in their
+    // order, against the count it starts with.
+    void replayPrepared(
+        PlaybackStream& stream, const PreparedPeriods& prepared) noexcept;
+    // One period the guest gave a running stream, silent or not (the silence
+    // count and the pair the output publishes), and the time it covers.
+    void countGiven(PlaybackStream& stream, bool silent) noexcept;
+    // Counts into the silence the host's time in which the running stream was
+    // given nothing, from the last time it was counted to `now`; for each
+    // stream.
+    void settleIdle(ClockTime now) noexcept;
+    void settleIdle(PlaybackStream& stream, ClockTime now) noexcept;
+    // One span of that time in frames; less than a frame is carried over.
+    void countIdle(PlaybackStream& stream, std::chrono::nanoseconds span) noexcept;
+    // When the running stream's idle time reaches the minute, if it is given
+    // nothing more; none while it does not run or its count is silent.
+    [[nodiscard]] std::optional<ClockTime> silenceDeadline(
+        const PlaybackStream& stream) const noexcept;
+    // One period the guest handed in while the stream only prepared.
+    void countPrepared(PlaybackStream& stream, bool silent) noexcept;
+    // The periods handed in while prepared are dropped: a release, new
+    // parameters or a reset ends the stream they were for.
+    static void dropPreparedPeriods(PlaybackStream& stream) noexcept
+    {
+        stream.prepared = {};
+    }
+    [[nodiscard]] uml::virtio::VhostUserQueueResult processPlaybackControl(
+        PlaybackStream& stream,
+        std::uint32_t code,
+        std::span<const std::uint8_t> request,
+        std::size_t responseCapacity);
+
+    // First, so that it is destroyed last: the device's teardown is busy from
+    // the first statement of its destructor to the end of it.
+    AudioBackground::TeardownBusy teardown_;
+    // The two playback streams, in the order of their ids.
+    std::array<PlaybackStream, protocol::playbackStreamCount> playback_;
+    std::unique_ptr<CaptureSource> capture_;
+    std::shared_ptr<PeriodClock> clock_;
+    std::shared_ptr<AudioBackground> background_;
+    // The pair the device published last: the output's state and silence.
+    ActivityEvent streamActivity_ {ActivityEvent::released};
+    ActivityEvent silenceActivity_ {ActivityEvent::sound};
 
     // The capture stream. While it runs, the device credits one period of
     // real time per period, and each receive buffer completes once a period

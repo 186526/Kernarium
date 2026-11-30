@@ -9,8 +9,9 @@ namespace uml::platform {
 /* What the host's sound output says about how the guest's sound went, for a
  * reader that must not wait on the audio device: the session record's
  * checkpoint (runtime/session_record.hpp) writes how many underruns the host
- * output had since the checkpoint before. An underrun is the output running
- * out of the guest's sound while the guest played: the output had played
+ * output, either of the guest's playback streams, had since the checkpoint
+ * before. An underrun is the output running out of the guest's sound while the
+ * guest played: the output had played
  * everything the guest had handed it, and the next period reached it later
  * than the output's own cycle, so the output played silence in between. The
  * output notes one with one counter increment: no lock, no thread and no

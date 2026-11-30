@@ -14,6 +14,14 @@ target_include_directories(uml_audio_output_cycle_tests PRIVATE
 uml_add_unit_test(NAME audio-output-cycle COMMAND uml_audio_output_cycle_tests
     LABELS audio)
 
+# So is what the audio session's interruptions leave for an output that is made
+# while one stands.
+add_executable(uml_audio_interruption_record_tests interruption_record_tests.cpp)
+target_include_directories(uml_audio_interruption_record_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/darwin/device/audio)
+uml_add_unit_test(NAME audio-interruption-record
+    COMMAND uml_audio_interruption_record_tests LABELS audio)
+
 # So is when the host output has run out of the guest's sound.
 add_executable(uml_audio_underrun_tests underrun_tests.cpp)
 target_include_directories(uml_audio_underrun_tests PRIVATE

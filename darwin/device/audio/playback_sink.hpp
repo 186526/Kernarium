@@ -88,11 +88,21 @@ public:
         PlaybackCompletion& completion) = 0;
 };
 
+/* Which of the guest's two playback streams an output plays. */
+enum class PlaybackOutput : std::uint8_t {
+    first,
+    second,
+};
+
 /* The Apple output; `waker` is the device's. `background`, when given, sets
- * the output's mode in the background. */
+ * the output's mode in the background. Each output is a player of its own on
+ * the host's audio route (an engine, a client of the audio session), so that
+ * the system mixes them: the first behaves as the device's one output always
+ * did. */
 [[nodiscard]] std::unique_ptr<PlaybackSink> makeApplePlaybackSink(
     std::shared_ptr<const Waker> waker,
-    std::shared_ptr<AudioBackground> background = {});
+    std::shared_ptr<AudioBackground> background = {},
+    PlaybackOutput output = PlaybackOutput::first);
 
 /* An output that plays nothing: every period is discarded, and the device
  * completes it at the rate real playback would. For runs that must be silent,
