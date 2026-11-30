@@ -905,10 +905,14 @@ channel reads at most once
   and one that plays again resumes it. A skip, a seek (the guest's own too, read
   by the host's clock where the media bridge states none of Android's),
   another application's session, a track change and a session that is gone
-  before its track ended flush it; a new length of the track and a track that
-  played to its end flush nothing. A stop of a playing session plays its sound
-  out, and sound held for a pause is dropped, as it is when the session stops or
-  is gone, the mode stops passing media through, or the run ends. A Pause the
+  before its track ended flush it; a new length of the track, a track that
+  played to its end (reported within the depth and 2 s of its end by the host's
+  clock) and a change of names of a track of no known length flush nothing, and
+  the end of a track excuses a transition to the next one, not a jump within
+  it. A stop of a playing session plays its sound out, through the session's
+  stopped reading and its removal, and sound held for a pause is dropped, as it
+  is when the session stops or is gone, the mode stops passing media through,
+  or the run ends. A Pause the
   guest does not answer within three seconds ends the hold. A Toggle follows the Play or Pause
   the host last sent, or kept waiting for a wake, until the guest answers with
   another session or contradicts it, or 2 s pass, so two taps in a row ask for

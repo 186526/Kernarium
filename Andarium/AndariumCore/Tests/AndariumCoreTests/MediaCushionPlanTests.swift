@@ -102,6 +102,34 @@ struct MediaCushionPlanTests {
         #expect(read(&held, gone, track(position: 0, updated: 130_000)) == [], "a later Play finds nothing held")
     }
 
+    @Test func aStopPlaysTheSoundOutThroughItsAnswerAndTheRemoval() {
+        // The Stop goes out, the session reads stopped (at 0), then it goes.
+        var plan = CushionPlan()
+        #expect(plan.sent(.stop, at: 1) == [])
+        let stopped = track(state: AndroidPlayback.stopped, position: 0, updated: 101_000)
+        #expect(read(&plan, track(), stopped, at: 1.5) == [], "the stopped reading cuts nothing")
+        #expect(read(&plan, stopped, nil, at: 2) == [], "nor does the removal")
+        // The session goes without a stopped reading in between.
+        var direct = CushionPlan()
+        #expect(direct.sent(.stop, at: 1) == [])
+        #expect(read(&direct, track(), nil, at: 2) == [])
+        // A session the guest stopped by itself has no sound to cut either.
+        var own = CushionPlan()
+        let ownStop = track(state: AndroidPlayback.stopped, position: 100_000, updated: 101_000)
+        #expect(read(&own, track(), ownStop, at: 2) == [])
+        #expect(read(&own, ownStop, nil, at: 3) == [])
+        // A Stop nobody answered is not remembered for ever.
+        var stale = CushionPlan()
+        #expect(stale.sent(.stop, at: 1) == [])
+        #expect(read(&stale, track(), nil, at: 1 + CushionPlan.stopAnswerBound + 1) == [.flush])
+        // A session that is lost with no Stop sent, and a replacement, still drop.
+        var lost = CushionPlan()
+        #expect(read(&lost, track(), nil, at: 2) == [.flush])
+        var replaced = CushionPlan()
+        #expect(replaced.sent(.stop, at: 1) == [])
+        #expect(read(&replaced, track(), track(package: "com.example.other"), at: 2) == [.flush])
+    }
+
     @Test func aSeekTheSessionReportsFlushesOnce() {
         var plan = CushionPlan()
         let before = track(position: 60_000, updated: 100_000)
@@ -143,6 +171,58 @@ struct MediaCushionPlanTests {
         #expect(read(&plan, corrected, ending, at: 10) == [.flush], "from 157 s to 238 s in five seconds is a seek")
         let following = frame(5, position: 0, title: "Next", duration: 180_000)
         #expect(read(&plan, ending, following, at: 12) == [], "the last seconds of a track are heard")
+    }
+
+    @Test func aTrackOfNoKnownLengthChangesItsNamesWithTheSoundGoingOn() {
+        // A radio or a live stream: its title changes, its position goes on,
+        // and it states no length.
+        var plan = CushionPlan()
+        let one = frame(1, position: 600_000, title: "Song A", duration: 0)
+        #expect(read(&plan, nil, one, at: 1) == [])
+        let two = frame(2, position: 610_000, title: "Song B", duration: 0)
+        #expect(read(&plan, one, two, at: 11) == [], "a new title alone is no skip")
+        // The same track with a length that is known does flush at a skip.
+        var known = CushionPlan()
+        let first = frame(1, position: 100_000, title: "Song A")
+        #expect(read(&known, nil, first, at: 1) == [])
+        #expect(read(&known, first, frame(2, position: 101_000, title: "Song B"), at: 2) == [.flush])
+    }
+
+    @Test func aJumpWithinTheSameTrackIsASeekAlsoInItsLastSeconds() {
+        var plan = CushionPlan()
+        let one = frame(1, position: 116_000, duration: 120_000)
+        #expect(read(&plan, nil, one, at: 1) == [])
+        // Two seconds on it is at 118 s of 120 s, inside the depth and its
+        // margin: the track's end excuses a transition to the next track, not
+        // a jump back to 30 s.
+        let jumped = frame(2, position: 30_000, duration: 120_000)
+        #expect(read(&plan, one, jumped, at: 3) == [.flush])
+    }
+
+    /// A run on a phone (media on, a cushion of 6 s): the player moved its
+    /// session to the next track while the cushion still held about 6 s of the
+    /// old one. The media bridge states no Android clock, so the old reading
+    /// counts on from where the host first saw it; the guest had read 6.3 s of
+    /// the 240 s track ahead of the host's clock while the cushion filled.
+    @Test func aPlayersAdvanceToTheNextTrackWhileTheCushionHoldsTheOldOneFlushesNothing() {
+        var plan = CushionPlan()
+        let depth = 6_000
+        func track(_ token: UInt32, _ title: String, position: Int64) -> MediaSession {
+            musicSession(
+                state: AndroidPlayback.playing, title: title, positionMs: position, updatedMs: 0,
+                durationMs: 240_000, source: .bridge, frame: token)
+        }
+        let old = track(1, "Track A", position: 0)
+        #expect(plan.session(from: nil, to: old, depthMilliseconds: depth, at: 0) == [])
+        let next = track(2, "Track B", position: 0)
+        #expect(
+            plan.session(from: old, to: next, depthMilliseconds: depth, at: 233.7) == [],
+            "6.3 s of the old track are left by the host's clock, within the depth and its margin")
+        // The bound: a switch reported more than the depth plus 2 s before the
+        // end of the track by the host's clock is a skip.
+        var skipped = CushionPlan()
+        #expect(skipped.session(from: nil, to: old, depthMilliseconds: depth, at: 0) == [])
+        #expect(skipped.session(from: old, to: next, depthMilliseconds: depth, at: 231.9) == [.flush])
     }
 
     @Test func aSeekWhilePausedFlushesAndKeepsTheHold() {
@@ -317,6 +397,23 @@ struct MediaCushionMachineTests {
         let effects = machine.handle(.remote(.nextTrack), env: env, at: 2)
         #expect(!effects.contains { if case .dispatch = $0 { true } else { false } }, "nothing goes to the guest")
         #expect(cushions(effects).isEmpty, "and the cushion keeps its sound")
+    }
+
+    @Test func aStopTheMachineSentPlaysTheSoundOutThroughTheAnswerAndTheRemoval() {
+        var (machine, env) = machine(depth: 3_000)
+        let run = machine.runGeneration
+        let playing = musicSession(
+            state: AndroidPlayback.playing, actions: [.play, .pause, .stop], title: "Tone", positionMs: 60_000,
+            updatedMs: 100_000, durationMs: 240_000, source: .bridge)
+        _ = machine.handle(.mediaSession(playing, uptimeMs: 100_000, guestRun: run), env: env, at: 1)
+        let stop = machine.handle(.remote(.stop), env: env, at: 2)
+        #expect(stop.contains { if case .dispatch(.stop, _) = $0 { true } else { false } }, "the guest is asked to stop")
+        #expect(cushions(stop).isEmpty, "and the sound plays out")
+        let stopped = musicSession(
+            state: AndroidPlayback.stopped, actions: [.play], title: "Tone", positionMs: 0, updatedMs: 102_000,
+            durationMs: 240_000, source: .bridge)
+        #expect(cushions(machine.handle(.mediaSession(stopped, uptimeMs: 102_000, guestRun: run), env: env, at: 2.4)).isEmpty)
+        #expect(cushions(machine.handle(.mediaSession(nil, uptimeMs: 103_000, guestRun: run), env: env, at: 3)).isEmpty)
     }
 
     @Test func switchingTheMediaOffDropsAHeldCushion() {
