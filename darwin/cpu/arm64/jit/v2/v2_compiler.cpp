@@ -366,7 +366,7 @@ void lower_data_processing(UnitBuilder &unit, std::uint32_t word,
 }
 
 /* A hint is a NOP, but for the four the legacy backend leaves to the host as
- * they are (YIELD, DGH, CSDB and TSB CSYNC), so the two backends run the same
+ * they are (YIELD, DGH, CSDB and CLRBHB), so the two backends run the same
  * host words for it. A prefetch (decode) is a NOP, whatever bits 11:5 of its
  * word are: only a word of the HINT space has an immediate. */
 void lower_hint(UnitBuilder &unit, std::uint32_t word) noexcept
