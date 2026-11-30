@@ -10,8 +10,8 @@
 // hook a test drives and adds a few counter stores per dispatch, so a
 // measured run behaves as the product does. A product compiles none of it:
 // the executor's sites and jit_measurement.cpp exist only with the option,
-// and scripts/check-no-jit-measurement.py refuses a binary that holds the
-// reporter.
+// and scripts/check-no-aot-diagnostics.py refuses a binary that holds the
+// reporter unless the package names a measurement build.
 
 #pragma once
 

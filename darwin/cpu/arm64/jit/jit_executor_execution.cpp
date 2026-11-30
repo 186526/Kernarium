@@ -146,7 +146,14 @@ template <bool Aot>
       ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step
                       : cache_validation_diagnostics_.v2_handoffs_trap);
 #endif
+#if UML_JIT_MEASUREMENT
+    /* The one instruction this path runs is the legacy backend's. */
+    const auto stepped = run_floating_exception_mode(cpu, memory, executed);
+    measurement_.retired_legacy += executed;
+    return stepped;
+#else
     return run_floating_exception_mode(cpu, memory, executed);
+#endif
   }
 
 #if UML_AOT
