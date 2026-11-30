@@ -7,6 +7,7 @@
  * that live in the frame, the link register of BL and BLR) run through the
  * trampoline against results worked out by hand.
  */
+#include "jit_exclusive_run_support.hpp"
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
@@ -266,6 +267,57 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 	require(v2::unit_length(run) == 64);
 	const std::vector<std::uint32_t> exact(64, add);
 	require(v2::unit_length(exact) == 64);
+}
+
+/* A load-exclusive that begins a run the judge accepts is a unit of its own,
+ * from the load through the store-exclusive: the words before it end in the
+ * word before the load, and the words after it begin the next unit. */
+void an_exclusive_run_is_a_unit_of_its_own()
+{
+	using namespace uml::emulator::tests::a64;
+	constexpr std::uint32_t add = 0x9100'0400U;
+	const auto length = [](std::initializer_list<std::uint32_t> list) {
+		const std::vector<std::uint32_t> words{list};
+		return v2::unit_length(words);
+	};
+	const auto load = load_exclusive(3, false, 0, 1);
+	const auto store = store_exclusive(3, false, 5, 0, 1);
+	require(length({load, store, add}) == 2);
+	require(length({load, add, store, add}) == 3);
+	require(length({add, load, store}) == 1);
+	require(length({load, store}) == 2);
+	/* A run with a side exit and one that stores to the zero register. */
+	require(length({load, compare_branch(false, true, 0, 4), store, add}) == 3);
+	require(length({load, store_exclusive(3, false, 31, 0, 1), add}) == 2);
+	/* The load alone, a load followed by a word no run holds, and a run of
+	 * five middles are the legacy backend's. */
+	require(length({load}) == 0);
+	require(length({load, 0xd400'0001U, store}) == 0);
+	require(length({load, add, add, add, add, add, store}) == 0);
+	require(length({load, add, load, store}) == 0);
+	/* The pair. */
+	const auto pair_load = load_pair_exclusive(true, false, 0, 2, 1);
+	const auto pair_store = store_pair_exclusive(true, false, 5, 0, 2, 1);
+	require(length({pair_load, pair_store, add}) == 2);
+	require(length({pair_load, add, pair_store}) == 3);
+	require(length({pair_load, store}) == 0);
+	/* The words that make an access of one size and base. */
+	require(length({load, store_exclusive(2, false, 5, 0, 1)}) == 0);
+	require(length({load, store_exclusive(3, false, 5, 0, 2)}) == 0);
+	/* Rt = Xn, Ws = Rt and Ws = Xn stay with the semantic path. */
+	require(length({load_exclusive(3, false, 1, 1), store}) == 0);
+	require(length({load, store_exclusive(3, false, 0, 0, 1)}) == 0);
+	require(length({load, store_exclusive(3, false, 1, 0, 1)}) == 0);
+	/* More registers of the frame than the run has scratch registers. */
+	require(length({load_exclusive(3, false, 24, 1),
+			add_sub_register(true, false, false, 25, 24, 26),
+			store_exclusive(3, false, 5, 25, 1)}) == 0);
+	require(length({load_exclusive(3, false, 24, 1),
+			add_sub_register(true, false, false, 25, 24, 24),
+			store_exclusive(3, false, 5, 25, 1)}) == 3);
+	/* The exclusives themselves are not lowered as words. */
+	require(!v2::lowers(load) && !v2::lowers(store) &&
+		!v2::lowers(pair_load) && !v2::lowers(pair_store));
 }
 
 /* A unit of `words` at unit_pc, installed and run from `cpu`. */
@@ -746,6 +798,7 @@ int main()
 	these_words_are_lowered();
 	these_words_are_left_to_the_legacy_backend();
 	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
+	an_exclusive_run_is_a_unit_of_its_own();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();
 	the_guest_registers_of_the_frame_are_read_and_written_in_place();
 	a_conditional_compare_immediate_is_no_register();

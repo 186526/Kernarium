@@ -68,15 +68,17 @@ public:
 	/* `writable` is whether the guest may write the data pages. */
 	Machine(unsigned long generation,
 		const std::vector<std::uint32_t> &words,
-		std::size_t pages = data_pages, bool writable = true)
-		: generation_{generation}, pages_{pages}, code_{1}, data_{pages},
-		  code_mapping_{generation, code_base, code_, 1},
+		std::size_t pages = data_pages, bool writable = true,
+		std::size_t code_pages = 1, std::size_t code_offset = 0)
+		: generation_{generation}, pages_{pages}, code_{code_pages},
+		  data_{pages},
+		  code_mapping_{generation, code_base, code_, code_pages},
 		  data_mapping_{generation, data_base, data_, pages,
 				writable ? PROT_READ | PROT_WRITE : PROT_READ, 0,
 				writable}
 	{
 		for (std::size_t index = 0; index < words.size(); ++index)
-			code_.put32(index * 4, words[index]);
+			code_.put32(code_offset + index * 4, words[index]);
 		std::vector<std::byte> pattern(pages * page);
 		for (std::size_t index = 0; index < pattern.size(); ++index)
 			pattern[index] = static_cast<std::byte>(index * 7U + 3U);
@@ -222,10 +224,15 @@ struct Result final {
 	return cpu;
 }
 
-inline void require_same(const Result &legacy, const Result &v2)
+/* `exact_executed` is false for a program that holds a store-exclusive: a
+ * host store-exclusive may fail now and then, as any may, and the guest then
+ * retries, so the retired count is not the same on every run. */
+inline void require_same(const Result &legacy, const Result &v2,
+			 bool exact_executed = true)
 {
 	require(v2.event == legacy.event);
-	require(v2.executed == legacy.executed);
+	if (exact_executed)
+		require(v2.executed == legacy.executed);
 	require(v2.cpu.registers == legacy.cpu.registers);
 	require(v2.cpu.sp == legacy.cpu.sp);
 	require(v2.cpu.pc == legacy.cpu.pc);
