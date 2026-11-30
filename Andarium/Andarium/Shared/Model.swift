@@ -161,12 +161,11 @@ final class AppModel {
     /// (`MediaPassthrough`): the system's own answer, which a preview or a test
     /// that plays another sets.
     var mediaPassthroughOffered: Bool
-    /// Whether the launch makes the two modes that keep Android running behind
-    /// the screen available (`BackgroundModeAvailability`): off in every
-    /// shipped build, on only where a harness launch says so. It is the only
-    /// thing that lets the guest's stored choice reach the mode in force and
-    /// the section that offers it.
-    var backgroundModes = BackgroundModeAvailability.off
+    /// Whether the two modes that keep Android running behind the screen are
+    /// offered (`BackgroundModeAvailability`): on, unless a test's launch turns
+    /// them off. Off, nothing lets the guest's stored choice reach the mode in
+    /// force or the section that offers it.
+    var backgroundModes = BackgroundModeAvailability.on
     /// What the runtime behind the screens can do; a screen shows only the
     /// controls whose capability exists.
     var capabilities: Capabilities
@@ -1602,8 +1601,8 @@ final class AppModel {
     /// The background modes Home offers on this system, and the one in force
     /// for the guest's choice (`BackgroundModeOffer`). Every reader of the
     /// mode in force goes through it (`backgroundModeInForce`, Home's and
-    /// Settings' section, the runtime's `effectiveBackgroundMode`): without the
-    /// modes available it is Pause alone.
+    /// Settings' section, the runtime's `effectiveBackgroundMode`): with the
+    /// modes off it is Pause alone.
     var backgroundOffer: BackgroundModeOffer {
         BackgroundModeOffer(
             mediaPassthrough: mediaPassthroughOffered, pictureInPicture: host.supportsPictureInPicture,
@@ -1620,8 +1619,8 @@ final class AppModel {
     /// Android runs, the runtime lets go of what stood on the old choice at
     /// once (a window the new choice does not want).
     func setBackgroundMode(_ mode: BackgroundMode) {
-        // With the modes not available nothing draws the row, and what the
-        // guest stored stays as it is for the version that offers it.
+        // With the modes off nothing draws the row, and what the guest stored
+        // stays as it is.
         guard backgroundModes.isOn, guest != nil, guest?.background != mode else { return }
         let before = backgroundModeInForce
         guest?.background = mode

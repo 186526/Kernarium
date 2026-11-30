@@ -4,12 +4,11 @@ import Foundation
 
 /// Whether this launch offers the two background modes that keep Android
 /// running behind the screen: Keep media playing (`BackgroundMode.media`) and
-/// Picture in Picture (`BackgroundMode.pictureInPicture`). Off, the only mode
-/// is Pause everywhere (`BackgroundModeOffer`): nothing names the others, and
-/// a guest's stored choice is neither read into behaviour nor changed. The
-/// modes exist behind this value for testing; a person who starts the
-/// application from the Home screen cannot turn it on, and every shipped build
-/// is off.
+/// Picture in Picture (`BackgroundMode.pictureInPicture`). On, which is every
+/// launch that does not say otherwise, they are offered where they work
+/// (`BackgroundModeOffer`). Off, the only mode is Pause everywhere: nothing
+/// names the others, and a guest's stored choice is neither read into
+/// behaviour nor changed. Off is for tests; it is no setting a person has.
 public struct BackgroundModeAvailability: Equatable, Sendable {
     public var isOn: Bool
 
@@ -21,9 +20,9 @@ public struct BackgroundModeAvailability: Equatable, Sendable {
     }
 
     /// The value a harness launch states (the application's launch setting,
-    /// `ANDARIUM_BACKGROUND_MODES`): "on" is on, and no value or any other
-    /// value is off.
+    /// `ANDARIUM_BACKGROUND_MODES`): "off" is off, and no value or any other
+    /// value is on.
     public init(launchValue: String?) {
-        self.init(isOn: launchValue == "on")
+        self.init(isOn: launchValue != "off")
     }
 }

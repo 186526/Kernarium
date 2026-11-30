@@ -89,12 +89,12 @@ struct AppEntry {
     /// The stored "Screen area" this run starts with ("-screenArea safeArea",
     /// "bottom" or "whole"); absent, the default.
     var screenArea: ScreenArea?
-    /// Whether the run makes the two background modes that keep Android
-    /// running behind the screen available ("-backgroundModes on"), as the
-    /// application's launch setting `ANDARIUM_BACKGROUND_MODES=on` does;
-    /// absent, they are off, as in every shipped build, and the screens of the
-    /// Background section are not drawn.
-    var backgroundModes = BackgroundModeAvailability.off
+    /// Whether the run turns the two background modes that keep Android
+    /// running behind the screen off ("-backgroundModes off"), as the
+    /// application's launch setting `ANDARIUM_BACKGROUND_MODES=off` does;
+    /// absent, they are offered, and the screens of the Background section
+    /// are drawn.
+    var backgroundModes = BackgroundModeAvailability.on
     /// Whether the run offers Bluetooth LE ("-bluetoothLE on"), as the
     /// application's launch setting `ANDARIUM_BLUETOOTH_LE=on` does; absent, it
     /// is not offered, as in every shipped build, and Home has no Bluetooth row.

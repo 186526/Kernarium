@@ -17,13 +17,13 @@ final class BackgroundSectionUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    /// The two modes that keep Android running are not available unless the
-    /// launch says so (`-backgroundModes on`, as the application's
-    /// `ANDARIUM_BACKGROUND_MODES=on`): the rows of the section run with them.
+    /// The two modes that keep Android running are offered unless the launch
+    /// turns them off (`-backgroundModes off`, as the application's
+    /// `ANDARIUM_BACKGROUND_MODES=off`): the rows of the section run with them.
     @MainActor
     private func launch(_ screen: String, modes: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = previewTestLanguage + ["-screen", screen] + (modes ? ["-backgroundModes", "on"] : [])
+        app.launchArguments = previewTestLanguage + ["-screen", screen] + (modes ? [] : ["-backgroundModes", "off"])
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20), "\(screen) did not open")
         return app
@@ -229,11 +229,11 @@ final class BackgroundSectionUITests: XCTestCase {
         XCTAssertTrue(text(Self.pictureNote, in: app).waitForExistence(timeout: 5), "the note for Picture in Picture")
     }
 
-    // MARK: The modes are not available
+    // MARK: The launch can turn the modes off
 
-    /// Every shipped build: Home has no Background section, whatever the
-    /// image, the device and the guest's stored choice would have made of it,
-    /// and nothing on it names the modes.
+    /// With the modes off Home has no Background section, whatever the image,
+    /// the device and the guest's stored choice would have made of it, and
+    /// nothing on it names the modes.
     @MainActor
     func testWithTheModesOffHomeHasNoBackgroundSection() {
         for screen in ["home-background", "home-background-picture", "home-background-mac-picture"] {
