@@ -728,12 +728,41 @@ constexpr int link_contexts = 64;
 	return image;
 }
 
+/* How the run that takes the owner's context takes it with no v2 dispatch:
+ * a trapping FP environment and a single step (both take the one-instruction
+ * path), and a PC with a bit a translation key reserves (it faults before
+ * any lookup). */
+enum class Displacement { fp_trap, single_step, reserved_pc };
+constexpr Displacement displacements[] = {
+	Displacement::fp_trap, Displacement::single_step,
+	Displacement::reserved_pc};
+
+void displacing_run(JitExecutor &executor, const Machine &machine,
+		    Displacement how)
+{
+	switch (how) {
+	case Displacement::fp_trap:
+		(void)run_with_fpcr(executor, machine, 1U << 8U);
+		return;
+	case Displacement::single_step:
+		executor.set_single_step(true);
+		(void)run_with_fpcr(executor, machine, 0);
+		executor.set_single_step(false);
+		return;
+	case Displacement::reserved_pc: {
+		auto cpu = from(code_base | (std::uint64_t{1} << 63));
+		(void)step(executor, machine, cpu);
+		return;
+	}
+	}
+}
+
 /* Runs an address space G warm, then 64 others through the same executor,
- * the last of them (H) in a run that reaches no v2 dispatch (a trapping
- * FP environment takes the one-instruction path) and so takes G's link
- * context. Returns the other spaces' machines, H last, to keep them alive. */
+ * the last of them (H) in a run that reaches no v2 dispatch and so takes G's
+ * link context. Returns the other spaces' machines, H last, to keep them
+ * alive. */
 [[nodiscard]] std::vector<std::unique_ptr<Machine>> displace_the_owner(
-	JitExecutor &executor)
+	JitExecutor &executor, Displacement how)
 {
 	std::vector<std::unique_ptr<Machine>> others;
 	for (int index = 0; index < link_contexts - 1; ++index) {
@@ -743,33 +772,37 @@ constexpr int link_contexts = 64;
 	}
 	others.push_back(std::make_unique<Machine>(
 		next_generation++, std::vector<std::uint32_t>{svc}));
-	(void)run_with_fpcr(executor, *others.back(), 1U << 8U);
+	displacing_run(executor, *others.back(), how);
 	return others;
 }
 
 /* A link context given to another address space in a run that has no v2
- * dispatch loses its old owner's patches then: the owner, back in another
- * context, runs the code it has now, not a unit that a patch still names
- * and nothing retired. */
+ * dispatch loses its old owner's patches before any unit is entered again:
+ * the owner, back in another context, runs the code it has now, not a unit
+ * that a patch still names and nothing retired. */
 void a_displaced_owners_patches_are_gone_before_it_runs_again()
 {
-	std::uint64_t final_x0[2]{};
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		const auto image = two_units();
-		Machine g{next_generation++, image.words, data_pages, true, 2};
-		auto executor = make_executor(backend);
-		(void)run_with_fpcr(executor, g, 0);
-		const auto warm = run_with_fpcr(executor, g, 0);
-		require(warm.x0 == 3);
-		const auto others = displace_the_owner(executor);
-		/* G's second unit changes while G is away, and is published. */
-		write_mapped32(g.generation(), at(page), add_x0(8));
-		require(darwin_uml_static_vm_invalidate_code_generation(
-				g.generation(), at(page), 4) == 0);
-		final_x0[backend == JitBackend::v2 ? 1 : 0] =
-			run_with_fpcr(executor, g, 0).x0;
+	for (const auto how : displacements) {
+		std::uint64_t final_x0[2]{};
+		for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+			const auto image = two_units();
+			Machine g{next_generation++, image.words, data_pages,
+				  true, 2};
+			auto executor = make_executor(backend);
+			(void)run_with_fpcr(executor, g, 0);
+			const auto warm = run_with_fpcr(executor, g, 0);
+			require(warm.x0 == 3);
+			const auto others = displace_the_owner(executor, how);
+			/* G's second unit changes while G is away, and is
+			 * published. */
+			write_mapped32(g.generation(), at(page), add_x0(8));
+			require(darwin_uml_static_vm_invalidate_code_generation(
+					g.generation(), at(page), 4) == 0);
+			final_x0[backend == JitBackend::v2 ? 1 : 0] =
+				run_with_fpcr(executor, g, 0).x0;
+		}
+		require(final_x0[0] == 9 && final_x0[1] == final_x0[0]);
 	}
-	require(final_x0[0] == 9 && final_x0[1] == final_x0[0]);
 }
 
 /* The same displacement, then the owner again, the displacing space in a v2
@@ -787,28 +820,31 @@ void a_displaced_owner_returning_does_not_make_a_unit_list_loop()
 		}
 	};
 	std::signal(SIGALRM, &Alarm::fire);
-	std::uint64_t final_x0[2]{};
-	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-		const auto image = two_units();
-		Machine g{next_generation++, image.words, data_pages, true, 2};
-		auto executor = make_executor(backend);
-		(void)run_with_fpcr(executor, g, 0);
-		(void)run_with_fpcr(executor, g, 0);
-		const auto others = displace_the_owner(executor);
-		/* G comes back in another context, the displacing space runs
-		 * a v2 dispatch, and G runs again. */
-		(void)run_with_fpcr(executor, g, 0);
-		(void)run_with_fpcr(executor, *others.back(), 0);
-		(void)run_with_fpcr(executor, g, 0);
-		/* A change to the last word of G's first unit's page. */
-		require(darwin_uml_static_vm_invalidate_code_generation(
-				g.generation(), at(2 * page - 8), 4) == 0);
-		::alarm(20);
-		final_x0[backend == JitBackend::v2 ? 1 : 0] =
-			run_with_fpcr(executor, g, 0).x0;
-		::alarm(0);
+	for (const auto how : displacements) {
+		std::uint64_t final_x0[2]{};
+		for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+			const auto image = two_units();
+			Machine g{next_generation++, image.words, data_pages,
+				  true, 2};
+			auto executor = make_executor(backend);
+			(void)run_with_fpcr(executor, g, 0);
+			(void)run_with_fpcr(executor, g, 0);
+			const auto others = displace_the_owner(executor, how);
+			/* G comes back in another context, the displacing
+			 * space runs a v2 dispatch, and G runs again. */
+			(void)run_with_fpcr(executor, g, 0);
+			(void)run_with_fpcr(executor, *others.back(), 0);
+			(void)run_with_fpcr(executor, g, 0);
+			/* A change to the last word of G's first unit's page. */
+			require(darwin_uml_static_vm_invalidate_code_generation(
+					g.generation(), at(2 * page - 8), 4) == 0);
+			::alarm(20);
+			final_x0[backend == JitBackend::v2 ? 1 : 0] =
+				run_with_fpcr(executor, g, 0).x0;
+			::alarm(0);
+		}
+		require(final_x0[0] == 3 && final_x0[1] == final_x0[0]);
 	}
-	require(final_x0[0] == 3 && final_x0[1] == final_x0[0]);
 }
 
 /* A fused exclusive run with a side exit puts the registers it wrote and

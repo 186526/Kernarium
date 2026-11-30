@@ -346,9 +346,11 @@ private:
    * dead, and its cached block is dropped at its next lookup. */
   void v2_prepare_dispatch(unsigned long generation, std::uint64_t code_changes);
   void v2_sync_links(unsigned long generation, std::uint64_t code_changes);
-  /* Restores the patches of the selected link context and drops its tags
-   * and entries: its owner is gone (the legacy records of it are). */
-  void v2_forget_link_context() noexcept;
+  /* Restores the patches of every link context that legacy has given to
+   * another address space since the last look (not the selected one, which
+   * v2_sync_links brings up to date), and drops its tags and entries: its
+   * owner is gone, as the legacy records of it are. */
+  void v2_forget_displaced_contexts() noexcept;
   [[nodiscard]] bool v2_unit_dead(const CompiledBlock &block) const noexcept;
   void v2_prepare_entry(CpuState &cpu, unsigned long generation,
                         std::uint64_t code_changes, std::uint64_t block_key,

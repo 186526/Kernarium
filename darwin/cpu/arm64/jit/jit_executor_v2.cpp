@@ -209,6 +209,7 @@ void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
   auto &links = *v2_context_->links;
   if (link_context_ == nullptr)
     return;
+  v2_forget_displaced_contexts();
   const auto index =
       static_cast<unsigned>(link_context_ - link_contexts_.data());
   auto &context = links.patches.context(index);
@@ -274,22 +275,42 @@ void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
   context.code_changes = code_changes;
 }
 
-void JitExecutor::Implementation::v2_forget_link_context() noexcept {
+/* Legacy gives a link context to another address space (or wipes it) with
+ * no knowledge of v2, in a run that may enter no v2 unit at all (a series of
+ * AOT entries, a single step, a trapping FP environment, a PC that faults).
+ * The patches and entries the context's old owner made in it must be gone
+ * before any unit is entered: the owner, back in another context, finds its
+ * units in the cache, and a unit that two contexts list is retired through
+ * the wrong list. So every dispatch that follows a change in the executor's
+ * contexts (its link epoch moved) compares each context's owner with the
+ * one legacy holds now. */
+void JitExecutor::Implementation::v2_forget_displaced_contexts() noexcept {
   auto &links = *v2_context_->links;
-  const auto index =
-      static_cast<unsigned>(link_context_ - link_contexts_.data());
-  auto &context = links.patches.context(index);
+  if (links.reconciled_epoch == next_link_epoch_)
+    return;
+  links.reconciled_epoch = next_link_epoch_;
+  const auto selected =
+      static_cast<std::size_t>(link_context_ - link_contexts_.data());
+  for (std::size_t item = 0; item < link_contexts_.size(); ++item) {
+    const auto index = static_cast<unsigned>(item);
+    auto &context = links.patches.context(index);
+    /* The selected context is the sync's: it is brought up to date as a new
+     * one if its owner is not the one it was. */
+    if (item == selected || context.epoch == 0 ||
+        context.owner_epoch == link_contexts_[item].epoch)
+      continue;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
-  cache_validation_diagnostics_.v2_link_wipes += context.epoch != 0;
+    ++cache_validation_diagnostics_.v2_link_wipes;
 #endif
-  links.patches.wipe_context(links.writer(), index);
-  v2::IndirectTable::drop_tags(context);
-  /* The next sync finds an owner that is not the context's and brings it up
-   * to date as a new one. */
-  context.epoch = 0;
-  context.owner_epoch = 0;
-  context.code_changes = 0;
-  links.pending = {};
+    links.patches.wipe_context(links.writer(), index);
+    v2::IndirectTable::drop_tags(context);
+    /* No owner brought it up to date, and the next sync of the context finds
+     * it so. */
+    context.epoch = 0;
+    context.owner_epoch = 0;
+    context.code_changes = 0;
+    links.pending = {};
+  }
 }
 
 [[nodiscard]] bool JitExecutor::Implementation::v2_unit_dead(

@@ -51,6 +51,9 @@ struct LinkState final {
 	PatchTable patches;
 	IndirectTable indirect;
 	PendingLink pending;
+	/* The executor's link epoch (the number its contexts were last given)
+	 * that every context's owner was compared at. */
+	std::uint64_t reconciled_epoch{};
 	/* The table of edges was full: the dispatcher recycles the cache before it
 	 * enters another unit. */
 	bool reset_pending{};
