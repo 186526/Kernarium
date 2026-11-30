@@ -558,8 +558,10 @@ void lower_ordered(UnitBuilder &unit, std::uint32_t word,
 			    form.ordering == Ordering::compare_swap;
 	const bool write = form.ordering != Ordering::load;
 	std::uint16_t sp_branch = no_word;
-	if (sp_base)
+	if (sp_base && !unit.sp_proven()) {
 		sp_branch = static_cast<std::uint16_t>(emit_sp_check(unit));
+		unit.prove_sp();
+	}
 	const auto base = address_register(unit, form.rn, t0);
 	emit_address(unit, base, form.displacement);
 	/* An atomic through SP has the SP check alone (SP is 16-byte aligned
@@ -685,10 +687,13 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 	if (form.vector)
 		unit.note_vectors();
 
-	/* SP is checked before anything else of the access is observed. */
+	/* SP is checked before anything else of the access is observed, once for
+	 * the accesses through it that nothing has changed it between. */
 	std::uint16_t sp_branch = no_word;
-	if (sp_base)
+	if (sp_base && !unit.sp_proven()) {
 		sp_branch = static_cast<std::uint16_t>(emit_sp_check(unit));
+		unit.prove_sp();
+	}
 
 	/* scratch0 = the address. `whole` says that the address proof covers
 	 * the whole transfer, so that the probe need not look at its last byte:

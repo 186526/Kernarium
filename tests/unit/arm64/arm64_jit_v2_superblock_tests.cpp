@@ -88,6 +88,12 @@ inline constexpr unsigned ne = 1;
 	return 0xf900'0000U | ((offset / 8U) << 10U) | (rn << 5U) | rt;
 }
 
+/* stlur x3, [sp, #offset] */
+[[nodiscard]] constexpr std::uint32_t stlur_sp(int offset) noexcept
+{
+	return 0xd900'03e3U | ((static_cast<std::uint32_t>(offset) & 0x1ffU) << 12U);
+}
+
 inline constexpr std::uint32_t and_x3_x9_four = 0x927e'0123U;  // and x3, x9, #4
 
 [[nodiscard]] arm64::CpuState looping_state()
@@ -468,6 +474,24 @@ void sixty_four_alternating_base_loads_compile()
 	require(result.v2.v2_counts.units == 1);
 }
 
+/* Sixty-four SP releases (STLUR, which ordered accesses guard for alignment
+ * and which an SP base checks) compile as one unit. */
+void sixty_four_sp_stlur_compile()
+{
+	std::vector<std::uint32_t> words;
+	for (int index = 0; index < 64; ++index)
+		words.push_back(stlur_sp(-256 + 8 * index));
+	words.push_back(svc);
+	auto cpu = initial_state();
+	cpu.sp = data_base + 0x800;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == words.size());
+	require_v2_ran(result.v2, 64);
+	require(result.v2.v2_counts.units == 1);
+}
+
+
 /* A superblock that crosses into a second code page is one unit that both
  * pages' changes retire: a rewritten word of either page runs the new code
  * the next time, as it does on the legacy backend. */
@@ -672,6 +696,42 @@ void a_loop_of_linked_superblocks_returns_within_four_thousand_ninety_six()
 	}
 }
 
+/* SP's alignment is tested once for the accesses that follow in a unit and
+ * again after anything that may change it: an SP write, and the head of a
+ * loop that the back-edge enters with the SP of the pass before. */
+void sp_alignment_is_tested_again_after_an_sp_write_and_at_a_loop_head()
+{
+	constexpr std::uint32_t sub_sp_eight = 0xd100'23ffU;   // sub sp, sp, #8
+	constexpr std::uint32_t ldr_sp = 0xf940'03e5U;         // ldr x5, [sp]
+	constexpr std::uint32_t ldr_sp_post = 0xf840'87e6U;    // ldr x6, [sp], #8
+	constexpr std::uint32_t ldr_sp_six = 0xf940'03e6U;     // ldr x6, [sp]
+	struct Case final {
+		std::vector<std::uint32_t> words;
+		std::size_t executed;
+		std::uint64_t pc;
+	};
+	const std::array cases{
+		/* an SP write: the third word reads through the new SP */
+		Case{{ldr_sp, 0x9100'23ffU /* add sp, sp, #8 */, ldr_sp_six, svc}, 2,
+		     code_base + 8},
+		/* a writeback of SP: the post-index load moves it by 8 */
+		Case{{ldr_sp, ldr_sp_post, ldr_sp_six, svc}, 2, code_base + 8},
+		/* the loop head: the first pass is aligned, the second is not */
+		Case{{ldr_sp, ldr_sp_six, sub_sp_eight, cbnz(3, -2), svc}, 4,
+		     code_base + 4},
+	};
+	for (const auto &row : cases) {
+		auto cpu = initial_state();
+		cpu.sp = data_base + 0x800;
+		cpu.registers[3] = 1;
+		const auto result = both(row.words, cpu);
+		require(result.v2.event == Event::memory_fault);
+		require(result.v2.fault_alignment);
+		require(result.v2.executed == row.executed);
+		require(result.v2.cpu.pc == row.pc);
+	}
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -691,12 +751,14 @@ int main(int argc, char **argv)
 	ROW(a_nested_loop_that_outlasts_a_dispatch_resumes_at_the_head_it_left);
 	ROW(a_loop_longer_than_a_dispatch_returns_within_the_bound_and_goes_on);
 	ROW(sixty_four_alternating_base_loads_compile);
+	ROW(sixty_four_sp_stlur_compile);
 	ROW(a_change_on_either_page_a_superblock_spans_runs_the_new_code);
 	ROW(a_superblock_at_the_end_of_the_code_stops_before_the_unmapped_page);
 	ROW(an_undecodable_word_after_a_superblock_is_the_legacy_backends);
 	ROW(a_superblock_ends_at_a_write_to_fpcr);
 	ROW(a_superblock_with_stores_is_tracked_while_a_reservation_is_held);
 	ROW(a_loop_of_linked_superblocks_returns_within_four_thousand_ninety_six);
+	ROW(sp_alignment_is_tested_again_after_an_sp_write_and_at_a_loop_head);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

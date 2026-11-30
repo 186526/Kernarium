@@ -18,6 +18,7 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
 	site_count_ = 0;
 	cold_exit_count_ = 0;
 	back_edge_test_count_ = 0;
+	sp_proven_ = false;
 	store_mask_ = 0;
 	vectors_ = false;
 	fp_environment_ = false;

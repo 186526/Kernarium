@@ -414,6 +414,14 @@ public:
 	void back_edge(std::uint32_t inverse, FixupKind kind, std::uint32_t index,
 		       std::uint32_t target_index) noexcept;
 
+	/* Whether the guest SP's 16-byte alignment has been tested on every path
+	 * to the next instruction: the first access through SP tests it, the
+	 * ones after it in the unit need not, until SP is written or a branch
+	 * from a later instruction arrives (the back-edge target). */
+	[[nodiscard]] bool sp_proven() const noexcept { return sp_proven_; }
+	void prove_sp() noexcept { sp_proven_ = true; }
+	void forget_sp() noexcept { sp_proven_ = false; }
+
 	/* Ends the unit with the budget exit its charge leaves for, and the
 	 * cold stubs. */
 	void finish() noexcept;
@@ -453,6 +461,7 @@ private:
 	};
 	std::array<BackEdgeTest, maximum_unit_instructions> back_edge_tests_{};
 	std::size_t back_edge_test_count_{};
+	bool sp_proven_{};
 	std::uint64_t pc_{};
 	std::uint64_t store_mask_{};
 	std::size_t length_{};

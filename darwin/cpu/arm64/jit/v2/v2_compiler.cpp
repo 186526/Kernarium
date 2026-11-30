@@ -501,6 +501,35 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 		unit.conditional_exit(native, kind, index, target);
 }
 
+/* Whether the instruction writes the guest's SP, which ends what an earlier
+ * test of its alignment proved. */
+[[nodiscard]] bool writes_sp(std::uint32_t word, const Decoded &decoded) noexcept
+{
+	switch (decoded.kind) {
+	case Kind::data_processing:
+		return decoded.shape.rd == Role::stack && (word & 31U) == 31U;
+	case Kind::memory: {
+		using Mode = MemoryForm::Mode;
+		return decoded.memory.rn == 31U &&
+		       (decoded.memory.mode == Mode::pre_index ||
+			decoded.memory.mode == Mode::post_index);
+	}
+	default:
+		return false;
+	}
+}
+
+/* The instructions that a back-edge of the unit branches to, by index. */
+[[nodiscard]] std::uint64_t back_edge_targets(
+	std::span<const std::uint32_t> words) noexcept
+{
+	std::uint64_t targets = 0;
+	for (std::uint32_t index = 0; index < words.size(); ++index)
+		if (const auto target = back_target(words[index], index))
+			targets |= std::uint64_t{1} << *target;
+	return targets;
+}
+
 } // namespace
 
 bool lowers(std::uint32_t word) noexcept
@@ -556,9 +585,12 @@ void lower_unit(UnitBuilder &unit,
 		unit.finish();
 		return;
 	}
+	const auto targets = back_edge_targets(words);
 	bool ended = false;
 	for (std::uint32_t index = 0; index < words.size();) {
 		unit.begin_instruction(index);
+		if ((targets & (std::uint64_t{1} << index)) != 0)
+			unit.forget_sp();
 		const auto decoded = decode(words[index]);
 		if (!decoded || ended) {
 			unit.fail();
@@ -599,6 +631,8 @@ void lower_unit(UnitBuilder &unit,
 			ended = true;
 			break;
 		}
+		if (writes_sp(words[index], *decoded))
+			unit.forget_sp();
 		++index;
 	}
 	if (!ended)

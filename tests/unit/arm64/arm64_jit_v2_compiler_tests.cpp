@@ -308,6 +308,35 @@ void a_unit_goes_on_past_conditional_branches_up_to_the_sixth()
 	require(v2::unit_length(long_run) == 64);
 }
 
+/* The second access through SP of a unit does not test its alignment again,
+ * and an access that follows an SP write does. */
+void a_unit_pays_for_one_alignment_test_through_sp()
+{
+	constexpr std::uint32_t add = 0x9100'0529U;            // add x9, x9, #1
+	const auto words_of = [](std::initializer_list<std::uint32_t> list) {
+		const std::vector<std::uint32_t> words{list};
+		v2::UnitBuilder unit{unit_pc, words.size()};
+		v2::lower_unit(unit, words);
+		require(unit.ok());
+		return std::pair{unit.here(), unit.sites().size()};
+	};
+	constexpr std::uint32_t load_sp_0 = 0xf940'03e5U;      // ldr x5, [sp]
+	constexpr std::uint32_t load_sp_8 = 0xf940'07e6U;      // ldr x6, [sp, #8]
+	constexpr std::uint32_t add_sp = 0x9100'23ffU;         // add sp, sp, #8
+	const auto none = words_of({add, add});
+	const auto one = words_of({load_sp_0, add});
+	const auto two = words_of({load_sp_0, add, load_sp_8, add});
+	const auto after_write = words_of({load_sp_0, add_sp, load_sp_8, add});
+	/* The first access carries the alignment test, which the second of the
+	 * unit (an add after it too) does not: the second costs less than the
+	 * first. */
+	require(two.first - one.first - 1 < one.first - none.first);
+	/* After a write to SP the test is made again: the unit with an SP write
+	 * between the accesses is longer than the one with an add there. */
+	require(after_write.first > two.first);
+	require(two.second == 2 && after_write.second == 2);
+}
+
 /* A load-exclusive that begins a run the judge accepts is a unit of its own,
  * from the load through the store-exclusive: the words before it end in the
  * word before the load, and the words after it begin the next unit. */
@@ -880,6 +909,7 @@ int main()
 	these_words_are_left_to_the_legacy_backend();
 	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
 	a_unit_goes_on_past_conditional_branches_up_to_the_sixth();
+	a_unit_pays_for_one_alignment_test_through_sp();
 	an_exclusive_run_is_a_unit_of_its_own();
 	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();
