@@ -53,6 +53,10 @@ public struct ConsoleScanner: Sendable {
     /// them) and the kernel goes down. The line init prints when it receives the request says nothing of that:
     /// init prints it before it has judged the value, and refuses some.
     public private(set) var shutdownStartedCount = 0
+    /// How many times init has started the zygote (`zygoteStartRecord`). A boot's first start comes before its
+    /// completion; one after it is the framework restarting without a new kernel (the watchdog's kill of
+    /// system_server, a rooted guest's soft reboot), which builds Android's services anew and completes again.
+    public private(set) var zygoteStartedCount = 0
 
     /// What one console line reports, for the lines that report anything.
     public struct Report: Equatable, Sendable {
@@ -64,6 +68,8 @@ public struct ConsoleScanner: Sendable {
         public var recoveryStarted = false
         /// The line is init's record of a shutdown it accepted.
         public var shutdownStarted = false
+        /// The line is init's record of starting the zygote.
+        public var zygoteStarted = false
 
         var isEmpty: Bool { self == Report() }
     }
@@ -104,6 +110,10 @@ public struct ConsoleScanner: Sendable {
                     if Self.isRecord(pending, Self.shutdownRecord) {
                         shutdownStartedCount += 1
                         report.shutdownStarted = true
+                    }
+                    if Self.isRecord(pending, Self.zygoteStartRecord) {
+                        zygoteStartedCount += 1
+                        report.zygoteStarted = true
                     }
                     if !report.isEmpty { found.append(report) }
                 }
@@ -158,6 +168,8 @@ public struct ConsoleScanner: Sendable {
     /// What init prints, as its own line, when it has accepted a request to power off or restart and begins the
     /// shutdown (`HandlePowerctlMessage`).
     static let shutdownRecord = "init: Clear action queue and start shutdown trigger"
+    /// What init prints, as its own line, when it starts the 64-bit zygote (the secondary zygote has its own name).
+    static let zygoteStartRecord = "init: starting service 'zygote'..."
 
     /// Whether `line` is `record` and nothing else, as init prints it: with the kernel's prefix (bracketed
     /// groups and a space) or none. A service that quotes the words, or says more after them, does not match.

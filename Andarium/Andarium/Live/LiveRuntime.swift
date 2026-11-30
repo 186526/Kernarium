@@ -12,19 +12,22 @@ nonisolated final class ConsoleSink: @unchecked Sendable {
     private var scanner = ConsoleScanner()
     private let report: @Sendable ([BootMilestone], Bool, Bool) -> Void
     private let goingDown: @Sendable () -> Void
+    private let zygoteStarted: @Sendable () -> Void
 
     /// `report` gets the milestones a chunk completes, whether Android
     /// reported `sys.boot_completed` in it and whether the recovery image
     /// started in it; `goingDown` hears that init accepted a power-off or a
-    /// restart in it. A chunk that has both reports what came before the
+    /// restart in it, and `zygoteStarted` that init started the zygote. A chunk that has both reports what came before the
     /// record, then the record, then what came after it, so that the events
     /// reach the runtime in the order of the lines whatever the chunking.
     init(
         report: @escaping @Sendable ([BootMilestone], Bool, Bool) -> Void,
-        goingDown: @escaping @Sendable () -> Void = {}
+        goingDown: @escaping @Sendable () -> Void = {},
+        zygoteStarted: @escaping @Sendable () -> Void = {}
     ) {
         self.report = report
         self.goingDown = goingDown
+        self.zygoteStarted = zygoteStarted
     }
 
     /// The guest restarted itself in place (`LiveRuntime.guestRestarted`): the
@@ -51,6 +54,10 @@ nonisolated final class ConsoleSink: @unchecked Sendable {
             if line.shutdownStarted {
                 flush()
                 goingDown()
+            }
+            if line.zygoteStarted {
+                flush()
+                zygoteStarted()
             }
         }
         flush()
@@ -108,7 +115,7 @@ final class LiveRuntime: RuntimeDriver {
     /// the boot screen's notice that a start is slow: it stops while the
     /// application holds the guest paused, and while it is away before the
     /// runtime runs (`holdStartClock`).
-    private let clock = GuestRunClock()
+    let clock = GuestRunClock()
     /// The clock stopped for the application's span in the background before
     /// the runtime ran.
     private var startClockHeld = false
@@ -139,6 +146,10 @@ final class LiveRuntime: RuntimeDriver {
     /// (`AudioHardeningOff`): it mutes an app that is not in front, and no guest app is while the application
     /// keeps the guest running behind the screen.
     private(set) var audioHardening: AudioHardeningOff?
+    /// What ends the machine's hearing of the run clock's pauses and resumes.
+    private var audioHardeningObservers: [@Sendable () -> Void] = []
+    /// How the machine waits between two attempts; a test shortens it.
+    var audioHardeningSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     private let motion = MotionSensors()
     /// The guest's hardware keyboard and mouse: plugged while iOS has the
     /// hardware, and fed by the display's view (`GuestLayer`).
@@ -1164,24 +1175,54 @@ final class LiveRuntime: RuntimeDriver {
             sweep: { [weak self] in try await self?.sweepPartialFiles() ?? 0 })
     }
 
-    /// A normal run turns Android's audio hardening off at each boot that completes (`AudioHardeningOff`), in
-    /// every background setting. A recovery boot starts no Android to ask, and a guest that booted without the
-    /// application's adb key cannot be asked either. The command goes through the runtime's own shell, which a
-    /// test replaces, with the key this boot carries.
+    /// A run turns Android's audio hardening off at each boot that completes (`AudioHardeningOff`), in every
+    /// background setting and in every start: a Recovery start boots Android after its "Reboot system now", and that
+    /// boot completes in this run, while Recovery itself completes nothing and so asks nothing. A guest that booted
+    /// without the application's adb key cannot be asked. The machine follows the run clock: a guest the host holds
+    /// still answers nothing, and its attempts wait for the resume.
     private func beginAudioHardening() {
-        audioHardening?.runEnded()
-        guard normalRun, adbIdentity != nil else {
-            audioHardening = nil
-            return
-        }
-        audioHardening = AudioHardeningOff(
-            shell: { [weak self] command, limit in
-                guard let self else { throw CancellationError() }
-                let result = try await self.runtimeShell(command, limit: limit)
-                return GuestShellOutput(text: result.text, exitCode: result.exitCode)
-            },
-            now: { [clock] in clock.now })
+        endAudioHardening()
+        guard adbIdentity != nil else { return }
+        let clock = clock
+        let machine = AudioHardeningOff(
+            now: { clock.now }, isPaused: { clock.isPaused }, sleep: audioHardeningSleep)
+        audioHardening = machine
+        audioHardeningObservers = [
+            clock.observePause { [weak machine] in machine?.guestPaused() },
+            clock.observeResume { [weak machine] in machine?.guestResumed() },
+        ]
     }
+
+    private func endAudioHardening() {
+        audioHardeningObservers.forEach { $0() }
+        audioHardeningObservers = []
+        audioHardening?.runEnded()
+        audioHardening = nil
+    }
+
+    /// The guest's shell for the command of the boot that has just completed, made here on the main actor so that
+    /// the command does not wait for the main actor later (the rest of `reached` runs first, and a boot that an
+    /// update began removes its snapshot there).
+    private func audioHardeningShell() -> AudioHardeningOff.Shell {
+        let run: @Sendable (String, Duration) async throws -> ShellResult
+        #if DEBUG
+        if let override = audioHardeningShellOverride {
+            run = override
+        } else {
+            let operations = operations
+            run = { try await operations.shell($0, limit: $1) }
+        }
+        #else
+        let operations = operations
+        run = { try await operations.shell($0, limit: $1) }
+        #endif
+        return { AudioHardening.output(of: try await run($0, $1)) }
+    }
+
+    #if DEBUG
+    /// A test's stand-in for the guest's shell, for the audio hardening's command alone.
+    var audioHardeningShellOverride: (@Sendable (String, Duration) async throws -> ShellResult)?
+    #endif
 
     /// The sweep, with the mark that is current when it runs. `walk` is what
     /// removes the leftovers in the guest and returns how many.
@@ -1366,6 +1407,9 @@ final class LiveRuntime: RuntimeDriver {
             },
             goingDown: { [weak self] in
                 MainActor.assumeIsolated { self?.androidGoingDown() }
+            },
+            zygoteStarted: { [weak self] in
+                MainActor.assumeIsolated { self?.zygoteStarted() }
             })
     }
 
@@ -1378,6 +1422,15 @@ final class LiveRuntime: RuntimeDriver {
         androidIsGoingDown = true
         edges.androidGoingDown()
         updateGuestRotation()
+    }
+
+    /// init started the zygote. At a boot's start that comes before the completion, and the machine of the audio
+    /// hardening, which waits for the completion, does nothing. After the boot completed it is the framework
+    /// restarting without a new kernel (the watchdog's kill of system_server, a rooted guest's soft reboot): Android
+    /// builds its audio service anew without the override, and the completion that follows is a boot of its own
+    /// for the machine.
+    func zygoteStarted() {
+        audioHardening?.guestRestarting()
     }
 
     /// The application is away while a start is being prepared, before the
@@ -1429,7 +1482,7 @@ final class LiveRuntime: RuntimeDriver {
             reachedBootCompleted = true
             androidIsGoingDown = false
             // First, so that the command is on its way before a player makes a track.
-            audioHardening?.guestBooted()
+            audioHardening?.guestBooted(shell: audioHardeningShell())
             // Android's completion is the end of what a told boot owed (`AppModel.edgesBootMarker`): a boot that
             // told nothing leaves what an earlier boot owes alone.
             if model.edgesBootToldAtStart { model.edgesBootMarker?.disarm() }
@@ -1517,8 +1570,7 @@ final class LiveRuntime: RuntimeDriver {
         edgesMarkerArmedAfterCompletion = false
         partialSweep?.runEnded()
         partialSweep = nil
-        audioHardening?.runEnded()
-        audioHardening = nil
+        endAudioHardening()
         edges.end()
         normalRun = false
         runActive = false

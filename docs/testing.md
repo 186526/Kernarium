@@ -1067,7 +1067,8 @@ kernel that follows configuration changes and its Android release), the guest's 
 hardening, which the application turns off at each Android boot (`AudioHardeningGuestTests`,
 `TEST_RUNNER_ANDARIUM_AUDIO_HARDENING_TESTS=1`,
 `TEST_RUNNER_ANDARIUM_GUEST_INSTANCE=audio-hardening`: the audio service holds the override
-once the boot has completed; no player is needed) and Android's
+once the boot has completed and again after a framework restart without a new kernel, which the test provokes
+with the shell's `am hang`, a watchdog kill of about three minutes; no player is needed) and Android's
 media behind the screen (`MediaBackgroundGuestTests`, with
 `TEST_RUNNER_ANDARIUM_MEDIA_BACKGROUND_TESTS=1`: the image's music player plays a
 tone the test writes, and the guest is kept, held or shown nothing at the
