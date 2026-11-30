@@ -22,41 +22,6 @@ namespace {
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
 
-/* A guest program's vector file, from a fixed generator, with the values
- * that the corner cases need in the first registers. */
-void fill_vectors(arm64::CpuState &cpu)
-{
-	std::uint64_t seed = 0x9e37'79b9'7f4a'7c15ULL;
-	for (auto &lane : cpu.vectors) {
-		for (auto &byte : lane.bytes) {
-			seed ^= seed << 13;
-			seed ^= seed >> 7;
-			seed ^= seed << 17;
-			byte = static_cast<std::byte>(seed >> 24);
-		}
-	}
-	const auto put = [&](unsigned index, unsigned half, std::uint64_t value) {
-		std::memcpy(cpu.vectors[index].bytes.data() + 8U * half, &value,
-			    sizeof(value));
-	};
-	/* The smallest double denormal, 1.0, a signalling NaN, infinity. */
-	put(1, 0, 1);
-	put(2, 0, 0x3ff0'0000'0000'0000ULL);
-	put(5, 0, 0x7ff0'0000'0000'0001ULL);
-	put(7, 0, 0x7ff0'0000'0000'0000ULL);
-	/* 3.75 for the conversions to integer. */
-	put(3, 0, 0x400e'0000'0000'0000ULL);
-}
-
-[[nodiscard]] arm64::CpuState fp_state(std::uint32_t fpcr, std::uint32_t fpsr = 0)
-{
-	auto cpu = initial_state();
-	fill_vectors(cpu);
-	cpu.fpcr = fpcr;
-	cpu.fpsr = fpsr;
-	return cpu;
-}
-
 /* The program of every class v2 lowers: scalar and vector floating point,
  * conversions, compares, the integer SIMD arithmetic, shifts, permutes and
  * moves, and the cryptographic words, with registers of the whole file. */
