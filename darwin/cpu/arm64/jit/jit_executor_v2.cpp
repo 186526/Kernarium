@@ -130,8 +130,11 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   if (!unit.sites().empty())
     v2_memory_unit_code_.insert(reinterpret_cast<std::uintptr_t>(installed.code));
   ++cache_validation_diagnostics_.v2_units;
-  if (v2::decode_exclusive_run(fetched.first(length)))
+  if (v2::decode_exclusive_run(fetched.first(length))) {
     ++cache_validation_diagnostics_.v2_exclusive_runs;
+    v2_exclusive_run_code_.insert(
+        reinterpret_cast<std::uintptr_t>(installed.code));
+  }
   cache_validation_diagnostics_.v2_guest_instructions += length;
   cache_validation_diagnostics_.v2_words += unit.words().size();
 #endif
@@ -179,6 +182,8 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
     v2_context_->entries = {&counting_refill, &counting_terminal};
   cache_validation_diagnostics_.v2_memory_units +=
       v2_memory_unit_code_.contains(reinterpret_cast<std::uintptr_t>(code));
+  cache_validation_diagnostics_.v2_exclusive_run_entries +=
+      v2_exclusive_run_code_.contains(reinterpret_cast<std::uintptr_t>(code));
   counting = &cache_validation_diagnostics_;
 #endif
   /* The AOT step never chains and runs only what the unit holds. */
