@@ -289,13 +289,14 @@ void JitExecutor::Implementation::v2_prepare_entry(
       static_cast<unsigned>(link_context_ - link_contexts_.data());
   auto &context = links.patches.context(index);
   const auto unit = static_cast<v2::UnitId>(block.internal_entry);
-  links.patches.activate(unit, index, context.epoch);
+  const bool listed = links.patches.activate(unit, index, context.epoch);
   const auto needs = links.patches.needs_of(unit);
   const auto pending = links.pending;
   links.pending = {};
   /* The exit is the one this run is for: the same vCPU, address space and
    * code, and the PC and mode the exit's unit went to. */
-  if (pending.valid && pending.cpu == &cpu && pending.generation == generation &&
+  if (listed && pending.valid && pending.cpu == &cpu &&
+      pending.generation == generation &&
       pending.code_changes == code_changes && pending.epoch == context.epoch &&
       pending.context == index && pending.target_key == block_key) {
     if (pending.site != nullptr) {

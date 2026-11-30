@@ -111,6 +111,24 @@ void a_link_patches_its_site_and_a_retirement_restores_it()
 		LinkOutcome::not_linkable);
 }
 
+/* A unit is on the list of one context at a time: activated in a second
+ * context while it is still on the first's (the first has not been wiped),
+ * it stays where it is, and the second context's pass does not find it. */
+void a_unit_is_listed_in_one_context_only()
+{
+	Memory memory;
+	v2::PatchTable table{16, 16, memory.words.data()};
+	const auto a = add(table, memory, 0, 16, pc_a);
+	activate(table, a);
+	table.activate(a, 1, epoch + 1);
+	require(!table.active(a, epoch + 1) && table.active(a, epoch));
+	const std::array<v2::CodeRange, 1> change{{{pc_a, 4}}};
+	require(table.retire_overlapping(memory.writer(), 1, change) == 0);
+	require(!table.dead(a));
+	require(table.retire_overlapping(memory.writer(), 0, change) == 1);
+	require(table.dead(a));
+}
+
 /* A source that is retired gets no write when its target is retired later:
  * its edge went with it. */
 void a_retired_source_receives_no_unpatch_write()
@@ -538,6 +556,7 @@ int main(int argc, char **argv)
 	std::signal(SIGABRT, &report_row);
 	ROW(a_link_patches_its_site_and_a_retirement_restores_it);
 	ROW(a_retired_source_receives_no_unpatch_write);
+	ROW(a_unit_is_listed_in_one_context_only);
 	ROW(an_edge_is_reserved_before_the_word_is_written);
 	ROW(a_wipe_restores_every_patch_of_its_context_only);
 	ROW(a_change_on_either_page_of_a_unit_retires_it);

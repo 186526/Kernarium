@@ -10,7 +10,10 @@
 #include "arm64_jit_v2_rows.hpp"
 
 #include <algorithm>
+#include <csignal>
 #include <initializer_list>
+#include <memory>
+#include <unistd.h>
 
 namespace {
 
@@ -642,6 +645,111 @@ void an_entry_beyond_the_list_is_cleared_when_its_unit_is_retired()
 		last[1][0].counts.indirect_clears == 1);
 }
 
+/* The address spaces of an executor beyond its link contexts (64) take
+ * the contexts of earlier ones. */
+constexpr int link_contexts = 64;
+
+[[nodiscard]] Step run_with_fpcr(JitExecutor &executor, const Machine &machine,
+				 std::uint32_t fpcr)
+{
+	auto cpu = from_start();
+	cpu.fpcr = fpcr;
+	return step(executor, machine, cpu);
+}
+
+/* The program of the next two rows: two units on two pages, the first
+ * adding 1 and branching to the second, which adds 2 and ends at an SVC. */
+[[nodiscard]] Image two_units()
+{
+	Image image;
+	image.put(0, {add_x0(1), branch_to(at(4), at(page))});
+	image.put(page, {add_x0(2), svc});
+	return image;
+}
+
+/* Runs an address space G warm, then 64 others through the same executor,
+ * the last of them (H) in a run that reaches no v2 dispatch (a trapping
+ * FP environment takes the one-instruction path) and so takes G's link
+ * context. Returns the other spaces' machines, H last, to keep them alive. */
+[[nodiscard]] std::vector<std::unique_ptr<Machine>> displace_the_owner(
+	JitExecutor &executor)
+{
+	std::vector<std::unique_ptr<Machine>> others;
+	for (int index = 0; index < link_contexts - 1; ++index) {
+		others.push_back(std::make_unique<Machine>(
+			next_generation++, std::vector<std::uint32_t>{svc}));
+		(void)run_with_fpcr(executor, *others.back(), 0);
+	}
+	others.push_back(std::make_unique<Machine>(
+		next_generation++, std::vector<std::uint32_t>{svc}));
+	(void)run_with_fpcr(executor, *others.back(), 1U << 8U);
+	return others;
+}
+
+/* A link context given to another address space in a run that has no v2
+ * dispatch loses its old owner's patches then: the owner, back in another
+ * context, runs the code it has now, not a unit that a patch still names
+ * and nothing retired. */
+void a_displaced_owners_patches_are_gone_before_it_runs_again()
+{
+	std::uint64_t final_x0[2]{};
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		const auto image = two_units();
+		Machine g{next_generation++, image.words, data_pages, true, 2};
+		auto executor = make_executor(backend);
+		(void)run_with_fpcr(executor, g, 0);
+		const auto warm = run_with_fpcr(executor, g, 0);
+		require(warm.x0 == 3);
+		const auto others = displace_the_owner(executor);
+		/* G's second unit changes while G is away, and is published. */
+		write_mapped32(g.generation(), at(page), add_x0(8));
+		require(darwin_uml_static_vm_invalidate_code_generation(
+				g.generation(), at(page), 4) == 0);
+		final_x0[backend == JitBackend::v2 ? 1 : 0] =
+			run_with_fpcr(executor, g, 0).x0;
+	}
+	require(final_x0[0] == 9 && final_x0[1] == final_x0[0]);
+}
+
+/* The same displacement, then the owner again, the displacing space in a v2
+ * run, and a change to the owner's code: the retirement of the owner's
+ * units ends (a unit listed in two contexts once pointed at itself). A
+ * pass that does not end is cut off by an alarm, which fails the row. */
+void a_displaced_owner_returning_does_not_make_a_unit_list_loop()
+{
+	struct Alarm final {
+		static void fire(int)
+		{
+			constexpr char text[] = "a link pass did not end\n";
+			(void)!::write(2, text, sizeof(text) - 1);
+			std::abort();
+		}
+	};
+	std::signal(SIGALRM, &Alarm::fire);
+	std::uint64_t final_x0[2]{};
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		const auto image = two_units();
+		Machine g{next_generation++, image.words, data_pages, true, 2};
+		auto executor = make_executor(backend);
+		(void)run_with_fpcr(executor, g, 0);
+		(void)run_with_fpcr(executor, g, 0);
+		const auto others = displace_the_owner(executor);
+		/* G comes back in another context, the displacing space runs
+		 * a v2 dispatch, and G runs again. */
+		(void)run_with_fpcr(executor, g, 0);
+		(void)run_with_fpcr(executor, *others.back(), 0);
+		(void)run_with_fpcr(executor, g, 0);
+		/* A change to the last word of G's first unit's page. */
+		require(darwin_uml_static_vm_invalidate_code_generation(
+				g.generation(), at(2 * page - 8), 4) == 0);
+		::alarm(20);
+		final_x0[backend == JitBackend::v2 ? 1 : 0] =
+			run_with_fpcr(executor, g, 0).x0;
+		::alarm(0);
+	}
+	require(final_x0[0] == 3 && final_x0[1] == final_x0[0]);
+}
+
 /* More changes than the history holds are the wipe: every patch of the
  * address space is restored, so a caller that was linked to a callee whose
  * code changed runs the callee's new code. */
@@ -701,6 +809,8 @@ int main(int argc, char **argv)
 	ROW(a_change_on_a_units_second_page_clears_its_entries);
 	ROW(an_entry_beyond_the_list_is_cleared_when_its_unit_is_retired);
 	ROW(a_lost_history_wipe_restores_the_link_to_a_changed_callee);
+	ROW(a_displaced_owners_patches_are_gone_before_it_runs_again);
+	ROW(a_displaced_owner_returning_does_not_make_a_unit_list_loop);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

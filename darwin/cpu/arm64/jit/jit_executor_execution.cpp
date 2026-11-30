@@ -837,6 +837,12 @@ void JitExecutor::Implementation::prepare_links(unsigned long generation, std::u
   link_epoch_ = selected->epoch;
   link_generation_ = generation;
   link_code_changes_ = changes;
+  /* A context given to another space, or brought to other code, has its
+   * v2 patches and entries restored here, not at the next v2 dispatch: a run
+   * that has none (a series of AOT entries, a single step) would leave the
+   * old owner's patches in place for its units to meet in another context. */
+  if (v2_context_ != nullptr)
+    v2_sync_links(generation, changes);
 }
 
 #if UML_AOT

@@ -138,8 +138,11 @@ public:
 
 	/* Makes a live unit a link target in context `context` at `epoch`, a
 	 * no-op when it already is. A unit that was active at another epoch holds
-	 * no edge (a wipe took them), so it starts with none. */
-	void activate(UnitId unit, unsigned context, std::uint64_t epoch) noexcept;
+	 * no edge (a wipe took them), so it starts with none. False when the
+	 * unit is not a target afterwards: it is dead, or it is still on another
+	 * context's list (that context has not been wiped), and it is left
+	 * there. */
+	bool activate(UnitId unit, unsigned context, std::uint64_t epoch) noexcept;
 
 	/* Patches the word at `site`, a word of `source` that stands as `nop`, to
 	 * branch to `target`'s entry, when both are active in `epoch`, the

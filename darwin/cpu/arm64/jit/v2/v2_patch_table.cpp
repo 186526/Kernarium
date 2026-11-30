@@ -119,16 +119,25 @@ bool PatchTable::active(UnitId unit, std::uint64_t epoch) const noexcept
 	return !record.dead && epoch != 0 && record.epoch == epoch;
 }
 
-void PatchTable::activate(UnitId unit, unsigned context,
+bool PatchTable::activate(UnitId unit, unsigned context,
 			  std::uint64_t epoch) noexcept
 {
 	auto &record = unit_at(unit);
-	if (record.dead || record.epoch == epoch)
-		return;
+	if (record.dead)
+		return false;
+	if (record.epoch == epoch)
+		return true;
+	/* An epoch other than zero is a place on a context's list, and a wipe
+	 * or a retirement is what clears it: a unit on two lists would be
+	 * visited through the first with the second's next, and its own list
+	 * could lead back to it. */
+	if (record.epoch != 0)
+		return false;
 	record.epoch = epoch;
 	record.context = static_cast<std::uint8_t>(context);
 	record.next_active = contexts_[context].head;
 	contexts_[context].head = unit;
+	return true;
 }
 
 std::uint32_t PatchTable::allocate_edge() noexcept
