@@ -109,6 +109,12 @@ template <bool Aot>
     if ((cpu.pc & (alignof(std::uint32_t) - 1U)) != 0U)
       return Event::pc_alignment;
     cpu.access_sme_state();
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    /* A v2 executor hands every dispatch in an SME mode to the legacy
+     * backend, a cached translation of it included. */
+    if (v2_)
+      ++cache_validation_diagnostics_.v2_handoffs_sme;
+#endif
     /* XNU resets FPSR on every kernel entry while a thread is in streaming
      * mode, so SM=1 code keeps the guest's FPCR and FPSR in CpuState and
      * never runs with the native environment active. */
@@ -136,6 +142,9 @@ template <bool Aot>
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     indirect_link_diagnostics_.unsafe_target_refusals +=
         pending_source.has_value();
+    if (v2_ && guest_sme_mode(cpu) == 0U)
+      ++(single_step_ ? cache_validation_diagnostics_.v2_handoffs_step
+                      : cache_validation_diagnostics_.v2_handoffs_trap);
 #endif
     return run_floating_exception_mode(cpu, memory, executed);
   }
@@ -174,12 +183,22 @@ template <bool Aot>
 }
 #endif
 
-[[nodiscard]] Event JitExecutor::Implementation::run_translated_block(
+template <bool V2>
+[[nodiscard]] Event JitExecutor::Implementation::run_translated_block_of(
     CpuState &cpu, StaticGuestMemory &memory, unsigned long generation,
     std::uint64_t code_changes, std::uint64_t block_key,
     std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
     bool one_block, std::size_t &executed) {
   auto *block = find(generation, code_changes, block_key, memory);
+  if constexpr (V2) {
+    if (block != nullptr && block->v2)
+      return run_v2_block(cpu, *block, one_block, executed);
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    /* A legacy block that an earlier handoff left in the cache. */
+    if (block != nullptr && guest_sme_mode(cpu) == 0U)
+      ++cache_validation_diagnostics_.v2_handoffs_cached;
+#endif
+  }
   if (block == nullptr) {
     const auto mode = guest_translation_mode(cpu);
     const auto key = translation_key(cpu.pc, mode);
@@ -201,6 +220,14 @@ template <bool Aot>
       return Event::memory_fault;
     }
     const auto fetched = std::span{instructions}.first(count);
+    /* A v2 executor lowers what v2 does, and the legacy backend the rest. */
+    if constexpr (V2) {
+      if (guest_sme_mode(cpu) == 0U) {
+        if (auto *unit = compile_v2_block(generation, code_changes, key,
+                                          cpu.pc, fetched))
+          return run_v2_block(cpu, *unit, one_block, executed);
+      }
+    }
     compile_arena_.reset();
     JitCompiler compiler{
         this, &Implementation::resolve_block_link, false,

@@ -2,6 +2,7 @@
 
 #include "jit_executor_internal.hpp"
 #include "jit_reservation_life.hpp"
+#include "v2/v2_runtime.hpp"
 
 #include <algorithm>
 
@@ -61,6 +62,7 @@ JitExecutor::Implementation::Implementation(
       tracked_store_arena_{geometry_.tracked_store_arena_bytes},
       single_instruction_arena_{single_instruction_arena_size},
       compile_arena_{compile_arena_bytes},
+      v2_{options.jit_backend == ::uml::cpu::JitBackend::v2},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       reuse_validated_stale_blocks_{
           diagnostics.reuse_validated_stale_blocks},
@@ -70,6 +72,9 @@ JitExecutor::Implementation::Implementation(
   // allocation and publication-registry bookkeeping in every build flavor.
   static_assert(sizeof(Implementation) <= sizeof(Tlb) + 48U * 1024U);
   tlb_.unaligned_atomics = host_capabilities_.has(ArmFeature::lse2);
+  /* The arena's slabs each begin with the thunks v2's units exit through. */
+  if (v2_)
+    ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
 #if UML_AOT
   aot_selected_ = ::uml::cpu::arm64::aot::enabled();
 #endif
