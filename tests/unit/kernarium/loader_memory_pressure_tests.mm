@@ -390,14 +390,73 @@ void gpuWaitersTests()
     selectedApi.store(nullptr);
 }
 
+/* What the fake runtime was told about the media cushion. */
+struct FakeCushion {
+    std::uint32_t depth = 0;
+    int command = 0;
+    int calls = 0;
+} fakeCushion;
+
+int fakeSetAudioCushion(std::uint32_t milliseconds)
+{
+    if (milliseconds > KERNARIUM_RUNTIME_AUDIO_CUSHION_MAXIMUM_MS)
+        return -EINVAL;
+    fakeCushion.depth = milliseconds;
+    return 0;
+}
+
+int fakeAudioCushionCommand(int command)
+{
+    if (command < KERNARIUM_RUNTIME_AUDIO_CUSHION_HOLD || command > KERNARIUM_RUNTIME_AUDIO_CUSHION_FLUSH)
+        return -EINVAL;
+    ++fakeCushion.calls;
+    fakeCushion.command = command;
+    return 0;
+}
+
+/* The loader's cushion calls say no guest with no runtime (and ask none), and
+ * with one hand the depth and the commands over and the runtime's refusals
+ * back. */
+void audioCushionTests()
+{
+    selectedApi.store(nullptr);
+    fakeCushion = {};
+    check(kernarium_runtime_loader_set_audio_cushion(3000U) == -ENODEV && fakeCushion.depth == 0,
+        "the cushion's depth took effect with no runtime");
+    check(kernarium_runtime_loader_audio_cushion_command(KERNARIUM_RUNTIME_AUDIO_CUSHION_HOLD) == -ENODEV &&
+            fakeCushion.calls == 0,
+        "a cushion command reached a runtime with none loaded");
+
+    static kernarium_runtime_api table;
+    table = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    table.set_audio_cushion = fakeSetAudioCushion;
+    table.audio_cushion_command = fakeAudioCushionCommand;
+    selectedApi.store(&table);
+    check(kernarium_runtime_loader_set_audio_cushion(3000U) == 0 && fakeCushion.depth == 3000U,
+        "the depth did not reach the runtime");
+    check(kernarium_runtime_loader_set_audio_cushion(KERNARIUM_RUNTIME_AUDIO_CUSHION_MAXIMUM_MS + 1U) == -EINVAL &&
+            fakeCushion.depth == 3000U,
+        "a depth the runtime refuses was not reported or changed the setting");
+    check(kernarium_runtime_loader_set_audio_cushion(0U) == 0 && fakeCushion.depth == 0,
+        "no cushion did not reach the runtime");
+    for (const int command : {KERNARIUM_RUNTIME_AUDIO_CUSHION_HOLD, KERNARIUM_RUNTIME_AUDIO_CUSHION_RESUME,
+             KERNARIUM_RUNTIME_AUDIO_CUSHION_FLUSH}) {
+        check(kernarium_runtime_loader_audio_cushion_command(command) == 0 && fakeCushion.command == command,
+            "a cushion command did not reach the runtime as given");
+    }
+    check(kernarium_runtime_loader_audio_cushion_command(0) == -EINVAL && fakeCushion.calls == 3,
+        "a command the runtime refuses was not reported");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
- * added since version 39. Versions 49, 50, 51, 52, 53, 54 and 55 are refused
- * by name: 49 reads every nonzero use_jit as a JIT request, 50 is another
- * table's number, 51 has no hold that waits for quiet, 52 no way to tell the
- * guest the screen's shape, 53 no way to raise the vCPU threads' quality of
- * service, 54 no way to say that the media session is paused and 55 no way to
- * read the processes that wait on a held GPU. */
+ * added since version 39. Versions 49, 50, 51, 52, 53, 54, 55 and 56 are
+ * refused by name: 49 reads every nonzero use_jit as a JIT request, 50 is
+ * another table's number, 51 has no hold that waits for quiet, 52 no way to
+ * tell the guest the screen's shape, 53 no way to raise the vCPU threads'
+ * quality of service, 54 no way to say that the media session is paused, 55 no
+ * way to read the processes that wait on a held GPU and 56 no media cushion. */
 void tableTests()
 {
     kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
@@ -406,22 +465,30 @@ void tableTests()
     check(!validApi(nullptr, KERNARIUM_RUNTIME_GUEST_LINUX), "a null table was taken");
 
     for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, 49U, 50U,
-             51U, 52U, 53U, 54U, 55U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+             51U, 52U, 53U, 54U, 55U, 56U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
-    api.struct_size = offsetof(kernarium_runtime_api, read_gpu_waiters);
+    api.struct_size = offsetof(kernarium_runtime_api, audio_cushion_command);
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last entry was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, set_audio_cushion);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the cushion entries was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, read_gpu_waiters);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last three entries was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.struct_size = offsetof(kernarium_runtime_api, set_audio_media_paused);
-    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last two entries was taken");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last four entries was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.struct_size = offsetof(kernarium_runtime_api, set_background_qos);
-    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last three entries was taken");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last five entries was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.struct_size = offsetof(kernarium_runtime_api, set_android_display_edges);
@@ -493,6 +560,14 @@ void tableTests()
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
         "a full-size table without read_gpu_waiters was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_audio_cushion = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no cushion depth is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without set_audio_cushion was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.audio_cushion_command = nullptr;
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without audio_cushion_command was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
@@ -500,6 +575,7 @@ void tableTests()
     displayEdgesTests();
     backgroundQosTests();
     gpuWaitersTests();
+    audioCushionTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);

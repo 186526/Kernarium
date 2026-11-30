@@ -495,7 +495,9 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->set_android_display_edges == nullptr ||
         api->set_background_qos == nullptr ||
         api->set_audio_media_paused == nullptr ||
-        api->read_gpu_waiters == nullptr) {
+        api->read_gpu_waiters == nullptr ||
+        api->set_audio_cushion == nullptr ||
+        api->audio_cushion_command == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -1217,6 +1219,18 @@ extern "C" int kernarium_runtime_loader_set_audio_media_paused(int paused)
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -ENODEV : runtime->set_audio_media_paused(paused);
+}
+
+extern "C" int kernarium_runtime_loader_set_audio_cushion(uint32_t milliseconds)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->set_audio_cushion(milliseconds);
+}
+
+extern "C" int kernarium_runtime_loader_audio_cushion_command(int command)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->audio_cushion_command(command);
 }
 
 extern "C" int kernarium_runtime_loader_set_android_display_edges(const char* _Nullable value)

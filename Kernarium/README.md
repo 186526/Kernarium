@@ -99,7 +99,8 @@ a callback; the runtime API keeps it for an application that wants the reports.
 The runtime API tells the guest's sound how to behave while the application is
 not in front (`set_audio_background`, runtime API 47: front, paused or media),
 whether the media session it keeps is paused (`set_audio_media_paused`, runtime API 55),
-and reports what the sound does (`set_audio_activity_callback`, runtime API 47):
+how much sound the output may hold ahead for that media (`set_audio_cushion`) and what became of it
+(`audio_cushion_command`: hold, resume, flush; runtime API 57), and reports what the sound does (`set_audio_activity_callback`, runtime API 47):
 the stream's start, stop and release, a minute of digital silence and the sound
 that ends it. `get_audio_activity` reads the state those events leave, as one
 pair the output published. The loader registers its forwarder once, when it
