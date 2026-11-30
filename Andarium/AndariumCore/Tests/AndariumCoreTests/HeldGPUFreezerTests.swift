@@ -969,6 +969,28 @@ struct HeldGPUFreezeSessionTests {
         #expect(harness.freezeCommands == ["am freeze --sticky 4170", "am freeze --sticky 4160"])
     }
 
+    /// Red: a body printed with status 1 is read as records, though the
+    /// command's filter ends with 1 only when it printed nothing.
+    @Test func aServicesReadThatEndsWithOneAndPrintedSomethingIsNotRecognized() async {
+        let harness = foregroundHarness()
+        let good = Harness.script(
+            processes: [gpuProcess()], playing: [], state: "TRNB", states: [4160: "FGS"],
+            hosts: hostsText(pid: 4160, name: chromeGpu.name, uid: chromeGpu.uid))
+        harness.shell.answer { command, nth in
+            if command == ServiceHosts.command {
+                let body = hostsText(pid: 4160, name: chromeGpu.name, uid: chromeGpu.uid)
+                return GuestShellOutput(text: body, exitCode: 1)
+            }
+            return try good(command, nth)
+        }
+        harness.hold([gpuWaiter])
+        await harness.session.tick()
+        await harness.session.tick()
+        #expect(harness.freezeCommands.isEmpty, "records printed with status 1 were taken")
+        #expect(await harness.session.counts.refusals == 1)
+        #expect(harness.shell.count(of: ServiceHosts.command) == 1, "the refused waiter was read for again")
+    }
+
     /// Red: records that are not understood freeze the waiter, are read again
     /// for it, or take the waiters that need no records with them.
     @Test func aServicesReadThatIsNotUnderstoodRefusesTheForegroundWaitersForTheHold() async {

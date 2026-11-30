@@ -812,7 +812,9 @@ public actor HeldGPUFreezeSession {
         guard let output = try? await shell.run(ServiceHosts.command, limit: HeldGPUFreezePolicy.listingLimit),
             output.exitCode == 0 || output.exitCode == 1
         else { return .failed }
-        guard let hosts = ServiceHosts.parse(output.text) else { return .unrecognized }
+        // The filter keeps lines or ends with 1, never both: a body with
+        // status 1 is not the command's own output.
+        guard output.exitCode == 0, let hosts = ServiceHosts.parse(output.text) else { return .unrecognized }
         return .value(hosts)
     }
 
