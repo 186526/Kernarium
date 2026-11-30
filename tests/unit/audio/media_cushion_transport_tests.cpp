@@ -163,6 +163,11 @@ void thePeriodsOnTheRingAreAskedForAgain(bool abandon)
         front::awaitCondition([&] {
             return transmit.channel.usedIndex() >= before + owed;
         });
+        // Exactly the periods owed come back: the START holds the last one
+        // back, and the RELEASE returns all four.
+        std::this_thread::sleep_for(150ms);
+        require(transmit.channel.usedIndex() == before + owed,
+            "no more and no fewer periods are answered");
         for (unsigned index = 0; index < owed; ++index) {
             ap::PcmStatus reply {};
             std::memcpy(&reply,
@@ -170,6 +175,10 @@ void thePeriodsOnTheRingAreAskedForAgain(bool abandon)
                 sizeof(reply));
             require(reply.status == ap::Status::ok,
                 "a period of the waiting stream is answered ok");
+            if (abandon) {
+                require(reply.latencyBytes == 0,
+                    "a period returned with the released stream has no delay");
+            }
         }
     });
 }

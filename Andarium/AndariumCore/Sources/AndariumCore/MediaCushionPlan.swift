@@ -123,11 +123,16 @@ struct CushionPlan: Equatable, Sendable {
         var commands: [CushionCommand] = []
         guard let old, old.package == new.package else {
             // Another application's session replaces the one that played (or
-            // the first one is read): its sound is not played on.
+            // the first one is read): its sound is not played on, and a Stop
+            // was for the session it was sent to.
+            stoppedAt = nil
             if old != nil { commands.append(.flush) }
             commands += release()
             return commands
         }
+        // The session that answered the Stop with its stopped reading has
+        // done with it.
+        if new.state == AndroidPlayback.stopped { stoppedAt = nil }
         let position = carried(old, to: new, at: now)
         let ended = Self.nearEnd(old, at: position, within: tail)
         // What was stopped has no sound to cut: a Play after it starts afresh,
@@ -138,6 +143,11 @@ struct CushionPlan: Equatable, Sendable {
             if Self.trackChanged(old, new) {
                 // A track that ended and went on to the next is no cut.
                 if !ended { commands.append(.flush) }
+            } else if Self.startsNewTrack(old, new) {
+                // A track of no known length has no end to tell a skip from
+                // an advance by; a title that begins at the start is the next
+                // track, not a seek of this one. A skip the host sent flushed
+                // through `sent`.
             } else if Self.seeked(old, new, expected: position) {
                 // The end of a track excuses its transition only: a jump
                 // within the same track is a seek wherever it starts, but the
@@ -254,8 +264,17 @@ struct CushionPlan: Equatable, Sendable {
     /// a transition from a skip, and a radio changes its title with the sound
     /// going on: its names alone change nothing.
     private static func trackChanged(_ old: MediaSession, _ new: MediaSession) -> Bool {
-        guard old.durationMs > 0 else { return false }
-        return old.title != new.title || old.artist != new.artist || old.album != new.album
+        old.durationMs > 0 && renamed(old, new)
+    }
+
+    private static func renamed(_ old: MediaSession, _ new: MediaSession) -> Bool {
+        old.title != new.title || old.artist != new.artist || old.album != new.album
+    }
+
+    /// A reading whose names changed and whose position is at the start (the
+    /// seek's own tolerance) is a new track, never a seek of the old one.
+    private static func startsNewTrack(_ old: MediaSession, _ new: MediaSession) -> Bool {
+        renamed(old, new) && new.positionMs >= 0 && new.positionMs <= seekSlackMilliseconds
     }
 
     /// Whether the new reading's position is not where the old one's was going.

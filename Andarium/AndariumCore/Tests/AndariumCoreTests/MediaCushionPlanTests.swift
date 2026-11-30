@@ -118,6 +118,25 @@ struct MediaCushionPlanTests {
         let ownStop = track(state: AndroidPlayback.stopped, position: 100_000, updated: 101_000)
         #expect(read(&own, track(), ownStop, at: 2) == [])
         #expect(read(&own, ownStop, nil, at: 3) == [])
+        // A Stop is for its session: once that session answers it, or another
+        // one comes, the loss of the other is an unrelated loss.
+        var answered = CushionPlan()
+        #expect(answered.sent(.stop, at: 1) == [])
+        let stoppedA = track(state: AndroidPlayback.stopped, position: 0, updated: 101_000)
+        #expect(read(&answered, track(), stoppedA, at: 1.5) == [])
+        let other = track(position: 10_000, updated: 106_000, package: "com.example.other")
+        #expect(read(&answered, stoppedA, other, at: 2) == [.flush])
+        #expect(read(&answered, other, nil, at: 6) == [.flush], "B lost in the middle of its track")
+        var again = CushionPlan()
+        #expect(again.sent(.stop, at: 1) == [])
+        #expect(read(&again, track(), stoppedA, at: 1.5) == [])
+        let playsAgain = track(position: 1_000, updated: 103_000)
+        #expect(read(&again, stoppedA, playsAgain, at: 3) == [])
+        #expect(read(&again, playsAgain, nil, at: 5) == [.flush], "the answered Stop is spent")
+        var replacedAtOnce = CushionPlan()
+        #expect(replacedAtOnce.sent(.stop, at: 1) == [])
+        #expect(read(&replacedAtOnce, track(), other, at: 2) == [.flush])
+        #expect(read(&replacedAtOnce, other, nil, at: 6) == [.flush])
         // A Stop nobody answered is not remembered for ever.
         var stale = CushionPlan()
         #expect(stale.sent(.stop, at: 1) == [])
@@ -186,6 +205,23 @@ struct MediaCushionPlanTests {
         let first = frame(1, position: 100_000, title: "Song A")
         #expect(read(&known, nil, first, at: 1) == [])
         #expect(read(&known, first, frame(2, position: 101_000, title: "Song B"), at: 2) == [.flush])
+    }
+
+    @Test func anAdvanceOfATrackOfNoKnownLengthStartsTheNextTrackAndFlushesNothing() {
+        // Title A at 116 s, then title B at its start: the next track.
+        var plan = CushionPlan()
+        let one = frame(1, position: 116_000, title: "Song A", duration: 0)
+        #expect(read(&plan, nil, one, at: 1) == [])
+        let two = frame(2, position: 0, title: "Song B", duration: 0)
+        #expect(read(&plan, one, two, at: 5) == [], "the next track is no seek of the last")
+        // The same title jumping back is a seek, as is a new title that
+        // starts somewhere in the middle.
+        var same = CushionPlan()
+        #expect(read(&same, nil, one, at: 1) == [])
+        #expect(read(&same, one, frame(2, position: 0, title: "Song A", duration: 0), at: 5) == [.flush])
+        var middle = CushionPlan()
+        #expect(read(&middle, nil, one, at: 1) == [])
+        #expect(read(&middle, one, frame(2, position: 30_000, title: "Song B", duration: 0), at: 5) == [.flush])
     }
 
     @Test func aJumpWithinTheSameTrackIsASeekAlsoInItsLastSeconds() {
