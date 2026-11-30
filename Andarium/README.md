@@ -817,15 +817,22 @@ out-of-memory status is not, and the failure screen names the
 memory and says to lower it; the settings offer only sizes the process's
 address space holds, so this is a fallback.
 
-- **Background.** A guest left behind the screen is paused (`PauseController`).
-  The two modes that keep it running, Keep media playing and Picture in
-  Picture, exist behind the launch setting `ANDARIUM_BACKGROUND_MODES=on`
-  (`BackgroundModeAvailability`) for testing and are not offered: without it
-  the mode in force is Pause for every guest whatever it stores (the stored
-  choice is neither read nor changed), nothing on screen names the modes, and
-  Now Playing shows no card. With the setting, a guest is paused except in the
-  media mode (`BackgroundMode.media`) and in Picture in Picture
-  (below): while an Android app plays
+- **Background.** A guest left behind the screen is paused (`PauseController`),
+  except in the media mode (`BackgroundMode.media`) and in Picture in Picture
+  (below). A test's launch setting `ANDARIUM_BACKGROUND_MODES=off`
+  (`BackgroundModeAvailability`) turns the two modes off: the mode in force is
+  then Pause for every guest whatever it stores (the stored choice is neither
+  read nor changed), nothing on screen names the modes, and Now Playing shows
+  no card. Android's background audio hardening, which mutes an app that is not
+  in front unless a foreground service of it may control audio, is off for the
+  guest's apps in every setting: the run sends the shell's
+  `cmd audio set-hardening disable` once at each Android boot
+  (`AudioHardeningOff`), as soon as the shell answers and again until Android
+  takes it, for 10 minutes of the guest's running time at most; a guest the
+  host holds still is asked again at its resume, a Recovery start is asked for
+  the Android its reboot starts, and a framework restart that keeps the kernel
+  (init starts the zygote again) is asked again at its completion. In the media
+  mode, while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
   keeps running with its screen off (the power key, the GPU held, the page
   cache trimmed, and the vCPUs at the system's background priority while no
@@ -1574,9 +1581,9 @@ channel reads at most once
   is stored as a scale and stays. Native's host allocations count against the
   same iOS process limit as guest RAM; neither the graphics-memory estimate
   nor the memory default counts the display's pixels.
-- **Background.** With the modes available (`ANDARIUM_BACKGROUND_MODES=on`;
-  otherwise Pause is the only mode and neither Home nor Settings has the
-  section), Home's Background section (`BackgroundSection`) has "When
+- **Background.** Unless a test's launch turns the modes off
+  (`ANDARIUM_BACKGROUND_MODES=off`, which leaves Pause as the only mode and
+  neither Home nor Settings with the section), Home's Background section (`BackgroundSection`) has "When
   you leave", a menu of the modes that work on the image (`BackgroundModeOffer`:
   Pause Android; Keep media playing where the media passes through; Picture in
   Picture where the system supports it, `HostDevice.supportsPictureInPicture`),
@@ -2123,12 +2130,9 @@ is on. `AndariumCore/Adb` speaks the protocol.
 
 ### Reporting a problem
 
-A public problem report uses the form
-[`.github/ISSUE_TEMPLATE/bug-report.yml`](../.github/ISSUE_TEMPLATE/bug-report.yml),
-which asks for the facts a report needs: the version and build (Info on Home),
-the installation route and Apple ID kind, the device and system, JIT, the
-settings changed and the steps. Questions and feature requests have forms of
-their own, and blank issues are off.
+A public problem report is a GitHub issue that gives the facts a report needs:
+the version and build (Info on Home), the installation route and Apple ID kind,
+the device and system, JIT, the settings changed and the steps.
 
 A bug report is never attached to a public issue: an attachment is readable by
 anyone and stays reachable after it is deleted, and Android's own report holds
@@ -2240,10 +2244,11 @@ otherwise decide. `ANDARIUM_SCREEN_AREA` (`safeArea`, `bottom` or `whole`), or
 `-screenArea` as the preview reads it, states Home's "Screen area" for the run;
 the stored choice stays, and a launch of any harness starts on the default and
 keeps nothing.
-`ANDARIUM_BACKGROUND_MODES=on` makes the two background modes available for the
-run (`BackgroundModeAvailability`, read once at the launch); any other value, and
-none, leaves Pause as the only mode. It states nothing else, so a launch that
-states only it is still the person's own, and the Preview takes `-backgroundModes on`.
+`ANDARIUM_BACKGROUND_MODES=off` turns the two background modes off for the run
+(`BackgroundModeAvailability`, read once at the launch), leaving Pause as the
+only mode; any other value, and none, offers them. It states nothing else, so a
+launch that states only it is still the person's own, and the Preview takes
+`-backgroundModes off`.
 `ANDARIUM_BACKGROUND_QOS` (`user-initiated`, the default, or `default`) states
 whether the vCPUs run at the user-initiated quality of service while a sound is
 lifted behind the screen; `default` leaves them as the system has them.

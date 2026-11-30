@@ -82,20 +82,22 @@ struct BackgroundOfferTests {
         #expect(with.effective(.pictureInPicture) == .pause)
     }
 
-    // MARK: The modes are not available unless the launch says so
+    // MARK: The launch can turn the modes off
 
-    @Test func onlyTheLaunchValueOnMakesTheModesAvailable() {
+    @Test func onlyTheLaunchValueOffTurnsTheModesOff() {
         #expect(!BackgroundModeAvailability.off.isOn)
         #expect(BackgroundModeAvailability.on.isOn)
-        #expect(BackgroundModeAvailability(launchValue: "on") == .on)
-        for stated in [nil, "", "ON", "On", "1", "0", "true", "yes", "off", " on", "on ", "on\n"] as [String?] {
-            #expect(BackgroundModeAvailability(launchValue: stated) == .off, "\(String(describing: stated))")
+        #expect(BackgroundModeAvailability(launchValue: "off") == .off)
+        for stated in [nil, "", "OFF", "Off", "0", "false", "no", "on", "1", " off", "off ", "off\n"] as [String?] {
+            #expect(BackgroundModeAvailability(launchValue: stated) == .on, "\(String(describing: stated))")
         }
     }
 
-    @Test func anOfferThatIsNotToldTheModesAreAvailableOffersPauseAlone() {
-        #expect(BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true).modes == [.pause])
-        #expect(BackgroundModeOffer(mediaPassthrough: true).modes == [.pause])
+    @Test func anOfferThatIsNotToldOffersTheModesWhereTheyWork() {
+        #expect(BackgroundModeOffer(mediaPassthrough: true, pictureInPicture: true).modes == [.pause, .media, .pictureInPicture])
+        #expect(BackgroundModeOffer(mediaPassthrough: true).modes == [.pause, .media])
+        #expect(BackgroundModeOffer(mediaPassthrough: false, pictureInPicture: true).modes == [.pause, .pictureInPicture])
+        #expect(BackgroundModeOffer(mediaPassthrough: false).modes == [.pause])
     }
 
     @Test func withTheModesOffPauseIsTheOnlyChoiceWhateverTheImageAndTheDeviceSupport() {
@@ -124,11 +126,11 @@ struct BackgroundOfferTests {
         }
         let without = BackgroundModeOffer(system: try info(bridge: nil), pictureInPicture: false, availability: .on)
         #expect(without.modes == [.pause])
-        #expect(try BackgroundModeOffer(system: info(bridge: "1")).modes == [.pause])
+        #expect(try BackgroundModeOffer(system: info(bridge: "1")).modes == [.pause, .media])
     }
 
     @Test func aStoredChoiceIsNeverChangedByTheOffer() throws {
-        // The later version finds what the guest stored, whatever this one offered.
+        // The guest keeps what it stored, whatever was offered.
         #expect(BackgroundMode.default == .media)
         for stored in BackgroundMode.allCases {
             var guest = Guest(cores: 2, memoryMiB: 1536, capacityGiB: 8)
