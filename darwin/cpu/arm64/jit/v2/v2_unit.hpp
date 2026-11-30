@@ -78,6 +78,67 @@ namespace encode {
 	       (rn << 5U) | rd;
 }
 
+/* LDR and STR of x[rt] or w[rt] at [x[rn], #offset]: offset a multiple of the
+ * size, at most 4095 of them. */
+[[nodiscard]] constexpr std::uint32_t load_x(unsigned rt, unsigned rn,
+					     unsigned offset) noexcept
+{
+	return 0xf940'0000U | ((offset / 8U) << 10U) | (rn << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t store_x(unsigned rt, unsigned rn,
+					      unsigned offset) noexcept
+{
+	return 0xf900'0000U | ((offset / 8U) << 10U) | (rn << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t load_w(unsigned rt, unsigned rn,
+					     unsigned offset) noexcept
+{
+	return 0xb940'0000U | ((offset / 4U) << 10U) | (rn << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t store_w(unsigned rt, unsigned rn,
+					      unsigned offset) noexcept
+{
+	return 0xb900'0000U | ((offset / 4U) << 10U) | (rn << 5U) | rt;
+}
+
+/* w[rd] = w[rn] & w[rm]; x[rd] = x[rn] - x[rm]. */
+[[nodiscard]] constexpr std::uint32_t and_w(unsigned rd, unsigned rn,
+					    unsigned rm) noexcept
+{
+	return 0x0a00'0000U | (rm << 16U) | (rn << 5U) | rd;
+}
+
+[[nodiscard]] constexpr std::uint32_t sub_x(unsigned rd, unsigned rn,
+					    unsigned rm) noexcept
+{
+	return 0xcb00'0000U | (rm << 16U) | (rn << 5U) | rd;
+}
+
+/* x[rd] = x[rn] & ~63, rn the zero register for 31. */
+[[nodiscard]] constexpr std::uint32_t and_clear_low_six(unsigned rd,
+							unsigned rn) noexcept
+{
+	return 0x927a'e400U | (rn << 5U) | rd;
+}
+
+/* STP xzr, xzr, [x[rn], #offset], offset a multiple of 8 (-512..504). */
+[[nodiscard]] constexpr std::uint32_t store_zero_pair(unsigned rn,
+						      int offset) noexcept
+{
+	return 0xa900'7c1fU |
+	       ((static_cast<std::uint32_t>(offset / 8) & 0x7fU) << 15U) |
+	       (rn << 5U);
+}
+
+/* CBZ x[rt], with the displacement left to a fixup. */
+[[nodiscard]] constexpr std::uint32_t compare_zero(unsigned rt) noexcept
+{
+	return 0xb400'0000U | rt;
+}
+
 /* x[rd] = x[rn] ^ (x[rm] >> shift). */
 [[nodiscard]] constexpr std::uint32_t eor_shifted_right(
 	unsigned rd, unsigned rn, unsigned rm, unsigned shift) noexcept

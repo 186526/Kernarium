@@ -1146,16 +1146,17 @@ struct V2Counts final {
    * case entered in the state `entry`: an SME mode, which the executor
    * counts on every dispatch, a cached one too, or an enabled
    * floating-point trap outside streaming mode (a single step is no state
-   * of a case). Anything else, a zero-length or refused unit and a hit on
-   * the legacy translation that left behind, is v2 declining a word it
-   * should lower; a handoff the entry state does not explain is not design. */
+   * of a case), after which the program may go on, to its SVC, which v2 does
+   * not lower, once the entry word has cleared the trap. Anything else, a
+   * refused unit and a hit on the legacy translation that left behind, is v2
+   * declining a word it should lower; a handoff the entry state does not
+   * explain is not design. */
   [[nodiscard]] bool by_design(const arm64::CpuState &entry) const noexcept {
     const bool sme = (entry.svcr & arm64::svcr_mask) != 0U;
     const bool trap =
         arm64::detail::enabled_exception_flags(entry.effective_fpcr()) != 0U &&
         (entry.svcr & arm64::svcr_sm) == 0U;
-    return handed_zero_length == 0U && handed_refused == 0U &&
-           handed_step == 0U && handed_cached == 0U &&
+    return handed_refused == 0U && handed_step == 0U && handed_cached == 0U &&
            handed_sme + handed_trap != 0U &&
            (handed_sme == 0U || sme) && (handed_trap == 0U || trap);
   }

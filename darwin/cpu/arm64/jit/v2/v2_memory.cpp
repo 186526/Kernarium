@@ -376,6 +376,14 @@ namespace {
 
 std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 {
+	/* DC ZVA, Xt. */
+	if ((word & 0xffff'ffe0U) == 0xd50b'7420U) {
+		MemoryForm form;
+		form.zero_block = true;
+		form.rn = static_cast<std::uint8_t>(word & 31U);
+		form.bytes = 64;
+		return form;
+	}
 	const bool vector = (word & 0x0400'0000U) != 0U;
 	if (!vector && ((word & 0x3f00'0000U) == 0x0800'0000U ||
 			(word & 0x3f20'0c00U) == 0x1900'0000U ||
@@ -589,9 +597,44 @@ void lower_ordered(UnitBuilder &unit, std::uint32_t word,
 		unit.note_store(index);
 }
 
+/* DC ZVA: the block at the address, 64 bytes aligned and so in one page, is
+ * written with zeros by four pair stores through the probe's translation. A
+ * translation that fails is the instruction's memory fault, at the block's
+ * address (as the legacy backend reports it). */
+void lower_zero_block(UnitBuilder &unit, std::uint32_t word,
+		      const MemoryForm &form, std::uint32_t index) noexcept
+{
+	constexpr unsigned block = 64;
+	unsigned source = data_source(unit, form.rn, t0);
+	if (unit.tbi()) {
+		unit.emit(encode::ubfx(t0, source, 0, 56));
+		source = t0;
+	}
+	unit.emit(encode::and_clear_low_six(t0, source));
+	const auto miss_branch =
+		static_cast<std::uint16_t>(emit_probe(unit, true, block, true));
+	const auto resume = static_cast<std::uint16_t>(unit.here());
+	unit.emit(encode::add_shifted(t0, t0, t2, 0));
+	for (unsigned offset = 0; offset < block; offset += 16)
+		unit.emit(encode::store_zero_pair(t0, static_cast<int>(offset)));
+	SiteRecord site;
+	site.resume_word = resume;
+	site.instruction = word;
+	site.index = static_cast<std::uint8_t>(index);
+	site.helper = Helper::fault;
+	site.write = true;
+	site.span = block;
+	unit.add_site(miss_branch, no_word, site);
+	unit.note_store(index);
+}
+
 void lower_memory(UnitBuilder &unit, std::uint32_t word,
 		  const MemoryForm &form, std::uint32_t index) noexcept
 {
+	if (form.zero_block) {
+		lower_zero_block(unit, word, form, index);
+		return;
+	}
 	if (form.ordering != MemoryForm::Ordering::none) {
 		lower_ordered(unit, word, form, index);
 		return;

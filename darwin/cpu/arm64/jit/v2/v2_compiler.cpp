@@ -4,6 +4,7 @@
 #include "cpu/arm64/detail/instruction_primitives.hpp"
 #include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
+#include "cpu/arm64/jit/v2/v2_system.hpp"
 #include "cpu/host_capabilities.hpp"
 
 #include <array>
@@ -40,6 +41,9 @@ enum class Kind : std::uint8_t {
 	branch_register_link,
 	memory,
 	fp_data,
+	/* A system word, and one that ends its unit (MSR FPCR). */
+	system,
+	system_end,
 };
 
 struct Decoded final {
@@ -49,6 +53,8 @@ struct Decoded final {
 	MemoryForm memory{};
 	/* The word, for Kind::fp_data. */
 	FpForm fp{};
+	/* The word, for Kind::system and Kind::system_end. */
+	SystemForm system{};
 };
 
 [[nodiscard]] constexpr bool wide(std::uint32_t word) noexcept
@@ -200,6 +206,10 @@ struct Decoded final {
 		return Decoded{Kind::branch_register, {.rn = z}};
 	if ((word & 0xffff'fc1fU) == 0xd63f'0000U)
 		return Decoded{Kind::branch_register_link, {.rn = z}};
+	/* Barriers and the system registers v2 lowers. */
+	if (const auto form = decode_system(word))
+		return Decoded{form->ends_unit() ? Kind::system_end : Kind::system,
+			       {}, {}, {}, *form};
 	/* Integer loads and stores. */
 	if (const auto form = decode_memory(word))
 		return Decoded{Kind::memory, {}, *form};
@@ -212,7 +222,8 @@ struct Decoded final {
 [[nodiscard]] constexpr bool is_branch(Kind kind) noexcept
 {
 	return kind != Kind::data_processing && kind != Kind::pc_relative &&
-	       kind != Kind::memory && kind != Kind::fp_data;
+	       kind != Kind::memory && kind != Kind::fp_data &&
+	       kind != Kind::system;
 }
 
 /* The guest registers that live in the frame (x18, x23-x29). */
@@ -411,6 +422,8 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::pc_relative:
 	case Kind::memory:
 	case Kind::fp_data:
+	case Kind::system:
+	case Kind::system_end:
 		break;
 	}
 	unit.fail();
@@ -470,6 +483,13 @@ void lower_unit(UnitBuilder &unit,
 			break;
 		case Kind::fp_data:
 			lower_fp(unit, words[index], decoded->fp);
+			break;
+		case Kind::system:
+			lower_system(unit, words[index], decoded->system, index);
+			break;
+		case Kind::system_end:
+			lower_system(unit, words[index], decoded->system, index);
+			ended = true;
 			break;
 		default:
 			lower_branch(unit, words[index], *decoded, index);

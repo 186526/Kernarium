@@ -35,6 +35,9 @@ enum class Helper : std::uint8_t {
 	ordered,
 	semantic,
 	exclusive,
+	/* DC ZVA: nothing to run, the memory fault the translation recorded
+	 * is the instruction's. */
+	fault,
 	fatal,
 };
 

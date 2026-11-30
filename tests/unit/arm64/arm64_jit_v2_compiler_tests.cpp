@@ -136,6 +136,23 @@ void these_words_are_lowered()
 		Word{0x4e04'0c20U, "dup v0.4s, w1"},
 		Word{0x9eae'0000U, "fmov x0, v0.d[1]"},
 		Word{0x9eaf'0000U, "fmov v0.d[1], x0"},
+		/* Barriers, system registers and DC ZVA. */
+		Word{0xd503'3fdfU, "isb"},
+		Word{0xd503'3bbfU, "dmb ish"},
+		Word{0xd503'3f9fU, "dsb sy"},
+		Word{0xd503'30ffU, "sb"},
+		Word{0xd53b'd040U, "mrs x0, tpidr_el0"},
+		Word{0xd51b'd041U, "msr tpidr_el0, x1"},
+		Word{0xd53b'd060U, "mrs x0, tpidrro_el0"},
+		Word{0xd53b'00e0U, "mrs x0, dczid_el0"},
+		Word{0xd53b'0020U, "mrs x0, ctr_el0"},
+		Word{0xd538'0000U, "mrs x0, midr_el1"},
+		Word{0xd538'0400U, "mrs x0, id_aa64pfr0_el1"},
+		Word{0xd53b'4400U, "mrs x0, fpcr"},
+		Word{0xd51b'4400U, "msr fpcr, x0"},
+		Word{0xd53b'4420U, "mrs x0, fpsr"},
+		Word{0xd51b'4420U, "msr fpsr, x0"},
+		Word{0xd50b'7420U, "dc zva, x0"},
 	};
 	for (const auto &word : words) {
 		if (!v2::lowers(word.word))
@@ -151,7 +168,13 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xd400'0001U, "svc #0"},
 		Word{0xd420'0000U, "brk #0"},
 		Word{0xd503'201fU, "nop"},
-		Word{0xd503'3fdfU, "isb"},
+		Word{0xd503'305fU, "clrex"},
+		Word{0xd50b'7520U, "ic ivau, x0"},
+		Word{0xd50b'7b20U, "dc cvau, x0"},
+		Word{0xd53b'e040U, "mrs x0, cntvct_el0"},
+		Word{0xd503'323fU, "dsb nxs"},
+		Word{0xd503'31ffU, "sb with a nonzero option"},
+		Word{0xd51b'4000U, "msr with an unnamed register"},
 		Word{0xc85f'7c00U, "ldxr x0, [x0]"},
 		Word{0x4820'7c82U, "casp x0, x1, x2, x3, [x4]"},
 		Word{0xc8df'7c20U, "ldlar x0, [x1]"},
@@ -233,6 +256,11 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 	require(length({branch}) == 1);
 	require(v2::ends_unit(branch) && v2::ends_unit(0xd65f'03c0U));
 	require(!v2::ends_unit(add));
+	/* MSR FPCR ends its unit, and the other system words do not. */
+	constexpr std::uint32_t msr_fpcr = 0xd51b'4400U;
+	require(v2::ends_unit(msr_fpcr) && !v2::ends_unit(0xd53b'4400U) &&
+		!v2::ends_unit(0xd503'3fdfU) && !v2::ends_unit(0xd51b'4420U));
+	require(length({add, msr_fpcr, add}) == 2);
 	/* The unit takes at most 64 instructions, a longer run in more. */
 	const std::vector<std::uint32_t> run(200, add);
 	require(v2::unit_length(run) == 64);
@@ -620,6 +648,96 @@ void the_callers_callee_saved_vector_registers_survive_a_unit_with_vectors()
 	require(after == before);
 }
 
+/* TPIDR_EL0 is CpuState's, read and written through every kind of guest
+ * register, and the registers that are constants read the legacy backend's
+ * values. The zero register is no destination and stores zero. */
+void the_thread_register_and_the_constant_registers_are_read_in_place()
+{
+	Runner runner;
+	constexpr std::uint64_t tls = 0x1234'5678'9abc'def0ULL;
+	for (const unsigned guest : {0U, 5U, 17U, 18U, 23U, 28U, 29U}) {
+		auto cpu = state();
+		cpu.tls = tls;
+		require(runner.run({0xd53b'd040U | guest}, cpu).retired == 1);
+		require(cpu.registers[guest] == tls && cpu.tls == tls);
+		cpu = state();
+		cpu.registers[guest] = 0x7777'0000'0000'0001ULL;
+		require(runner.run({0xd51b'd040U | guest}, cpu).retired == 1);
+		require(cpu.tls == 0x7777'0000'0000'0001ULL &&
+			cpu.registers[guest] == 0x7777'0000'0000'0001ULL);
+	}
+	auto cpu = state();
+	cpu.tls = 5;
+	runner.run({0xd53b'd05fU /* mrs xzr, tpidr_el0 */}, cpu);
+	require(cpu.tls == 5 && cpu.registers[0] == 0x1000);
+	runner.run({0xd51b'd05fU /* msr tpidr_el0, xzr */}, cpu);
+	require(cpu.tls == 0);
+	struct Constant final {
+		std::uint32_t word;
+		std::uint64_t value;
+	};
+	for (const auto &constant :
+	     {Constant{0xd53b'd060U, 0},           /* tpidrro_el0 */
+	      Constant{0xd53b'00e0U, 4},           /* dczid_el0 */
+	      Constant{0xd53b'0020U, 0x8444'8004U},  /* ctr_el0 */
+	      Constant{0xd538'0000U, 0x000f'0000U}}) {  /* midr_el1 */
+		for (const unsigned guest : {0U, 17U, 18U, 25U}) {
+			cpu = state();
+			require(runner.run({constant.word | guest}, cpu).retired == 1);
+			require(cpu.registers[guest] == constant.value);
+			for (unsigned other = 0; other < 31; ++other)
+				if (other != guest)
+					require(cpu.registers[other] == 0x1000U + other);
+		}
+	}
+}
+
+/* An ISB leaves at the next instruction when the address space's code
+ * changed since the run began (another vCPU changed and invalidated code),
+ * retiring everything up to and including it and keeping the flags, and runs
+ * on otherwise. */
+void an_isb_leaves_at_the_next_instruction_when_the_code_changed()
+{
+	Runner runner;
+	constexpr std::uint32_t isb = 0xd503'3fdfU;
+	constexpr std::uint32_t compare = 0xeb00'001fU;  /* cmp x0, x0 */
+	constexpr std::uint32_t mov_x0_one = 0xd280'0020U;
+	constexpr std::uint32_t mov_x0_two = 0xd280'0040U;
+	constexpr std::uint32_t mov_x1_nine = 0xd280'0121U;
+	std::uint64_t sequence = 7;
+	for (const std::uint64_t seen : {7U, 6U, 8U}) {
+		auto cpu = state();
+		cpu.code_sequence = &sequence;
+		cpu.code_sequence_seen = seen;
+		cpu.nzcv = 0;
+		const auto outcome = runner.run(
+			{compare, mov_x0_one, isb, mov_x0_two, mov_x1_nine}, cpu);
+		require(outcome.event == Event::continued);
+		if (seen == sequence) {
+			require(outcome.retired == 5 && cpu.pc == unit_pc + 20);
+			require(cpu.registers[0] == 2 && cpu.registers[1] == 9);
+		} else {
+			require(outcome.retired == 3 && cpu.pc == unit_pc + 12);
+			require(cpu.registers[0] == 1 && cpu.registers[1] == 0x1001);
+		}
+		/* The flags of the compare, in the host's NZCV, are the guest's. */
+		require(cpu.nzcv == 0x6000'0000U);
+	}
+	/* As the first word of the unit, and as its last. */
+	auto cpu = state();
+	cpu.code_sequence = &sequence;
+	cpu.code_sequence_seen = 0;
+	auto outcome = runner.run({isb, mov_x0_one}, cpu);
+	require(outcome.retired == 1 && cpu.pc == unit_pc + 4 &&
+		cpu.registers[0] == 0x1000);
+	cpu = state();
+	cpu.code_sequence = &sequence;
+	cpu.code_sequence_seen = 0;
+	outcome = runner.run({mov_x0_one, isb}, cpu);
+	require(outcome.retired == 2 && cpu.pc == unit_pc + 8 &&
+		cpu.registers[0] == 1);
+}
+
 } // namespace
 
 int main()
@@ -636,5 +754,7 @@ int main()
 	pc_relative_words_and_branch_targets_are_computed_at_the_unit();
 	a_far_direct_target_adds_no_displacement_of_its_own();
 	the_callers_callee_saved_vector_registers_survive_a_unit_with_vectors();
+	the_thread_register_and_the_constant_registers_are_read_in_place();
+	an_isb_leaves_at_the_next_instruction_when_the_code_changed();
 	return 0;
 }

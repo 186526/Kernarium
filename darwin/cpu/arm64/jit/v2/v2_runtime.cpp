@@ -183,6 +183,10 @@ std::uint64_t terminal(::uml::cpu::arm64::CpuState *cpu, ::uml::memory::Tlb *tlb
 		/* The helper checks SP's alignment too. */
 		return uml_arm64_jit_execute_simd_structure(cpu, tlb,
 							    site->instruction);
+	case Helper::fault:
+		/* The translation that failed recorded the address and the
+		 * access, as the legacy backend's own cold exit leaves them. */
+		return pack_jit_result(Event::memory_fault, 0);
 	case Helper::fatal:
 		break;
 	}

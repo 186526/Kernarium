@@ -17,9 +17,10 @@ namespace uml::cpu::arm64::jit::v2 {
  * LDAPUR, STLUR) and the single-copy atomic read-modify-writes and
  * compare-and-swaps of FEAT_LSE, each behind the legacy backend's alignment
  * guard (an access that is not naturally aligned, or through a misaligned
- * SP, is the helper's whatever the TLB holds). Every other word of the
- * load/store classes (prefetches, exclusive forms) is not lowered, and the
- * legacy backend runs it.
+ * SP, is the helper's whatever the TLB holds), and DC ZVA, the store of a
+ * 64-byte block of zeros. Every other word of the load/store classes
+ * (prefetches, exclusive forms) is not lowered, and the legacy backend runs
+ * it.
  *
  * The access is a probe of the TLB with the address in scratch0 and, on a
  * hit, the access itself through the delta the entry holds (v2_memory.cpp).
@@ -34,6 +35,8 @@ struct MemoryForm final {
 	};
 
 	Mode mode{Mode::offset};
+	/* DC ZVA of the block `rn` addresses: a store of 64 zero bytes. */
+	bool zero_block{};
 	bool pair{};
 	bool load{};
 	/* The transfer is of SIMD&FP registers, which are the host's own

@@ -548,7 +548,7 @@ void the_fp_environment_survives_a_refill()
 	const std::vector<std::uint32_t> words{
 		0xd51b4406,  // msr fpcr, x6
 		0x1e620820,  // fmul d0, d1, d2
-		0x14000001,  // b .+4          (the legacy block ends: the load is v2's)
+		0x14000001,  // b .+4
 		0xf94000e0,  // ldr x0, [x7]
 		0x1e620823,  // fmul d3, d1, d2
 		0xd53b4424,  // mrs x4, fpsr
@@ -570,8 +570,11 @@ void the_fp_environment_survives_a_refill()
 	std::uint64_t product = 1;
 	std::memcpy(&product, result.v2.cpu.vectors[3].bytes.data(), sizeof(product));
 	require(product == 0);
-	/* The unit with the load ran, through a refill, between legacy blocks. */
-	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.dispatches == 1);
+	/* The write of FPCR ends its unit, the branch the next, and the unit with
+	 * the load ran through a refill. */
+	require_v2_ran(result.v2, words.size() - 1);
+	require(result.v2.v2_counts.units == 3 && result.v2.v2_counts.dispatches == 3);
+	require(result.v2.v2_counts.refills >= 1);
 }
 
 /* The words of a program that stores a new instruction and reaches it. */
