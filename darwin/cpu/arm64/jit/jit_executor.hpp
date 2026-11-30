@@ -34,6 +34,20 @@ struct JitExecutorDiagnosticsOptions final {
 	std::optional<std::size_t> indirect_link_capacity;
 	/* Caps the saved-word arena, in words, the same way. */
 	std::optional<std::size_t> saved_word_capacity;
+	/* Caps the v2 backend's tables of units and of links the same way. */
+	std::optional<std::size_t> v2_unit_capacity;
+	std::optional<std::size_t> v2_edge_capacity;
+	/* False runs the v2 backend's units unlinked: the dispatcher makes no
+	 * link and trains no entry of the table of indirect targets, so every
+	 * unit is entered by a dispatch (a count of the entries into a kind of
+	 * unit is then a count of its executions). */
+	bool v2_links{true};
+	/* Called by the v2 backend just before it reads the history of code
+	 * changes to bring a link context up to date: after the dispatch's own
+	 * read for the legacy links, which another vCPU's publication may
+	 * follow. A test makes that publication here. */
+	void (*before_v2_history_read)(void *){};
+	void *before_v2_history_read_context{};
 };
 
 struct JitCacheValidationDiagnostics final {
@@ -92,6 +106,9 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_words{};
 	std::uint64_t v2_dispatches{};
 	std::uint64_t v2_handoffs_zero_length{};
+	/* Of the zero-length handoffs, those at an SVC: the word a program
+	 * that no longer traps ends on, which v2 does not lower. */
+	std::uint64_t v2_handoffs_zero_length_svc{};
 	std::uint64_t v2_handoffs_refused{};
 	std::uint64_t v2_handoffs_sme{};
 	std::uint64_t v2_handoffs_step{};
@@ -107,6 +124,40 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_memory_units{};
 	std::uint64_t v2_refills{};
 	std::uint64_t v2_terminals{};
+	/* The units compiled that are a fused exclusive run, and the entries
+	 * into them (a cache hit included); a run that went as a tracked
+	 * variant or as a single instruction is not an entry. */
+	std::uint64_t v2_exclusive_runs{};
+	std::uint64_t v2_exclusive_run_entries{};
+	/* The links between v2 units: sites patched to branch, and the links
+	 * refused (the target needs more than the source sets up, is of another
+	 * mode, is out of reach of a branch, or the word could not be written).
+	 * link_site_exits is the dispatches that came from an unlinked site,
+	 * which the first traversal of a site is, and indirect_misses those from
+	 * an indirect branch's miss. A cache recycles because the table of links
+	 * (edge_pool_resets) or of units (unit_pool_resets) was full. A change to
+	 * guest code retires the units it touches with a ranged pass
+	 * (ranged_passes, units_retired) or, when it cannot be described, takes
+	 * all of the address space's links back (link_wipes); a cached block of a
+	 * retired unit is dropped when it is next looked up (retired_lookups).
+	 * indirect_clears is the entries a retirement cleared. The edges and
+	 * units the tables held, at most, are the high waters. */
+	std::uint64_t v2_links_made{};
+	std::uint64_t v2_link_refusals{};
+	std::uint64_t v2_link_site_exits{};
+	std::uint64_t v2_indirect_misses{};
+	std::uint64_t v2_indirect_trains{};
+	std::uint64_t v2_edge_pool_resets{};
+	std::uint64_t v2_unit_pool_resets{};
+	std::uint64_t v2_ranged_passes{};
+	std::uint64_t v2_units_retired{};
+	std::uint64_t v2_link_wipes{};
+	std::uint64_t v2_retired_lookups{};
+	std::uint64_t v2_indirect_clears{};
+	std::uint64_t v2_edge_high_water{};
+	std::uint64_t v2_unit_high_water{};
+	std::uint64_t v2_edge_capacity{};
+	std::uint64_t v2_unit_capacity{};
 };
 
 struct JitIndirectLinkDiagnostics final {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/jit_linking.hpp"
+#include "cpu/arm64/jit/v2/v2_links.hpp"
 #include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/jit_memory/executable_memory_testing.hpp"
 #include "require.hpp"
@@ -43,7 +44,11 @@
  *   refused-later  the kernel refuses after the preparation: the same, from the
  *                  first arena page that would have been given back;
  *   unwired        the kernel takes the wire with the entries: the owner wires
- *                  the region again, which costs twice, and says so once. */
+ *                  the region again, which costs twice, and says so once;
+ *   patched        a filled arena whose pages were all given back has one
+ *                  word of each page rewritten (the link patches of the v2
+ *                  backend): the pages those writes map are given back in
+ *                  batches, so the footprint grows by at most 512 KiB. */
 namespace {
 
 namespace jit_memory = ::uml::cpu::jit_memory;
@@ -366,6 +371,99 @@ struct Released {
 	return count;
 }
 
+/* Rewrites one word in each page of a filled arena, as links patch the
+ * exits of units a long while after they were stored. */
+int run_patched()
+{
+	struct sigaction fault {};
+	fault.sa_sigaction = on_fault;
+	fault.sa_flags = SA_SIGINFO;
+	sigemptyset(&fault.sa_mask);
+	(void)sigaction(SIGSEGV, &fault, nullptr);
+	(void)sigaction(SIGBUS, &fault, nullptr);
+	hooks::set_blessing(touch_every_page);
+	require(jit_memory::prepare_debugger_region(region_bytes) ==
+			jit_memory::RegionStatus::ready,
+		"the region was not prepared");
+	jit::ExecutableArena arena{4U * mib};
+	require(arena.valid(), "no arena for the patches");
+	/* `mov w0, #5; nop; ret; mov w0, #9; ret`, then nops: the nop is the
+	 * exit site of a unit, and a patch that branches over the first ret
+	 * selects the second return value. */
+	std::vector<std::uint32_t> words(255, 0xd503201fU);
+	words[0] = 0x52800000U | (5U << 5U);
+	words[2] = 0xd65f03c0U;
+	words[3] = 0x52800000U | (9U << 5U);
+	words[4] = 0xd65f03c0U;
+	constexpr std::uint32_t branch_over_the_ret = 0x1400'0002U;
+	std::vector<std::byte *> blocks;
+	for (std::size_t stored = 0; stored + kib < 4U * mib; stored += kib) {
+		void *code = arena.store(words);
+		require(code != nullptr && call(code) == 5,
+			"the arena did not take a block");
+		blocks.push_back(static_cast<std::byte *>(code));
+	}
+	const auto base = static_cast<const std::byte *>(arena.base());
+	/* The patches go through the v2 link state, as the executor's do, and it
+	 * gives the pages back when it resets. */
+	uml::cpu::arm64::jit::v2::LinkState links{4, 4, arena};
+	const auto writer = links.writer();
+	const auto before = footprint();
+	const auto asked_before = hooks::retirement_attempts();
+	/* One word of the first block of each of 235 pages: the arena gave back
+	 * the pages below its last chunk (about 240 of the 256), and each write
+	 * maps its page again. */
+	constexpr std::size_t wanted = 235;
+	std::size_t patched = 0;
+	std::size_t last_page = ~std::size_t{0};
+	std::vector<std::byte *> patched_blocks;
+	for (auto *block : blocks) {
+		if (patched == wanted)
+			break;
+		const auto page = static_cast<std::size_t>(block - base) / granule;
+		if (page == last_page)
+			continue;
+		last_page = page;
+		/* The nop of the block becomes a branch over its ret. */
+		require(writer.write(writer.self, block + 4, branch_over_the_ret),
+			"a word of the arena was not patched");
+		++patched;
+		patched_blocks.push_back(block);
+		require(call(block) == 9, "a patched block did not take its patch");
+	}
+	require(patched == wanted, "too few pages were patched");
+	/* The first pages' writable entries have been given back by now: their
+	 * patches are in the executable mapping all the same. */
+	for (auto *block : patched_blocks)
+		require(call(block) == 9,
+			"a patch was lost when its writable page was given back");
+	const auto grown = footprint() - before;
+	/* Fourteen batches of sixteen pages are given back, and eleven wait. */
+	require(hooks::retirement_attempts() - asked_before == 224,
+		"the patched pages were not given back in batches of sixteen");
+	/* Without the batches every page would hold its entry: patched * 16 KiB. */
+	require(grown <= 512U * kib,
+		"the pages the patches wrote were not given back");
+	/* The cache is cleared, which resets the link state, before the arena
+	 * resets. */
+	links.reset();
+	arena.reset();
+	/* The eleven that waited, and the chunk the fill had not given back. */
+	require(hooks::retirement_attempts() - asked_before == 224 + 11 + 1,
+		"a reset did not give back the pages that waited");
+	/* The footprint may fall below where it was: the reset also gives back
+	 * the last chunk the fill had not. */
+	const auto after = static_cast<std::int64_t>(footprint()) -
+			   static_cast<std::int64_t>(before);
+	require(after <= static_cast<std::int64_t>(512U * kib),
+		"a reset left the patched pages charged");
+	std::printf("%zu pages patched: footprint grew by %.2f MiB, %.2f MiB "
+		    "after the reset\n",
+		patched, static_cast<double>(grown) / mib,
+		static_cast<double>(after) / mib);
+	return EXIT_SUCCESS;
+}
+
 int run(Scenario scenario)
 {
 	struct sigaction fault {};
@@ -573,6 +671,11 @@ int main(int argc, char **argv)
 			scenario = Scenario::refused_later;
 		else if (argc > 1 && std::strcmp(argv[1], "unwired") == 0)
 			scenario = Scenario::unwired;
+		else if (argc > 1 && std::strcmp(argv[1], "patched") == 0) {
+			const auto status = run_patched();
+			std::puts("JIT debugger footprint tests passed");
+			return status;
+		}
 		else if (argc > 1)
 			return std::fprintf(stderr, "unknown scenario %s\n", argv[1]),
 			       EXIT_FAILURE;

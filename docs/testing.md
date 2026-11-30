@@ -1558,9 +1558,10 @@ blocker in every one of them.
   the legacy backend, and requires equal outcomes. The lane's v2 engine is an
   executor with diagnostics, whose own counts must show a unit entered where
   the entry word lowers, so a lane that ran the legacy backend fails. For a
-  pinned plain access of each form v2 lowers, the runtime's own counts must
-  show a unit with a memory access entered and no terminal exit or tracked
-  handoff, so a lane whose accesses all ran on the legacy helper fails;
+  pinned plain access of each form v2 lowers, and a pinned exclusive run, the
+  runtime's own counts must show a unit with a memory access entered (a run:
+  one the compiler fused) and no terminal exit or tracked handoff, so a lane
+  whose accesses all ran on the legacy helper fails;
   `arm64-instruction-corpus-jit-v2-forced-legacy` makes the first so and passes
   only when the lane fails for that reason.
 - `arm64-instruction-corpus` runs the generated A64 corpus through both

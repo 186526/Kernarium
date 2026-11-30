@@ -19,7 +19,10 @@
  *
  * A unit leaves by a branch to one of the exit entries of its slab's thunk
  * copy with the guest PC to resume at in x26 and its refund added to the
- * budget. The thunk is one run of position-independent code with no literal:
+ * budget. Two exits also note how the unit left, for the executor that
+ * enters the next unit: the link exit (x27 = the patch word of the exit
+ * site, stored in the context) and the indirect exit (a miss in the table of
+ * targets, stored in the context). The thunk is one run of position-independent code with no literal:
  * the C++ it calls is reached through the RuntimeContext in the frame.
  *
  * A memory access that misses the TLB leaves for the thunk's mem_slow entry
@@ -68,8 +71,40 @@
 	stp	x6, x7, [x28, #(28 * 8)]
 	.endmacro
 
-/* The host's registers and frame back, and the packed result (x0) returned. */
+/* x28 = CpuState *: the guest's vector file back to it, when the unit holds
+ * it in q0-q31. Clobbers x9. */
+	.macro	V2_STORE_VECTORS
+	ldr	x9, [sp, #UML_V2_SLOT_FLAGS]
+	tbz	x9, #0, 1f
+	stp	q0, q1, [x28, #(UML_GADGET_CPU_V0 + 0 * 16)]
+	stp	q2, q3, [x28, #(UML_GADGET_CPU_V0 + 2 * 16)]
+	stp	q4, q5, [x28, #(UML_GADGET_CPU_V0 + 4 * 16)]
+	stp	q6, q7, [x28, #(UML_GADGET_CPU_V0 + 6 * 16)]
+	stp	q8, q9, [x28, #(UML_GADGET_CPU_V0 + 8 * 16)]
+	stp	q10, q11, [x28, #(UML_GADGET_CPU_V0 + 10 * 16)]
+	stp	q12, q13, [x28, #(UML_GADGET_CPU_V0 + 12 * 16)]
+	stp	q14, q15, [x28, #(UML_GADGET_CPU_V0 + 14 * 16)]
+	stp	q16, q17, [x28, #(UML_GADGET_CPU_V0 + 16 * 16)]
+	stp	q18, q19, [x28, #(UML_GADGET_CPU_V0 + 18 * 16)]
+	stp	q20, q21, [x28, #(UML_GADGET_CPU_V0 + 20 * 16)]
+	stp	q22, q23, [x28, #(UML_GADGET_CPU_V0 + 22 * 16)]
+	stp	q24, q25, [x28, #(UML_GADGET_CPU_V0 + 24 * 16)]
+	stp	q26, q27, [x28, #(UML_GADGET_CPU_V0 + 26 * 16)]
+	stp	q28, q29, [x28, #(UML_GADGET_CPU_V0 + 28 * 16)]
+	stp	q30, q31, [x28, #(UML_GADGET_CPU_V0 + 30 * 16)]
+1:
+	.endm
+
+/* The host's registers and frame back, and the packed result (x0) returned.
+ * The caller's d8-d15 first, when the unit held the guest's vectors. */
 	.macro	V2_LEAVE
+	ldr	x9, [sp, #UML_V2_SLOT_FLAGS]
+	tbz	x9, #0, 1f
+	ldp	d8, d9, [sp, #UML_V2_SLOT_D8 + 0]
+	ldp	d10, d11, [sp, #UML_V2_SLOT_D8 + 16]
+	ldp	d12, d13, [sp, #UML_V2_SLOT_D8 + 32]
+	ldp	d14, d15, [sp, #UML_V2_SLOT_D8 + 48]
+1:
 	ldp	x19, x20, [sp, #UML_V2_SLOT_HOST + 0]
 	ldp	x21, x22, [sp, #UML_V2_SLOT_HOST + 16]
 	ldp	x23, x24, [sp, #UML_V2_SLOT_HOST + 32]
@@ -95,6 +130,36 @@ _uml_arm64_jit_v2_enter:
 	stp	x27, x28, [sp, #UML_V2_SLOT_HOST + 64]
 	stp	x0, x4, [sp, #UML_V2_SLOT_CPU]
 	str	x5, [sp, #UML_V2_SLOT_CTX]
+	/* The table an indirect branch probes, and the tag of its keys. */
+	ldp	x6, x7, [x5, #UML_V2_CTX_ITAB]
+	stp	x6, x7, [sp, #UML_V2_SLOT_ITAB]
+	/* The unit holds the guest's vectors in q0-q31 when the context says
+	 * so: the caller's d8-d15 are kept first, and every exit stores the
+	 * file back. */
+	ldr	x6, [x5, #UML_V2_CTX_FLAGS]
+	str	x6, [sp, #UML_V2_SLOT_FLAGS]
+	tbz	x6, #0, 1f
+	stp	d8, d9, [sp, #UML_V2_SLOT_D8 + 0]
+	stp	d10, d11, [sp, #UML_V2_SLOT_D8 + 16]
+	stp	d12, d13, [sp, #UML_V2_SLOT_D8 + 32]
+	stp	d14, d15, [sp, #UML_V2_SLOT_D8 + 48]
+	ldp	q0, q1, [x0, #(UML_GADGET_CPU_V0 + 0 * 16)]
+	ldp	q2, q3, [x0, #(UML_GADGET_CPU_V0 + 2 * 16)]
+	ldp	q4, q5, [x0, #(UML_GADGET_CPU_V0 + 4 * 16)]
+	ldp	q6, q7, [x0, #(UML_GADGET_CPU_V0 + 6 * 16)]
+	ldp	q8, q9, [x0, #(UML_GADGET_CPU_V0 + 8 * 16)]
+	ldp	q10, q11, [x0, #(UML_GADGET_CPU_V0 + 10 * 16)]
+	ldp	q12, q13, [x0, #(UML_GADGET_CPU_V0 + 12 * 16)]
+	ldp	q14, q15, [x0, #(UML_GADGET_CPU_V0 + 14 * 16)]
+	ldp	q16, q17, [x0, #(UML_GADGET_CPU_V0 + 16 * 16)]
+	ldp	q18, q19, [x0, #(UML_GADGET_CPU_V0 + 18 * 16)]
+	ldp	q20, q21, [x0, #(UML_GADGET_CPU_V0 + 20 * 16)]
+	ldp	q22, q23, [x0, #(UML_GADGET_CPU_V0 + 22 * 16)]
+	ldp	q24, q25, [x0, #(UML_GADGET_CPU_V0 + 24 * 16)]
+	ldp	q26, q27, [x0, #(UML_GADGET_CPU_V0 + 26 * 16)]
+	ldp	q28, q29, [x0, #(UML_GADGET_CPU_V0 + 28 * 16)]
+	ldp	q30, q31, [x0, #(UML_GADGET_CPU_V0 + 30 * 16)]
+1:
 	mov	x25, x1
 	mov	x24, x3
 	mov	x26, x2
@@ -136,6 +201,17 @@ _uml_arm64_jit_v2_enter:
 	.private_extern _uml_arm64_jit_v2_thunk
 	.globl	_uml_arm64_jit_v2_thunk
 _uml_arm64_jit_v2_thunk:
+/* x26 = the guest PC, x27 = the patch word of the site the unit left by. */
+Lv2_exit_link:
+	ldr	x28, [sp, #UML_V2_SLOT_CTX]
+	str	x27, [x28, #UML_V2_CTX_SITE]
+	b	Lv2_exit_continued
+/* x26 = the guest PC the indirect branch named. */
+Lv2_exit_indirect:
+	ldr	x28, [sp, #UML_V2_SLOT_CTX]
+	mov	x27, #1
+	str	x27, [x28, #UML_V2_CTX_INDIRECT]
+	b	Lv2_exit_continued
 Lv2_exit_system_call:
 	mov	w27, #UML_GADGET_EVENT_SYSCALL
 	b	Lv2_exit
@@ -154,6 +230,7 @@ Lv2_exit:
 	ldr	x28, [sp, #UML_V2_SLOT_CPU]
 	str	x26, [x28, #UML_GADGET_CPU_PC]
 	V2_STORE_REGISTERS
+	V2_STORE_VECTORS
 	/* retired = b0 - budget, with the event under it. */
 	ldr	x0, [sp, #UML_V2_SLOT_B0]
 	sub	x0, x0, x24
@@ -260,6 +337,7 @@ Lv2_mem_terminal:
 	ldr	x28, [sp, #UML_V2_SLOT_CPU]
 	str	x26, [x28, #UML_GADGET_CPU_PC]
 	V2_STORE_REGISTERS
+	V2_STORE_VECTORS
 	ldr	x2, [sp, #UML_V2_SLOT_SITE]
 	ldr	x3, [sp, #UML_V2_SLOT_CTX]
 	mov	x0, x28
@@ -287,3 +365,5 @@ _uml_arm64_jit_v2_thunk_layout:
 	.long	Lv2_exit_illegal - _uml_arm64_jit_v2_thunk
 	.long	Lv2_exit_breakpoint - _uml_arm64_jit_v2_thunk
 	.long	Lv2_mem_slow - _uml_arm64_jit_v2_thunk
+	.long	Lv2_exit_link - _uml_arm64_jit_v2_thunk
+	.long	Lv2_exit_indirect - _uml_arm64_jit_v2_thunk

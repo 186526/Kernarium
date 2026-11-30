@@ -78,6 +78,67 @@ namespace encode {
 	       (rn << 5U) | rd;
 }
 
+/* LDR and STR of x[rt] or w[rt] at [x[rn], #offset]: offset a multiple of the
+ * size, at most 4095 of them. */
+[[nodiscard]] constexpr std::uint32_t load_x(unsigned rt, unsigned rn,
+					     unsigned offset) noexcept
+{
+	return 0xf940'0000U | ((offset / 8U) << 10U) | (rn << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t store_x(unsigned rt, unsigned rn,
+					      unsigned offset) noexcept
+{
+	return 0xf900'0000U | ((offset / 8U) << 10U) | (rn << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t load_w(unsigned rt, unsigned rn,
+					     unsigned offset) noexcept
+{
+	return 0xb940'0000U | ((offset / 4U) << 10U) | (rn << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t store_w(unsigned rt, unsigned rn,
+					      unsigned offset) noexcept
+{
+	return 0xb900'0000U | ((offset / 4U) << 10U) | (rn << 5U) | rt;
+}
+
+/* w[rd] = w[rn] & w[rm]; x[rd] = x[rn] - x[rm]. */
+[[nodiscard]] constexpr std::uint32_t and_w(unsigned rd, unsigned rn,
+					    unsigned rm) noexcept
+{
+	return 0x0a00'0000U | (rm << 16U) | (rn << 5U) | rd;
+}
+
+[[nodiscard]] constexpr std::uint32_t sub_x(unsigned rd, unsigned rn,
+					    unsigned rm) noexcept
+{
+	return 0xcb00'0000U | (rm << 16U) | (rn << 5U) | rd;
+}
+
+/* x[rd] = x[rn] & ~63, rn the zero register for 31. */
+[[nodiscard]] constexpr std::uint32_t and_clear_low_six(unsigned rd,
+							unsigned rn) noexcept
+{
+	return 0x927a'e400U | (rn << 5U) | rd;
+}
+
+/* STP xzr, xzr, [x[rn], #offset], offset a multiple of 8 (-512..504). */
+[[nodiscard]] constexpr std::uint32_t store_zero_pair(unsigned rn,
+						      int offset) noexcept
+{
+	return 0xa900'7c1fU |
+	       ((static_cast<std::uint32_t>(offset / 8) & 0x7fU) << 15U) |
+	       (rn << 5U);
+}
+
+/* CBZ x[rt], with the displacement left to a fixup. */
+[[nodiscard]] constexpr std::uint32_t compare_zero(unsigned rt) noexcept
+{
+	return 0xb400'0000U | rt;
+}
+
 /* x[rd] = x[rn] ^ (x[rm] >> shift). */
 [[nodiscard]] constexpr std::uint32_t eor_shifted_right(
 	unsigned rd, unsigned rn, unsigned rm, unsigned shift) noexcept
@@ -92,6 +153,12 @@ namespace encode {
 	return 0x9240'0c00U | (rn << 5U) | rd;
 }
 
+/* x[rd] = x[rn] & ((1 << bits) - 1), for 1 <= bits <= 63. */
+[[nodiscard]] constexpr std::uint32_t and_low_bits(unsigned rd, unsigned rn,
+						   unsigned bits) noexcept
+{
+	return 0x9240'0000U | ((bits - 1U) << 10U) | (rn << 5U) | rd;
+}
 /* LDP x[rt], x[rt2], [x[rn], #offset], offset a multiple of 8 (-512..504). */
 [[nodiscard]] constexpr std::uint32_t load_pair(unsigned rt, unsigned rt2,
 						unsigned rn,
@@ -140,7 +207,31 @@ namespace encode {
 	return 0x3700'0000U | ((bit >> 5U) << 31U) | ((bit & 31U) << 19U) | rt;
 }
 
+/* x[rd] = x[rn] | x[rm]. */
+[[nodiscard]] constexpr std::uint32_t orr_x(unsigned rd, unsigned rn,
+					    unsigned rm) noexcept
+{
+	return 0xaa00'0000U | (rm << 16U) | (rn << 5U) | rd;
+}
+
+/* BR x[rn]. */
+[[nodiscard]] constexpr std::uint32_t branch_register(unsigned rn) noexcept
+{
+	return 0xd61f'0000U | (rn << 5U);
+}
+
+/* ADR x[rd], the word `words` before this one (a negative or zero distance
+ * of at most a megabyte). */
+[[nodiscard]] constexpr std::uint32_t address_behind(unsigned rd,
+						     unsigned words) noexcept
+{
+	const auto bytes = static_cast<std::uint32_t>(-static_cast<int>(4U * words)) &
+			   0x1f'ffffU;
+	return 0x1000'0000U | ((bytes & 3U) << 29U) | ((bytes >> 2U) << 5U) | rd;
+}
+
 inline constexpr std::uint32_t branch = 0x1400'0000U;
+inline constexpr std::uint32_t nop = 0xd503'201fU;
 
 } // namespace encode
 
@@ -157,6 +248,12 @@ struct SiteRecord final {
 	bool write{};
 	bool sp_base{};
 	std::uint8_t span{};
+	/* The alignment an ordered or atomic access needs to be served by its
+	 * translation, 1 for no requirement. */
+	std::uint8_t align{1};
+	/* The stub has no label to go on at: whatever reaches it leaves
+	 * through the terminal exit, a refill never resumes it. */
+	bool terminal_only{};
 };
 
 inline constexpr std::uint16_t no_word = 0xffff;
@@ -209,6 +306,32 @@ public:
 	{
 		store_mask_ |= std::uint64_t{1} << index;
 	}
+	/* Whether the unit holds a word that reads or writes the guest's vector
+	 * file or its FP status: it runs with the vectors in q0-q31 (the
+	 * context's flags) and the dispatcher makes CpuState's vectors current
+	 * first. Whether it needs the guest's FP environment live in the host's
+	 * registers as well, which every word that computes in floating point
+	 * or saturates does. */
+	[[nodiscard]] bool uses_vectors() const noexcept { return vectors_; }
+	[[nodiscard]] bool uses_fp_environment() const noexcept
+	{
+		return fp_environment_;
+	}
+	/* Whether the unit puts guest registers or flags back from CpuState on a
+	 * path out (a fused exclusive run's side exit): CpuState is where a
+	 * dispatch left them, so only a dispatch may enter the unit, not a link
+	 * or an indirect hit. */
+	[[nodiscard]] bool restores_entry_state() const noexcept
+	{
+		return restores_entry_state_;
+	}
+	void note_restores_entry_state() noexcept { restores_entry_state_ = true; }
+	void note_vectors() noexcept { vectors_ = true; }
+	void note_fp_environment() noexcept
+	{
+		vectors_ = true;
+		fp_environment_ = true;
+	}
 	/* The cold stubs finish() emitted, in the order of their words. */
 	[[nodiscard]] std::span<const SiteRecord> sites() const noexcept
 	{
@@ -239,12 +362,26 @@ public:
 	void exit(ExitKind kind, std::uint32_t index,
 		  std::uint64_t target = 0) noexcept;
 	void exit_register(ExitKind kind, std::uint32_t index) noexcept;
+	/* A leaving exit that a link can patch (ExitKind::end and conditional, to
+	 * a target that is a constant): its refund, then a `nop` that becomes a
+	 * branch to the target's unit, then the exit of exit() that names the
+	 * site in x27 and goes to the thunk's link exit. */
+	void link_exit(ExitKind kind, std::uint32_t index,
+		       std::uint64_t target) noexcept;
+	/* A leaving indirect branch through the host register `host` (not a
+	 * scratch register, and not one that is written before the branch): the
+	 * probe of the table of targets, the branch to what it names, and, on a
+	 * miss, the exit with the target as the PC and the miss noted. */
+	void exit_indirect(ExitKind kind, std::uint32_t index,
+			   unsigned host) noexcept;
 
 	/* Records the cold stub of a memory access: the conditional branches at
-	 * words `first` and `second` (`second` is no_word for one) both leave
-	 * for it. finish() emits the stub and aims the branches at it. */
+	 * words `first`, `second` and `third` (each but the first is no_word
+	 * for none) all leave for it. finish() emits the stub and aims the
+	 * branches at it. */
 	void add_site(std::uint16_t first, std::uint16_t second,
-		      const SiteRecord &site) noexcept;
+		      const SiteRecord &site,
+		      std::uint16_t third = no_word) noexcept;
 
 	/* Ends the unit with the budget exit its charge leaves for, and the
 	 * cold stubs. */
@@ -256,6 +393,7 @@ private:
 	struct PendingSite final {
 		std::uint16_t first{};
 		std::uint16_t second{};
+		std::uint16_t third{no_word};
 		SiteRecord site{};
 	};
 
@@ -270,6 +408,9 @@ private:
 	std::uint64_t store_mask_{};
 	std::size_t length_{};
 	bool tbi_{};
+	bool vectors_{};
+	bool fp_environment_{};
+	bool restores_entry_state_{};
 	bool failed_{true};
 };
 

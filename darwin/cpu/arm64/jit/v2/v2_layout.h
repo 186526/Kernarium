@@ -13,8 +13,14 @@
  *   +96   the host's x19-x28
  *   +176  the RuntimeContext * of the executor (v2_runtime.hpp)
  *   +184  the MemSite * a terminal exit of a memory site is running
+ *   +192  the context's flags the unit was entered with
+ *   +200  a word a unit may spill (an exclusive run keeps the write
+ *         translation's delta there)
+ *   +208  the base of the indirect-target table and the dispatch's tag in
+ *         its keys (a pair, which an indirect branch's probe loads at once)
+ *   +224  the caller's d8-d15, while the unit holds the guest's vectors
  */
-#define UML_V2_FRAME_BYTES 192
+#define UML_V2_FRAME_BYTES 288
 #define UML_V2_SLOT_CPU 16
 #define UML_V2_SLOT_B0 24
 #define UML_V2_SLOT_GUEST 32
@@ -22,11 +28,26 @@
 #define UML_V2_GUEST_SLOTS 8
 #define UML_V2_SLOT_CTX 176
 #define UML_V2_SLOT_SITE 184
+#define UML_V2_SLOT_FLAGS 192
+#define UML_V2_SLOT_SPILL 200
+#define UML_V2_SLOT_ITAB 208
+#define UML_V2_SLOT_TAG 216
+#define UML_V2_SLOT_D8 224
 
 /* The two entries of the RuntimeContext the thunk calls (v2_runtime.hpp
  * checks them), and the fields of a MemSite its terminal exit reads. */
 #define UML_V2_CTX_REFILL 0
 #define UML_V2_CTX_TERMINAL 8
+#define UML_V2_CTX_FLAGS 16
+/* The table of indirect targets and the tag of the dispatch (copied into the
+ * frame at entry), the patch word of the link site a unit left through, and
+ * whether it left through an indirect branch's miss (the exits write them). */
+#define UML_V2_CTX_ITAB 24
+#define UML_V2_CTX_TAG 32
+#define UML_V2_CTX_SITE 40
+#define UML_V2_CTX_INDIRECT 48
+/* The context's flags: the unit holds the guest's vector file in q0-q31. */
+#define UML_V2_FLAG_VECTORS 1
 #define UML_V2_SITE_PC 0
 #define UML_V2_SITE_REFUND 8
 

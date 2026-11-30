@@ -2,7 +2,11 @@
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/arm64/jit/v2/v2_exclusive.hpp"
+#include "cpu/arm64/jit/v2/v2_fp.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
+#include "cpu/arm64/jit/v2/v2_system.hpp"
+#include "cpu/host_capabilities.hpp"
 
 #include <array>
 #include <optional>
@@ -37,6 +41,10 @@ enum class Kind : std::uint8_t {
 	branch_register,
 	branch_register_link,
 	memory,
+	fp_data,
+	/* A system word, and one that ends its unit (MSR FPCR). */
+	system,
+	system_end,
 };
 
 struct Decoded final {
@@ -44,6 +52,10 @@ struct Decoded final {
 	Shape shape;
 	/* The access, for Kind::memory. */
 	MemoryForm memory{};
+	/* The word, for Kind::fp_data. */
+	FpForm fp{};
+	/* The word, for Kind::system and Kind::system_end. */
+	SystemForm system{};
 };
 
 [[nodiscard]] constexpr bool wide(std::uint32_t word) noexcept
@@ -195,16 +207,24 @@ struct Decoded final {
 		return Decoded{Kind::branch_register, {.rn = z}};
 	if ((word & 0xffff'fc1fU) == 0xd63f'0000U)
 		return Decoded{Kind::branch_register_link, {.rn = z}};
+	/* Barriers and the system registers v2 lowers. */
+	if (const auto form = decode_system(word))
+		return Decoded{form->ends_unit() ? Kind::system_end : Kind::system,
+			       {}, {}, {}, *form};
 	/* Integer loads and stores. */
 	if (const auto form = decode_memory(word))
 		return Decoded{Kind::memory, {}, *form};
+	/* Floating-point and Advanced SIMD data processing. */
+	if (const auto form = decode_fp(word, ::uml::cpu::host_capabilities()))
+		return Decoded{Kind::fp_data, {}, {}, *form};
 	return std::nullopt;
 }
 
 [[nodiscard]] constexpr bool is_branch(Kind kind) noexcept
 {
 	return kind != Kind::data_processing && kind != Kind::pc_relative &&
-	       kind != Kind::memory;
+	       kind != Kind::memory && kind != Kind::fp_data &&
+	       kind != Kind::system;
 }
 
 /* The guest registers that live in the frame (x18, x23-x29). */
@@ -336,9 +356,9 @@ void lower_conditional_exits(UnitBuilder &unit, std::uint32_t native,
 			     std::uint64_t pc, std::uint64_t target) noexcept
 {
 	const auto taken = unit.emit_forward(native, kind);
-	unit.exit(ExitKind::end, index, pc + 4U);
+	unit.link_exit(ExitKind::end, index, pc + 4U);
 	unit.bind_forward(taken);
-	unit.exit(ExitKind::conditional, index, target);
+	unit.link_exit(ExitKind::conditional, index, target);
 }
 
 void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
@@ -353,7 +373,7 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 				     detail::sign_extend(word & 0x03ff'ffffU, 26) * 4);
 		if (decoded.kind == Kind::branch_link)
 			unit.load_constant(30, pc + 4U);
-		unit.exit(ExitKind::end, index, target);
+		unit.link_exit(ExitKind::end, index, target);
 		return;
 	}
 	case Kind::branch_conditional: {
@@ -387,7 +407,17 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::branch_register:
 	case Kind::branch_register_link: {
 		const unsigned rn = (word >> 5) & 31U;
-		/* The target is read before BLR writes the link register. */
+		const bool links = decoded.kind == Kind::branch_register_link;
+		/* A target in a host register that BLR leaves alone is probed in
+		 * the table of indirect targets, in place; any other is moved to
+		 * scratch0 first (it is read before BLR writes the link register)
+		 * and left to the dispatcher. */
+		if (guest_in_host(rn) && !(links && rn == 30U)) {
+			if (links)
+				unit.load_constant(30, pc + 4U);
+			unit.exit_indirect(ExitKind::end, index, rn);
+			return;
+		}
 		if (rn == 31U)
 			unit.emit(encode::move_x(scratch0, 31));
 		else if (is_virtual(rn))
@@ -402,6 +432,9 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::data_processing:
 	case Kind::pc_relative:
 	case Kind::memory:
+	case Kind::fp_data:
+	case Kind::system:
+	case Kind::system_end:
 		break;
 	}
 	unit.fail();
@@ -422,6 +455,9 @@ bool ends_unit(std::uint32_t word) noexcept
 
 std::size_t unit_length(std::span<const std::uint32_t> words) noexcept
 {
+	/* A load-exclusive that begins an exclusive run is the unit of the run. */
+	if (const auto run = decode_exclusive_run(words))
+		return run->length;
 	std::size_t length = 0;
 	while (length < words.size() && length < maximum_unit_instructions) {
 		const auto decoded = decode(words[length]);
@@ -439,6 +475,12 @@ void lower_unit(UnitBuilder &unit,
 {
 	if (words.size() != unit.length()) {
 		unit.fail();
+		return;
+	}
+	if (const auto run = decode_exclusive_run(words);
+	    run && run->length == words.size()) {
+		lower_exclusive_run(unit, words, *run);
+		unit.finish();
 		return;
 	}
 	bool ended = false;
@@ -459,6 +501,16 @@ void lower_unit(UnitBuilder &unit,
 		case Kind::memory:
 			lower_memory(unit, words[index], decoded->memory, index);
 			break;
+		case Kind::fp_data:
+			lower_fp(unit, words[index], decoded->fp);
+			break;
+		case Kind::system:
+			lower_system(unit, words[index], decoded->system, index);
+			break;
+		case Kind::system_end:
+			lower_system(unit, words[index], decoded->system, index);
+			ended = true;
+			break;
 		default:
 			lower_branch(unit, words[index], *decoded, index);
 			ended = true;
@@ -466,9 +518,9 @@ void lower_unit(UnitBuilder &unit,
 		}
 	}
 	if (!ended)
-		unit.exit(ExitKind::end,
-			  static_cast<std::uint32_t>(words.size() - 1),
-			  unit.pc() + 4U * words.size());
+		unit.link_exit(ExitKind::end,
+			       static_cast<std::uint32_t>(words.size() - 1),
+			       unit.pc() + 4U * words.size());
 	unit.finish();
 }
 

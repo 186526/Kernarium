@@ -513,7 +513,12 @@ set(_uml_cpu_jit_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/jit_tlb_translate.S
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_compiler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_fixups.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_fp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_system.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_exclusive.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_memory.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_patch_table.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_indirect.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_runtime.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_trampolines.S
     ${CMAKE_CURRENT_SOURCE_DIR}/arm64/jit/v2/v2_unit.cpp
@@ -615,7 +620,9 @@ if(UML_BUILD_UNIT_TESTS)
     # (uml_cpu_executable_memory_region_test) instead of its macOS window.
     _uml_add_cpu_objects(uml_arm64_jit_arena_region_test native
         arm64/jit/jit_arena.cpp
-        arm64/jit/jit_linking.cpp)
+        arm64/jit/jit_linking.cpp
+        arm64/jit/v2/v2_indirect.cpp
+        arm64/jit/v2/v2_patch_table.cpp)
 endif()
 
 # The gadget executor with SLOTS cache slots; ARGN adds definitions after the

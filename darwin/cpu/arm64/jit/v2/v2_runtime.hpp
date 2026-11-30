@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -46,6 +47,10 @@ struct MemSite final {
 	 * covers (a pair's two registers included). */
 	bool write{};
 	std::uint8_t span{};
+	/* The alignment its address needs for the translation to serve it: an
+	 * ordered or atomic access that is not aligned is the helper's, which
+	 * raises its alignment fault, whatever the page holds. */
+	std::uint8_t align{1};
 	/* The access is through SP, whose alignment the stub is also reached
 	 * for: a misaligned SP is the terminal exit with no refill. */
 	bool sp_base{};
@@ -98,6 +103,7 @@ private:
 };
 
 struct RuntimeContext;
+struct LinkState;
 
 /* What a refill returns: where to resume and the host address less the
  * address, or no label and the site the terminal exit runs. */
@@ -125,7 +131,8 @@ struct ContextEntries final {
 	 * alignment fault, as the legacy decoder gives it. Returns
 	 * pack_jit_result(event, retired) for the instruction alone. */
 	std::uint64_t (*terminal)(::uml::cpu::arm64::CpuState *,
-				  ::uml::memory::Tlb *, const MemSite *) noexcept;
+				  ::uml::memory::Tlb *, const MemSite *,
+				  RuntimeContext *) noexcept;
 };
 
 static_assert(offsetof(ContextEntries, refill) == UML_V2_CTX_REFILL);
@@ -140,13 +147,40 @@ inline constexpr std::size_t default_site_capacity = std::size_t{1} << 16;
 struct RuntimeContext final {
 	explicit RuntimeContext(
 		std::size_t site_capacity = default_site_capacity) noexcept;
+	~RuntimeContext();
+	RuntimeContext(const RuntimeContext &) = delete;
+	RuntimeContext &operator=(const RuntimeContext &) = delete;
 
 	ContextEntries entries;
+	/* How the next unit is entered (UML_V2_FLAG_*), set before each run. */
+	std::uint64_t flags{};
+	/* The table of indirect targets the next unit probes and the tag of its
+	 * keys, set before each run (a context with no links probes a table that
+	 * names nothing). The entry also written by the exits: the patch word of
+	 * the link site the unit left through, and whether it left through an
+	 * indirect branch that missed; the executor clears both before each run. */
+	const IndirectEntry *itab{empty_indirect_table()};
+	std::uint64_t tag{std::uint64_t{1} << 51U};
+	const void *site{};
+	std::uint64_t indirect_miss{};
+	/* The word of an atomic that a terminal exit left to the dispatcher
+	 * (Helper::exclusive), or zero: the dispatcher runs it once the unit's
+	 * publication has ended, and clears it before each unit. */
+	std::uint32_t deferred_exclusive{};
 	SiteTable sites;
 	UnitBuilder unit;
+	/* The links between units, which the executor makes (null for a context
+	 * that only runs units one at a time). */
+	std::unique_ptr<LinkState> links;
 };
 
 static_assert(offsetof(RuntimeContext, entries) == 0);
+static_assert(offsetof(RuntimeContext, flags) == UML_V2_CTX_FLAGS);
+static_assert(UML_V2_CTX_FLAGS == sizeof(ContextEntries));
+static_assert(offsetof(RuntimeContext, itab) == UML_V2_CTX_ITAB);
+static_assert(offsetof(RuntimeContext, tag) == UML_V2_CTX_TAG);
+static_assert(offsetof(RuntimeContext, site) == UML_V2_CTX_SITE);
+static_assert(offsetof(RuntimeContext, indirect_miss) == UML_V2_CTX_INDIRECT);
 
 /* Makes `arena` a v2 arena: slabs of slab_bytes, each with the thunks. */
 inline void use_slabs(jit::detail::ExecutableArena &arena) noexcept

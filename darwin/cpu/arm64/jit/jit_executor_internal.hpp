@@ -330,12 +330,43 @@ private:
   struct ThreadCells;
   [[nodiscard]] Event run_v2_block(CpuState &cpu, StaticGuestMemory &memory,
                                    const ThreadCells &cells,
-                                   CompiledBlock &block, bool one_block,
+                                   CompiledBlock &block,
+                                   unsigned long generation,
+                                   std::uint64_t code_changes,
+                                   std::uint64_t block_key, bool one_block,
                                    std::size_t &executed);
+  /* The links between v2 units. The dispatcher alone writes them, outside
+   * any unit: v2_prepare_dispatch runs before a dispatch looks anything up
+   * (it recycles the cache when a table of links was full, and brings the
+   * address space's links up to date with the guest's code, retiring the
+   * units a change touched), v2_prepare_entry before a unit is entered (it
+   * links the site the last unit left by to this one, or trains the table of
+   * indirect targets, if the run is the one the exit led to), and
+   * v2_note_exit after (it keeps how the unit left). A retired unit is
+   * dead, and its cached block is dropped at its next lookup. */
+  void v2_prepare_dispatch(unsigned long generation, std::uint64_t code_changes);
+  void v2_sync_links(unsigned long generation, std::uint64_t code_changes);
+  /* Restores the patches of every link context that legacy has given to
+   * another address space since the last look (not the selected one, which
+   * v2_sync_links brings up to date), and drops its tags and entries: its
+   * owner is gone, as the legacy records of it are. */
+  void v2_forget_displaced_contexts() noexcept;
+  [[nodiscard]] bool v2_unit_dead(const CompiledBlock &block) const noexcept;
+  void v2_prepare_entry(CpuState &cpu, unsigned long generation,
+                        std::uint64_t code_changes, std::uint64_t block_key,
+                        const CompiledBlock &block);
+  void v2_note_exit(CpuState &cpu, unsigned long generation,
+                    std::uint64_t code_changes, const CompiledBlock &block);
+  /* Makes CpuState's vectors current and the FP environment live for a unit
+   * that holds SIMD or FP words, and tells the trampoline whether to load
+   * them. */
+  void prepare_v2_fp_state(CpuState &cpu, const CompiledBlock &block);
   /* The two ways a v2 block runs: the unit itself, and the legacy backend's
    * tracked variant of its words (run_v2_block publishes the block's stores
    * as the legacy path does, and a reservation held by any vCPU tracks them). */
   [[nodiscard]] Event enter_v2_unit(CpuState &cpu, CompiledBlock &block,
+                                    unsigned long generation,
+                                    std::uint64_t code_changes,
                                     bool one_block, std::size_t &executed);
   [[nodiscard]] Event enter_v2_tracked(CpuState &cpu, CompiledBlock &block,
                                        JitFunction tracked,
@@ -502,6 +533,12 @@ private:
   /* The code of the v2 units that hold a memory access: what the count of
    * v2_memory_units asks of a unit it enters. */
   std::unordered_set<std::uintptr_t> v2_memory_unit_code_;
+  /* The code of the v2 units that are a fused exclusive run, likewise for
+   * v2_exclusive_run_entries. */
+  std::unordered_set<std::uintptr_t> v2_exclusive_run_code_;
+  /* diagnostics.before_v2_history_read and its argument. */
+  void (*v2_before_history_read_)(void *){};
+  void *v2_before_history_read_context_{};
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};

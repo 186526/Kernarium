@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "jit_executor_internal.hpp"
+#include "v2/v2_links.hpp"
 
 #include "v2/v2_runtime.hpp"
 
@@ -251,11 +252,16 @@ void JitExecutor::Implementation::clear_cache() noexcept {
                 JitIndirectTarget{});
   pending_indirect_ = {};
   tracked_store_arena_.reset();
-  /* The cold stubs of the cleared units go with them. */
-  if (v2_context_ != nullptr)
+  /* The cold stubs of the cleared units go with them, and the links between
+   * them (the arena's code is discarded next, so no patched word is
+   * written). */
+  if (v2_context_ != nullptr) {
     v2_context_->sites.clear();
+    v2_context_->links->reset();
+  }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   v2_memory_unit_code_.clear();
+  v2_exclusive_run_code_.clear();
 #endif
   saved_words_used_ = 0;
   link_generation_ = 0;

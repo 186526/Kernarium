@@ -23,7 +23,9 @@
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_test_api.hpp"
+#include "cpu/arm64/jit/jit_exclusive_run.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
+#include "cpu/arm64/jit/v2/v2_exclusive.hpp"
 #include "cpu/arm64/jit/v2/v2_memory.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 #include "cpu/engine.hpp"
@@ -1124,6 +1126,8 @@ struct V2Counts final {
   std::uint64_t units_entered{};
   /* The dispatches the executor handed to the legacy backend, by reason. */
   std::uint64_t handed_zero_length{};
+  /* Of the zero-length handoffs, those at an SVC. */
+  std::uint64_t handed_zero_length_svc{};
   std::uint64_t handed_refused{};
   std::uint64_t handed_sme{};
   std::uint64_t handed_step{};
@@ -1141,21 +1145,40 @@ struct V2Counts final {
   std::uint64_t memory_units{};
   std::uint64_t refills{};
   std::uint64_t terminals{};
+  /* The units compiled that are a fused exclusive run, and the entries into
+   * them, a cache hit included: a run the executor gave to the legacy
+   * backend (a tracked variant, a single instruction) is not an entry. */
+  std::uint64_t exclusive_runs{};
+  std::uint64_t exclusive_run_entries{};
+  /* The links between units, as the dispatcher made them: the sites it
+   * patched, the entries that came from an unlinked site (the dispatches a
+   * link then took away from the next traversal) and from an indirect
+   * branch's miss, the entries it trained, the links it refused and the
+   * units a change retired. */
+  std::uint64_t links_made{};
+  std::uint64_t link_site_exits{};
+  std::uint64_t link_refusals{};
+  std::uint64_t indirect_misses{};
+  std::uint64_t indirect_trains{};
+  std::uint64_t units_retired{};
 
   /* Whether the handoffs these counts hold are the executor's design for a
    * case entered in the state `entry`: an SME mode, which the executor
    * counts on every dispatch, a cached one too, or an enabled
    * floating-point trap outside streaming mode (a single step is no state
-   * of a case). Anything else, a zero-length or refused unit and a hit on
-   * the legacy translation that left behind, is v2 declining a word it
-   * should lower; a handoff the entry state does not explain is not design. */
+   * of a case), after which the program may go on, to its SVC, which v2 does
+   * not lower, once the entry word has cleared the trap: the one zero-length
+   * handoff that is design is at an SVC. Anything else, a refused unit, a
+   * zero-length handoff at another word and a hit on the legacy translation
+   * that left behind, is v2 declining a word it should lower; a handoff the
+   * entry state does not explain is not design. */
   [[nodiscard]] bool by_design(const arm64::CpuState &entry) const noexcept {
     const bool sme = (entry.svcr & arm64::svcr_mask) != 0U;
     const bool trap =
         arm64::detail::enabled_exception_flags(entry.effective_fpcr()) != 0U &&
         (entry.svcr & arm64::svcr_sm) == 0U;
-    return handed_zero_length == 0U && handed_refused == 0U &&
-           handed_step == 0U && handed_cached == 0U &&
+    return handed_refused == 0U && handed_step == 0U && handed_cached == 0U &&
+           handed_zero_length == handed_zero_length_svc &&
            handed_sme + handed_trap != 0U &&
            (handed_sme == 0U || sme) && (handed_trap == 0U || trap);
   }
@@ -1165,6 +1188,7 @@ struct V2Counts final {
             words - before.words,
             units_entered - before.units_entered,
             handed_zero_length - before.handed_zero_length,
+            handed_zero_length_svc - before.handed_zero_length_svc,
             handed_refused - before.handed_refused,
             handed_sme - before.handed_sme,
             handed_step - before.handed_step,
@@ -1174,7 +1198,15 @@ struct V2Counts final {
             handed_tracked_single - before.handed_tracked_single,
             memory_units - before.memory_units,
             refills - before.refills,
-            terminals - before.terminals};
+            terminals - before.terminals,
+            exclusive_runs - before.exclusive_runs,
+            exclusive_run_entries - before.exclusive_run_entries,
+            links_made - before.links_made,
+            link_site_exits - before.link_site_exits,
+            link_refusals - before.link_refusals,
+            indirect_misses - before.indirect_misses,
+            indirect_trains - before.indirect_trains,
+            units_retired - before.units_retired};
   }
   V2Counts &operator+=(const V2Counts &other) noexcept {
     units_compiled += other.units_compiled;
@@ -1182,6 +1214,7 @@ struct V2Counts final {
     words += other.words;
     units_entered += other.units_entered;
     handed_zero_length += other.handed_zero_length;
+    handed_zero_length_svc += other.handed_zero_length_svc;
     handed_refused += other.handed_refused;
     handed_sme += other.handed_sme;
     handed_step += other.handed_step;
@@ -1192,9 +1225,38 @@ struct V2Counts final {
     memory_units += other.memory_units;
     refills += other.refills;
     terminals += other.terminals;
+    exclusive_runs += other.exclusive_runs;
+    exclusive_run_entries += other.exclusive_run_entries;
+    links_made += other.links_made;
+    link_site_exits += other.link_site_exits;
+    link_refusals += other.link_refusals;
+    indirect_misses += other.indirect_misses;
+    indirect_trains += other.indirect_trains;
+    units_retired += other.units_retired;
     return *this;
   }
 };
+
+/* The rules `by_design` applies, on the counts of the reviewer's two cases:
+ * a program that starts with a floating-point trap enabled and clears it
+ * with its entry word, then ends on an SVC that v2 does not lower (one
+ * zero-length handoff, at the SVC), and one whose word after the clearing
+ * write, a register move v2 lowers, was declined (one zero-length handoff,
+ * at the move). Only the first is design. */
+[[nodiscard]] bool by_design_excuses_only_an_svc() {
+  arm64::CpuState trapped_entry{};
+  trapped_entry.fpcr = 0x0000'0100U;
+  V2Counts trapped{};
+  trapped.handed_trap = 1;
+  V2Counts at_svc = trapped;
+  at_svc.handed_zero_length = 1;
+  at_svc.handed_zero_length_svc = 1;
+  V2Counts at_move = trapped;
+  at_move.handed_zero_length = 1;
+  return trapped.by_design(trapped_entry) && at_svc.by_design(trapped_entry) &&
+         !at_move.by_design(trapped_entry) &&
+         !trapped.by_design(arm64::CpuState{});
+}
 
 struct Outcome final {
   Event event{Event::fatal};
@@ -1269,6 +1331,7 @@ public:
               seen.v2_words,
               seen.v2_dispatches,
               seen.v2_handoffs_zero_length,
+              seen.v2_handoffs_zero_length_svc,
               seen.v2_handoffs_refused,
               seen.v2_handoffs_sme,
               seen.v2_handoffs_step,
@@ -1278,7 +1341,15 @@ public:
               seen.v2_handoffs_tracked_single,
               seen.v2_memory_units,
               seen.v2_refills,
-              seen.v2_terminals};
+              seen.v2_terminals,
+              seen.v2_exclusive_runs,
+              seen.v2_exclusive_run_entries,
+              seen.v2_links_made,
+              seen.v2_link_site_exits,
+              seen.v2_link_refusals,
+              seen.v2_indirect_misses,
+              seen.v2_indirect_trains,
+              seen.v2_units_retired};
     }
 #endif
     return {};
@@ -1701,9 +1772,11 @@ struct Options final {
 };
 
 /* Of the program words in the load/store class, by the v2 lowering
- * predicate: the ones v2 lowers (by form) and the ones it does not (the
- * SIMD&FP forms, ordered, exclusive and atomic forms, prefetches and
- * structures). */
+ * predicate: the ones v2 lowers (by form) and the ones it does not
+ * (prefetches, the exclusive forms outside a run, the pair atomics). The
+ * forms count by what they are, so a word of the SIMD&FP registers, a
+ * structure, an ordered or atomic access or DC ZVA is in its own tally as
+ * well as in the load, store and pair ones. */
 struct V2MemoryWords final {
   std::size_t lowered{};
   std::size_t loads{};
@@ -1712,6 +1785,11 @@ struct V2MemoryWords final {
   std::size_t literals{};
   std::size_t register_offsets{};
   std::size_t indexed{};
+  std::size_t vectors{};
+  std::size_t structures{};
+  std::size_t ordered{};
+  std::size_t atomics{};
+  std::size_t zero_blocks{};
   std::size_t handed{};
 
   V2MemoryWords &operator+=(const V2MemoryWords &other) noexcept {
@@ -1722,7 +1800,33 @@ struct V2MemoryWords final {
     literals += other.literals;
     register_offsets += other.register_offsets;
     indexed += other.indexed;
+    vectors += other.vectors;
+    structures += other.structures;
+    ordered += other.ordered;
+    atomics += other.atomics;
+    zero_blocks += other.zero_blocks;
     handed += other.handed;
+    return *this;
+  }
+};
+
+/* The program words of the classes that are no memory access, by the same
+ * predicate: the SIMD&FP data-processing words, the system words (barriers,
+ * the system registers v2 reads and writes, DC and IC) and the words that
+ * begin an exclusive run v2 fuses. */
+struct V2OtherWords final {
+  std::size_t simd_fp_lowered{};
+  std::size_t simd_fp_handed{};
+  std::size_t system_lowered{};
+  std::size_t system_handed{};
+  std::size_t exclusive_runs{};
+
+  V2OtherWords &operator+=(const V2OtherWords &other) noexcept {
+    simd_fp_lowered += other.simd_fp_lowered;
+    simd_fp_handed += other.simd_fp_handed;
+    system_lowered += other.system_lowered;
+    system_handed += other.system_handed;
+    exclusive_runs += other.exclusive_runs;
     return *this;
   }
 };
@@ -1730,25 +1834,61 @@ struct V2MemoryWords final {
 /* The plain accesses the jit-v2 lane pins: one case for each form v2 lowers,
  * whose one access has a mapped page and fits it. The lane fails unless the
  * runtime counted a unit with a memory access entered for each, and no
- * terminal exit and no tracked handoff: the access was v2's own, and the
- * legacy backend's helper did not run it. `record` is the name of the pack's
- * record up to the producer's file, `name` the case's own. */
+ * terminal exit and no tracked handoff of either kind: the access was v2's
+ * own, and the legacy backend's helper did not run it. A pinned exclusive
+ * run is told by the runtime's count of the entries into a fused run
+ * instead. `record` is the name of
+ * the pack's record up to the producer's file, `name` the case's own, and
+ * `entry`, when it is not zero, the word the case enters at: a case family
+ * that holds several forms is pinned by one of them. */
 struct PinnedAccess final {
+  enum class Kind : std::uint8_t {
+    plain,
+    vector,
+    structure,
+    ordered,
+    atomic,
+    compare_swap,
+    zero_block,
+    exclusive_run,
+  };
   std::string_view record;
   std::string_view name;
   ::uml::cpu::arm64::jit::v2::MemoryForm::Mode mode;
   bool pair;
   bool load;
+  Kind kind{Kind::plain};
+  std::uint32_t entry{};
 };
 
-[[nodiscard]] const std::array<PinnedAccess, 15> &pinned_accesses() {
+inline constexpr std::size_t pinned_total = 45;
+
+[[nodiscard]] const std::array<PinnedAccess, pinned_total> &pinned_accesses() {
   using Mode = ::uml::cpu::arm64::jit::v2::MemoryForm::Mode;
+  using Kind = PinnedAccess::Kind;
   static constexpr std::string_view immediate =
       "arm64-base-immediate-memory-behavior/";
   static constexpr std::string_view reg = "arm64-base-load-store-register/";
   static constexpr std::string_view pair = "arm64-base-load-store-pair/";
   static constexpr std::string_view literal = "arm64-literal-load-behavior/";
-  static const std::array<PinnedAccess, 15> table{{
+  static constexpr std::string_view simd_immediate =
+      "arm64-simd-ordinary-memory-immediate/";
+  static constexpr std::string_view simd_register =
+      "arm64-simd-ordinary-memory-register/";
+  static constexpr std::string_view simd_pair = "arm64-simd-load-store-pair/";
+  static constexpr std::string_view structure_multiple =
+      "arm64-simd-structure-multiple-behavior/";
+  static constexpr std::string_view structure_lane =
+      "arm64-simd-structure-lane-behavior/";
+  static constexpr std::string_view ordered = "arm64-base-ordered-behavior/";
+  static constexpr std::string_view swap = "arm64-base-atomic-swap/";
+  static constexpr std::string_view bit = "arm64-base-atomic-bit/";
+  static constexpr std::string_view compare_swap = "arm64-base-compare-swap/";
+  static constexpr std::string_view cache_zero = "arm64-base-cache-zero/";
+  static constexpr std::string_view exclusive = "arm64-base-exclusive/";
+  static constexpr std::string_view exclusive_pair =
+      "arm64-base-exclusive-pair/";
+  static constexpr std::array<PinnedAccess, pinned_total> table{{
       {immediate, "str-x unscaled SP/XZR", Mode::offset, false, false},
       {immediate, "ldr-x unscaled SP/XZR", Mode::offset, false, true},
       {immediate, "str-x pre-index SP/XZR", Mode::pre_index, false, false},
@@ -1766,7 +1906,74 @@ struct PinnedAccess final {
       {pair, "load-32 mode=3 imm7=0", Mode::pre_index, true, true},
       {pair, "store-32 mode=1 imm7=0", Mode::post_index, true, false},
       {pair, "load-32 mode=1 imm7=0", Mode::post_index, true, true},
+      /* The SIMD&FP registers. */
+      {simd_immediate, "store-d signed mode=0 imm9=0", Mode::offset, false,
+       false, Kind::vector},
+      {simd_immediate, "load-d signed mode=0 imm9=0", Mode::offset, false, true,
+       Kind::vector},
+      {simd_immediate, "store-d signed mode=3 imm9=0", Mode::pre_index, false,
+       false, Kind::vector},
+      {simd_immediate, "load-d signed mode=3 imm9=0", Mode::pre_index, false,
+       true, Kind::vector},
+      {simd_immediate, "store-d signed mode=1 imm9=0", Mode::post_index, false,
+       false, Kind::vector},
+      {simd_immediate, "load-d signed mode=1 imm9=0", Mode::post_index, false,
+       true, Kind::vector},
+      {simd_register, "store-d option=2 scaled=0 raw=0", Mode::register_offset,
+       false, false, Kind::vector},
+      {simd_register, "load-d option=2 scaled=0 raw=0", Mode::register_offset,
+       false, true, Kind::vector},
+      {literal, "ldr-d reads code page", Mode::literal, false, true,
+       Kind::vector},
+      {simd_pair, "vector-store-64 mode=0 imm7=0", Mode::offset, true, false,
+       Kind::vector},
+      {simd_pair, "vector-load-64 mode=0 imm7=0", Mode::offset, true, true,
+       Kind::vector},
+      {simd_pair, "vector-store-64 mode=3 imm7=0", Mode::pre_index, true, false,
+       Kind::vector},
+      {simd_pair, "vector-load-64 mode=3 imm7=0", Mode::pre_index, true, true,
+       Kind::vector},
+      {simd_pair, "vector-store-64 mode=1 imm7=0", Mode::post_index, true,
+       false, Kind::vector},
+      {simd_pair, "vector-load-64 mode=1 imm7=0", Mode::post_index, true, true,
+       Kind::vector},
+      /* The structure loads and stores, to every lane and to one. */
+      {structure_multiple, "LD1/ST1 one-register layout q=0 size=3 load=0 mode=0",
+       Mode::offset, false, false, Kind::structure},
+      {structure_multiple, "LD1/ST1 one-register layout q=0 size=3 load=1 mode=0",
+       Mode::offset, false, true, Kind::structure},
+      {structure_lane,
+       "lane q=0 load=0 count=1 width=1 lane=7 opcode=0 r=0 s=1 size=3 mode=0",
+       Mode::offset, false, false, Kind::structure},
+      {structure_lane,
+       "lane q=0 load=1 count=1 width=1 lane=7 opcode=0 r=0 s=1 size=3 mode=0",
+       Mode::offset, false, true, Kind::structure},
+      /* The ordered loads and stores. */
+      {ordered, "ldar-x behavior offset=0 rn=0 rt=7", Mode::offset, false, true,
+       Kind::ordered},
+      {ordered, "stlr-x behavior offset=0 rn=0 rt=7", Mode::offset, false, false,
+       Kind::ordered},
+      {ordered, "ldapr-x behavior offset=0 rn=0 rt=7", Mode::offset, false,
+       true, Kind::ordered},
+      {ordered, "ldapur-x behavior offset=0 rn=0 rt=7", Mode::offset, false,
+       true, Kind::ordered},
+      {ordered, "stlur-x behavior offset=0 rn=0 rt=7", Mode::offset, false,
+       false, Kind::ordered},
+      /* The atomic read-modify-writes and the compare-and-swap, and DC ZVA. */
+      {swap, "32-bit acquire swap same source and destination with return",
+       Mode::offset, false, true, Kind::atomic},
+      {bit, "BASE-0392 STADD STADDL", Mode::offset, false, false, Kind::atomic},
+      {compare_swap, "scalar compare-and-swap behavior", Mode::offset, false,
+       true, Kind::compare_swap, 0x08a3'7c44U},
+      {cache_zero, "cache-zero page boundary block", Mode::offset, false, false,
+       Kind::zero_block},
+      /* The fused exclusive runs, scalar and pair. */
+      {exclusive, "scalar exclusive successful sequence", Mode::offset, false,
+       true, Kind::exclusive_run},
+      {exclusive_pair, "pair exclusive successful sequence", Mode::offset, true,
+       true, Kind::exclusive_run},
   }};
+  static_assert(!table.back().name.empty(), "a pinned case is missing");
   return table;
 }
 
@@ -1786,6 +1993,7 @@ struct Counts final {
   std::size_t v2_words_lowered{};
   std::size_t v2_words_handed{};
   V2MemoryWords v2_memory;
+  V2OtherWords v2_other;
   std::size_t v2_cases_without_lowered_words{};
   /* As the executor counted it, over the cases it ran. Of the cases whose
    * first word v2 lowers: those where it entered a unit, those where it
@@ -1800,8 +2008,8 @@ struct Counts final {
   std::size_t v2_mismatches{};
   /* The pinned accesses (pinned_accesses()) that ran, and those among them
    * the runtime counted as v2's own. */
-  std::array<bool, 15> v2_pinned_run{};
-  std::size_t v2_pinned_served{};
+  std::array<bool, pinned_total> v2_pinned_run{};
+  std::array<bool, pinned_total> v2_pinned_served{};
   std::size_t v2_pinned_failed{};
   std::size_t jit_skipped_host_feature{};
   std::size_t gadgets_skipped_host_feature{};
@@ -1999,12 +2207,39 @@ private:
      * programs hold such a word, and counts the words by who runs them. */
     std::size_t lowered_words = 0;
     V2MemoryWords memory_words;
+    V2OtherWords other_words;
+    {
+      std::vector<std::uint32_t> words;
+      for (const auto &word : program.words)
+        words.push_back(word.word);
+      for (std::size_t first = 0; first < words.size(); ++first) {
+        const auto kind = ::uml::cpu::arm64::exclusive_run_word_kind(words[first]);
+        if ((kind == ::uml::cpu::arm64::ExclusiveRunWord::load_exclusive ||
+             kind == ::uml::cpu::arm64::ExclusiveRunWord::load_pair) &&
+            ::uml::cpu::arm64::jit::v2::decode_exclusive_run(
+                std::span<const std::uint32_t>{words}.subspan(first)))
+          ++other_words.exclusive_runs;
+      }
+    }
     for (const auto &word : program.words) {
-      lowered_words += ::uml::cpu::arm64::jit::v2::lowers(word.word);
+      const bool lowered = ::uml::cpu::arm64::jit::v2::lowers(word.word);
+      lowered_words += lowered;
+      /* The SIMD&FP data-processing class: op0 bits 27:25 are 111. */
+      if ((word.word & 0x0e00'0000U) == 0x0e00'0000U)
+        ++(lowered ? other_words.simd_fp_lowered : other_words.simd_fp_handed);
+      /* The system class, DC ZVA's store of a block among it. */
+      if ((word.word & 0xffc0'0000U) == 0xd500'0000U) {
+        const auto block = ::uml::cpu::arm64::jit::v2::decode_memory(word.word);
+        if (block && block->zero_block)
+          ++memory_words.zero_blocks;
+        else
+          ++(lowered ? other_words.system_lowered : other_words.system_handed);
+      }
       /* The load/store class: op0 bits 28:25 are x1x0. */
       if ((word.word & 0x0a00'0000U) != 0x0800'0000U)
         continue;
       using Mode = ::uml::cpu::arm64::jit::v2::MemoryForm::Mode;
+      using Ordering = ::uml::cpu::arm64::jit::v2::MemoryForm::Ordering;
       const auto form = ::uml::cpu::arm64::jit::v2::decode_memory(word.word);
       if (!form) {
         ++memory_words.handed;
@@ -2019,6 +2254,13 @@ private:
           form->mode == Mode::register_offset;
       memory_words.indexed += form->mode == Mode::pre_index ||
                                         form->mode == Mode::post_index;
+      memory_words.vectors += form->vector;
+      memory_words.structures += form->structure;
+      memory_words.ordered += form->ordering == Ordering::load ||
+                              form->ordering == Ordering::store;
+      memory_words.atomics += form->ordering == Ordering::atomic ||
+                              form->ordering == Ordering::compare_swap;
+      memory_words.zero_blocks += form->zero_block;
     }
     if (options_.run_jit_v2 && lowered_words == 0U) {
       ++counts_.v2_cases_without_lowered_words;
@@ -2111,6 +2353,7 @@ private:
         counts_.v2_words_lowered += lowered_words;
         counts_.v2_words_handed += program.words.size() - lowered_words;
         counts_.v2_memory += memory_words;
+        counts_.v2_other += other_words;
       } else {
         ++(lane == Lane::gadgets ? counts_.gadgets : counts_.jit);
       }
@@ -2192,7 +2435,9 @@ private:
                       "executor entered no unit (compiled " +
                       std::to_string(seen.units_compiled) +
                       ", handed off: zero-length " +
-                      std::to_string(seen.handed_zero_length) +
+                      std::to_string(seen.handed_zero_length) + " (" +
+                      std::to_string(seen.handed_zero_length_svc) +
+                      " at an SVC)" +
                       ", refused " + std::to_string(seen.handed_refused) +
                       ", sme " + std::to_string(seen.handed_sme) +
                       ", step " + std::to_string(seen.handed_step) +
@@ -2232,34 +2477,96 @@ private:
 
   /* The pinned access of `test_case` (pinned_accesses()), if it is one: its
    * entry word is the form the table says, and the runtime counted a unit
-   * with a memory access entered, no terminal exit and no tracked handoff.
-   * A case the table does not name passes. */
+   * with a memory access entered, no terminal exit and no tracked handoff,
+   * the single-instruction one included (for an exclusive run: a fused run
+   * entered, and the same three). A case the table does not name passes. */
   [[nodiscard]] std::optional<std::string>
   check_pinned(const Record &record, const CorpusCase &test_case,
                const Program &program, const V2Counts &seen) {
+    using Kind = PinnedAccess::Kind;
+    namespace v2 = ::uml::cpu::arm64::jit::v2;
     const auto &table = pinned_accesses();
     for (std::size_t index = 0; index < table.size(); ++index) {
       const auto &pin = table[index];
-      if (!record.name.starts_with(pin.record) || test_case.name != pin.name)
+      if (!record.name.starts_with(pin.record) || test_case.name != pin.name ||
+          (pin.entry != 0U && program.entry_word != pin.entry))
         continue;
-      const auto form =
-          ::uml::cpu::arm64::jit::v2::decode_memory(program.entry_word);
-      if (!form || form->mode != pin.mode || form->pair != pin.pair ||
-          form->load != pin.load)
+      bool is_form = false;
+      if (pin.kind == Kind::exclusive_run) {
+        /* The program holds a run the compiler fuses: it begins at a
+         * load-exclusive, and the words after it are a run. */
+        std::vector<std::uint32_t> words;
+        for (const auto &word : program.words)
+          words.push_back(word.word);
+        for (std::size_t first = 0; first < words.size() && !is_form; ++first)
+          is_form = ::uml::cpu::arm64::exclusive_run_word_kind(words[first]) ==
+                        (pin.pair ? ::uml::cpu::arm64::ExclusiveRunWord::load_pair
+                                  : ::uml::cpu::arm64::ExclusiveRunWord::
+                                        load_exclusive) &&
+                    v2::decode_exclusive_run(
+                        std::span<const std::uint32_t>{words}.subspan(first))
+                        .has_value();
+      } else {
+        const auto form = v2::decode_memory(program.entry_word);
+        using Ordering = v2::MemoryForm::Ordering;
+        /* An atomic's load flag says nothing: it reads and writes. */
+        const bool read_write =
+            pin.kind == Kind::atomic || pin.kind == Kind::compare_swap;
+        is_form = form && form->mode == pin.mode && form->pair == pin.pair &&
+                  (read_write || form->load == pin.load);
+        if (is_form) {
+          switch (pin.kind) {
+          case Kind::plain:
+            is_form = !form->vector && !form->structure && !form->zero_block &&
+                      form->ordering == Ordering::none;
+            break;
+          case Kind::vector:
+            is_form = form->vector && !form->structure;
+            break;
+          case Kind::structure:
+            is_form = form->structure;
+            break;
+          case Kind::ordered:
+            is_form = form->ordering == (pin.load ? Ordering::load
+                                                  : Ordering::store);
+            break;
+          case Kind::atomic:
+            is_form = form->ordering == Ordering::atomic;
+            break;
+          case Kind::compare_swap:
+            is_form = form->ordering == Ordering::compare_swap;
+            break;
+          case Kind::zero_block:
+            is_form = form->zero_block;
+            break;
+          case Kind::exclusive_run:
+            break;
+          }
+        }
+      }
+      if (!is_form)
         return "pinned access \"" + std::string{pin.name} +
                "\" is no longer the form the lane pins";
       counts_.v2_pinned_run[index] = true;
-      if (seen.memory_units != 0U && seen.terminals == 0U &&
-          seen.handed_tracked == 0U) {
-        ++counts_.v2_pinned_served;
+      const bool entered = pin.kind == Kind::exclusive_run
+                               ? seen.exclusive_run_entries != 0U
+                               : seen.memory_units != 0U;
+      if (entered && seen.terminals == 0U && seen.handed_tracked == 0U &&
+          seen.handed_tracked_single == 0U) {
+        counts_.v2_pinned_served[index] = true;
         return std::nullopt;
       }
       return "v2 did not serve the pinned access \"" +
              std::string{pin.name} + "\" itself: units with a memory access "
              "entered " + std::to_string(seen.memory_units) +
+             ", exclusive runs compiled " +
+             std::to_string(seen.exclusive_runs) + " and entered " +
+             std::to_string(seen.exclusive_run_entries) +
              ", terminal exits " + std::to_string(seen.terminals) +
              ", tracked handoffs " + std::to_string(seen.handed_tracked) +
-             " (refills " + std::to_string(seen.refills) + ")";
+             " and single-instruction " +
+             std::to_string(seen.handed_tracked_single) + " (refills " +
+             std::to_string(seen.refills) + ")";
     }
     return std::nullopt;
   }
@@ -3012,6 +3319,11 @@ int main(int argc, char **argv) {
     }
     if (options->inject)
       return inject_faults(corpus, *options, records) ? 0 : 1;
+    if (options->run_jit_v2 && !by_design_excuses_only_an_svc()) {
+      std::fprintf(stderr, "jit-v2 lane: a handoff after a trap is excused "
+                           "at a word other than the SVC\n");
+      return 1;
+    }
     /* The v2 lane runs beside the legacy JIT's, two live executors. */
     if (options->run_jit_v2 &&
         !arm64::set_jit_cache_budget(std::size_t{2} * 256U * 1024U * 1024U, 2))
@@ -3065,6 +3377,21 @@ int main(int argc, char **argv) {
                   counts.v2_memory.stores, counts.v2_memory.pairs,
                   counts.v2_memory.literals, counts.v2_memory.register_offsets,
                   counts.v2_memory.indexed, counts.v2_memory.handed);
+      std::printf("jit-v2 lane, of them by form (not observed): "
+                  "simd-fp-registers=%zu structures=%zu ordered=%zu "
+                  "atomics=%zu dc-zva=%zu\n",
+                  counts.v2_memory.vectors, counts.v2_memory.structures,
+                  counts.v2_memory.ordered, counts.v2_memory.atomics,
+                  counts.v2_memory.zero_blocks);
+      std::printf("jit-v2 lane, other classes by the lowering predicate "
+                  "(not observed): simd-fp-data lowered=%zu "
+                  "handed-to-legacy=%zu; system lowered=%zu "
+                  "handed-to-legacy=%zu; exclusive-runs-fused=%zu\n",
+                  counts.v2_other.simd_fp_lowered,
+                  counts.v2_other.simd_fp_handed,
+                  counts.v2_other.system_lowered,
+                  counts.v2_other.system_handed,
+                  counts.v2_other.exclusive_runs);
       const auto &seen = counts.v2_observed;
       std::printf("jit-v2 lane, counted by its executor: "
                   "entry-lowered-and-a-unit-entered=%zu "
@@ -3073,7 +3400,8 @@ int main(int argc, char **argv) {
                   "units-entered=%" PRIu64 " units-compiled=%" PRIu64
                   " guest-instructions-compiled=%" PRIu64
                   " words-compiled=%" PRIu64
-                  " handoffs(zero-length=%" PRIu64 " refused-install=%" PRIu64
+                  " handoffs(zero-length=%" PRIu64 " of-them-at-an-svc=%" PRIu64
+                  " refused-install=%" PRIu64
                   " sme-mode=%" PRIu64 " step=%" PRIu64 " trap=%" PRIu64
                   " cached-legacy=%" PRIu64 " tracked=%" PRIu64
                   " tracked-single=%" PRIu64
@@ -3081,16 +3409,30 @@ int main(int argc, char **argv) {
                   counts.v2_entry_entered, counts.v2_entry_by_design,
                   counts.v2_not_run, seen.units_entered, seen.units_compiled,
                   seen.guest_instructions, seen.words, seen.handed_zero_length,
-                  seen.handed_refused, seen.handed_sme, seen.handed_step,
+                  seen.handed_zero_length_svc, seen.handed_refused, seen.handed_sme, seen.handed_step,
                   seen.handed_trap, seen.handed_cached, seen.handed_tracked,
                   seen.handed_tracked_single, counts.v2_lane_comparisons,
                   counts.v2_mismatches);
       std::printf("jit-v2 lane, memory accesses counted by its runtime: "
                   "units-with-a-memory-access-entered=%" PRIu64
                   " refills=%" PRIu64 " terminal-exits=%" PRIu64
+                  " exclusive-runs-compiled=%" PRIu64
+                  " exclusive-runs-entered=%" PRIu64
                   " pinned-plain-accesses-served=%zu of %zu\n",
                   seen.memory_units, seen.refills, seen.terminals,
-                  counts.v2_pinned_served, pinned_accesses().size());
+                  seen.exclusive_runs, seen.exclusive_run_entries,
+                  static_cast<std::size_t>(
+                      std::count(counts.v2_pinned_served.begin(),
+                                 counts.v2_pinned_served.end(), true)),
+                  pinned_accesses().size());
+      std::printf("jit-v2 lane, links counted by its executor: "
+                  "links-made=%" PRIu64 " link-site-exits=%" PRIu64
+                  " links-refused=%" PRIu64
+                  " indirect-misses=%" PRIu64 " indirect-trains=%" PRIu64
+                  " units-retired=%" PRIu64 "\n",
+                  seen.links_made, seen.link_site_exits, seen.link_refusals,
+                  seen.indirect_misses, seen.indirect_trains,
+                  seen.units_retired);
     }
     if (!counts.gadgets_missing_features.empty()) {
       std::printf("gadgets host-feature skips:");
