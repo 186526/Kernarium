@@ -92,6 +92,9 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_words{};
 	std::uint64_t v2_dispatches{};
 	std::uint64_t v2_handoffs_zero_length{};
+	/* Of the zero-length handoffs, those at an SVC: the word a program
+	 * that no longer traps ends on, which v2 does not lower. */
+	std::uint64_t v2_handoffs_zero_length_svc{};
 	std::uint64_t v2_handoffs_refused{};
 	std::uint64_t v2_handoffs_sme{};
 	std::uint64_t v2_handoffs_step{};

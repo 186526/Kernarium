@@ -93,6 +93,8 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   if (length == 0) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_handoffs_zero_length;
+    if (!fetched.empty() && (fetched[0] & 0xffe0'001fU) == 0xd400'0001U)
+      ++cache_validation_diagnostics_.v2_handoffs_zero_length_svc;
 #endif
     return nullptr;
   }
