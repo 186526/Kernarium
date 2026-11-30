@@ -153,8 +153,10 @@ void fpsr_is_the_guests_in_a_unit_of_system_words_alone()
 {
 	const std::vector<std::uint32_t> words{
 		0xd53b'4420,  // mrs x0, fpsr
+		0x1400'0001,  // b .+4
 		0xd280'03e1,  // movz x1, #0x1f
 		0xd51b'4421,  // msr fpsr, x1
+		0x1400'0001,  // b .+4
 		0xd53b'4422,  // mrs x2, fpsr
 		svc,
 	};
@@ -163,6 +165,7 @@ void fpsr_is_the_guests_in_a_unit_of_system_words_alone()
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require_v2_ran_warm(runs, words.size() - 1);
+	require(result.v2_counts.units == 3);
 	require(result.cpu.registers[0] == 0x90 && result.cpu.registers[2] == 0x1f);
 	require(result.cpu.fpsr == 0x1f);
 }
