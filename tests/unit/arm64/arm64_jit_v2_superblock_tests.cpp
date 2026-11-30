@@ -1,0 +1,676 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The v2 backend's superblocks: a unit that goes on past conditional
+ * branches, its taken exits and back-edges, and the accesses of its adjacent
+ * instructions that share one probe. Each row runs the same guest program on
+ * the legacy backend and on v2, which must leave the same registers, memory,
+ * event, retired count and fault report, and states what v2 itself did, so
+ * that a program that the legacy backend ran for both would not pass.
+ */
+#include "arm64_jit_v2_rows.hpp"
+
+#include <algorithm>
+#include <cstring>
+
+using namespace uml::emulator::tests;
+
+namespace {
+
+using namespace v2_rows;
+
+[[nodiscard]] constexpr std::uint32_t add_imm(unsigned rd, unsigned rn,
+					      unsigned imm) noexcept
+{
+	return 0x9100'0000U | (imm << 10U) | (rn << 5U) | rd;
+}
+
+[[nodiscard]] constexpr std::uint32_t sub_imm(unsigned rd, unsigned rn,
+					      unsigned imm) noexcept
+{
+	return 0xd100'0000U | (imm << 10U) | (rn << 5U) | rd;
+}
+
+[[nodiscard]] constexpr std::uint32_t subs_imm(unsigned rd, unsigned rn,
+					       unsigned imm) noexcept
+{
+	return 0xf100'0000U | (imm << 10U) | (rn << 5U) | rd;
+}
+
+[[nodiscard]] constexpr std::uint32_t mov_imm(unsigned rd, unsigned imm) noexcept
+{
+	return 0xd280'0000U | (imm << 5U) | rd;
+}
+
+/* The branches take a displacement in instructions from their own word. */
+[[nodiscard]] constexpr std::uint32_t cbz(unsigned rt, int displacement) noexcept
+{
+	return 0xb400'0000U | ((static_cast<std::uint32_t>(displacement) & 0x7ffffU) << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t cbnz(unsigned rt, int displacement) noexcept
+{
+	return 0xb500'0000U | ((static_cast<std::uint32_t>(displacement) & 0x7ffffU) << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t tbz(unsigned rt, unsigned bit,
+					  int displacement) noexcept
+{
+	return 0x3600'0000U | (bit << 19U) |
+	       ((static_cast<std::uint32_t>(displacement) & 0x3fffU) << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t tbnz(unsigned rt, unsigned bit,
+					   int displacement) noexcept
+{
+	return 0x3700'0000U | (bit << 19U) |
+	       ((static_cast<std::uint32_t>(displacement) & 0x3fffU) << 5U) | rt;
+}
+
+inline constexpr unsigned eq = 0;
+inline constexpr unsigned ne = 1;
+
+[[nodiscard]] constexpr std::uint32_t b_cond(unsigned condition,
+					     int displacement) noexcept
+{
+	return 0x5400'0000U | ((static_cast<std::uint32_t>(displacement) & 0x7ffffU) << 5U) | condition;
+}
+
+/* ldr and str of an X register at a byte offset (a multiple of eight). */
+[[nodiscard]] constexpr std::uint32_t ldr_x(unsigned rt, unsigned rn,
+					    unsigned offset = 0) noexcept
+{
+	return 0xf940'0000U | ((offset / 8U) << 10U) | (rn << 5U) | rt;
+}
+
+[[nodiscard]] constexpr std::uint32_t str_x(unsigned rt, unsigned rn,
+					    unsigned offset = 0) noexcept
+{
+	return 0xf900'0000U | ((offset / 8U) << 10U) | (rn << 5U) | rt;
+}
+
+inline constexpr std::uint32_t and_x3_x9_four = 0x927e'0123U;  // and x3, x9, #4
+
+[[nodiscard]] arm64::CpuState looping_state()
+{
+	auto cpu = initial_state();
+	cpu.registers[0] = 0;
+	return cpu;
+}
+
+
+void write_mapped32(unsigned long generation, std::uint64_t address,
+		    std::uint32_t value)
+{
+	void *destination = nullptr;
+	require(darwin_uml_static_vm_translate(generation, address,
+					       DARWIN_UML_STATIC_WRITE,
+					       &destination) ==
+		DARWIN_UML_STATIC_TRANSLATED);
+	std::memcpy(destination, &value, sizeof(value));
+}
+
+/* A word of the program rewritten, and the change published. */
+void change_code(unsigned long generation, std::uint64_t address,
+		 std::uint32_t value)
+{
+	write_mapped32(generation, address, value);
+	darwin_uml_static_vm_invalidate_code(address);
+}
+
+/* The program placed `code_offset` bytes into `code_pages` pages of code,
+ * run from its first word on each backend. */
+struct Placed final {
+	std::vector<std::uint32_t> words;
+	std::size_t code_pages{1};
+	std::size_t code_offset{0};
+};
+
+/* A program of `words` with a landing pad after them: the instruction at
+ * `pad` words adds `landing` to x0 and the one after it is an SVC. */
+void put_landing(std::vector<std::uint32_t> &words, std::size_t pad,
+		 unsigned landing)
+{
+	words.resize(pad + 2);
+	words[pad] = add_imm(0, 0, landing);
+	words[pad + 1] = svc;
+}
+
+/* A unit that goes on past conditional branches that are not taken runs its
+ * words in one unit and retires each of them. */
+void a_superblock_runs_past_conditionals_that_are_not_taken()
+{
+	std::vector<std::uint32_t> words{
+		add_imm(0, 0, 1),
+		cbz(9, 40),                // x9 != 0: not taken
+		add_imm(0, 0, 2),
+		cbnz(10, 40),              // x10 == 0: not taken
+		add_imm(0, 0, 4),
+		tbnz(11, 3, 40),           // bit 3 of x11 clear: not taken
+		add_imm(0, 0, 8),
+		b_cond(eq, 40),            // the flags say not equal
+		add_imm(0, 0, 16),
+		tbz(12, 0, 40),            // bit 0 of x12 set: not taken
+		add_imm(0, 0, 32),
+		svc,
+	};
+	put_landing(words, 60, 1000);
+	auto cpu = looping_state();
+	cpu.registers[9] = 5;
+	cpu.registers[10] = 0;
+	cpu.registers[11] = 0;
+	cpu.registers[12] = 1;
+	cpu.nzcv = 0;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.cpu.registers[0] == 63);
+	require(result.v2.executed == 12);
+	/* The eleven instructions are one unit, which runs once. */
+	require_v2_ran(result.v2, 11);
+	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.dispatches == 1);
+}
+
+/* A unit takes six conditional branches and ends after the sixth. */
+void a_superblock_ends_after_its_sixth_conditional()
+{
+	std::vector<std::uint32_t> words;
+	for (unsigned index = 0; index < 7; ++index) {
+		words.push_back(add_imm(0, 0, 1));
+		words.push_back(cbz(9, 40));
+	}
+	words.push_back(svc);
+	put_landing(words, 60, 1000);
+	auto cpu = looping_state();
+	cpu.registers[9] = 1;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.cpu.registers[0] == 7);
+	require(result.v2.executed == 15);
+	require_v2_ran(result.v2, 14);
+	require(result.v2.v2_counts.units == 2);
+}
+
+/* Each form of conditional branch, taken at each of the six places a unit
+ * takes one, leaves with the instructions up to it retired and the rest
+ * refunded; the other five places hold forms the registers do not take. */
+void a_conditional_taken_at_each_place_retires_up_to_it()
+{
+	/* x9 = 3, x10 = 0, x11 = 0, x12 = 1 and the flags clear: the first of
+	 * each pair is not taken, the second is. */
+	const auto form = [](unsigned kind, bool taken, int displacement) {
+		switch (kind) {
+		case 0:
+			return cbz(taken ? 10 : 9, displacement);
+		case 1:
+			return cbnz(taken ? 9 : 10, displacement);
+		case 2:
+			return taken ? tbz(11, 3, displacement)
+				     : tbz(12, 0, displacement);
+		case 3:
+			return taken ? tbnz(12, 0, displacement)
+				     : tbnz(11, 3, displacement);
+		default:
+			return b_cond(taken ? ne : eq, displacement);
+		}
+	};
+	for (unsigned kind = 0; kind < 5; ++kind) {
+		for (unsigned taken = 0; taken < 6; ++taken) {
+			std::vector<std::uint32_t> words;
+			for (unsigned index = 0; index < 6; ++index) {
+				words.push_back(add_imm(0, 0, 1U << index));
+				const int displacement = 60 - (2 * static_cast<int>(index) + 1);
+				words.push_back(index == taken
+							? form(kind, true, displacement)
+							: form((kind + 1 + index) % 5, false,
+							       displacement));
+			}
+			words.push_back(add_imm(0, 0, 512));
+			words.push_back(svc);
+			put_landing(words, 60, 1000);
+			auto cpu = looping_state();
+			cpu.registers[9] = 3;
+			cpu.registers[10] = 0;
+			cpu.registers[11] = 0;
+			cpu.registers[12] = 1;
+			cpu.nzcv = 0;
+			const auto result = both(words, cpu);
+			require(result.v2.event == Event::system_call);
+			/* The adds up to the branch, then the landing pad. */
+			require(result.v2.cpu.registers[0] ==
+				((2U << taken) - 1U) + 1000U);
+			require(result.v2.executed == 2 * (taken + 1) + 2);
+			/* The unit the program began in and the pad. */
+			require(result.v2.v2_counts.units == 2);
+		}
+	}
+	/* None taken: the unit ends after the sixth, and the add after it is
+	 * another unit. */
+	std::vector<std::uint32_t> words;
+	for (unsigned index = 0; index < 6; ++index) {
+		words.push_back(add_imm(0, 0, 1U << index));
+		words.push_back(cbz(9, 60 - (2 * static_cast<int>(index) + 1)));
+	}
+	words.push_back(add_imm(0, 0, 512));
+	words.push_back(svc);
+	put_landing(words, 60, 1000);
+	auto cpu = looping_state();
+	cpu.registers[9] = 1;
+	const auto result = both(words, cpu);
+	require(result.v2.cpu.registers[0] == 63 + 512);
+	require(result.v2.executed == 14);
+	require(result.v2.v2_counts.units == 2);
+}
+
+/* A forward branch whose target is a later instruction of the same unit
+ * skips the words between and retires the ones it runs. */
+void a_forward_conditional_inside_the_unit_skips_its_words()
+{
+	const std::vector<std::uint32_t> words{
+		add_imm(0, 0, 1),
+		cbz(9, 3),          // to the instruction after the two skipped
+		add_imm(0, 0, 2),
+		add_imm(0, 0, 4),
+		add_imm(0, 0, 8),
+		svc,
+	};
+	for (const std::uint64_t x9 : {0U, 1U}) {
+		auto cpu = looping_state();
+		cpu.registers[9] = x9;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.cpu.registers[0] == (x9 == 0 ? 1U + 8U : 15U));
+		require(result.v2.executed == (x9 == 0 ? 4U : 6U));
+	}
+}
+
+/* Every conditional form is a back-edge where it goes to an earlier
+ * instruction of the unit: a counted loop of each, with its tail. */
+void every_conditional_form_loops_as_a_back_edge()
+{
+	struct Loop final {
+		std::vector<std::uint32_t> words;
+		std::uint64_t x0;
+		std::size_t executed;
+	};
+	const std::array loops{
+		/* cbnz: x3 counts down from 4 */
+		Loop{{sub_imm(3, 3, 1), add_imm(0, 0, 1), cbnz(3, -2),
+		      add_imm(1, 1, 1), svc},
+		     4, 4 * 3 + 1 + 1},
+		/* b.ne on the flags of a subs */
+		Loop{{subs_imm(3, 3, 1), add_imm(0, 0, 1), b_cond(ne, -2),
+		      add_imm(1, 1, 1), svc},
+		     4, 4 * 3 + 1 + 1},
+		/* tbz: loops while bit 2 of x3 is clear */
+		Loop{{add_imm(0, 0, 1), add_imm(3, 3, 1), tbz(3, 2, -2),
+		      add_imm(1, 1, 1), svc},
+		     4, 4 * 3 + 1 + 1},
+		/* tbnz: loops while bit 2 of x3 is set (x3 is 8, 7, 6, 5, 4 and
+		 * stops at 3) */
+		Loop{{sub_imm(3, 3, 1), add_imm(0, 0, 1), tbnz(3, 2, -2),
+		      add_imm(1, 1, 1), svc},
+		     0, 0},
+		/* cbz: loops while x9 & 4 is zero */
+		Loop{{add_imm(9, 9, 1), and_x3_x9_four, cbz(3, -2),
+		      add_imm(1, 1, 1), svc},
+		     0, 0},
+	};
+	for (std::size_t index = 0; index < loops.size(); ++index) {
+		auto cpu = looping_state();
+		cpu.registers[3] = index == 3 ? 7 : (index == 2 ? 0 : 4);
+		cpu.registers[9] = 0;
+		cpu.nzcv = 0;
+		const auto result = both(loops[index].words, cpu);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.executed > 3);
+		if (loops[index].executed != 0) {
+			require(result.v2.cpu.registers[0] == loops[index].x0);
+			require(result.v2.executed == loops[index].executed);
+		}
+		require(result.v2.cpu.registers[1] == cpu.registers[1] + 1);
+		/* One unit ran the whole loop: no dispatch went around it. */
+		require(result.v2.v2_counts.dispatches == 1);
+	}
+}
+
+/* Two back-edges to one target, and a loop inside a loop. */
+void nested_loops_and_two_back_edges_to_one_target_retire_exactly()
+{
+	{
+		const std::vector<std::uint32_t> words{
+			mov_imm(5, 2),
+			add_imm(0, 0, 1),
+			sub_imm(5, 5, 1),
+			cbnz(5, -2),
+			sub_imm(3, 3, 1),
+			cbnz(3, -5),
+			add_imm(1, 1, 1),
+			svc,
+		};
+		auto cpu = looping_state();
+		cpu.registers[3] = 3;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.cpu.registers[0] == 6);
+		/* Three outer passes of (mov, two inner passes of three, sub,
+		 * cbnz), the add and the SVC. */
+		require(result.v2.executed == 3 * (1 + 6 + 2) + 2);
+		require(result.v2.v2_counts.dispatches == 1);
+	}
+	{
+		const std::vector<std::uint32_t> words{
+			add_imm(0, 0, 1),
+			sub_imm(3, 3, 1),
+			tbnz(3, 0, -2),
+			cbnz(3, -3),
+			add_imm(1, 1, 1),
+			svc,
+		};
+		auto cpu = looping_state();
+		cpu.registers[3] = 4;
+		const auto result = both(words, cpu);
+		require(result.v2.event == Event::system_call);
+		require(result.v2.cpu.registers[0] == 4);
+		/* Passes of three (the odd ones leave at the tbnz) and four,
+		 * the add and the SVC. */
+		require(result.v2.executed == 3 + 4 + 3 + 4 + 1 + 1);
+		require(result.v2.v2_counts.dispatches == 1);
+	}
+}
+
+/* A loop that runs longer than a dispatch returns after at most 4,096
+ * instructions, whatever the unit holds, and goes on from its head: the
+ * dispatches add up to the instructions the guest ran. */
+void a_loop_longer_than_a_dispatch_returns_within_the_bound_and_goes_on()
+{
+	for (const bool with_tail : {false, true}) {
+		std::vector<std::uint32_t> words{sub_imm(3, 3, 1), add_imm(0, 0, 1),
+						 cbnz(3, -2)};
+		if (with_tail)
+			for (unsigned index = 0; index < 20; ++index)
+				words.push_back(add_imm(1, 1, 1));
+		words.push_back(svc);
+		constexpr std::uint64_t count = 5000;
+		auto cpu = looping_state();
+		cpu.registers[3] = count;
+		for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+			Machine machine{next_generation++, words};
+			auto executor = make_executor(backend);
+			StaticGuestMemory memory;
+			auto state = cpu;
+			require(executor.begin_execution(machine.generation(), state.pc));
+			std::size_t total = 0;
+			std::size_t longest = 0;
+			Event event = Event::continued;
+			for (int block = 0; block < 64 && event == Event::continued;
+			     ++block) {
+				std::size_t executed = 0;
+				event = executor.run_block(state, memory, machine.generation(),
+							   executed);
+				total += executed;
+				longest = std::max(longest, executed);
+			}
+			executor.end_execution();
+			require(event == Event::system_call);
+			require(state.registers[0] == count);
+			const auto tail = with_tail ? 20U : 0U;
+			require(total == 3 * count + tail + 1);
+			require(longest <= 4096 + 64);
+			if (backend == JitBackend::v2)
+				require(longest <= 4096);
+		}
+	}
+}
+
+/* Sixty-four loads on two alternating bases fill a unit's site records: the
+ * unit compiles, runs, and is refused by nothing. */
+void sixty_four_alternating_base_loads_compile()
+{
+	std::vector<std::uint32_t> words;
+	for (unsigned index = 0; index < 64; ++index)
+		words.push_back(ldr_x(2 + index % 4, index % 2 == 0 ? 1 : 7,
+				      8 * index));
+	words.push_back(svc);
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base + 0x100;
+	cpu.registers[7] = data_base + 0x700;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.executed == words.size());
+	require_v2_ran(result.v2, 64);
+	require(result.v2.v2_counts.units == 1);
+}
+
+/* A superblock that crosses into a second code page is one unit that both
+ * pages' changes retire: a rewritten word of either page runs the new code
+ * the next time, as it does on the legacy backend. */
+void a_change_on_either_page_a_superblock_spans_runs_the_new_code()
+{
+	constexpr std::size_t offset = page - 16;
+	const std::vector<std::uint32_t> words{
+		add_imm(0, 0, 1),   // the last four words of the first page
+		cbz(9, 40),
+		add_imm(0, 0, 2),
+		add_imm(0, 0, 4),
+		add_imm(0, 0, 8),   // the second page
+		cbz(9, 40),
+		add_imm(0, 0, 16),
+		svc,
+	};
+	Result results[2][3];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, words, data_pages, true, 2, offset};
+		auto executor = make_executor(backend);
+		auto cpu = looping_state();
+		cpu.registers[9] = 1;
+		cpu.pc = code_base + offset;
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		auto first = cpu;
+		results[index][0] = run(executor, machine, first);
+		change_code(machine.generation(), code_base + page, add_imm(0, 0, 32));
+		auto second = cpu;
+		results[index][1] = run(executor, machine, second);
+		change_code(machine.generation(), code_base + page - 8,
+			    add_imm(0, 0, 64));
+		auto third = cpu;
+		results[index][2] = run(executor, machine, third);
+	}
+	for (int index = 0; index < 3; ++index)
+		require_same(results[0][index], results[1][index]);
+	require(results[1][0].cpu.registers[0] == 31);
+	require(results[1][1].cpu.registers[0] == 1 + 2 + 4 + 32 + 16);
+	require(results[1][2].cpu.registers[0] == 1 + 64 + 4 + 32 + 16);
+	/* One unit held the seven words, and each change retired it. */
+	require(results[1][0].v2_counts.units == 1);
+	require(results[1][1].v2_counts.units_retired >= 1 &&
+		results[1][1].v2_counts.units == 1);
+	require(results[1][2].v2_counts.units_retired >= 1 &&
+		results[1][2].v2_counts.units == 1);
+}
+
+/* A superblock that reaches the end of the last code page ends there: the
+ * words before the unmapped page run, and the fetch past them is the fault. */
+void a_superblock_at_the_end_of_the_code_stops_before_the_unmapped_page()
+{
+	constexpr std::size_t offset = page - 12;
+	const std::vector<std::uint32_t> words{
+		add_imm(0, 0, 1),
+		cbz(9, 40),
+		add_imm(0, 0, 2),
+	};
+	Result results[2];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, words, data_pages, true, 1, offset};
+		auto executor = make_executor(backend);
+		auto cpu = looping_state();
+		cpu.registers[9] = 1;
+		cpu.pc = code_base + offset;
+		results[backend == JitBackend::v2 ? 1 : 0] = run(executor, machine, cpu);
+	}
+	require_same(results[0], results[1]);
+	require(results[1].event == Event::memory_fault);
+	require(results[1].fault_address == code_base + page);
+	require(results[1].cpu.registers[0] == 3 && results[1].executed == 3);
+	require(results[1].v2_counts.units == 1);
+}
+
+/* A word the compiler cannot decode after conditional branches ends the
+ * superblock before it, and the dispatcher reports it as the legacy backend
+ * does: an illegal instruction, a breakpoint, a system call. */
+void an_undecodable_word_after_a_superblock_is_the_legacy_backends()
+{
+	for (const std::uint32_t word : {0x0000'0000U, 0xd420'0000U, svc}) {
+		const std::vector<std::uint32_t> words{
+			add_imm(0, 0, 1),
+			cbz(9, 40),
+			add_imm(0, 0, 2),
+			word,
+			add_imm(0, 0, 4),
+		};
+		auto cpu = looping_state();
+		cpu.registers[9] = 1;
+		const auto result = both(words, cpu);
+		require(result.v2.event != Event::continued);
+		require(result.v2.cpu.registers[0] == 3);
+		require(result.v2.v2_counts.units == 1);
+	}
+}
+
+/* MSR FPCR changes the mode the next instructions run in: the unit that
+ * holds it ends there, and what follows is the next unit, run with the
+ * register's new value. */
+void a_superblock_ends_at_a_write_to_fpcr()
+{
+	const std::vector<std::uint32_t> words{
+		add_imm(0, 0, 1),
+		cbz(9, 40),
+		mov_imm(3, 0),
+		0xd51b'4403U,        // msr fpcr, x3
+		add_imm(0, 0, 2),
+		0x1e62'2820U,        // fadd d0, d1, d2
+		svc,
+	};
+	auto cpu = looping_state();
+	cpu.registers[9] = 1;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require(result.v2.v2_counts.units == 2);
+	require_v2_ran(result.v2, 6);
+}
+
+/* A reservation held, a unit with stores runs as the legacy backend's block
+ * up to its first branch, and the dispatcher goes on from there: the memory
+ * is the direct run's. */
+void a_superblock_with_stores_is_tracked_while_a_reservation_is_held()
+{
+	const std::vector<std::uint32_t> words{
+		str_x(3, 1, 0),
+		cbz(9, 59),
+		str_x(4, 1, 8),
+		cbnz(10, 57),
+		str_x(3, 1, 16),
+		svc,
+	};
+	for (const std::uint64_t x9 : {1U, 0U}) {
+		auto cpu = initial_state();
+		cpu.registers[9] = x9;
+		cpu.registers[10] = 0;
+		/* The branch that is taken goes to a landing pad. */
+		auto program = words;
+		put_landing(program, 60, 1000);
+		arm64::CpuState holder{};
+		require(arm64::begin_jit_reservation(holder));
+		const auto tracked = both(program, cpu);
+		arm64::end_jit_reservation(holder);
+		const auto direct = both(program, cpu);
+		require(tracked.v2.event == Event::system_call);
+		require(tracked.v2.data == direct.v2.data);
+		require(tracked.v2.executed == direct.v2.executed);
+		require(tracked.v2.v2_counts.tracked >= 1);
+		require(direct.v2.v2_counts.tracked == 0);
+		/* The first branch's block retired two, the rest ran after it. */
+		require(tracked.v2.executed == (x9 == 0 ? 4U : 6U));
+	}
+}
+
+/* A loop of linked superblocks charges every instruction: a dispatch that
+ * goes round the loop returns after at most 4,096 instructions and the guest
+ * has run exactly the instructions the dispatches say. */
+void a_loop_of_linked_superblocks_returns_within_four_thousand_ninety_six()
+{
+	/* Two units of conditionals that are not taken, each ending at a direct
+	 * branch to the other. */
+	std::vector<std::uint32_t> words;
+	for (unsigned index = 0; index < 5; ++index) {
+		words.push_back(add_imm(0, 0, 1));
+		words.push_back(cbz(9, 200));
+	}
+	words.push_back(sub_imm(3, 3, 1));
+	words.push_back(0x1400'0000U | ((20U - 11U) & 0x03ff'ffffU));  // b +9 words
+	words.resize(20, add_imm(1, 1, 1));
+	for (unsigned index = 0; index < 5; ++index) {
+		words.push_back(add_imm(0, 0, 1));
+		words.push_back(cbz(9, 200));
+	}
+	words.push_back(cbnz(3, -(20 + 10)));  // back to the first unit
+	words.push_back(svc);
+	constexpr std::uint64_t count = 600;
+	auto cpu = looping_state();
+	cpu.registers[3] = count;
+	cpu.registers[9] = 1;
+	std::size_t expected = 0;
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, words};
+		auto executor = make_executor(backend);
+		StaticGuestMemory memory;
+		auto state = cpu;
+		require(executor.begin_execution(machine.generation(), state.pc));
+		std::size_t total = 0;
+		std::size_t longest = 0;
+		Event event = Event::continued;
+		for (int block = 0; block < 400 && event == Event::continued; ++block) {
+			std::size_t executed = 0;
+			event = executor.run_block(state, memory, machine.generation(),
+						   executed);
+			total += executed;
+			longest = std::max(longest, executed);
+		}
+		executor.end_execution();
+		require(event == Event::system_call);
+		require(state.registers[3] == 0);
+		if (backend == JitBackend::legacy)
+			expected = total;
+		else
+			require(total == expected && longest <= 4096);
+	}
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+	if (argc > 1)
+		only_row = argv[1];
+	const uml::testing::RuntimeTestRoute runtime_route;
+	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
+	require(jit_available() == 1);
+	std::signal(SIGABRT, &report_row);
+	ROW(a_superblock_runs_past_conditionals_that_are_not_taken);
+	ROW(a_superblock_ends_after_its_sixth_conditional);
+	ROW(a_conditional_taken_at_each_place_retires_up_to_it);
+	ROW(a_forward_conditional_inside_the_unit_skips_its_words);
+	ROW(every_conditional_form_loops_as_a_back_edge);
+	ROW(nested_loops_and_two_back_edges_to_one_target_retire_exactly);
+	ROW(a_loop_longer_than_a_dispatch_returns_within_the_bound_and_goes_on);
+	ROW(sixty_four_alternating_base_loads_compile);
+	ROW(a_change_on_either_page_a_superblock_spans_runs_the_new_code);
+	ROW(a_superblock_at_the_end_of_the_code_stops_before_the_unmapped_page);
+	ROW(an_undecodable_word_after_a_superblock_is_the_legacy_backends);
+	ROW(a_superblock_ends_at_a_write_to_fpcr);
+	ROW(a_superblock_with_stores_is_tracked_while_a_reservation_is_held);
+	ROW(a_loop_of_linked_superblocks_returns_within_four_thousand_ninety_six);
+	if (rows_run == 0) {
+		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
+		return 1;
+	}
+	return 0;
+}

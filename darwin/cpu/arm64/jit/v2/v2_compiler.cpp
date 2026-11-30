@@ -227,6 +227,24 @@ struct Decoded final {
 	       kind != Kind::system;
 }
 
+/* B.cond, CBZ, CBNZ, TBZ and TBNZ: a unit goes on past them. */
+[[nodiscard]] constexpr bool is_conditional(Kind kind) noexcept
+{
+	return kind == Kind::branch_conditional || kind == Kind::compare_branch ||
+	       kind == Kind::test_branch;
+}
+
+/* B.cond with the condition AL or NV: taken whatever the flags, so the unit
+ * ends after it as it does after B. */
+[[nodiscard]] constexpr bool always_taken(std::uint32_t word) noexcept
+{
+	return (word & 0xff00'0010U) == 0x5400'0000U && (word & 14U) == 14U;
+}
+
+/* The conditional branches a unit takes: the unit ends after the last, so
+ * that it has at most this many exits that leave on a taken branch. */
+inline constexpr std::size_t maximum_unit_conditionals = 6;
+
 /* The guest registers that live in the frame (x18, x23-x29). */
 [[nodiscard]] constexpr bool is_virtual(unsigned guest) noexcept
 {
@@ -376,34 +394,11 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 		unit.link_exit(ExitKind::end, index, target);
 		return;
 	}
-	case Kind::branch_conditional: {
-		const auto target =
-			pc + static_cast<std::uint64_t>(
-				     detail::sign_extend((word >> 5) & 0x7ffffU, 19) * 4);
-		lower_conditional_exits(unit, 0x5400'0000U | (word & 15U),
-					FixupKind::condition19, index, pc, target);
-		return;
-	}
-	case Kind::compare_branch: {
-		const auto target =
-			pc + static_cast<std::uint64_t>(
-				     detail::sign_extend((word >> 5) & 0x7ffffU, 19) * 4);
-		Substitution registers{unit};
-		const auto host = registers.source(Role::zero, word & 31U);
-		lower_conditional_exits(unit, (word & 0xff00'0000U) | host,
-					FixupKind::condition19, index, pc, target);
-		return;
-	}
-	case Kind::test_branch: {
-		const auto target =
-			pc + static_cast<std::uint64_t>(
-				     detail::sign_extend((word >> 5) & 0x3fffU, 14) * 4);
-		Substitution registers{unit};
-		const auto host = registers.source(Role::zero, word & 31U);
-		lower_conditional_exits(unit, (word & 0xfff8'0000U) | host,
-					FixupKind::test14, index, pc, target);
-		return;
-	}
+	case Kind::branch_conditional:
+	case Kind::compare_branch:
+	case Kind::test_branch:
+		/* lower_conditional, which knows what comes after. */
+		break;
 	case Kind::branch_register:
 	case Kind::branch_register_link: {
 		const unsigned rn = (word >> 5) & 31U;
@@ -440,6 +435,72 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	unit.fail();
 }
 
+/* The guest instruction a conditional branch at `index` goes to, if it is one
+ * of the unit's own at or before it, which makes the branch a back-edge. */
+[[nodiscard]] std::optional<std::uint32_t> back_target(
+	std::uint32_t word, std::uint32_t index) noexcept
+{
+	std::int64_t displacement;
+	if ((word & 0xff00'0010U) == 0x5400'0000U ||
+	    (word & 0x7e00'0000U) == 0x3400'0000U)
+		displacement = detail::sign_extend((word >> 5) & 0x7ffffU, 19);
+	else if ((word & 0x7e00'0000U) == 0x3600'0000U)
+		displacement = detail::sign_extend((word >> 5) & 0x3fffU, 14);
+	else
+		return std::nullopt;
+	if (always_taken(word) || displacement > 0 ||
+	    static_cast<std::int64_t>(index) + displacement < 0)
+		return std::nullopt;
+	return static_cast<std::uint32_t>(static_cast<std::int64_t>(index) +
+					  displacement);
+}
+
+/* A conditional branch of a unit: the taken side leaves the unit, or goes
+ * back to an instruction of it, and the unit goes on when it is not taken. At
+ * the unit's end both sides leave. */
+void lower_conditional(UnitBuilder &unit, std::uint32_t word,
+		       const Decoded &decoded, std::uint32_t index,
+		       bool last) noexcept
+{
+	const std::uint64_t pc = unit.pc() + 4U * std::uint64_t{index};
+	std::uint32_t native;
+	FixupKind kind;
+	std::uint64_t target;
+	if (decoded.kind == Kind::branch_conditional) {
+		target = pc + static_cast<std::uint64_t>(
+				      detail::sign_extend((word >> 5) & 0x7ffffU, 19) * 4);
+		native = 0x5400'0000U | (word & 15U);
+		kind = FixupKind::condition19;
+	} else {
+		Substitution registers{unit};
+		const auto host = registers.source(Role::zero, word & 31U);
+		if (decoded.kind == Kind::compare_branch) {
+			target = pc + static_cast<std::uint64_t>(
+					      detail::sign_extend((word >> 5) & 0x7ffffU, 19) * 4);
+			native = (word & 0xff00'0000U) | host;
+			kind = FixupKind::condition19;
+		} else {
+			target = pc + static_cast<std::uint64_t>(
+					      detail::sign_extend((word >> 5) & 0x3fffU, 14) * 4);
+			native = (word & 0xfff8'0000U) | host;
+			kind = FixupKind::test14;
+		}
+	}
+	if (const auto back = back_target(word, index)) {
+		/* The branch that takes the other side: B.cond with the opposite
+		 * condition, CBZ and CBNZ, TBZ and TBNZ differ in one bit. */
+		const auto inverse = decoded.kind == Kind::branch_conditional
+					     ? (native ^ 1U)
+					     : (native ^ 0x0100'0000U);
+		unit.back_edge(inverse, kind, index, *back);
+		return;
+	}
+	if (last || always_taken(word))
+		lower_conditional_exits(unit, native, kind, index, pc, target);
+	else
+		unit.conditional_exit(native, kind, index, target);
+}
+
 } // namespace
 
 bool lowers(std::uint32_t word) noexcept
@@ -450,15 +511,14 @@ bool lowers(std::uint32_t word) noexcept
 bool ends_unit(std::uint32_t word) noexcept
 {
 	const auto decoded = decode(word);
-	return decoded && is_branch(decoded->kind);
+	return decoded && is_branch(decoded->kind) &&
+	       (!is_conditional(decoded->kind) || always_taken(word));
 }
 
 bool is_conditional_branch(std::uint32_t word) noexcept
 {
 	const auto decoded = decode(word);
-	return decoded && (decoded->kind == Kind::branch_conditional ||
-			   decoded->kind == Kind::compare_branch ||
-			   decoded->kind == Kind::test_branch);
+	return decoded && is_conditional(decoded->kind);
 }
 
 std::size_t unit_length(std::span<const std::uint32_t> words) noexcept
@@ -467,12 +527,17 @@ std::size_t unit_length(std::span<const std::uint32_t> words) noexcept
 	if (const auto run = decode_exclusive_run(words))
 		return run->length;
 	std::size_t length = 0;
+	std::size_t conditionals = 0;
 	while (length < words.size() && length < maximum_unit_instructions) {
 		const auto decoded = decode(words[length]);
 		if (!decoded)
 			break;
 		++length;
-		if (is_branch(decoded->kind))
+		if (!is_branch(decoded->kind))
+			continue;
+		/* A unit goes on past a conditional branch, up to the sixth. */
+		if (!is_conditional(decoded->kind) || always_taken(words[length - 1]) ||
+		    ++conditionals == maximum_unit_conditionals)
 			break;
 	}
 	return length;
@@ -492,12 +557,14 @@ void lower_unit(UnitBuilder &unit,
 		return;
 	}
 	bool ended = false;
-	for (std::uint32_t index = 0; index < words.size(); ++index) {
+	for (std::uint32_t index = 0; index < words.size();) {
+		unit.begin_instruction(index);
 		const auto decoded = decode(words[index]);
 		if (!decoded || ended) {
 			unit.fail();
 			return;
 		}
+		const auto last = index + 1 == words.size();
 		switch (decoded->kind) {
 		case Kind::data_processing:
 			lower_data_processing(unit, words[index], decoded->shape);
@@ -519,11 +586,20 @@ void lower_unit(UnitBuilder &unit,
 			lower_system(unit, words[index], decoded->system, index);
 			ended = true;
 			break;
+		case Kind::branch_conditional:
+		case Kind::compare_branch:
+		case Kind::test_branch:
+			lower_conditional(unit, words[index], *decoded, index, last);
+			/* The last conditional of a unit that is no back-edge has
+			 * left on both sides already. */
+			ended = last && !back_target(words[index], index);
+			break;
 		default:
 			lower_branch(unit, words[index], *decoded, index);
 			ended = true;
 			break;
 		}
+		++index;
 	}
 	if (!ended)
 		unit.link_exit(ExitKind::end,

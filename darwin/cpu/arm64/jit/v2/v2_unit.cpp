@@ -16,6 +16,8 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
 	fixups_.clear();
 	pending_count_ = 0;
 	site_count_ = 0;
+	cold_exit_count_ = 0;
+	back_edge_test_count_ = 0;
 	store_mask_ = 0;
 	vectors_ = false;
 	fp_environment_ = false;
@@ -206,6 +208,45 @@ void UnitBuilder::add_site(std::uint16_t first, std::uint16_t second,
 	pending_[pending_count_++] = {first, second, third, site};
 }
 
+void UnitBuilder::conditional_exit(std::uint32_t native, FixupKind kind,
+				   std::uint32_t index, std::uint64_t target) noexcept
+{
+	if (cold_exit_count_ == cold_exits_.size()) {
+		failed_ = true;
+		return;
+	}
+	const auto word = emit_forward(native, kind);
+	cold_exits_[cold_exit_count_++] = {static_cast<std::uint16_t>(word), index,
+					   target};
+}
+
+void UnitBuilder::back_edge(std::uint32_t inverse, FixupKind kind,
+			    std::uint32_t index,
+			    std::uint32_t target_index) noexcept
+{
+	if (target_index > index || index >= length_ ||
+	    back_edge_test_count_ == back_edge_tests_.size()) {
+		failed_ = true;
+		return;
+	}
+	const auto skip = emit_forward(inverse, kind);
+	emit(encode::sub_immediate(host_budget, host_budget,
+				   index - target_index + 1U));
+	/* The sign test leaves for the target's exit, which finish() places. */
+	const auto test = emit_forward(encode::test_bit_nonzero(host_budget, 63),
+				       FixupKind::test14);
+	back_edge_tests_[back_edge_test_count_++] = {
+		static_cast<std::uint16_t>(test),
+		static_cast<std::uint8_t>(target_index)};
+	const auto word = count_;
+	emit(encode::branch);
+	if (!fixups_.add({.word = static_cast<std::uint16_t>(word),
+			  .kind = FixupKind::branch26, .external = false,
+			  .target = word_of_[target_index]}))
+		failed_ = true;
+	bind_forward(skip);
+}
+
 void UnitBuilder::finish() noexcept
 {
 	if (failed_)
@@ -218,6 +259,26 @@ void UnitBuilder::finish() noexcept
 		return;
 	}
 	exit(ExitKind::budget, 0);
+	/* The taken side of each conditional branch that is not the unit's last. */
+	for (std::size_t index = 0; index < cold_exit_count_ && !failed_; ++index) {
+		bind_forward(cold_exits_[index].word);
+		link_exit(ExitKind::conditional, cold_exits_[index].index,
+			  cold_exits_[index].target);
+	}
+	/* The exit of each target a back-edge branches back to, one for all the
+	 * back-edges to it. */
+	std::uint64_t placed = 0;
+	for (std::size_t index = 0; index < back_edge_test_count_ && !failed_;
+	     ++index) {
+		const auto target = back_edge_tests_[index].target_index;
+		if ((placed & (std::uint64_t{1} << target)) != 0)
+			continue;
+		placed |= std::uint64_t{1} << target;
+		for (auto other = index; other < back_edge_test_count_; ++other)
+			if (back_edge_tests_[other].target_index == target)
+				bind_forward(back_edge_tests_[other].word);
+		exit(ExitKind::back_edge, target);
+	}
 	/* The cold stub of each memory access: it names itself in scratch2, so
 	 * that the thunk finds its record, and leaves for the thunk. */
 	for (std::size_t index = 0; index < pending_count_ && !failed_; ++index) {

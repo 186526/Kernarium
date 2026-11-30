@@ -383,6 +383,37 @@ public:
 		      const SiteRecord &site,
 		      std::uint16_t third = no_word) noexcept;
 
+	/* The lowering of guest instruction `index` begins at the next word: the
+	 * word a back-edge to it branches to. Instructions begin in order. */
+	void begin_instruction(std::uint32_t index) noexcept
+	{
+		if (index < word_of_.size())
+			word_of_[index] = static_cast<std::uint16_t>(count_);
+	}
+
+	/* A conditional branch at instruction `index`, not the unit's last, whose
+	 * taken side leaves the unit for `target`: emits `native`, a conditional
+	 * branch with its displacement left to a fixup of `kind`, and goes on at
+	 * the next word when it is not taken. Its exit, refunding what the unit
+	 * did not run (exit_refund of ExitKind::conditional), is a linked exit
+	 * that finish() places after the hot path. */
+	void conditional_exit(std::uint32_t native, FixupKind kind,
+			      std::uint32_t index, std::uint64_t target) noexcept;
+
+	/* A conditional branch at instruction `index` whose taken side is a
+	 * back-edge to instruction `target_index` of the unit (not after
+	 * `index`): `inverse` is the branch that takes the opposite side, with
+	 * its displacement left to a fixup of `kind`. Taken, the branch retires
+	 * and instructions target_index to index run again, so it charges them
+	 * (K = index - target_index + 1) and goes on at the target's first word;
+	 * when the budget cannot pay, it leaves through the one exit of its
+	 * target that finish() places (ExitKind::back_edge: the unit goes on at
+	 * the target with L - target_index added back), so a unit whose loop
+	 * outlasts the budget returns to the dispatcher. Not taken it goes on at
+	 * the next word, with the flags and registers as they were. */
+	void back_edge(std::uint32_t inverse, FixupKind kind, std::uint32_t index,
+		       std::uint32_t target_index) noexcept;
+
 	/* Ends the unit with the budget exit its charge leaves for, and the
 	 * cold stubs. */
 	void finish() noexcept;
@@ -404,6 +435,24 @@ private:
 	std::size_t pending_count_{};
 	std::array<SiteRecord, maximum_unit_instructions> sites_{};
 	std::size_t site_count_{};
+	/* The first word of each instruction's lowering. */
+	std::array<std::uint16_t, maximum_unit_instructions> word_of_{};
+	/* The conditional branches whose taken side finish() gives an exit. */
+	struct ColdExit final {
+		std::uint16_t word{};
+		std::uint32_t index{};
+		std::uint64_t target{};
+	};
+	static constexpr std::size_t cold_exit_capacity = 8;
+	std::array<ColdExit, cold_exit_capacity> cold_exits_{};
+	std::size_t cold_exit_count_{};
+	/* The sign tests of the back-edges, each to the exit of its target. */
+	struct BackEdgeTest final {
+		std::uint16_t word{};
+		std::uint8_t target_index{};
+	};
+	std::array<BackEdgeTest, maximum_unit_instructions> back_edge_tests_{};
+	std::size_t back_edge_test_count_{};
 	std::uint64_t pc_{};
 	std::uint64_t store_mask_{};
 	std::size_t length_{};

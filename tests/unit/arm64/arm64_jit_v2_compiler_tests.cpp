@@ -269,6 +269,45 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 	require(v2::unit_length(exact) == 64);
 }
 
+/* A unit goes on past a conditional branch, up to the sixth, and ends at
+ * the ones that are taken whatever the flags. */
+void a_unit_goes_on_past_conditional_branches_up_to_the_sixth()
+{
+	constexpr std::uint32_t add = 0x9100'0400U;
+	constexpr std::uint32_t cbz = 0xb400'0100U;          // cbz x0, +0x20
+	constexpr std::uint32_t tbnz = 0x3700'0100U;         // tbnz w0, #0, +0x20
+	constexpr std::uint32_t b_eq = 0x5400'0100U;
+	constexpr std::uint32_t b_al = 0x5400'010eU;
+	constexpr std::uint32_t b_nv = 0x5400'010fU;
+	constexpr std::uint32_t svc = 0xd400'0001U;
+	constexpr std::uint32_t msr_fpcr = 0xd51b'4400U;
+	const auto length = [](std::initializer_list<std::uint32_t> list) {
+		const std::vector<std::uint32_t> words{list};
+		return v2::unit_length(words);
+	};
+	/* Conditionals are no end; always-taken ones, and the words that end a
+	 * unit, are. */
+	require(!v2::ends_unit(cbz) && !v2::ends_unit(tbnz) && !v2::ends_unit(b_eq));
+	require(v2::ends_unit(b_al) && v2::ends_unit(b_nv));
+	require(v2::is_conditional_branch(cbz) && v2::is_conditional_branch(b_al) &&
+		!v2::is_conditional_branch(add));
+	require(length({cbz}) == 1);
+	require(length({add, cbz, add, tbnz, add, b_eq, add}) == 7);
+	require(length({add, b_al, add}) == 2);
+	require(length({add, b_nv, add}) == 2);
+	require(length({add, cbz, svc, add}) == 2);
+	require(length({cbz, msr_fpcr, add}) == 2);
+	/* The sixth conditional ends the unit and the seventh begins another. */
+	require(length({cbz, add, cbz, add, cbz, add, cbz, add, cbz, add, cbz, add,
+			cbz, add}) == 11);
+	require(length({cbz, cbz, cbz, cbz, cbz, cbz, cbz}) == 6);
+	/* The 64th instruction ends it as well. */
+	std::vector<std::uint32_t> long_run(100, add);
+	long_run[10] = cbz;
+	long_run[20] = cbz;
+	require(v2::unit_length(long_run) == 64);
+}
+
 /* A load-exclusive that begins a run the judge accepts is a unit of its own,
  * from the load through the store-exclusive: the words before it end in the
  * word before the load, and the words after it begin the next unit. */
@@ -840,6 +879,7 @@ int main()
 	these_words_are_lowered();
 	these_words_are_left_to_the_legacy_backend();
 	a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered();
+	a_unit_goes_on_past_conditional_branches_up_to_the_sixth();
 	an_exclusive_run_is_a_unit_of_its_own();
 	a_run_with_a_side_exit_rolls_back_through_a_clrex();
 	register_31_is_the_zero_register_or_the_stack_pointer_by_form();
