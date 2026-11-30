@@ -174,6 +174,50 @@ public:
         return mediaPaused_.load(std::memory_order_acquire);
     }
 
+    /* The media cushion (media_cushion.hpp): the depth the application wants
+     * in milliseconds, 0 for none (the process starts with none). A level the
+     * device reads at every turn; the cushion exists only while the mode is
+     * media. The device is woken when it changes. */
+    void setCushion(std::uint32_t milliseconds) noexcept
+    {
+        if (cushion_.exchange(milliseconds, std::memory_order_acq_rel) !=
+            milliseconds)
+            wake();
+    }
+
+    [[nodiscard]] std::uint32_t cushionMilliseconds() const noexcept
+    {
+        return cushion_.load(std::memory_order_acquire);
+    }
+
+    /* Whether the host itself holds the guest's media (the person paused it
+     * from Now Playing): a level. The output pauses its player and keeps the
+     * sound it has queued, and the cushion does not grow, until it is
+     * released. */
+    void setPlaybackHeld(bool held) noexcept
+    {
+        if (playbackHeld_.exchange(held, std::memory_order_acq_rel) != held)
+            wake();
+    }
+
+    [[nodiscard]] bool playbackHeld() const noexcept
+    {
+        return playbackHeld_.load(std::memory_order_acquire);
+    }
+
+    /* Drops the cushion (a seek, a skip, a track change): one more generation,
+     * which the device acts on once. */
+    void flushCushion() noexcept
+    {
+        flushes_.fetch_add(1, std::memory_order_acq_rel);
+        wake();
+    }
+
+    [[nodiscard]] std::uint64_t cushionFlushes() const noexcept
+    {
+        return flushes_.load(std::memory_order_acquire);
+    }
+
     /* The host's hold begins: the guest is confirmed asleep, and from here to
      * the hold's end the output behaves as paused. False when a hold was on
      * already. For the thread that quiesces the guest. */
@@ -348,6 +392,9 @@ private:
     std::atomic<std::uint64_t> hold_ {};
     std::atomic<std::uint64_t> holdAck_ {};
     std::atomic<bool> mediaPaused_ {};
+    std::atomic<std::uint32_t> cushion_ {};
+    std::atomic<bool> playbackHeld_ {};
+    std::atomic<std::uint64_t> flushes_ {};
     std::atomic<int> busy_ {};
     std::atomic<bool> attached_ {};
     std::mutex observerLock_;

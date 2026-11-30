@@ -95,7 +95,8 @@ still takes to be heard. The guest adds it to the frames it still has queued
 (ALSA's `snd_pcm_delay()`), so it never counts queued periods. A period the
 output consumed reports the output's own latency, including the IO cycle by
 which it reads ahead, measured whenever the output starts; a period nothing
-plays (paced, muted or released) reports 0.
+plays (paced, muted or released) reports 0. A media stream with a cushion adds
+the periods ahead (see [Media cushion](#media-cushion)).
 
 ## Release
 
@@ -196,7 +197,9 @@ back the session as its own client; the rules below are about one output.
   clock and not played. No other silence rests, and macOS never does.
 
 The hub keeps levels, not a history: the mode with the number of times the
-application set it, whether the kept media session is paused, and the host's hold (the generation of the latest hold and
+application set it, whether the kept media session is paused, the media
+cushion's depth, whether the host holds the cushion's media and how many times
+it dropped it, and the host's hold (the generation of the latest hold and
 whether it is on). The output reads them on the device thread at every turn,
 and a setting wakes that thread, so the latest word is the one acted on. A
 device reset ends the guest the earlier requests were about: the mode stays,
@@ -229,6 +232,75 @@ at one moment and the session layer asks its guard before each system call, so
 that an activation does not start once the epoch, the mode or the hold moved.
 A claim that is no longer good and serves no stream is given back, and giving
 the session back never activates it.
+
+## Media cushion
+
+While the application keeps the guest's media going behind the screen, the
+device counts a media stream's periods as played before the output has played
+them, so that a stall of the guest shorter than the cushion costs no sound and
+no restart of its stream. The application sets the depth
+(`set_audio_cushion`, runtime API 57; 0, the default, leaves the output exactly
+as it is without a cushion, and a process that never sets one never reads the
+levels below) and tells the output what became of the media
+(`audio_cushion_command`: hold, resume, flush). `media_cushion.hpp` is the
+account of one stream: the periods the guest gave and is still owed a
+completion for (`outstanding`) and the ones it was told are played that the
+output has not consumed (`ahead`, the cushion); the device completes, and the
+sink holds the sound.
+
+- A media stream is a playback stream whose period is 1024 frames or longer
+  (the image's deep output has 2048, its low-latency output 240), whichever
+  stream id the guest gave it. The cushion builds only in the `media` mode
+  while the host holds neither the guest nor its media.
+- The device completes the oldest outstanding period early as soon as a newer
+  one has arrived and fewer periods than the depth are ahead, so the guest
+  refills as fast as it can and no faster. The last outstanding period is
+  never completed early or by the output's consumption (the hold-back): the
+  guest's ring never runs empty while it is stalled, so it never underruns and
+  never restarts. It is completed by the next arrival, a stop, or after five
+  seconds, so a drain that waits for it is not left waiting.
+- Every completion of a stream with a cushion reports the periods ahead plus
+  the output's own latency, so `snd_pcm_delay()` and the presentation position
+  the HAL derives from it are what is heard: players that follow
+  `AudioTrack.getTimestamp` or the media framework's clock keep the right
+  position, and one that counts the frames it wrote shows its position ahead by
+  up to the depth. A player that compares the timestamp with the playback head
+  sees them differ by the depth plus the guest's ring (3199 ms at a depth of
+  3000 ms and 6186 ms at 6000 ms on the image's deep output). After a pause
+  the host held, `AudioTrack.getTimestamp` of a track on that output reads up
+  to the depth ahead of the sound that is heard until the heard sound catches
+  up; the sound and the playback head are right.
+- The sink holds the cushion in slots beyond the guest's periods (`reserve`;
+  8 KiB per 2048-frame period, about 0.6 MB per 3 s), is told which of its
+  periods are the cushion (`markAhead`), and keeps them across the paused mode
+  and a rest of the engine. A rest waits for the silence to outlast everything
+  the sink holds.
+- When the mode leaves `media` for `front`, the cushion drains: one period is
+  completed early for every two the output consumes, so the guest runs at half
+  of real time until the cushion is gone, and the reported delay shrinks
+  without a jump. A depth of 0 does the same for what is still ahead.
+- `hold` pauses the player and keeps everything it holds; nothing completes
+  meanwhile and the cushion does not grow. `resume` plays on from where it
+  stopped. `flush` drops all the sound the sink holds that the guest was told is
+  played; the periods the guest still owes are timed on the device's clock and
+  complete one period of real time apart.
+- A stop of the guest's stream plays the cushion out and stops the sink when it
+  has; a start before that needs no start of the sink. A release does the same
+  with its release; new parameters of another geometry and a reset end the
+  play-out and drop what is left.
+- The sound held for the person's pause stays when the guest ends its stream
+  meanwhile (the guest does so after about 17 s of a hold). The guest's next
+  setup of the same geometry and its start continue behind that sound, which
+  plays first and then the new data, with the sink neither set up nor started
+  again; the delay it reports includes the held sound. A flush (a seek, a skip,
+  a track change, the end of the session), new parameters of another geometry
+  and a reset end it, as does a hold nobody resumes after ten minutes
+  (`MediaCushion::heldReleaseBound`). Back at the front the held sound waits
+  for the resume like the guest's own and then drains. A stream that ends
+  with no hold plays out as above and is not continued.
+- The console says `Audio cushion: <state>, <ms> ahead of <ms> (<periods>), the
+  guest holds <n>` when the state (`building`, `full`, `draining`, `held`,
+  `empty`) changes and every two seconds while it builds or drains.
 
 ## Activity
 
@@ -382,7 +454,9 @@ app that started it. Kernarium's Microphone setting is described in
 ## Null output
 
 `--audio-output=null` selects a sink that plays nothing: every period is
-discarded and paced as above. A conformance campaign uses it so that tone-playing
+discarded and paced as above, and a hold of the media stops the pacing as it
+stops a player, so the cushion and the guest's position behave as with the
+host's output. A conformance campaign uses it so that tone-playing
 tests make no sound. `host` is the default.
 
 The iOS Simulator's runtimes, and no device runtime, give the same sink to a
@@ -404,7 +478,10 @@ output made during an interruption knows), `audio-underrun` (when the output has
 `audio-session-category` (the session's category and options),
 `audio-output-rest` (when the engine rests and restarts for a paused media
 session, with the guest's ring and a start that takes as long as the device
-measured),
+measured, and for the sound a cushion holds),
+`audio-media-cushion` (the cushion's account) and `audio-media-cushion-device`
+(the device with a player model on a test clock: build and drain rates, stalls,
+a late worker, hold-back, pause, flush, play-out and the activity events),
 `guest-virtio-sound-suspend` (a guest suspended under a playing and a paused
 stream, see [`../../../kernel/common/README.md`](../../../kernel/common/README.md)),
 `guest-virtio-sound-delay` (a guest's `snd_pcm_delay()` against when its

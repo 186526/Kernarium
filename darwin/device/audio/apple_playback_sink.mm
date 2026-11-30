@@ -188,6 +188,9 @@ struct PlaybackState final {
         AVAudioPCMBuffer* __strong buffer {};
         std::atomic<std::uint64_t> ticket {};
         std::uint64_t requestId {};
+        // The device completed the period early: its sound is the cushion.
+        // The device thread's.
+        bool ahead {};
     };
 
     explicit PlaybackState(std::shared_ptr<const Waker> source)
@@ -266,7 +269,10 @@ public:
     // Bumped when a mute or a new engine takes over the queued periods: the
     // completion handlers of buffers scheduled before it then stand down.
     std::atomic<std::uint64_t> epoch {};
+    // The slots the sink uses: the guest's periods (`guestSlots`) and the
+    // ones reserved beyond them for the media cushion.
     std::size_t slotCount {};
+    std::size_t guestSlots {};
     std::uint32_t periodBytes {};
     std::uint64_t nextTicket {1};
     std::size_t nextSlot {};
@@ -652,7 +658,9 @@ public:
             state_ = std::make_shared<PlaybackState>(wake_);
             auto state = state_;
             state->slotCount = parameters.bufferBytes / parameters.periodBytes;
+            state->guestSlots = state->slotCount;
             state->periodBytes = parameters.periodBytes;
+            parked_ = false;
             format_ = [[AVAudioFormat alloc]
                 initWithCommonFormat:AVAudioPCMFormatInt16
                          sampleRate:parameters.sampleRate
@@ -943,6 +951,8 @@ public:
             // allocation failure. The stopped state remains safe to replace
             // on the next successful configure request.
         }
+        held_ = false;
+        parked_ = false;
         configured_ = false;
         prepared_ = false;
         running_ = false;
@@ -989,6 +999,7 @@ public:
 
             ticket = state->nextTicket++;
             selected->requestId = requestId;
+            selected->ahead = false;
             selected->ticket.store(ticket, std::memory_order_release);
             [[maybe_unused]] const auto queued =
                 state->pending.fetch_add(1, std::memory_order_release);
@@ -996,7 +1007,7 @@ public:
             if (restArmed() || rest_.resting()) {
                 RestEffects effects {*this};
                 switch (rest_.arrived(restArmed(), pcm, queued == 0,
-                    OutputRest::Clock::now(), effects)) {
+                    OutputRest::Clock::now(), effects, queued)) {
                 case OutputRest::Verdict::play:
                     break;
                 case OutputRest::Verdict::held:
@@ -1156,6 +1167,95 @@ public:
         return state_->completions.pop(completion);
     }
 
+    /* The media cushion (see PlaybackSink). The sink holds the sound it was
+     * given in slots, each one a buffer the player holds from its arrival: the
+     * guest's periods, and the ones reserved beyond them. */
+    [[nodiscard]] bool reserve(std::size_t periods) override
+    {
+        const auto state = state_;
+        if (!configured_ || state->guestSlots == 0)
+            return false;
+        const auto total = state->guestSlots + periods;
+        if (total > protocol::maximumPeriods)
+            return false;
+        if (total <= state->slotCount)
+            return true;
+        @try {
+            for (std::size_t index = state->slotCount; index < total; ++index) {
+                if (state->slots[index].buffer != nil)
+                    continue;
+                state->slots[index].buffer = [[AVAudioPCMBuffer alloc]
+                    initWithPCMFormat:format_
+                        frameCapacity:periodFrames_];
+                if (state->slots[index].buffer == nil)
+                    return false;
+            }
+        } @catch (NSException*) {
+            return false;
+        }
+        state->slotCount = total;
+        return true;
+    }
+
+    void markAhead(std::uint64_t requestId) noexcept override
+    {
+        const auto state = state_;
+        for (std::size_t index = 0; index < state->slotCount; ++index) {
+            auto& slot = state->slots[index];
+            if (slot.ticket.load(std::memory_order_acquire) != 0 &&
+                slot.requestId == requestId) {
+                slot.ahead = true;
+                return;
+            }
+        }
+    }
+
+    void hold(bool held) noexcept override
+    {
+        held_ = held;
+        if (!configured_ || !running_ || mutedNow())
+            return;
+        @try {
+            if (held)
+                [player_ pause];
+            else if (engine_.isRunning && !player_.isPlaying &&
+                effective_ != BackgroundMode::paused) {
+                NSError* error = nil;
+                (void)startPlayer(player_, &error);
+            }
+        } @catch (NSException*) {
+        }
+    }
+
+    void flushQueued() noexcept override
+    {
+        // The handlers of the buffers the player holds stand down first, so
+        // that stopping it does not complete them as played.
+        state_->epoch.fetch_add(1, std::memory_order_acq_rel);
+        @try {
+            [player_ stop];
+        } @catch (NSException*) {
+        }
+        abortPending();
+        parked_ = false;
+        // The player plays on with what the guest gives next.
+        if (configured_ && running_ && !held_ && !mutedNow() &&
+            effective_ != BackgroundMode::paused) {
+            @try {
+                if (engine_.isRunning) {
+                    NSError* error = nil;
+                    (void)startPlayer(player_, &error);
+                }
+            } @catch (NSException*) {
+            }
+        }
+    }
+
+    [[nodiscard]] std::uint32_t outputLatencyBytes() const noexcept override
+    {
+        return state_->outputLatencyBytes.load(std::memory_order_relaxed);
+    }
+
 private:
     [[nodiscard]] std::size_t outputIndex() const noexcept
     {
@@ -1207,6 +1307,24 @@ private:
                       true);
               }
             }];
+    }
+
+    /* The output plays again after the host's hold: the cushion's sound that
+     * stayed in its slots goes to the player, oldest first. A mute holds it
+     * for the mute clock, which hands it back when the output runs. */
+    void playParked() noexcept
+    {
+        if (!parked_)
+            return;
+        parked_ = false;
+        if (mutedNow() || !running_ || faulted_)
+            return;
+        @try {
+            scheduleQueued();
+        } @catch (NSException*) {
+            abortPending();
+            fault("a period could not be queued");
+        }
     }
 
     // Hands the periods the sink holds to the player, oldest first.
@@ -1623,6 +1741,8 @@ private:
                     true, std::memory_order_release);
             leaveMute();
             playing = startPlayer(player_, &error);
+            if (playing && held_)
+                [player_ pause];
         } @catch (NSException*) {
         }
         if (playing) {
@@ -2017,8 +2137,13 @@ private:
         @try {
             NSError* error = nil;
             measureOutputLatency();
-            if (startPlayer(player_, &error))
+            if (startPlayer(player_, &error)) {
+                // The host holds the guest's media: the player waits, with
+                // what it was given.
+                if (held_)
+                    [player_ pause];
                 return OutputStart::running;
+            }
         } @catch (NSException*) {
         }
         return OutputStart::failed;
@@ -2232,7 +2357,7 @@ private:
             sink.settleResumption();
 #endif
         }
-        void silence() override { sink.silenceOutput(); }
+        void silence() override { sink.silenceOutput(true); }
         void endInterruption(bool resumeAdvised) override
         {
 #if TARGET_OS_IPHONE
@@ -2258,6 +2383,7 @@ private:
             // guest's own start would, with every check that has.
             sink.running_ = false;
             (void)sink.start();
+            sink.playParked();
         }
         bool interruptedAfterEnd(bool looked) override
         {
@@ -2679,7 +2805,7 @@ private:
      * down first, so that stopping the player does not complete them as
      * played. Nothing else is touched, so a caller gives the session back
      * only after this. */
-    void silenceOutput() noexcept
+    void silenceOutput(bool keepAhead = false) noexcept
     {
         // The engine pauses here, so no release is left waiting to pause it.
         endDeferral_.forget();
@@ -2694,7 +2820,31 @@ private:
 #if TARGET_OS_IPHONE
         endStreamMute();
 #endif
-        abortPending();
+        if (keepAhead)
+            abortPendingKeepingAhead();
+        else
+            abortPending();
+    }
+
+    /* The host holds the guest, or pauses the output: the periods the guest
+     * still owes go back, and the cushion's sound stays in its slots, for the
+     * output to play when it runs again. */
+    void abortPendingKeepingAhead() noexcept
+    {
+        auto state = state_;
+        state->underruns.forget();
+        for (std::size_t index = 0; index < state->slotCount; ++index) {
+            auto& slot = state->slots[index];
+            if (slot.ahead &&
+                slot.ticket.load(std::memory_order_acquire) != 0) {
+                parked_ = true;
+                continue;
+            }
+            const auto ticket =
+                slot.ticket.exchange(0, std::memory_order_acq_rel);
+            if (ticket != 0)
+                state->finish(slot.requestId, PlaybackOutcome::discarded, 0);
+        }
     }
 
     /* The output cannot run again until the guest starts it: it stops, its
@@ -2788,6 +2938,10 @@ private:
     bool prepared_ {};
     bool running_ {};
     bool faulted_ {};
+    // The host holds the guest's media: the player waits with what it holds.
+    bool held_ {};
+    // The cushion's sound stays in the slots while the output is paused.
+    bool parked_ {};
     std::chrono::steady_clock::time_point faultLogged_ {};
     // The completion counts the pace check last looked at, and when.
     std::chrono::steady_clock::time_point paceSampled_ {};

@@ -128,9 +128,13 @@ public:
     }
 
     /* The sink accepted a period, and holds it. `idle` says that it held no
-     * other: the rest clock then starts a stretch of its own. */
+     * other: the rest clock then starts a stretch of its own. `queued` is the
+     * periods it held before: the rest waits for the silence to outlast them
+     * all, which is more than the guest's buffer once the media cushion holds
+     * sound the guest was told is played. */
     [[nodiscard]] Verdict arrived(bool armed, std::span<const std::uint8_t> pcm,
-        bool idle, Clock::time_point now, Effects& effects)
+        bool idle, Clock::time_point now, Effects& effects,
+        std::size_t queued = 0)
     {
         if (resting_) {
             // An idle sink builds up no credit: the period is due one period
@@ -147,8 +151,10 @@ public:
             return Verdict::play;
         }
         silentFrames_ += periodFrames_;
-        const auto bound = std::max(boundFrames_ + latencyFrames_,
-            restarted_ ? restartFrames_ : 0U);
+        const auto bound = std::max({boundFrames_ + latencyFrames_,
+            restarted_ ? restartFrames_ : 0U,
+            (static_cast<std::uint64_t>(queued) + 1U) * periodFrames_ +
+                latencyFrames_});
         if (silentFrames_ < bound)
             return Verdict::play;
         resting_ = true;
