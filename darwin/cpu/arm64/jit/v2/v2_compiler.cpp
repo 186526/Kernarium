@@ -453,6 +453,14 @@ bool ends_unit(std::uint32_t word) noexcept
 	return decoded && is_branch(decoded->kind);
 }
 
+bool is_conditional_branch(std::uint32_t word) noexcept
+{
+	const auto decoded = decode(word);
+	return decoded && (decoded->kind == Kind::branch_conditional ||
+			   decoded->kind == Kind::compare_branch ||
+			   decoded->kind == Kind::test_branch);
+}
+
 std::size_t unit_length(std::span<const std::uint32_t> words) noexcept
 {
 	/* A load-exclusive that begins an exclusive run is the unit of the run. */
