@@ -82,8 +82,9 @@ JitExecutor::Implementation::Implementation(
     ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
     v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
         ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size()));
-    auto v2_units = geometry_.v2_units;
-    auto v2_edges = geometry_.v2_edges;
+    const auto tables = jit_v2_tables(geometry_.arena_bytes);
+    auto v2_units = tables.units;
+    auto v2_edges = tables.edges;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     v2_units = diagnostic_table_capacity(diagnostics.v2_unit_capacity, v2_units);
     v2_edges = diagnostic_table_capacity(diagnostics.v2_edge_capacity, v2_edges);
@@ -91,7 +92,7 @@ JitExecutor::Implementation::Implementation(
     cache_validation_diagnostics_.v2_edge_capacity = v2_edges;
 #endif
     v2_context_->links = std::make_unique<::uml::cpu::arm64::jit::v2::LinkState>(
-        v2_units, v2_edges, arena_.base());
+        v2_units, v2_edges, arena_);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     v2_context_->links->enabled = diagnostics.v2_links;
 #endif

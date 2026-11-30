@@ -605,6 +605,15 @@ void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
 		unsigned executors;
 		std::size_t cap;
 	};
+	/* The legacy geometry of a budget is what it was: the v2 geometry is its
+	 * own function of it, and the derivation changed nothing. */
+	{
+		const auto pinned = arm64::derive_jit_cache_geometry(
+			2U * gib, 8, 256U * mib);
+		require(pinned.arena_bytes == 175744U * 1024U &&
+				pinned.block_links == 449904U,
+			"the legacy geometry of 2 GiB over 8 executors changed");
+	}
 	std::printf("v2 geometry per executor: budget (total/executors/cap) -> "
 		    "arena before/after, legacy records before/after, v2 "
 		    "units/edges, total bytes before/after\n");
@@ -618,21 +627,19 @@ void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
 		const auto legacy = arm64::derive_jit_cache_geometry(
 			budget.total, budget.executors, budget.cap);
 		require(legacy.valid(), "the budget has no geometry");
-		/* The geometry a legacy executor has holds no v2 table. */
-		require(legacy.v2_units == 0 && legacy.v2_edges == 0,
-			"the legacy geometry carries v2 tables");
 		const auto v2_geometry = arm64::rebalance_jit_cache_geometry_for_v2(legacy);
 		require(v2_geometry.valid(), "the v2 geometry is invalid");
+		const auto tables = arm64::jit_v2_tables(v2_geometry.arena_bytes);
+		const auto v2_total = arm64::jit_v2_total_bytes(v2_geometry);
 		std::printf("  %zu MiB/%u/%zu MiB: arena %zu -> %zu KiB, records %zu "
 			    "-> %zu, v2 %zu units %zu edges, total %zu -> %zu "
 			    "KiB\n",
 			    budget.total / mib, budget.executors, budget.cap / mib,
 			    legacy.arena_bytes / 1024U, v2_geometry.arena_bytes / 1024U,
 			    legacy.block_links, v2_geometry.block_links,
-			    v2_geometry.v2_units, v2_geometry.v2_edges,
-			    legacy.total_bytes() / 1024U,
-			    v2_geometry.total_bytes() / 1024U);
-		require(v2_geometry.total_bytes() <= legacy.total_bytes(),
+			    tables.units, tables.edges,
+			    legacy.total_bytes() / 1024U, v2_total / 1024U);
+		require(v2_total <= legacy.total_bytes(),
 			"the v2 geometry grew the executor's memory");
 		require(v2_geometry.executable_bytes() <= legacy.executable_bytes(),
 			"the v2 geometry grew the executor's executable memory");
@@ -644,17 +651,13 @@ void the_v2_geometry_keeps_the_total_and_leaves_the_legacy_geometry_alone()
 				v2_geometry.tracked_store_arena_bytes ==
 					legacy.tracked_store_arena_bytes,
 			"the v2 geometry changed the lookup or the tracked store");
-		require(v2_geometry.v2_units >= v2::maximum_unit_instructions &&
-				v2_geometry.v2_edges >= v2_geometry.v2_units,
+		require(tables.units >= v2::maximum_unit_instructions &&
+				tables.edges >= tables.units,
 			"the v2 tables are too small to hold a unit's links");
-		/* The tables are charged: what the geometry costs with them is what
-		 * it costs without, and at least their allocations. */
-		auto without = v2_geometry;
-		without.v2_units = 0;
-		without.v2_edges = 0;
-		require(v2_geometry.total_bytes() - without.total_bytes() >=
-				v2::PatchTable::allocation_bytes(v2_geometry.v2_units,
-								 v2_geometry.v2_edges) +
+		/* The tables are charged: what an executor of the backend retains is
+		 * what the geometry costs and at least their allocations. */
+		require(v2_total - v2_geometry.total_bytes() >=
+				v2::PatchTable::allocation_bytes(tables.units, tables.edges) +
 					v2::IndirectTable::allocation_bytes(),
 			"the v2 tables are not charged");
 	}

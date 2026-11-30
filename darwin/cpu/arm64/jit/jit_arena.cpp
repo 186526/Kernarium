@@ -235,7 +235,8 @@ void ExecutableArena::deactivate_links(
 	}
 }
 
-bool ExecutableArena::patch_word(void *address, std::uint32_t word) noexcept
+bool ExecutableArena::patch_word(void *address, std::uint32_t word,
+				 PatchedPageSet &patched) noexcept
 {
 	auto *at = static_cast<std::byte *>(address);
 	auto *start = static_cast<std::byte *>(mapping_);
@@ -250,26 +251,23 @@ bool ExecutableArena::patch_word(void *address, std::uint32_t word) noexcept
 	jit_memory::set_writable(false);
 	jit_memory::invalidate_instruction_cache(at, sizeof(word));
 	/* A page that was given back holds an entry again. */
-	if (offset < retired_)
-		note_patched_page(
-			static_cast<std::uint32_t>(offset / jit_memory::host_page_bytes));
+	if (offset < retired_) {
+		const auto page =
+			static_cast<std::uint32_t>(offset / jit_memory::host_page_bytes);
+		if (!patched.contains(page) && patched.add(page))
+			give_back_patched(patched);
+	}
 	return true;
 }
 
-void ExecutableArena::note_patched_page(std::uint32_t page) noexcept
+void ExecutableArena::give_back_patched(PatchedPageSet &patched) noexcept
 {
-	if (!patched_.contains(page) && patched_.add(page))
-		drain_patched_pages();
-}
-
-void ExecutableArena::drain_patched_pages() noexcept
-{
-	for (std::size_t index = 0; index < patched_.size(); ++index)
+	for (std::size_t index = 0; index < patched.size(); ++index)
 		jit_memory::retire_written_pages(
 			static_cast<std::byte *>(mapping_) +
-				std::size_t{patched_.page(index)} * jit_memory::host_page_bytes,
+				std::size_t{patched.page(index)} * jit_memory::host_page_bytes,
 			jit_memory::host_page_bytes);
-	patched_.clear();
+	patched.clear();
 }
 
 void ExecutableArena::retire_completed() noexcept
@@ -284,8 +282,6 @@ void ExecutableArena::retire_completed() noexcept
 
 void ExecutableArena::reset() noexcept
 {
-	/* The patched pages go back before the fill that wrote them ends. */
-	drain_patched_pages();
 	/* A fill that ends before the next one would pass it leaves its pages
 	 * charged, so those written since the last retirement go now. A fill of
 	 * less than a chunk has none to give back and makes no call. The arena

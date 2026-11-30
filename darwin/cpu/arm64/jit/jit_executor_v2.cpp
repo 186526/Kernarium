@@ -56,14 +56,6 @@ void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
   }
 }
 
-/* The word writer of the link table: the arena's, which gives the word to
- * the instruction stream as a branch or a nop may be changed while another
- * thread executes it. */
-bool patch_arena_word(void *self, void *site, std::uint32_t word) noexcept {
-  return static_cast<jit::detail::ExecutableArena *>(self)->patch_word(site,
-                                                                       word);
-}
-
 #if UML_JIT_RUNTIME_DIAGNOSTICS
 /* A diagnostics executor counts what its units' accesses do: the context's
  * entries are replaced by these, which count in the executor that is running
@@ -219,7 +211,7 @@ void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
   const auto index =
       static_cast<unsigned>(link_context_ - link_contexts_.data());
   auto &context = links.patches.context(index);
-  const v2::WordWriter writer{&arena_, &patch_arena_word};
+  const auto writer = links.writer();
   const auto wipe = [&] {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     cache_validation_diagnostics_.v2_link_wipes += context.epoch != 0;
@@ -310,7 +302,7 @@ void JitExecutor::Implementation::v2_prepare_entry(
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       ++cache_validation_diagnostics_.v2_link_site_exits;
 #endif
-      const v2::WordWriter writer{&arena_, &patch_arena_word};
+      const auto writer = links.writer();
       switch (links.patches.link(writer, pending.source, pending.site, unit,
                                  context.epoch)) {
       case v2::LinkOutcome::linked:

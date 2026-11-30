@@ -11,6 +11,41 @@
 
 namespace uml::cpu::arm64::jit::detail {
 
+/* The pages of an arena below its retired mark that patch_word has written
+ * since they were last given back: the writable mapping holds an entry for
+ * each, which costs the process a page on an iOS device until they go.
+ * Sixteen are kept; the sixteenth gives them all back. The set belongs to
+ * whoever patches the arena (the v2 backend's link state), not to the arena,
+ * which the legacy backend's three arenas would each carry. */
+class PatchedPageSet final {
+public:
+	static constexpr std::size_t batch = 16;
+	/* Whether the page is in the set already. */
+	[[nodiscard]] bool contains(std::uint32_t page) const noexcept
+	{
+		for (std::size_t index = 0; index < count_; ++index)
+			if (pages_[index] == page)
+				return true;
+		return false;
+	}
+	/* Adds a page not in the set; true when the set is then full. */
+	[[nodiscard]] bool add(std::uint32_t page) noexcept
+	{
+		pages_[count_++] = page;
+		return count_ == batch;
+	}
+	[[nodiscard]] std::size_t size() const noexcept { return count_; }
+	[[nodiscard]] std::uint32_t page(std::size_t index) const noexcept
+	{
+		return pages_[index];
+	}
+	void clear() noexcept { count_ = 0; }
+
+private:
+	std::array<std::uint32_t, batch> pages_{};
+	std::size_t count_{};
+};
+
 /* The arm64 JIT's block store, link tables and literal patching, over memory
  * from cpu/jit_memory. The gadget engines do not include or call this.
  * Instructions are written at the arena's writable address and execute at its
@@ -104,10 +139,14 @@ public:
 	 * (B, NOP, B2.2.5): the caller's rule, which the arena cannot check. The
 	 * write goes through the owner's window or alias as a store does. A page
 	 * of the arena that was already retired holds an entry of the writable
-	 * mapping again after the write, and a set of them is given back in
-	 * batches (PatchedPageSet) and when the arena resets. False when the
-	 * address is not a word the arena has stored. */
-	[[nodiscard]] bool patch_word(void *address, std::uint32_t word) noexcept;
+	 * mapping again after the write: `patched`, the owner's set for this
+	 * arena, takes the page, and gives its pages back in batches. False when
+	 * the address is not a word the arena has stored. */
+	[[nodiscard]] bool patch_word(void *address, std::uint32_t word,
+				      PatchedPageSet &patched) noexcept;
+	/* Gives back the pages of `patched`: the owner does it before the arena
+	 * resets, so that the fill that wrote them ends with them given back. */
+	void give_back_patched(PatchedPageSet &patched) noexcept;
 
 	[[nodiscard]] static bool available() noexcept;
 
@@ -142,42 +181,6 @@ private:
 		std::size_t bytes{};
 	};
 	[[nodiscard]] ThunkWrite write_thunk(std::size_t offset) noexcept;
-
-	/* The pages below retired_ that patch_word has written since they were
-	 * last given back: the writable mapping holds an entry for each, which
-	 * costs the process a page on an iOS device until they go. Sixteen are
-	 * kept; the sixteenth gives them all back. */
-	class PatchedPageSet final {
-	public:
-		static constexpr std::size_t batch = 16;
-		/* Whether the page is in the set already. */
-		[[nodiscard]] bool contains(std::uint32_t page) const noexcept
-		{
-			for (std::size_t index = 0; index < count_; ++index)
-				if (pages_[index] == page)
-					return true;
-			return false;
-		}
-		/* Adds a page not in the set; true when the set is then full. */
-		[[nodiscard]] bool add(std::uint32_t page) noexcept
-		{
-			pages_[count_++] = page;
-			return count_ == batch;
-		}
-		[[nodiscard]] std::size_t size() const noexcept { return count_; }
-		[[nodiscard]] std::uint32_t page(std::size_t index) const noexcept
-		{
-			return pages_[index];
-		}
-		void clear() noexcept { count_ = 0; }
-
-	private:
-		std::array<std::uint32_t, batch> pages_{};
-		std::size_t count_{};
-	};
-	PatchedPageSet patched_{};
-	void note_patched_page(std::uint32_t page) noexcept;
-	void drain_patched_pages() noexcept;
 
 	/* Retires the whole pages the arena has finished with, once a chunk of
 	 * them has gathered. The arena is the only writer of its pages, and the

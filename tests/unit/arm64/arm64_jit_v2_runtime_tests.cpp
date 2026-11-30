@@ -38,6 +38,7 @@ namespace arm64 = uml::cpu::arm64;
 namespace v2 = uml::cpu::arm64::jit::v2;
 using arm64::CpuState;
 using uml::cpu::arm64::jit::detail::ExecutableArena;
+using uml::cpu::arm64::jit::detail::PatchedPageSet;
 using v2::Event;
 using v2::ExitKind;
 using v2::UnitBuilder;
@@ -481,10 +482,15 @@ void link_site(Fixture &fixture, const UnitAt &source, std::size_t word,
 		ids[is_source ? 0 : 1] = id;
 		table.activate(id, 0, 1);
 	}
+	struct ArenaWriter final {
+		ExecutableArena *arena;
+		PatchedPageSet patched;
+	} arena_writer{&fixture.arena, {}};
 	const v2::WordWriter writer{
-		&fixture.arena,
+		&arena_writer,
 		[](void *self, void *site, std::uint32_t word) noexcept {
-			return static_cast<ExecutableArena *>(self)->patch_word(site, word);
+			auto &state = *static_cast<ArenaWriter *>(self);
+			return state.arena->patch_word(site, word, state.patched);
 		}};
 	require(table.link(writer, ids[0],
 			   static_cast<const std::uint32_t *>(source.code) + word,

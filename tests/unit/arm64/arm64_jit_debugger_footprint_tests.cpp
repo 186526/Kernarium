@@ -396,6 +396,7 @@ int run_patched()
 		blocks.push_back(static_cast<std::byte *>(code));
 	}
 	const auto base = static_cast<const std::byte *>(arena.base());
+	jit::PatchedPageSet patched_pages;
 	const auto before = footprint();
 	const auto asked_before = hooks::retirement_attempts();
 	/* One word of the first block of each of 235 pages: the arena gave back
@@ -412,7 +413,7 @@ int run_patched()
 			continue;
 		last_page = page;
 		/* The second nop of the block becomes a branch to the next word. */
-		require(arena.patch_word(block + 8, 0x1400'0001U),
+		require(arena.patch_word(block + 8, 0x1400'0001U, patched_pages),
 			"a word of the arena was not patched");
 		++patched;
 		require(call(block) == 5, "a patched block did not run");
@@ -425,6 +426,8 @@ int run_patched()
 	/* Without the batches every page would hold its entry: patched * 16 KiB. */
 	require(grown <= 512U * kib,
 		"the pages the patches wrote were not given back");
+	/* The owner gives the pages back before the arena resets. */
+	arena.give_back_patched(patched_pages);
 	arena.reset();
 	/* The eleven that waited, and the chunk the fill had not given back. */
 	require(hooks::retirement_attempts() - asked_before == 224 + 11 + 1,

@@ -213,18 +213,33 @@ std::size_t JitCacheGeometry::total_bytes() const noexcept
 	/* The compile arena's storage is one allocation. */
 	checked_add(total, compile_arena_bytes);
 	checked_add(total, allocation_allowance);
-	/* The v2 backend's tables are each one allocation. */
-	if (v2_units != 0) {
-		checked_add(total, ::uml::cpu::arm64::jit::v2::PatchTable::
-				allocation_bytes(v2_units, v2_edges));
-		checked_add(total, ::uml::cpu::arm64::jit::v2::IndirectTable::
-				allocation_bytes());
-		checked_add(total, 2U * allocation_allowance);
-	}
 	checked_add(total, rounded_mapping_bytes(arena_bytes));
 	checked_add(total, rounded_mapping_bytes(tracked_store_arena_bytes));
 	checked_add(total,
 		rounded_mapping_bytes(single_instruction_arena_size));
+	return total;
+}
+
+JitV2Tables jit_v2_tables(std::size_t arena_bytes) noexcept
+{
+	JitV2Tables tables;
+	tables.units = std::max<std::size_t>(
+		arena_bytes / v2_unit_budget_stride,
+		::uml::cpu::arm64::jit::v2::maximum_unit_instructions);
+	tables.edges = (tables.units * v2_edges_per_unit_x2 + 1U) / 2U;
+	return tables;
+}
+
+std::size_t jit_v2_total_bytes(const JitCacheGeometry &geometry) noexcept
+{
+	const auto tables = jit_v2_tables(geometry.arena_bytes);
+	auto total = geometry.total_bytes();
+	/* The v2 backend's tables are each one allocation. */
+	checked_add(total, ::uml::cpu::arm64::jit::v2::PatchTable::
+			allocation_bytes(tables.units, tables.edges));
+	checked_add(total, ::uml::cpu::arm64::jit::v2::IndirectTable::
+			allocation_bytes());
+	checked_add(total, 2U * allocation_allowance);
 	return total;
 }
 
@@ -239,11 +254,6 @@ JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 			minimum_arena_bytes / direct_link_record_budget_stride,
 			arena / (direct_link_record_budget_stride *
 				 v2_legacy_record_divisor));
-		geometry.v2_units = std::max<std::size_t>(
-			arena / v2_unit_budget_stride,
-			::uml::cpu::arm64::jit::v2::maximum_unit_instructions);
-		geometry.v2_edges =
-			(geometry.v2_units * v2_edges_per_unit_x2 + 1U) / 2U;
 		return geometry;
 	};
 	/* The largest arena that fits where the legacy geometry did. */
@@ -253,7 +263,7 @@ JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 		low = high;
 	while (low < high) {
 		const auto candidate = low + (high - low + 1U) / 2U;
-		if (with_arena(candidate).total_bytes() <= target)
+		if (jit_v2_total_bytes(with_arena(candidate)) <= target)
 			low = candidate;
 		else
 			high = candidate - 1U;

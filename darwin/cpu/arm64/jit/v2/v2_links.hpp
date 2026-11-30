@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/v2/v2_indirect.hpp"
 #include "cpu/arm64/jit/v2/v2_patch_table.hpp"
 
@@ -38,11 +39,15 @@ struct PendingLink final {
 };
 
 struct LinkState final {
-	LinkState(std::size_t units, std::size_t edges, const void *base)
-		: patches{units, edges, base}
+	LinkState(std::size_t units, std::size_t edges,
+		  detail::ExecutableArena &code)
+		: arena{&code}, patches{units, edges, code.base()}
 	{
 	}
 
+	/* The arena that holds the units, and the pages its patches wrote. */
+	detail::ExecutableArena *arena;
+	detail::PatchedPageSet patched;
 	PatchTable patches;
 	IndirectTable indirect;
 	PendingLink pending;
@@ -56,10 +61,24 @@ struct LinkState final {
 	std::uint8_t setup{};
 	std::uint64_t tag_bits{};
 
+	/* The word writer of the link table: the arena's, which gives the word
+	 * to the instruction stream as a branch or a nop may be changed while
+	 * another thread executes it. */
+	[[nodiscard]] WordWriter writer() noexcept
+	{
+		return {this, [](void *self, void *site, std::uint32_t word) noexcept {
+				auto &state = *static_cast<LinkState *>(self);
+				return state.arena->patch_word(site, word,
+							       state.patched);
+			}};
+	}
+
 	/* Forgets every unit, edge and entry, with no write: the arena's code
-	 * goes with them. */
+	 * goes with them, and the pages its patches wrote are given back before
+	 * it resets (the cache is cleared first, whenever the arena is). */
 	void reset() noexcept
 	{
+		arena->give_back_patched(patched);
 		patches.reset();
 		indirect.clear();
 		pending = {};
