@@ -91,12 +91,11 @@ public:
 		return (target >> 2U) & (indirect_entry_count - 1U);
 	}
 
-	[[nodiscard]] bool overflowed() const noexcept { return overflow_; }
-	[[nodiscard]] std::size_t listed() const noexcept { return dirty_count_; }
-	[[nodiscard]] std::uint16_t next_tag() const noexcept { return next_tag_; }
-	[[nodiscard]] std::uint32_t round() const noexcept { return round_; }
-
 private:
+	/* The rows' view of the overflow state
+	 * (arm64_jit_v2_table_inspectors.hpp). */
+	friend struct IndirectTableInspector;
+
 	std::unique_ptr<IndirectEntry[]> entries_;
 	std::unique_ptr<UnitId[]> owners_;
 	std::unique_ptr<std::uint16_t[]> dirty_;

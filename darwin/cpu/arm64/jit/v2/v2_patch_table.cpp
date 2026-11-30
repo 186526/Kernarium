@@ -345,31 +345,4 @@ void PatchTable::reset() noexcept
 		context = {};
 }
 
-std::size_t PatchTable::active_count(unsigned context) const noexcept
-{
-	std::size_t count = 0;
-	for (UnitId id = contexts_[context].head; id != no_unit;
-	     id = unit_at(id).next_active)
-		++count;
-	return count;
-}
-
-std::size_t PatchTable::out_edges(UnitId unit) const noexcept
-{
-	std::size_t count = 0;
-	for (auto id = unit_at(unit).out_head; id != 0;
-	     id = edges_[id - 1U].out_next)
-		++count;
-	return count;
-}
-
-std::size_t PatchTable::in_edges(UnitId unit) const noexcept
-{
-	std::size_t count = 0;
-	for (auto id = unit_at(unit).in_head; id != 0;
-	     id = edges_[id - 1U].in_next)
-		++count;
-	return count;
-}
-
 } // namespace uml::cpu::arm64::jit::v2

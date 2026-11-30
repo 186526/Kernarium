@@ -203,13 +203,10 @@ public:
 		return contexts_[index];
 	}
 
-	/* The number of units a link pass of the context lists: for tests. */
-	[[nodiscard]] std::size_t active_count(unsigned context) const noexcept;
-	/* The unit's edges, outgoing and incoming: for tests. */
-	[[nodiscard]] std::size_t out_edges(UnitId unit) const noexcept;
-	[[nodiscard]] std::size_t in_edges(UnitId unit) const noexcept;
-
 private:
+	/* The rows' walks of the lists (arm64_jit_v2_table_inspectors.hpp). */
+	friend struct PatchTableInspector;
+
 	struct Unit final {
 		std::uint64_t key;
 		std::uint64_t epoch;

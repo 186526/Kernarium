@@ -7,6 +7,7 @@
  * the tags run out. The rows that run the patched code are in the executor's
  * rows (arm64_jit_v2_chain_tests.cpp).
  */
+#include "arm64_jit_v2_table_inspectors.hpp"
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/v2/v2_indirect.hpp"
 #include "cpu/arm64/jit/v2/v2_patch_table.hpp"
@@ -27,6 +28,8 @@ namespace {
 namespace v2 = uml::cpu::arm64::jit::v2;
 using v2::LinkOutcome;
 using v2::UnitId;
+using Walk = v2::PatchTableInspector;
+using Indirect = v2::IndirectTableInspector;
 
 /* The arena: words that the table reads, and a writer that records what it is
  * asked to write. */
@@ -96,7 +99,7 @@ void a_link_patches_its_site_and_a_retirement_restores_it()
 		LinkOutcome::linked);
 	/* b imm26: from word 7 to word 32 is 25 words. */
 	require(memory.words[7] == (v2::site_branch | 25U));
-	require(table.out_edges(a) == 1 && table.in_edges(b) == 1);
+	require(Walk::out_edges(table, a) == 1 && Walk::in_edges(table, b) == 1);
 	require(table.edges() == 1);
 	/* A site that is no longer a nop does not link again. */
 	require(table.link(memory.writer(), a, memory.at(7), b, epoch) ==
@@ -105,7 +108,7 @@ void a_link_patches_its_site_and_a_retirement_restores_it()
 	require(table.retire_overlapping(memory.writer(), 0, change) == 1);
 	require(table.dead(b) && !table.dead(a));
 	require(memory.words[7] == v2::site_nop);
-	require(table.edges() == 0 && table.out_edges(a) == 0);
+	require(table.edges() == 0 && Walk::out_edges(table, a) == 0);
 	/* The retired unit is never a target again. */
 	require(table.link(memory.writer(), a, memory.at(7), b, epoch) ==
 		LinkOutcome::not_linkable);
@@ -174,7 +177,7 @@ void a_retired_source_receives_no_unpatch_write()
 	/* The source goes first. */
 	require(table.retire_overlapping(memory.writer(), 0,
 					 std::array<v2::CodeRange, 1>{{{pc_a, 4}}}) == 1);
-	require(table.in_edges(b) == 0 && table.edges() == 0);
+	require(Walk::in_edges(table, b) == 0 && table.edges() == 0);
 	require(memory.written.empty());
 	require(table.retire_overlapping(memory.writer(), 0,
 					 std::array<v2::CodeRange, 1>{{{pc_b, 4}}}) == 1);
@@ -245,7 +248,7 @@ void a_wipe_restores_every_patch_of_its_context_only()
 	require(memory.words[7] == v2::site_nop && memory.words[40] == v2::site_nop);
 	require(memory.words[71] == (v2::site_branch | 25U));
 	require(table.edges() == 1);
-	require(table.active_count(0) == 0 && table.active_count(1) == 2);
+	require(Walk::active_count(table, 0) == 0 && Walk::active_count(table, 1) == 2);
 	require(!table.active(a, epoch) && !table.dead(a));
 	/* The units relink once they are valid again. */
 	table.activate(a, 0, epoch + 2);
@@ -413,11 +416,11 @@ void a_reset_forgets_the_lists_and_the_edges()
 	activate(table, b);
 	require(table.link(memory.writer(), a, memory.at(7), b, epoch) == LinkOutcome::linked);
 	table.reset();
-	require(table.edges() == 0 && table.active_count(0) == 0 && table.units() == 0);
+	require(table.edges() == 0 && Walk::active_count(table, 0) == 0 && table.units() == 0);
 	/* The next fill's units start unlinked. */
 	const auto c = add(table, memory, 0, 16, pc_a);
-	require(c == 1 && !table.active(c, epoch) && table.in_edges(c) == 0 &&
-		table.out_edges(c) == 0);
+	require(c == 1 && !table.active(c, epoch) && Walk::in_edges(table, c) == 0 &&
+		Walk::out_edges(table, c) == 0);
 }
 
 
@@ -484,19 +487,19 @@ void a_list_that_overflowed_is_cleared_from_every_entry()
 	const char host = 0;
 	for (std::size_t index = 0; index < v2::indirect_dirty_capacity; ++index)
 		require(table.train(4U * (index + 1U), tag, &host, 1));
-	require(!table.overflowed() && table.listed() == v2::indirect_dirty_capacity);
+	require(!Indirect::overflowed(table) && Indirect::listed(table) == v2::indirect_dirty_capacity);
 	const std::uint64_t last = 4U * (v2::indirect_dirty_capacity + 1U);
 	require(table.train(last, tag, &host, 9));
-	require(table.overflowed());
+	require(Indirect::overflowed(table));
 	/* Training the same index again lists nothing more. */
 	require(table.train(last, tag, &host, 9));
-	require(table.listed() == v2::indirect_dirty_capacity);
+	require(Indirect::listed(table) == v2::indirect_dirty_capacity);
 	const UnitId dead = 9;
 	require(table.clear_dead(&is_dead_unit, &dead) == 1);
 	require(table.entries()[v2::IndirectTable::index_of(last)].key == 0);
 	/* A whole clear forgets the overflow. */
 	table.clear();
-	require(!table.overflowed() && table.listed() == 0);
+	require(!Indirect::overflowed(table) && Indirect::listed(table) == 0);
 	require(table.entries()[v2::IndirectTable::index_of(4)].key == 0);
 }
 
@@ -524,7 +527,7 @@ void the_tags_running_out_clears_the_table_and_starts_a_round()
 	std::vector<v2::PatchTable::Context> contexts(1100);
 	const char host = 0;
 	require(table.train(0x2000, v2::indirect_tag_bits(1, 0), &host, 1));
-	const auto round = table.round();
+	const auto round = Indirect::round(table);
 	std::size_t drawn = 0;
 	/* Each context draws up to eight tags; stop short of the last. */
 	for (auto &context : contexts) {
@@ -535,18 +538,18 @@ void the_tags_running_out_clears_the_table_and_starts_a_round()
 			++drawn;
 		}
 	}
-	require(drawn == v2::indirect_tag_limit && table.round() == round);
+	require(drawn == v2::indirect_tag_limit && Indirect::round(table) == round);
 	require(table.entries()[v2::IndirectTable::index_of(0x2000)].key != 0);
 	const auto before = contexts[0].tags[0];
 	/* The next draw has none to give. */
 	v2::PatchTable::Context late;
 	const auto tag = table.tag_for(late, 0);
-	require(tag == 1 && table.round() == round + 1);
+	require(tag == 1 && Indirect::round(table) == round + 1);
 	require(table.entries()[v2::IndirectTable::index_of(0x2000)].key == 0);
 	/* A context of the earlier round draws again, and gets another value than
 	 * it had. */
 	const auto again = table.tag_for(contexts[0], 0);
-	require(contexts[0].round == table.round() && again != before &&
+	require(contexts[0].round == Indirect::round(table) && again != before &&
 		again != tag);
 }
 
