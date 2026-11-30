@@ -45,6 +45,8 @@ enum class Kind : std::uint8_t {
 	/* A system word, and one that ends its unit (MSR FPCR). */
 	system,
 	system_end,
+	/* A HINT: a word that does nothing the guest can see. */
+	hint,
 };
 
 struct Decoded final {
@@ -207,6 +209,13 @@ struct Decoded final {
 		return Decoded{Kind::branch_register, {.rn = z}};
 	if ((word & 0xffff'fc1fU) == 0xd63f'0000U)
 		return Decoded{Kind::branch_register_link, {.rn = z}};
+	/* HINT #imm7: NOP, YIELD, WFE, WFI, SEV, SEVL, the pointer-authentication
+	 * and branch-target hints (PACIASP, AUTIASP, BTI) and every other
+	 * immediate. The guest profile has none of the extensions they belong
+	 * to, so each does nothing, as the legacy backend lowers them
+	 * (emit_primary_hint). */
+	if ((word & 0xffff'f01fU) == 0xd503'201fU)
+		return Decoded{Kind::hint, {}};
 	/* Barriers and the system registers v2 lowers. */
 	if (const auto form = decode_system(word))
 		return Decoded{form->ends_unit() ? Kind::system_end : Kind::system,
@@ -224,7 +233,7 @@ struct Decoded final {
 {
 	return kind != Kind::data_processing && kind != Kind::pc_relative &&
 	       kind != Kind::memory && kind != Kind::fp_data &&
-	       kind != Kind::system;
+	       kind != Kind::system && kind != Kind::hint;
 }
 
 /* The guest registers that live in the frame (x18, x23-x29). */
@@ -325,6 +334,17 @@ void lower_data_processing(UnitBuilder &unit, std::uint32_t word,
 		native = with_field(native, 16, host_rm);
 	unit.emit(native);
 	registers.store(shape.rd, rd, host_rd);
+}
+
+/* A hint is a NOP, but for the four the legacy backend leaves to the host as
+ * they are (YIELD, DGH, CSDB and TSB CSYNC), so the two backends run the same
+ * host words for it. */
+void lower_hint(UnitBuilder &unit, std::uint32_t word) noexcept
+{
+	const unsigned immediate = (word >> 5) & 0x7fU;
+	const bool native = immediate == 1U || immediate == 6U ||
+			    immediate == 20U || immediate == 22U;
+	unit.emit(native ? word : encode::nop);
 }
 
 void lower_pc_relative(UnitBuilder &unit, std::uint32_t word,
@@ -434,6 +454,7 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::memory:
 	case Kind::fp_data:
 	case Kind::system:
+	case Kind::hint:
 	case Kind::system_end:
 		break;
 	}
@@ -510,6 +531,9 @@ void lower_unit(UnitBuilder &unit,
 		case Kind::system_end:
 			lower_system(unit, words[index], decoded->system, index);
 			ended = true;
+			break;
+		case Kind::hint:
+			lower_hint(unit, words[index]);
 			break;
 		default:
 			lower_branch(unit, words[index], *decoded, index);

@@ -175,7 +175,9 @@ of v2 hold the integer and the floating-point and Advanced SIMD
 data-processing words, ADR, ADRP, the loads and stores (SIMD&FP, structure,
 ordered and atomic accesses and DC ZVA among them), the exclusive runs above,
 the barriers and the system registers of the thread pointer and the
-floating-point state, and the branches, each ending its unit. The dispatcher
+floating-point state, every HINT word (a NOP for a guest with none of the
+extensions they belong to, as the legacy backend lowers them), and the
+branches, each ending its unit. The dispatcher
 links a unit's direct exits to the units they lead to, patching only `nop` to
 `b` words through the arena's writer; an indirect branch probes a table of
 targets keyed by address space, mode and requirements; a change to guest code

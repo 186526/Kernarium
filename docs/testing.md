@@ -1550,7 +1550,9 @@ blocker in every one of them.
   backend (v2, with the legacy backend running what it does not lower), the
   gadget engine and the legacy backend alone, and requires equal outcomes.
   `arm64-jit-v2_fallback` runs each class of word v2 leaves to the legacy
-  backend first in a program, and a guest in an SME mode, on both; the JIT
+  backend first in a program, and a guest in an SME mode, on both, and
+  `arm64-jit-v2_hint` states that all 128 HINT words run inside v2 and change
+  nothing; the JIT
   tests whose subject is the legacy backend's own block shape select it, and
   `DARWIN_UML_A64_JIT_BACKEND=legacy` runs a default-configured JIT test or
   guest on it for diagnosis. The lane's v2 engine is an

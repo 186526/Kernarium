@@ -53,14 +53,6 @@ const std::vector<ClassWord> &classes()
 		{0xd440'0000U, "hlt #0", Guest::undefined},
 		{0xd69f'03e0U, "eret", Guest::undefined},
 		{0x0000'0000U, "udf #0", Guest::undefined},
-		/* Hints, with and without a meaning at EL0. */
-		{0xd503'201fU, "nop", Guest::valid},
-		{0xd503'203fU, "yield", Guest::valid},
-		{0xd503'205fU, "wfe", Guest::valid},
-		{0xd503'207fU, "wfi", Guest::valid},
-		{0xd503'209fU, "sev", Guest::valid},
-		{0xd503'245fU, "bti c", Guest::valid},
-		{0xd503'233fU, "paciasp", Guest::valid},
 		/* Barriers v2 does not lower and cache maintenance. */
 		{0xd503'305fU, "clrex", Guest::valid},
 		{0xd503'323fU, "dsb nxs", Guest::by_host},
