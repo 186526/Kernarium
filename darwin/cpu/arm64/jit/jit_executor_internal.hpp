@@ -506,6 +506,9 @@ private:
   /* The code of the v2 units that hold a memory access: what the count of
    * v2_memory_units asks of a unit it enters. */
   std::unordered_set<std::uintptr_t> v2_memory_unit_code_;
+  /* The code of the v2 units that are a fused exclusive run, likewise for
+   * v2_exclusive_run_entries. */
+  std::unordered_set<std::uintptr_t> v2_exclusive_run_code_;
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};

@@ -107,8 +107,11 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_memory_units{};
 	std::uint64_t v2_refills{};
 	std::uint64_t v2_terminals{};
-	/* The units compiled that are a fused exclusive run. */
+	/* The units compiled that are a fused exclusive run, and the entries
+	 * into them (a cache hit included); a run that went as a tracked
+	 * variant or as a single instruction is not an entry. */
 	std::uint64_t v2_exclusive_runs{};
+	std::uint64_t v2_exclusive_run_entries{};
 };
 
 struct JitIndirectLinkDiagnostics final {

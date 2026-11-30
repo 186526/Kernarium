@@ -1143,8 +1143,11 @@ struct V2Counts final {
   std::uint64_t memory_units{};
   std::uint64_t refills{};
   std::uint64_t terminals{};
-  /* The units compiled that are a fused exclusive run. */
+  /* The units compiled that are a fused exclusive run, and the entries into
+   * them, a cache hit included: a run the executor gave to the legacy
+   * backend (a tracked variant, a single instruction) is not an entry. */
   std::uint64_t exclusive_runs{};
+  std::uint64_t exclusive_run_entries{};
 
   /* Whether the handoffs these counts hold are the executor's design for a
    * case entered in the state `entry`: an SME mode, which the executor
@@ -1180,7 +1183,8 @@ struct V2Counts final {
             memory_units - before.memory_units,
             refills - before.refills,
             terminals - before.terminals,
-            exclusive_runs - before.exclusive_runs};
+            exclusive_runs - before.exclusive_runs,
+            exclusive_run_entries - before.exclusive_run_entries};
   }
   V2Counts &operator+=(const V2Counts &other) noexcept {
     units_compiled += other.units_compiled;
@@ -1199,6 +1203,7 @@ struct V2Counts final {
     refills += other.refills;
     terminals += other.terminals;
     exclusive_runs += other.exclusive_runs;
+    exclusive_run_entries += other.exclusive_run_entries;
     return *this;
   }
 };
@@ -1286,7 +1291,8 @@ public:
               seen.v2_memory_units,
               seen.v2_refills,
               seen.v2_terminals,
-              seen.v2_exclusive_runs};
+              seen.v2_exclusive_runs,
+              seen.v2_exclusive_run_entries};
     }
 #endif
     return {};
@@ -1771,9 +1777,10 @@ struct V2OtherWords final {
 /* The plain accesses the jit-v2 lane pins: one case for each form v2 lowers,
  * whose one access has a mapped page and fits it. The lane fails unless the
  * runtime counted a unit with a memory access entered for each, and no
- * terminal exit and no tracked handoff: the access was v2's own, and the
- * legacy backend's helper did not run it. A pinned exclusive run is told by
- * the compiler's count of the runs it fused instead. `record` is the name of
+ * terminal exit and no tracked handoff of either kind: the access was v2's
+ * own, and the legacy backend's helper did not run it. A pinned exclusive
+ * run is told by the runtime's count of the entries into a fused run
+ * instead. `record` is the name of
  * the pack's record up to the producer's file, `name` the case's own, and
  * `entry`, when it is not zero, the word the case enters at: a case family
  * that holds several forms is pinned by one of them. */
@@ -2411,9 +2418,9 @@ private:
 
   /* The pinned access of `test_case` (pinned_accesses()), if it is one: its
    * entry word is the form the table says, and the runtime counted a unit
-   * with a memory access entered, no terminal exit and no tracked handoff
-   * (for an exclusive run: the compiler fused one, and the same two). A case
-   * the table does not name passes. */
+   * with a memory access entered, no terminal exit and no tracked handoff,
+   * the single-instruction one included (for an exclusive run: a fused run
+   * entered, and the same three). A case the table does not name passes. */
   [[nodiscard]] std::optional<std::string>
   check_pinned(const Record &record, const CorpusCase &test_case,
                const Program &program, const V2Counts &seen) {
@@ -2483,9 +2490,10 @@ private:
                "\" is no longer the form the lane pins";
       counts_.v2_pinned_run[index] = true;
       const bool entered = pin.kind == Kind::exclusive_run
-                               ? seen.exclusive_runs != 0U
+                               ? seen.exclusive_run_entries != 0U
                                : seen.memory_units != 0U;
-      if (entered && seen.terminals == 0U && seen.handed_tracked == 0U) {
+      if (entered && seen.terminals == 0U && seen.handed_tracked == 0U &&
+          seen.handed_tracked_single == 0U) {
         counts_.v2_pinned_served[index] = true;
         return std::nullopt;
       }
@@ -2493,9 +2501,12 @@ private:
              std::string{pin.name} + "\" itself: units with a memory access "
              "entered " + std::to_string(seen.memory_units) +
              ", exclusive runs compiled " +
-             std::to_string(seen.exclusive_runs) + ", terminal exits " +
-             std::to_string(seen.terminals) + ", tracked handoffs " +
-             std::to_string(seen.handed_tracked) + " (refills " +
+             std::to_string(seen.exclusive_runs) + " and entered " +
+             std::to_string(seen.exclusive_run_entries) +
+             ", terminal exits " + std::to_string(seen.terminals) +
+             ", tracked handoffs " + std::to_string(seen.handed_tracked) +
+             " and single-instruction " +
+             std::to_string(seen.handed_tracked_single) + " (refills " +
              std::to_string(seen.refills) + ")";
     }
     return std::nullopt;
@@ -3341,9 +3352,10 @@ int main(int argc, char **argv) {
                   "units-with-a-memory-access-entered=%" PRIu64
                   " refills=%" PRIu64 " terminal-exits=%" PRIu64
                   " exclusive-runs-compiled=%" PRIu64
+                  " exclusive-runs-entered=%" PRIu64
                   " pinned-plain-accesses-served=%zu of %zu\n",
                   seen.memory_units, seen.refills, seen.terminals,
-                  seen.exclusive_runs,
+                  seen.exclusive_runs, seen.exclusive_run_entries,
                   static_cast<std::size_t>(
                       std::count(counts.v2_pinned_served.begin(),
                                  counts.v2_pinned_served.end(), true)),
