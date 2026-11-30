@@ -22,7 +22,21 @@ using Event = ::uml::cpu::EngineEvent;
  * when the unit cannot go on inline: the cold action the legacy decoder
  * assigns to the opcode. `fatal` is no helper: the site a stub that no
  * record names is given. */
-enum class Helper : std::uint8_t { memory, pair, structure, fatal };
+enum class Helper : std::uint8_t {
+	/* The legacy backend's cold action for the word: an ordinary access
+	 * (a misaligned SP base is the alignment fault), a pair, a structure,
+	 * an ordered load or store (LDAR, STLR), the semantic memory helper of
+	 * the forms that raise their own alignment fault (LDAPR, LDAPUR,
+	 * STLUR), and an atomic, which the dispatcher runs once the unit's
+	 * publication has ended (the deferred exclusive). */
+	memory,
+	pair,
+	structure,
+	ordered,
+	semantic,
+	exclusive,
+	fatal,
+};
 
 /* Host registers a unit uses besides the ones that hold the guest's. */
 inline constexpr unsigned host_zero = 31;

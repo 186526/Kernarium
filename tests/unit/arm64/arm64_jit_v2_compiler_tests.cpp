@@ -107,6 +107,16 @@ void these_words_are_lowered()
 		Word{0x3980'0020U, "ldrsb x0, [x1]"},
 		Word{0x79c0'0420U, "ldrsh w0, [x1, #2]"},
 		Word{0xf862'd820U, "ldr x0, [x1, w2, sxtw #3]"},
+		/* Ordered and atomic accesses. */
+		Word{0xc8df'fc00U, "ldar x0, [x0]"},
+		Word{0x889f'fc41U, "stlr w1, [x2]"},
+		Word{0xf8bf'c020U, "ldapr x0, [x1]"},
+		Word{0xd940'c020U, "ldapur x0, [x1, #12]"},
+		Word{0x991f'c020U, "stlur w0, [x1, #-4]"},
+		Word{0xf820'0041U, "ldadd x0, x1, [x2]"},
+		Word{0xb8e0'8041U, "swpal w0, w1, [x2]"},
+		Word{0xf820'003fU, "stadd x0, [x1]"},
+		Word{0xc8a0'7c41U, "cas x0, x1, [x2]"},
 		/* SIMD&FP loads and stores. */
 		Word{0x3dc0'0000U, "ldr q0, [x0]"},
 		Word{0x6d40'0400U, "ldp d0, d1, [x0]"},
@@ -143,8 +153,8 @@ void these_words_are_left_to_the_legacy_backend()
 		Word{0xd503'201fU, "nop"},
 		Word{0xd503'3fdfU, "isb"},
 		Word{0xc85f'7c00U, "ldxr x0, [x0]"},
-		Word{0xc8df'fc00U, "ldar x0, [x0]"},
-		Word{0xf820'0041U, "ldadd x0, x1, [x2]"},
+		Word{0x4820'7c82U, "casp x0, x1, x2, x3, [x4]"},
+		Word{0xc8df'7c20U, "ldlar x0, [x1]"},
 		Word{0xf980'0000U, "prfm pldl1keep, [x0]"},
 		/* Reserved and unpredictable load/store encodings. */
 		Word{0xa940'0020U, "ldp x0, x0, [x1]"},
@@ -206,8 +216,8 @@ void a_unit_ends_at_a_branch_and_before_a_word_that_is_not_lowered()
 {
 	constexpr std::uint32_t add = 0x9100'0400U;
 	constexpr std::uint32_t svc = 0xd400'0001U;
-	/* LDAR: ordered, so the legacy backend's. */
-	constexpr std::uint32_t load = 0xc8df'fc00U;
+	/* LDXR: exclusive, so the legacy backend's. */
+	constexpr std::uint32_t load = 0xc85f'7c00U;
 	constexpr std::uint32_t branch = 0x1400'0004U;
 	const auto length = [](std::initializer_list<std::uint32_t> list) {
 		const std::vector<std::uint32_t> words{list};

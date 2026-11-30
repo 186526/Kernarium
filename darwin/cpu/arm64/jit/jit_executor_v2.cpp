@@ -46,6 +46,7 @@ void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
     site.helper = record.helper;
     site.write = record.write;
     site.span = record.span;
+    site.align = record.align;
     site.sp_base = record.sp_base;
     table.add(site);
   }
@@ -72,10 +73,11 @@ v2::RefillResult counting_refill(v2::RuntimeContext *context,
 }
 
 std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
-                                const v2::MemSite *site) noexcept {
+                                const v2::MemSite *site,
+                                v2::RuntimeContext *context) noexcept {
   if (counting != nullptr)
     ++counting->v2_terminals;
-  return original_entries().terminal(cpu, tlb, site);
+  return original_entries().terminal(cpu, tlb, site, context);
 }
 #endif
 
@@ -166,6 +168,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   const auto *code = reinterpret_cast<const void *>(callable_address(
       reinterpret_cast<const void *>(block.function)));
   prepare_v2_fp_state(cpu, block);
+  v2_context_->deferred_exclusive = 0;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   if (v2_context_->entries.refill != &counting_refill)
     v2_context_->entries = {&counting_refill, &counting_terminal};
@@ -184,7 +187,9 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   executed = retired;
   if (event == Event::memory_fault)
     tlb_.discard(tlb_.fault_address);
-  reconcile_reservation(cpu, executed);
+  /* An atomic left to the dispatcher has not run: its own run reconciles. */
+  if (v2_context_->deferred_exclusive == 0U)
+    reconcile_reservation(cpu, executed);
   return event;
 }
 
@@ -222,7 +227,9 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
              current_executed;
   if (event == Event::memory_fault)
     tlb_.discard(tlb_.fault_address);
-  reconcile_reservation(cpu, executed);
+  v2_context_->deferred_exclusive = chain.deferred_exclusive_instruction;
+  if (v2_context_->deferred_exclusive == 0U)
+    reconcile_reservation(cpu, executed);
   return event;
 }
 
@@ -249,8 +256,19 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
         event = enter_v2_tracked(cpu, block, tracked, executed);
     }
   }
-  if (!tracked_unavailable)
+  if (!tracked_unavailable) {
+    /* An atomic whose fast path declined runs here, once the publication
+     * has ended: the helper takes the reservation gate. */
+    if (const auto deferred = v2_context_->deferred_exclusive; deferred != 0U) {
+      const auto retired_prefix = executed;
+      std::size_t exclusive_executed = 0;
+      event = run_deferred_exclusive_instruction(cpu, deferred,
+                                                 exclusive_executed);
+      executed = retired_prefix + exclusive_executed;
+      reconcile_reservation(cpu, executed);
+    }
     return event;
+  }
   /* Nothing has run: the unit's first instruction runs as the legacy
    * backend's own single translation, which republishes and tracks its
    * stores as a tracked block does. */

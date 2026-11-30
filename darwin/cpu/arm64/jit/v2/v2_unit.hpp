@@ -92,6 +92,12 @@ namespace encode {
 	return 0x9240'0c00U | (rn << 5U) | rd;
 }
 
+/* x[rd] = x[rn] & ((1 << bits) - 1), for 1 <= bits <= 63. */
+[[nodiscard]] constexpr std::uint32_t and_low_bits(unsigned rd, unsigned rn,
+						   unsigned bits) noexcept
+{
+	return 0x9240'0000U | ((bits - 1U) << 10U) | (rn << 5U) | rd;
+}
 /* LDP x[rt], x[rt2], [x[rn], #offset], offset a multiple of 8 (-512..504). */
 [[nodiscard]] constexpr std::uint32_t load_pair(unsigned rt, unsigned rt2,
 						unsigned rn,
@@ -157,6 +163,9 @@ struct SiteRecord final {
 	bool write{};
 	bool sp_base{};
 	std::uint8_t span{};
+	/* The alignment an ordered or atomic access needs to be served by its
+	 * translation, 1 for no requirement. */
+	std::uint8_t align{1};
 };
 
 inline constexpr std::uint16_t no_word = 0xffff;
@@ -258,10 +267,12 @@ public:
 	void exit_register(ExitKind kind, std::uint32_t index) noexcept;
 
 	/* Records the cold stub of a memory access: the conditional branches at
-	 * words `first` and `second` (`second` is no_word for one) both leave
-	 * for it. finish() emits the stub and aims the branches at it. */
+	 * words `first`, `second` and `third` (each but the first is no_word
+	 * for none) all leave for it. finish() emits the stub and aims the
+	 * branches at it. */
 	void add_site(std::uint16_t first, std::uint16_t second,
-		      const SiteRecord &site) noexcept;
+		      const SiteRecord &site,
+		      std::uint16_t third = no_word) noexcept;
 
 	/* Ends the unit with the budget exit its charge leaves for, and the
 	 * cold stubs. */
@@ -273,6 +284,7 @@ private:
 	struct PendingSite final {
 		std::uint16_t first{};
 		std::uint16_t second{};
+		std::uint16_t third{no_word};
 		SiteRecord site{};
 	};
 

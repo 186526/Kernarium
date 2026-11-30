@@ -5,6 +5,7 @@
 #include "cpu/host_capabilities.hpp"
 #include "memory/tlb.hpp"
 
+#include <bit>
 #include <cstddef>
 
 namespace uml::cpu::arm64::jit::v2 {
@@ -303,11 +304,83 @@ namespace {
 	return form;
 }
 
+
+/* LDAR, STLR, LDAPR, LDAPUR, STLUR, the LSE atomics and CAS: the legacy
+ * decoder's classes and its cold action for each (jit_compiler_decode.cpp and
+ * jit_compiler_memory.cpp), and its gate on the host's features. */
+[[nodiscard]] std::optional<MemoryForm> decode_ordered(std::uint32_t word) noexcept
+{
+	using Ordering = MemoryForm::Ordering;
+	const auto &host = ::uml::cpu::host_capabilities();
+	MemoryForm form;
+	form.rt = static_cast<std::uint8_t>(word & 31U);
+	form.rn = static_cast<std::uint8_t>((word >> 5) & 31U);
+	form.rm = static_cast<std::uint8_t>((word >> 16) & 31U);
+	const unsigned size = word >> 30;
+	form.bytes = static_cast<std::uint8_t>(1U << size);
+	form.access = word;
+	/* LDAR and STLR (LDLAR and STLLR need FEAT_LOR). */
+	if ((word & 0x3fff'fc00U) == 0x08df'fc00U ||
+	    (word & 0x3fff'fc00U) == 0x089f'fc00U) {
+		form.load = (word & 0x0040'0000U) != 0U;
+		form.ordering = form.load ? Ordering::load : Ordering::store;
+		form.slow = Helper::ordered;
+		return form;
+	}
+	/* LDAPR. */
+	if ((word & 0x3fff'fc00U) == 0x38bf'c000U) {
+		if (!host.has(::uml::cpu::ArmFeature::lrcpc))
+			return std::nullopt;
+		form.load = true;
+		form.ordering = Ordering::load;
+		form.slow = Helper::semantic;
+		return form;
+	}
+	/* LDAPUR and STLUR (SIMD&FP registers are FEAT_LRCPC3's). */
+	if ((word & 0x3f20'0c00U) == 0x1900'0000U) {
+		const unsigned operation = (word >> 22) & 3U;
+		if ((operation == 2U && size == 3U) || (operation == 3U && size >= 2U) ||
+		    !host.has(::uml::cpu::ArmFeature::lrcpc2))
+			return std::nullopt;
+		form.load = operation != 0U;
+		form.ordering = form.load ? Ordering::load : Ordering::store;
+		form.displacement = static_cast<std::int32_t>(
+			detail::sign_extend((word >> 12) & 0x1ffU, 9));
+		form.slow = Helper::semantic;
+		return form;
+	}
+	/* LDADD to LDUMIN and SWP; the cells of o3 other than SWP are the
+	 * unallocated ones. */
+	if ((word & 0x3f20'0c00U) == 0x3820'0000U) {
+		if (((word >> 15) & 1U) != 0U && ((word >> 12) & 7U) != 0U)
+			return std::nullopt;
+		if (!host.has(::uml::cpu::ArmFeature::lse))
+			return std::nullopt;
+		form.ordering = Ordering::atomic;
+		form.slow = Helper::exclusive;
+		return form;
+	}
+	/* CAS, CASA, CASL, CASAL of one to eight bytes. */
+	if ((word & 0x3fa0'0000U) == 0x08a0'0000U) {
+		if (((word >> 10) & 31U) != 31U ||
+		    !host.has(::uml::cpu::ArmFeature::lse))
+			return std::nullopt;
+		form.ordering = Ordering::compare_swap;
+		form.slow = Helper::exclusive;
+		return form;
+	}
+	return std::nullopt;
+}
+
 } // namespace
 
 std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 {
 	const bool vector = (word & 0x0400'0000U) != 0U;
+	if (!vector && ((word & 0x3f00'0000U) == 0x0800'0000U ||
+			(word & 0x3f20'0c00U) == 0x1900'0000U ||
+			(word & 0x3f20'0c00U) == 0x3820'0000U))
+		return decode_ordered(word);
 	if (vector) {
 		if ((word & 0xbf20'0000U) == 0x0c00'0000U)
 			return decode_structure(word, false);
@@ -427,9 +500,102 @@ std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 	return form;
 }
 
+
+/* The ordered and atomic accesses: the legacy backend's guard (SP's 16-byte
+ * alignment, then the natural alignment of the access unless the address is
+ * SP's own), the probe, and the host's own word on the translated address.
+ * The guard is stricter than the architecture's single-copy rule and never
+ * laxer; what it declines is the helper's, which applies the rule. */
+void lower_ordered(UnitBuilder &unit, std::uint32_t word,
+		   const MemoryForm &form, std::uint32_t index) noexcept
+{
+	using Ordering = MemoryForm::Ordering;
+	const bool sp_base = form.rn == 31U;
+	const bool atomic = form.ordering == Ordering::atomic ||
+			    form.ordering == Ordering::compare_swap;
+	const bool write = form.ordering != Ordering::load;
+	std::uint16_t sp_branch = no_word;
+	if (sp_base)
+		sp_branch = static_cast<std::uint16_t>(emit_sp_check(unit));
+	const auto base = address_register(unit, form.rn, t0);
+	emit_address(unit, base, form.displacement);
+	/* An atomic through SP has the SP check alone (SP is 16-byte aligned
+	 * and so aligned to any access). */
+	std::uint16_t align_branch = no_word;
+	const bool natural = atomic ? !sp_base : (!sp_base || form.displacement != 0);
+	if (natural && form.bytes > 1U) {
+		unit.emit(encode::and_low_bits(t1, t0, std::countr_zero(
+							unsigned{form.bytes})));
+		align_branch = static_cast<std::uint16_t>(
+			unit.emit_forward(encode::compare_nonzero(t1),
+					  FixupKind::condition19));
+	}
+	/* The alignment is the proof that the access is in one page. */
+	const auto miss_branch =
+		static_cast<std::uint16_t>(emit_probe(unit, write, form.bytes, true));
+	const auto resume = static_cast<std::uint16_t>(unit.here());
+	unit.emit(encode::add_shifted(t0, t0, t2, 0));
+	/* The guest's word with its base on the host address; LDAPUR's and
+	 * STLUR's offset is in the address already. */
+	const bool unscaled = (word & 0x3f20'0c00U) == 0x1900'0000U;
+	auto native = (word & ~((31U << 5) | 31U |
+				(unscaled ? 0x1ffU << 12 : 0U))) |
+		      (t0 << 5U);
+	switch (form.ordering) {
+	case Ordering::load: {
+		const unsigned destination = data_destination(form.rt, t1);
+		unit.emit(native | destination);
+		if (is_virtual(form.rt))
+			unit.store_guest(t1, form.rt);
+		break;
+	}
+	case Ordering::store:
+		unit.emit(native | data_source(unit, form.rt, t1));
+		break;
+	case Ordering::atomic: {
+		/* Rs is read before Rt is written, so one guest register may
+		 * name both. */
+		const unsigned source = data_source(unit, form.rm, t1);
+		const unsigned destination = data_destination(form.rt, t2);
+		unit.emit((native & ~(31U << 16)) | (source << 16U) | destination);
+		if (is_virtual(form.rt))
+			unit.store_guest(t2, form.rt);
+		break;
+	}
+	case Ordering::compare_swap: {
+		/* Rs is compared and receives the old value; Rt is stored. */
+		const unsigned compare = data_source(unit, form.rm, t1);
+		const unsigned replacement = data_source(unit, form.rt, t2);
+		unit.emit((native & ~(31U << 16)) | (compare << 16U) | replacement);
+		if (is_virtual(form.rm))
+			unit.store_guest(t1, form.rm);
+		break;
+	}
+	case Ordering::none:
+		unit.fail();
+		return;
+	}
+	SiteRecord site;
+	site.resume_word = resume;
+	site.instruction = word;
+	site.index = static_cast<std::uint8_t>(index);
+	site.helper = form.slow;
+	site.write = write;
+	site.sp_base = sp_base;
+	site.span = form.bytes;
+	site.align = atomic && sp_base ? std::uint8_t{1} : form.bytes;
+	unit.add_site(miss_branch, sp_branch, site, align_branch);
+	if (write)
+		unit.note_store(index);
+}
+
 void lower_memory(UnitBuilder &unit, std::uint32_t word,
 		  const MemoryForm &form, std::uint32_t index) noexcept
 {
+	if (form.ordering != MemoryForm::Ordering::none) {
+		lower_ordered(unit, word, form, index);
+		return;
+	}
 	using Mode = MemoryForm::Mode;
 	const std::uint64_t pc = unit.pc() + 4U * std::uint64_t{index};
 	const bool literal = form.mode == Mode::literal;

@@ -46,6 +46,10 @@ struct MemSite final {
 	 * covers (a pair's two registers included). */
 	bool write{};
 	std::uint8_t span{};
+	/* The alignment its address needs for the translation to serve it: an
+	 * ordered or atomic access that is not aligned is the helper's, which
+	 * raises its alignment fault, whatever the page holds. */
+	std::uint8_t align{1};
 	/* The access is through SP, whose alignment the stub is also reached
 	 * for: a misaligned SP is the terminal exit with no refill. */
 	bool sp_base{};
@@ -125,7 +129,8 @@ struct ContextEntries final {
 	 * alignment fault, as the legacy decoder gives it. Returns
 	 * pack_jit_result(event, retired) for the instruction alone. */
 	std::uint64_t (*terminal)(::uml::cpu::arm64::CpuState *,
-				  ::uml::memory::Tlb *, const MemSite *) noexcept;
+				  ::uml::memory::Tlb *, const MemSite *,
+				  RuntimeContext *) noexcept;
 };
 
 static_assert(offsetof(ContextEntries, refill) == UML_V2_CTX_REFILL);
@@ -144,6 +149,10 @@ struct RuntimeContext final {
 	ContextEntries entries;
 	/* How the next unit is entered (UML_V2_FLAG_*), set before each run. */
 	std::uint64_t flags{};
+	/* The word of an atomic that a terminal exit left to the dispatcher
+	 * (Helper::exclusive), or zero: the dispatcher runs it once the unit's
+	 * publication has ended, and clears it before each unit. */
+	std::uint32_t deferred_exclusive{};
 	SiteTable sites;
 	UnitBuilder unit;
 };

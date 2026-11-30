@@ -13,9 +13,13 @@ namespace uml::cpu::arm64::jit::v2 {
  * SIMD&FP register or of a pair, by an immediate offset (unsigned, unscaled
  * and unprivileged), a pre- or post-indexed one, a register offset or a
  * literal, and the SIMD structure loads and stores (LD1-LD4, ST1-ST4, to a
- * lane and replicating). Every other word of the load/store classes
- * (prefetches, exclusive forms) is not lowered, and the legacy backend runs
- * it.
+ * lane and replicating), the ordered loads and stores (LDAR, STLR, LDAPR,
+ * LDAPUR, STLUR) and the single-copy atomic read-modify-writes and
+ * compare-and-swaps of FEAT_LSE, each behind the legacy backend's alignment
+ * guard (an access that is not naturally aligned, or through a misaligned
+ * SP, is the helper's whatever the TLB holds). Every other word of the
+ * load/store classes (prefetches, exclusive forms) is not lowered, and the
+ * legacy backend runs it.
  *
  * The access is a probe of the TLB with the address in scratch0 and, on a
  * hit, the access itself through the delta the entry holds (v2_memory.cpp).
@@ -42,6 +46,18 @@ struct MemoryForm final {
 	bool structure{};
 	bool post_register{};
 	std::uint8_t span{};
+	/* An ordered or atomic access: `access` is the guest's word, `rm` its
+	 * Rs, `displacement` LDAPUR's and STLUR's offset, and `slow` the
+	 * helper the legacy backend assigns the word. */
+	enum class Ordering : std::uint8_t {
+		none,
+		load,
+		store,
+		atomic,
+		compare_swap,
+	};
+	Ordering ordering{Ordering::none};
+	Helper slow{Helper::memory};
 	/* The bytes of each register the access transfers. */
 	std::uint8_t bytes{};
 	std::uint8_t rt{};

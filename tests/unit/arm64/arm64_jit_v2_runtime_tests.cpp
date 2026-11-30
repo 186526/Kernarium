@@ -974,7 +974,8 @@ v2::RefillResult refusing_refill(v2::RuntimeContext *context,
 }
 
 std::uint64_t recording_terminal(CpuState *cpu, uml::memory::Tlb *,
-				 const v2::MemSite *site) noexcept
+				 const v2::MemSite *site,
+				 v2::RuntimeContext *) noexcept
 {
 	++terminal_seen.calls;
 	terminal_seen.pc = cpu->pc;
