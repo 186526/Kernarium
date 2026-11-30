@@ -351,6 +351,85 @@ void a_unit_is_not_linked_from_a_unit_that_sets_up_less_than_it_needs()
 	require(script[1][1].dispatches == 2);
 }
 
+/* CBNZ Xrt, to. */
+[[nodiscard]] constexpr std::uint32_t compare_branch_nonzero(
+	unsigned rt, std::uint64_t from, std::uint64_t to) noexcept
+{
+	return 0xb500'0000U |
+	       ((static_cast<std::uint32_t>((to - from) / 4U) & 0x7ffffU) << 5U) | rt;
+}
+
+/* A unit with no store is linked to one that has them: the dispatch holds the
+ * store publication for every unit it enters, so the links carry no store
+ * need. A loop of a store-free unit and a unit that stores runs whole in the
+ * dispatches that 4,096 instructions take, where the link between them used to
+ * be refused and every pass went through the dispatcher. */
+void a_store_free_unit_is_linked_to_a_unit_that_stores()
+{
+	constexpr std::uint32_t sub_x2_one = 0xd100'0442U;
+	constexpr std::uint32_t str_x3_x1 = 0xf900'0023U;
+	Image image;
+	/* U: sub, add, b T.  T: str, cbnz U, then the system call. */
+	image.put(0, {sub_x2_one, add_x0(1), branch_to(at(8), at(page))});
+	image.put(page, {str_x3_x1, compare_branch_nonzero(2, at(page + 4), at(0)),
+			 svc});
+	Step cold[2];
+	Step warm[2];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 2};
+		auto executor = make_executor(backend);
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		for (auto *out : {&cold[index], &warm[index]}) {
+			auto cpu = initial_state();
+			cpu.registers[0] = 0;
+			cpu.registers[2] = 1200;
+			cpu.pc = code_base;
+			*out = step(executor, machine, cpu);
+		}
+	}
+	for (int index = 0; index < 2; ++index)
+		require_same_step(index == 0 ? cold[0] : warm[0],
+				  index == 0 ? cold[1] : warm[1]);
+	require(warm[1].event == Event::system_call && warm[1].x0 == 1200);
+	/* Five instructions a pass and the call: 6,000 in the units' own
+	 * dispatches of 4,096 and what is left, whatever passes the cold run's
+	 * dispatches made. */
+	require(cold[1].counts.link_refusals == 0);
+	require(warm[1].counts.link_refusals == 0 && warm[1].counts.links == 0);
+	require(warm[1].dispatches <= 4);
+}
+
+/* The same for the indirect branch: a RET from a unit with no store to a
+ * continuation that has one trains an entry of the table, and the second run
+ * is a hit. */
+void a_store_free_unit_trains_an_indirect_target_that_stores()
+{
+	constexpr std::uint32_t str_x3_x1 = 0xf900'0023U;
+	Image image;
+	/* A: bl F.  C (the return address): str, add, then the system call. */
+	image.put(0, {branch_link_to(at(0), at(page)), str_x3_x1, add_x0(1), svc});
+	image.put(page, {ret_x30});
+	Step cold[2];
+	Step warm[2];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 2};
+		auto executor = make_executor(backend);
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		for (auto *out : {&cold[index], &warm[index]}) {
+			auto cpu = initial_state();
+			cpu.registers[0] = 0;
+			cpu.pc = code_base;
+			*out = step(executor, machine, cpu);
+		}
+	}
+	require_same_step(cold[0], cold[1]);
+	require_same_step(warm[0], warm[1]);
+	require(warm[1].x0 == 1 && warm[1].event == Event::system_call);
+	require(cold[1].counts.indirect_misses == 1 &&
+		cold[1].counts.indirect_trains == 1);
+	require(warm[1].counts.indirect_misses == 0 && warm[1].dispatches == 1);
+}
+
 /* A site is linked only to a unit of its own mode: a guest whose top-byte
  * setting changed between the unit and the next dispatch gets a unit of the
  * other mode, which the site is not linked to. */
@@ -1048,6 +1127,8 @@ int main(int argc, char **argv)
 	ROW(a_changed_target_is_recompiled_and_its_source_unlinked);
 	ROW(a_unit_on_a_changed_page_with_its_own_words_unchanged_is_recompiled);
 	ROW(a_unit_is_not_linked_from_a_unit_that_sets_up_less_than_it_needs);
+	ROW(a_store_free_unit_is_linked_to_a_unit_that_stores);
+	ROW(a_store_free_unit_trains_an_indirect_target_that_stores);
 	ROW(a_site_is_not_linked_to_a_unit_of_another_mode);
 	ROW(a_return_to_a_rewritten_target_runs_the_new_code);
 	ROW(a_guest_that_rewrites_its_code_and_publishes_it_runs_the_new_code);

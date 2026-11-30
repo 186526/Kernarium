@@ -561,6 +561,8 @@ private:
   /* diagnostics.before_v2_history_read and its argument. */
   void (*v2_before_history_read_)(void *){};
   void *v2_before_history_read_context_{};
+  void (*v2_on_refill_)(void *){};
+  void *v2_on_refill_context_{};
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};

@@ -719,13 +719,13 @@ void random_programs_match_the_legacy_backend()
 		for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
 			Machine machine{next_generation++, words};
 			auto state = cpu;
-			/* A unit without stores cannot link to one with them (the
-			 * dispatch opens the store publication only for the latter),
-			 * so a loop between the two returns to the dispatcher on each
-			 * pass: the block count is not the retired count's bound. */
+			/* A few programs leave a block on every pass of a loop on
+			 * either backend (legacy takes up to 9,100 blocks in 3,000
+			 * programs, v2 about half as many), so the bound is the
+			 * block count the slower of the two needs, not 64. */
 			results[backend == JitBackend::v2 ? 1 : 0] =
 				run(backend == JitBackend::v2 ? v2 : legacy, machine, state,
-				    60000);
+				    16384);
 		}
 		require_same(results[0], results[1]);
 		require(results[1].event == Event::system_call);

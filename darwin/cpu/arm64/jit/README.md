@@ -198,8 +198,10 @@ retires the units it touches and takes back the links to them; a full table
 of units recycles the cache when the next unit is compiled, and a full table
 of links at the next dispatch, each before any unit is entered. A
 load or store probes the TLB inline; a miss refills and resumes in the unit,
-a crossing or a fault takes the legacy terminal helper, and a unit with
-stores runs as the legacy tracked variant while a reservation is held; the
+a crossing or a fault takes the legacy terminal helper. Every dispatch holds
+the block store publication, so the store is no link requirement; while a
+reservation is held a unit with stores runs as the legacy tracked variant and
+one without runs alone, so the dispatcher decides the next. The
 table of the stubs' records is bounded by the arena's size, and a unit that
 would pass it stays on the backend above. The linking tables, the context the
 units reach through the frame and that table of records, at its capacity, are

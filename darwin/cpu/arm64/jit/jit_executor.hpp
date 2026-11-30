@@ -48,6 +48,11 @@ struct JitExecutorDiagnosticsOptions final {
 	 * follow. A test makes that publication here. */
 	void (*before_v2_history_read)(void *){};
 	void *before_v2_history_read_context{};
+	/* Called by the v2 backend inside a dispatch, at each refill of the TLB
+	 * by a unit that is running: a test reads what the dispatch holds (the
+	 * store publication) while a unit's access is in flight. */
+	void (*on_v2_refill)(void *){};
+	void *on_v2_refill_context{};
 };
 
 struct JitCacheValidationDiagnostics final {

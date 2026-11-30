@@ -61,6 +61,10 @@ void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
  * entries are replaced by these, which count in the executor that is running
  * a unit on this thread and then do what the originals do. */
 thread_local JitCacheValidationDiagnostics *counting = nullptr;
+/* The test's observer of a refill (JitExecutorDiagnosticsOptions), set while
+ * a dispatch runs a unit. */
+thread_local void (*refill_observer)(void *) = nullptr;
+thread_local void *refill_observer_context = nullptr;
 
 const v2::ContextEntries &original_entries() noexcept {
   static const v2::ContextEntries entries = v2::RuntimeContext{}.entries;
@@ -73,6 +77,8 @@ v2::RefillResult counting_refill(v2::RuntimeContext *context,
                                  std::uint64_t guest_sp) noexcept {
   if (counting != nullptr)
     ++counting->v2_refills;
+  if (refill_observer != nullptr)
+    refill_observer(refill_observer_context);
   return original_entries().refill(context, tlb, stub, address, guest_sp);
 }
 
@@ -145,11 +151,10 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   }
   register_sites(v2_context_->sites, unit, installed.code);
   /* What a dispatch sets up that the unit needs, which a link to it checks
-   * against the source's. */
-  auto needs = link_state_requirements(unit.uses_vectors(),
-                                       unit.uses_fp_environment());
-  if (unit.store_mask() != 0)
-    needs |= link_capability(JitLinkCapability::store_publication);
+   * against the source's: the floating-point state and environment. The
+   * store publication is no need: every dispatch holds it (run_v2_block). */
+  const auto needs = link_state_requirements(unit.uses_vectors(),
+                                             unit.uses_fp_environment());
   const auto id = links.patches.add_unit(
       {.key = key,
        .entry = installed.code,
@@ -513,12 +518,15 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
     entered_superblock = (kinds & v2_unit_superblock) != 0U;
   }
   counting = &cache_validation_diagnostics_;
+  refill_observer = v2_on_refill_;
+  refill_observer_context = v2_on_refill_context_;
 #endif
   /* The AOT step never chains and runs only what the unit holds. */
   const auto result = v2::enter(cpu, tlb_, *v2_context_, code,
                                 block.instruction_count, one_block);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   counting = nullptr;
+  refill_observer = nullptr;
 #endif
   debug_check_host_streaming_state(host_capabilities_);
   const auto [event, retired] = unpack_jit_result(result);
@@ -634,16 +642,22 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   sample_dispatch();
 #endif
   v2_prepare_entry(cpu, generation, code_changes, block_key, block);
-  if (block.direct_memory_write_mask == 0)
-    return enter_v2_unit(cpu, block, generation, code_changes, one_block,
-                         executed);
   Event event{};
   bool tracked_unavailable = false;
+  /* Every dispatch holds the publication, so a unit with no store of its own
+   * may be linked to one with stores, and the stores of a chain are always
+   * inside it. */
   {
     JitBlockPublication publication{store_participant_,
                                     *cells.store_participant};
     if (!publication.needs_tracking()) {
       event = enter_v2_unit(cpu, block, generation, code_changes, one_block,
+                            executed);
+    } else if (block.direct_memory_write_mask == 0) {
+      /* A reservation is held: the stores of what this unit would link to
+       * must be tracked, so the unit runs alone and the next dispatch
+       * decides, as the AOT step does. */
+      event = enter_v2_unit(cpu, block, generation, code_changes, true,
                             executed);
     } else {
       const auto tracked = tracked_store_function_v2(block, memory);
