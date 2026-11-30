@@ -839,8 +839,10 @@ address space holds, so this is a fallback.
   that stood when iOS handed it over (`RemoteCardBinding`) and reaches nobody if
   another session or run became current while it waited; a card that waits to be
   taken away or replaced keeps the run it was shown for. While the GPU is held
-  for a guest that keeps running, the guest processes with a GPU request waiting
-  are frozen with Android's freezer and thawed at every release
+  for a guest that keeps running, the app processes with a GPU request waiting
+  that have no activity, no sound, no foreground service and are not
+  persistent are frozen with Android's freezer, and thawed at every release
+  and again while the application is in front if Android did not
   (`HeldGPUFreezeSession`). The guest pauses once the
   media has ended, or once the guest has not told its session for 40 s (a read
   that stalls, fails or cannot be read renews nothing). The person's Play from
