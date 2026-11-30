@@ -217,6 +217,10 @@ void lower_system(UnitBuilder &unit, std::uint32_t word, const SystemForm &form,
 	case Kind::fpcr_read: {
 		if (rt == 31U)
 			return;
+		/* CpuState's FPCR is the guest's only once the context's lazily
+		 * restored floating-point image is loaded, which the dispatcher
+		 * does for a unit that holds a vector word. */
+		unit.note_vectors();
 		const auto destination = destination_register(rt);
 		load_cpu(unit);
 		unit.emit(encode::load_w(destination, t0, fpcr_offset));

@@ -238,6 +238,58 @@ void an_msr_fpcr_that_enables_a_trap_makes_the_next_fp_word_trap()
 	}
 }
 
+/* A context restored lazily keeps its floating-point image aside until a unit
+ * that touches the floating-point state runs (CpuState::defer_fp_load). A
+ * unit whose only floating-point word is a system word still reads or
+ * writes the saved image's register, so each of the four forms alone must
+ * see the saved FPCR or FPSR, not the stale one the registers hold. The saved
+ * and the materialised values differ so that a stale read shows. */
+void a_system_word_alone_sees_the_deferred_floating_point_image()
+{
+	static const auto image = [] {
+		std::array<arm64::VectorRegister, 32> vectors{};
+		for (std::size_t reg = 0; reg < vectors.size(); ++reg)
+			for (std::size_t byte = 0; byte < vectors[reg].bytes.size(); ++byte)
+				vectors[reg].bytes[byte] = static_cast<std::byte>(
+					(reg * 29U + byte * 13U + 5U) & 0xffU);
+		return vectors;
+	}();
+	constexpr std::uint32_t saved_fpcr = 0x0040'0000U;
+	constexpr std::uint32_t saved_fpsr = 0x0000'0090U;
+	struct Form final {
+		std::uint32_t word;
+		/* The register the word leaves in x0 and what it holds. */
+		bool reads;
+		std::uint64_t read;
+	};
+	for (const auto &form : {Form{0xd53b'4400U /* mrs x0, fpcr */, true, saved_fpcr},
+				 Form{0xd53b'4420U /* mrs x0, fpsr */, true, saved_fpsr},
+				 Form{0xd51b'4401U /* msr fpcr, x1 */, false, 0},
+				 Form{0xd51b'4421U /* msr fpsr, x1 */, false, 0}}) {
+		const std::vector<std::uint32_t> words{form.word, svc};
+		auto cpu = fp_state(0, 0);
+		cpu.registers[1] = 0x0000'0010U;
+		/* The registers hold FPCR 0 and FPSR 0 and the image of fill_vectors(),
+		 * not the saved context's. */
+		cpu.defer_fp_load(image.data(), saved_fpcr, saved_fpsr, ~0U);
+		cpu.fpcr = 0;
+		cpu.fpsr = 0;
+		const auto runs = twice(words, cpu, false);
+		const auto &result = runs.v2_cold;
+		require(result.event == Event::system_call);
+		require_v2_ran_warm(runs, 1);
+		require(runs.v2_warm.v2_counts.units == 0);
+		for (const auto *run : {&runs.legacy_cold, &runs.legacy_warm,
+					&runs.v2_cold, &runs.v2_warm}) {
+			if (form.reads)
+				require(run->cpu.registers[0] == form.read);
+			/* The image the run saw was the saved one. */
+			require(std::memcmp(run->cpu.vectors.data(), image.data(),
+					    sizeof(image)) == 0);
+		}
+	}
+}
+
 /* DC ZVA zeroes the 64-byte block its address names, the address being the
  * guest's with its tag ignored where TBI is on, and a block that is not
  * mapped, not writable, or named by the zero register is the memory fault of
@@ -435,6 +487,7 @@ int main(int argc, char **argv)
 	ROW(fpsr_is_the_guests_in_a_unit_of_system_words_alone);
 	ROW(a_write_of_fpcr_or_fpsr_keeps_the_writable_fields);
 	ROW(an_msr_fpcr_that_enables_a_trap_makes_the_next_fp_word_trap);
+	ROW(a_system_word_alone_sees_the_deferred_floating_point_image);
 	ROW(dc_zva_zeroes_its_block_or_faults_at_its_word);
 	ROW(dc_zva_of_the_zero_register_faults_at_zero);
 	ROW(a_unit_with_dc_zva_is_tracked_while_a_reservation_is_held);
