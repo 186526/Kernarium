@@ -70,8 +70,9 @@ public enum AudioPlaybackList {
 /// freezer stops such a process without the watchdog's clock running, and the
 /// app thaws it when the GPU is released. Only a process that can be frozen
 /// without the person or the media noticing is: it is an app's, not persistent,
-/// hosts no activity, plays no sound, and is still the process the runtime
-/// named (a pid the guest reused is another process).
+/// hosts no activity, plays no sound, runs no foreground service and is bound
+/// to none, and is still the process the runtime named (a pid the guest reused
+/// is another process).
 public enum HeldGPUFreezePolicy {
     /// The most processes frozen in one hold.
     public static let freezesPerHold = 8
@@ -94,6 +95,8 @@ public enum HeldGPUFreezePolicy {
         /// Not an app's process: the system's, or the shell's.
         case notAnApp
         case persistent
+        /// Runs a foreground service, or is bound to one.
+        case foregroundService
         case hostsActivities
         /// Its `act:` field is one the parser does not know.
         case activitiesUnknown
@@ -131,6 +134,7 @@ public enum HeldGPUFreezePolicy {
         guard commandMatches(command: waiter.command, processName: process.name) else { return .refuse(.anotherProcess) }
         guard isApp(process) else { return .refuse(.notAnApp) }
         guard !process.isPersistent else { return .refuse(.persistent) }
+        guard !process.isForegroundService else { return .refuse(.foregroundService) }
         guard !process.activitiesUnknown else { return .refuse(.activitiesUnknown) }
         guard !process.hostsActivities else { return .refuse(.hostsActivities) }
         guard !playing.contains(process.pid) else { return .refuse(.playsSound) }

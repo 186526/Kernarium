@@ -118,6 +118,10 @@ public struct AndroidProcess: Equatable, Sendable {
         label == "pers" || label == "psvc"
     }
 
+    /// Whether the process runs a foreground service ("FGS") or is bound to
+    /// one ("BFGS"): the system and the person count on it to keep running.
+    public var isForegroundService: Bool { state == "FGS" || state == "BFGS" }
+
     public init(
         pid: UInt32, name: String, uid: String, label: String, state: String, hostsActivities: Bool = false,
         activitiesUnknown: Bool = false

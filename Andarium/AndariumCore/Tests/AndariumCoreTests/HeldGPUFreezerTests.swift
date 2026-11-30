@@ -283,6 +283,39 @@ struct HeldGPUFreezePolicyTests {
         #expect(verdict(processes: [gpuProcess(act: "client")]) == .freeze)
     }
 
+    /// Red: a process that runs a foreground service, or is bound to one, is
+    /// frozen with its notification up and its work stopped. The lines are the
+    /// guest's own (the first two as `dumpsys activity lru` prints them for
+    /// Android's extension services and for the music player's service); the
+    /// third is the player's line with its activities taken away.
+    @Test func aForegroundServiceIsNeverFrozen() {
+        let lines = [
+            ("  #21: vis      BFGS ---NFUATI 2139:android.ext.services/u0a115", "android.ext.services"),
+            ("  #36: fg   +50 FGS  ---NFUATI 2222:org.lineageos.twelve/u0a84", "org.lineageos.twelve"),
+        ]
+        for (line, name) in lines {
+            let processes = AndroidProcessList.parse(line)
+            let process = try! #require(processes.first)
+            #expect(process.isForegroundService, "\(line)")
+            let waiter = GPUWaiter(pid: process.pid, command: command(of: name))
+            #expect(HeldGPUFreezePolicy.verdict(for: waiter, processes: processes, playing: []) == .refuse(.foregroundService), "\(line)")
+        }
+        // Every other state the guest lists stays eligible, whatever its
+        // label: Chrome's GPU service is a bound service of the browser, and
+        // only these two states say a foreground service is involved. (The
+        // lines below are shaped after the guest's, with the name of that
+        // service; its own line is read on the device, not taken from a log.)
+        for label in ["fg", "vis", "prcp", "prcl", "cch", "svc"] {
+            for state in ["TOP", "BTOP", "IMPF", "IMPB", "TRNB", "SVC", "RCVR", "HEAVY", "BACK", "LAST", "CAC", "CACC", "CEM", "HOME", "PER"] {
+                let line = "  #12: \(label)      \(state) ---------- 4160:com.android.chrome:privileged_process0/u0a126 act:client"
+                let processes = AndroidProcessList.parse(line)
+                #expect(processes.first?.isForegroundService == false, "\(label) \(state)")
+                let verdict = HeldGPUFreezePolicy.verdict(for: gpuWaiter, processes: processes, playing: [])
+                #expect(verdict == .freeze, "a service process labelled \(label) in state \(state): \(verdict)")
+            }
+        }
+    }
+
     /// Red: a pid the guest reused (another name) frozen, or a name compared
     /// in full or not at all.
     @Test func aCommandMatchesTheLastFifteenBytesOfTheProcessName() {
