@@ -1123,6 +1123,10 @@ public:
                 const auto taken = takeNow();
                 if (taken == Take::taken) {
                     result = bringUpOutput();
+                    // The engine that was kept runs the player again with
+                    // nothing scheduled: the cushion's sound plays on.
+                    if (result == OutputStart::running)
+                        playParked();
                 } else if (taken == Take::refused) {
                     refused = true;
                 } else {
@@ -1336,10 +1340,9 @@ private:
      * for the mute clock, which hands it back when the output runs. */
     void playParked() noexcept
     {
-        if (!parked_)
-            return;
-        parked_ = false;
-        if (mutedNow() || !running_ || faulted_)
+        // A sink that cannot play keeps the sound parked: the flag ends when
+        // the slots are scheduled.
+        if (!parked_ || mutedNow() || !running_ || faulted_)
             return;
         @try {
             scheduleQueued();
