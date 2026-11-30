@@ -273,4 +273,62 @@ struct ServiceHostsTests {
         #expect(ServiceHosts.parse(record(pid: 77, source: "2256:com.example.app"))?[77]?.source == nil)
         #expect(ServiceHosts.parse(record(pid: 77, source: "2256:com.example.app/"))?[77]?.source == nil)
     }
+
+    /// A dump of the records of `records` and an importance section that
+    /// prints each of `prints` as the dump does: the processes in order, each
+    /// with the line that names its source.
+    private func dump(records: [UInt32], prints: [[(pid: UInt32, source: String?)]]) -> String {
+        var lines: [String] = []
+        for pid in records {
+            lines.append("  *APP* UID 10128 ProcessRecord{4a1c2d3 \(pid):com.example.app/u0a128}")
+            lines.append("    currentHostingComponentTypes=0x200 historicalHostingComponentTypes=0x220")
+        }
+        for print in prints {
+            for entry in print {
+                lines.append("    Proc #24: prcp     F/ /FGS  ---NFUATI  t: 0 \(entry.pid):com.example.app/u0a128 (service)")
+                if let source = entry.source { lines.append("        com.example.app/.Service<=Proc{\(source)}") }
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Red: a process listed twice in one print keeps the source of its first
+    /// listing, which a process name that holds a line break can forge: it is
+    /// known to nobody, whatever the two listings say. Two identical prints are
+    /// the dump's own shape.
+    @Test func aProcessListedTwiceInOnePrintIsUnknown() throws {
+        let own = "2256:com.example.app/u0a128"
+        let forged = "501:com.example.app/u0a128"
+        let system = "585:system/1000"
+        let identical = [(UInt32(78), String?.none), (77, own), (77, own)]
+        let doubled = try #require(ServiceHosts.parse(dump(records: [77, 78], prints: [identical, identical])))
+        #expect(doubled[77] == nil, "a process listed twice in a print was known")
+        #expect(doubled[78] != nil, "another process of the dump was lost with it")
+        // The forged listing comes first, the real one (the system's) after it.
+        let forgery = [(UInt32(78), String?.none), (77, forged), (77, system)]
+        let forging = try #require(ServiceHosts.parse(dump(records: [77, 78], prints: [forgery, [(78, nil), (77, system)]])))
+        #expect(forging[77] == nil, "the forged listing gave the process a source")
+        // Control: the dump's own two identical prints.
+        let plain = [(UInt32(78), String?.none), (77, own)]
+        let hosts = try #require(ServiceHosts.parse(dump(records: [77, 78], prints: [plain, plain])))
+        #expect(hosts[77]?.source == ServiceHosts.Source(pid: 2256, name: "com.example.app", uid: "u0a128"))
+    }
+
+    /// Red: two prints that name different sources for a process give it the
+    /// first one's.
+    @Test func printsThatNameDifferentSourcesLeaveTheProcessUnknown() throws {
+        let own = "2256:com.example.app/u0a128"
+        let system = "585:system/1000"
+        let hosts = try #require(
+            ServiceHosts.parse(dump(records: [77, 78], prints: [[(78, nil), (77, own)], [(78, nil), (77, system)]])))
+        #expect(hosts[77] == nil, "the first print's source was taken")
+        #expect(hosts[78] != nil)
+        let reversed = try #require(
+            ServiceHosts.parse(dump(records: [77, 78], prints: [[(78, nil), (77, system)], [(78, nil), (77, own)]])))
+        #expect(reversed[77] == nil, "the last print's source was taken")
+        // A print that does not name the source (cut short) is not a different one.
+        let cut = try #require(
+            ServiceHosts.parse(dump(records: [77, 78], prints: [[(78, nil), (77, own)], [(78, nil), (77, nil)]])))
+        #expect(cut[77]?.source?.pid == 2256)
+    }
 }

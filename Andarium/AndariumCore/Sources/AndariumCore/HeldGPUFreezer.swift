@@ -77,7 +77,7 @@ public enum ServiceHosts {
         #"dumpsys activity processes | grep -E '^  \*[A-Z]+\* UID|mHasForegroundServices=|currentHostingComponentTypes=|^    (Proc|PERS) *#|<=Proc\{'"#
 
     /// The process that gives another its importance: "585:system/1000".
-    public struct Source: Equatable, Sendable {
+    public struct Source: Equatable, Hashable, Sendable {
         public var pid: UInt32
         /// The process name ("com.android.chrome"): its part before the first
         /// ':' is the package.
@@ -119,20 +119,26 @@ public enum ServiceHosts {
     /// known to nobody. A process runs a foreground service of its own when
     /// either the hosting bit or the `mHasForegroundServices=true` line says
     /// so. Its source is the one the line right after its first line of the
-    /// importance section names (the dump prints that section twice).
+    /// importance section names. The dump prints that section twice, each
+    /// print beginning with the section's first process: a process listed
+    /// twice in one print, or whose prints name different sources, is known
+    /// to nobody (a process name that holds a line break could forge a line).
     public static func parse(_ text: String) -> [UInt32: Host]? {
         var records: [UInt32: Record] = [:]
         var claimed: Set<UInt32> = []
-        var sources: [UInt32: Source] = [:]
-        var listed: Set<UInt32> = []
+        var listings: [UInt32: [Source?]] = [:]
+        var untrusted: Set<UInt32> = []
+        var firstListed: UInt32?
+        var printed: Set<UInt32> = []
         var current: UInt32?
         var awaiting: UInt32?
         for raw in text.split(whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if let pid = awaiting {
                 awaiting = nil
-                if let source = source(in: line) {
-                    sources[pid] = source
+                if let source = source(in: line), var list = listings[pid], !list.isEmpty {
+                    list[list.count - 1] = source
+                    listings[pid] = list
                     continue
                 }
             }
@@ -150,7 +156,16 @@ public enum ServiceHosts {
             }
             if line.hasPrefix("Proc #") || line.hasPrefix("PERS #") {
                 current = nil
-                if let pid = pid(ofImportanceLine: line), listed.insert(pid).inserted { awaiting = pid }
+                if let pid = pid(ofImportanceLine: line) {
+                    if firstListed == nil {
+                        firstListed = pid
+                    } else if pid == firstListed {
+                        printed = []
+                    }
+                    if !printed.insert(pid).inserted { untrusted.insert(pid) }
+                    listings[pid, default: []].append(nil)
+                    awaiting = pid
+                }
                 continue
             }
             guard let pid = current else { continue }
@@ -171,8 +186,10 @@ public enum ServiceHosts {
         }
         var hosts: [UInt32: Host] = [:]
         for (pid, record) in records where !claimed.contains(pid) && !record.malformed && record.types.count == 1 {
+            let named = listings[pid] ?? []
+            guard !untrusted.contains(pid), Set(named.compactMap { $0 }).count <= 1 else { continue }
             let own = record.types[0] & foregroundServiceType != 0 || record.flagged
-            hosts[pid] = Host(runsForegroundService: own, source: sources[pid])
+            hosts[pid] = Host(runsForegroundService: own, source: named.first ?? nil)
         }
         return hosts.isEmpty ? nil : hosts
     }
