@@ -519,6 +519,82 @@ struct MediaBackgroundGuestTests {
         }
     }
 
+    /// A client that starts while the GPU is held, as an app does while the
+    /// screen is off, has a request waiting behind the closed gate, and the
+    /// runtime names its process to the application (`read_gpu_waiters`): with
+    /// the pid and the command name the guest's kernel gave it, and none while
+    /// the gate is open. The image's EGL probe is the shell's, not an app's,
+    /// so the application's policy leaves it running, and it finishes at the
+    /// return.
+    ///
+    /// It needs `TEST_RUNNER_ANDARIUM_GPU_HOLD_TESTS=1`.
+    @Test(.timeLimit(.minutes(15)))
+    func aClientWaitingOnTheHeldGPUIsNamedToTheApplication() async throws {
+        guard Self.gpuHoldEnabled else { return }
+        var runtime: LiveRuntime?
+        var offered = false
+        defer { Self.restore(runtime, offered: offered) }
+        try await withAndroidGuest(cleanupCommand: Self.cleanup, prepare: { model in
+            offered = model.mediaPassthroughOffered
+            model.mediaPassthroughOffered = true
+            model.backgroundModes = .on
+            model.guest?.background = .media
+            runtime = try #require(model.driver as? LiveRuntime)
+            runtime?.makeMediaSource = { DumpMediaSource(shell: AdbGuestShell(operations: $0)) }
+        }) { model, operations in
+            let runtime = try #require(runtime)
+            try await Self.playTone(operations)
+            try await Self.requireSound(runtime)
+            let open = LiveRuntime.gpuWaitersReading()
+            #expect(open?.held == false && open?.waiters.isEmpty == true, "the open gate names waiters: \(String(describing: open))")
+
+            Self.leave()
+            try #require(
+                await Self.eventually(.seconds(60)) { runtime.pause.phase == .media },
+                "the guest was not kept: \(runtime.pause.phase) \(Self.soundState())")
+            try await Task.sleep(for: .seconds(8))
+            let quiet = LiveRuntime.gpuWaitersReading()
+            #expect(quiet?.held == true, "the GPU was not held: \(String(describing: quiet))")
+            let probeCommand = "kernarium_egl_c"
+            #expect(quiet?.waiters.contains { $0.command == probeCommand } != true, "the probe waited before it started")
+
+            let probeOutput = "/data/local/tmp/egl-probe-waiter.out"
+            let started = try await operations.shell(
+                "rm -f \(probeOutput); (nohup sh -c 'kernarium_egl_configs > \(probeOutput) 2>&1; echo rc=$? >> \(probeOutput)' > /dev/null 2>&1 &); sleep 1; echo started",
+                limit: .seconds(30))
+            try #require(started.text.contains("started"), "the probe did not start: \(started.text)")
+            var named: GPUWaiter?
+            let seen = await Self.eventually(.seconds(30)) {
+                named = LiveRuntime.gpuWaitersReading()?.waiters.first { $0.command == probeCommand }
+                return named != nil
+            }
+            Self.say("waiters while held: \(String(describing: LiveRuntime.gpuWaitersReading()))")
+            try #require(seen, "the runtime did not name the probe: \(String(describing: LiveRuntime.gpuWaitersReading()))")
+            #expect((named?.pid ?? 0) > 1)
+            // The shell's process is not an app's: it was not frozen, and a
+            // reading again names it still.
+            try await Task.sleep(for: .seconds(3))
+            #expect(LiveRuntime.gpuWaitersReading()?.waiters.contains { $0.pid == named?.pid } == true)
+
+            Self.returnToForeground()
+            try #require(
+                await Self.eventually(.seconds(60)) { runtime.pause.phase == .foreground },
+                "no foreground: \(runtime.pause.phase)")
+            let released = LiveRuntime.gpuWaitersReading()
+            #expect(released?.held == false && released?.waiters.isEmpty == true, "the release left waiters: \(String(describing: released))")
+            var output = ""
+            let deadline = ContinuousClock.now + .seconds(60)
+            while ContinuousClock.now < deadline {
+                output = try await operations.shell("cat \(probeOutput)", limit: .seconds(30)).text
+                if output.contains("rc=") { break }
+                try await Task.sleep(for: .seconds(2))
+            }
+            Self.say("probe output after the return: \(output.replacingOccurrences(of: "\n", with: " | "))")
+            #expect(output.contains("rc=0") && output.contains("result: ok"), "the probe did not finish well: \(output)")
+            _ = try? await operations.shell("rm -f \(probeOutput)", limit: .seconds(30))
+        }
+    }
+
     /// On an image that carries the media reader tool, with the application's
     /// own client (nothing is replaced): the host reads the session through
     /// the tool, which gives what `dumpsys` cannot (the duration, so the

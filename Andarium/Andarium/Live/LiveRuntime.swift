@@ -1897,7 +1897,7 @@ final class LiveRuntime: RuntimeDriver {
 
     /// The processes with a request waiting behind the held GPU: the guest's
     /// own names, cut to the room the runtime gave them.
-    private nonisolated static func gpuWaitersReading() -> GPUWaiterReading? {
+    nonisolated static func gpuWaitersReading() -> GPUWaiterReading? {
         var reading = kernarium_runtime_gpu_waiters()
         reading.struct_size = UInt32(MemoryLayout<kernarium_runtime_gpu_waiters>.size)
         guard kernarium_runtime_loader_read_gpu_waiters(&reading) == 0 else { return nil }
