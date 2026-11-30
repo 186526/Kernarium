@@ -43,6 +43,14 @@ namespace uml::cpu::arm64 {
   X(v2_words)                                                                  \
   X(v2_dispatches)                                                             \
   X(v2_declined)                                                               \
+  /* v2: the links made at an exit, the exits a link was refused at because   \
+   * the target needs more than the source's dispatch sets up (a unit without \
+   * stores into one with them, another mode) and for any other reason, and   \
+   * the indirect branches that missed the table and went to the dispatcher. */ \
+  X(v2_links_made)                                                             \
+  X(v2_link_refusals_requirements)                                             \
+  X(v2_link_refusals_other)                                                    \
+  X(v2_indirect_misses)                                                        \
   /* Recycled caches, by the table that was full: every clear_cache, the      \
    * code arena, the legacy link tables, v2's table of units and of links. */ \
   X(cache_clears)                                                              \

@@ -273,8 +273,9 @@ family's lowering; these contracts span them.
 `-DUML_JIT_MEASUREMENT=ON` at configure compiles `jit_measurement.{hpp,cpp}`
 into the executor a product links: counters of the guest instructions each
 path retires (v2 units, legacy blocks, the ahead-of-time series and its
-steps), the cost of compiling on each backend, and how often each table
-recycled the cache, with a reporter that writes their sum over the process's
+steps), the cost of compiling on each backend, how often each table
+recycled the cache, and the links v2 made and refused (by whether the
+target needs more than the source sets up), with a reporter that writes their sum over the process's
 executors to stderr as one `JITMEAS` line every ten seconds and at exit. It
 is the build for a phone measurement and holds no test hook.
 `scripts/check-no-aot-diagnostics.py` refuses it in every package that does

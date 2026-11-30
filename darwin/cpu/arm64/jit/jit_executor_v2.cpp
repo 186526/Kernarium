@@ -370,6 +370,9 @@ void JitExecutor::Implementation::v2_prepare_entry(
       switch (links.patches.link(writer, pending.source, pending.site, unit,
                                  context.epoch)) {
       case v2::LinkOutcome::linked:
+#if UML_JIT_MEASUREMENT
+        ++measurement_.v2_links_made;
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_links_made;
         if (links.patches.edges() >
@@ -383,11 +386,21 @@ void JitExecutor::Implementation::v2_prepare_entry(
          * dispatch, before any unit is entered. */
         links.reset_pending = true;
         break;
-      case v2::LinkOutcome::not_linkable:
       case v2::LinkOutcome::requirements:
+#if UML_JIT_MEASUREMENT
+        ++measurement_.v2_link_refusals_requirements;
+#endif
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+        ++cache_validation_diagnostics_.v2_link_refusals;
+#endif
+        break;
+      case v2::LinkOutcome::not_linkable:
       case v2::LinkOutcome::dispatch_only:
       case v2::LinkOutcome::out_of_reach:
       case v2::LinkOutcome::write_failed:
+#if UML_JIT_MEASUREMENT
+        ++measurement_.v2_link_refusals_other;
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_link_refusals;
 #endif
@@ -395,6 +408,9 @@ void JitExecutor::Implementation::v2_prepare_entry(
       }
     }
     if (pending.indirect) {
+#if UML_JIT_MEASUREMENT
+      ++measurement_.v2_indirect_misses;
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       ++cache_validation_diagnostics_.v2_indirect_misses;
 #endif
