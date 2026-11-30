@@ -1,11 +1,40 @@
 # Virtio Sound
 
 `UML::AudioDevice` serves Virtio device 25 over the common vhost-user
-transport. It exposes two 48 kHz signed-16-bit streams in one function group,
-which the guest driver presents as the two directions of PCM device 0: stereo
-playback, and capture of one or two channels. Mixer controls and jacks are not
-exposed. The device owns protocol validation and stream state; the host output
-belongs to a `PlaybackSink` and the captured audio to a `CaptureSource`.
+transport. It exposes three 48 kHz signed-16-bit streams in one function group,
+which the guest driver presents as PCM device 0: two stereo playback
+substreams, and capture of one or two channels. Mixer controls and jacks are
+not exposed. The device owns protocol validation and stream state; each host
+output belongs to a `PlaybackSink` and the captured audio to a `CaptureSource`.
+
+## Streams
+
+| Stream id | Direction | The guest sees |
+| --- | --- | --- |
+| 0 | playback, the first | playback substream 0 |
+| 1 | capture | capture substream 0 |
+| 2 | playback, the second | playback substream 1 |
+
+The ids are fixed: streams 0 and 1 are what they always were, and a guest that
+never opens the second playback substream sees only the stream count change.
+There are two channel maps, one per direction, so the second playback stream
+shares the first one's. The guest driver numbers a direction's substreams in
+stream order, and a second open of PCM device 0 takes the free one; a third
+finds none.
+
+Each playback stream has its own state, parameters, outstanding periods, pacing
+clock, silence tally, host output and reported latency, so the two start, stop,
+release, set up and underrun apart: one in standby (Android's output standby
+releases its stream) leaves the other playing. They share the device's one
+transmit queue, which carries the stream id of each request, and the output
+state described under [Activity](#activity). The first stream is the low
+latency one, with the output cycle below; the second runs the same output
+with its own parameters, so a guest can give it a deep buffer and mix both on
+the host. The second stream's output is made when the guest first sets that
+stream up, and goes with the guest at a device reset, so a guest that plays on
+one stream has one output in the audio session, as it always did: the other
+makes no call into the session and reads nothing of it until the guest opens
+its stream.
 
 macOS and Android enable the service with `--audio`; Kernarium supplies it to
 every guest it runs.
@@ -26,8 +55,14 @@ While a stream plays, the host output runs at an IO cycle of a quarter of the
 guest's buffer, between 64 and 512 frames (`OutputCycle`): the output consumes
 a cycle at a time, so a guest with a short buffer keeps time to refill it, and
 a long buffer keeps the usual cycle. macOS sets the cycle on the output device
-for this process. iOS asks the audio session, which runs at the shortest cycle
-its clients ask for, rounded to one the hardware supports.
+for this process, to the shortest either stream asks for (`OutputCycles`): a
+stream that starts again after its release, as a guest recovering from an
+underrun does without setting the stream up, asks again, and the release of one
+stream sets the cycle the other asks. iOS asks the audio
+session, which runs at the shortest cycle its clients ask for, rounded to one
+the hardware supports. Each playback stream's output is a client of the session
+(the second output has its own engine and player, as the microphone has), and
+the session ends when the last client lets go.
 
 ## Playback pacing
 
@@ -48,7 +83,8 @@ given, and the next one reached it more than one output cycle later, so it
 played silence in between. The output's completion handler only stores the
 time the player ran dry; the device's thread, which hands the periods in,
 counts, so nothing on the audio thread takes a lock. A stream that ends counts
-nothing. The count is a platform figure (`platform/audio_figures.hpp`), and the
+nothing. The count is the process's, the sum of both streams' outputs, and a
+platform figure (`platform/audio_figures.hpp`), and the
 session record's history rows carry it as `underruns`
 ([`../../runtime/session_record.hpp`](../../runtime/session_record.hpp)).
 
@@ -94,9 +130,13 @@ the guest's periods as `played` on the schedule the hardware would have kept
 takes the session back when the system recommends resuming or once no other app
 plays primary audio, and it never takes the session from an app that still
 plays. The interruption belongs to the session, not the stream: a stream that
-starts during one, or the guest suspending and resuming, joins the mute. Taking
-the session back runs on another thread while the mute clock goes on, so no
-guest write waits longer than its stream's buffer lasts.
+starts during one, or the guest suspending and resuming, joins the mute. The
+interruptions are on record in the session layer (`interruption_record.hpp`),
+counted by each output's observer in the notification itself, so the second
+output, made when the guest first opens its stream, joins an interruption that
+began before it existed: it asks for no session until the interruption is over.
+Taking the session back runs on another thread while the mute clock goes on, so
+no guest write waits longer than its stream's buffer lasts.
 
 iOS 27 reports an interruption through the session becoming inactive, which
 carries an interruption context for the system's own, and the system's
@@ -122,7 +162,9 @@ ends.
 The application that hosts the guest sets how the output behaves while it is
 not in front, through the `AudioBackground` it gives the service
 (`audio_background.hpp`; the runtime API exposes it as `set_audio_background`).
-The mode is applied on the device thread, and setting it wakes that thread.
+The mode is applied on the device thread, and setting it wakes that thread. It
+applies to each playback stream's output alike, and each output claims and gives
+back the session as its own client; the rules below are about one output.
 
 - `front` is the output as described above: a stream's release gives the audio
   session back (see [Release](#release)).
@@ -175,7 +217,7 @@ it, so a stream the guest starts at once is decided at its own `PCM_START`
 request. The runtime's fence accepts a moment only when the hub says it is
 settled: no thread of the device is inside a call, its construction or its
 teardown, and an attached device has acknowledged the hold in force, which it
-does at the end of a call once the output holds no claim on the session and no
+does at the end of a call once neither output holds a claim on the session or a
 thread that could take one.
 
 `output_claim.hpp` is the output's claim on the session and the rules for
@@ -196,9 +238,13 @@ happens, to the observer the application sets on the `AudioBackground`
 returns promptly.
 
 - `started`, `stopped` and `released` follow the guest's `PCM_START`,
-  `PCM_STOP` and `PCM_RELEASE` of the playback stream when they succeed. A
-  device reset ends the stream the way the guest would: `stopped` if it ran,
-  then `released` if it had been prepared.
+  `PCM_STOP` and `PCM_RELEASE` of a playback stream when they succeed, as the
+  output's state: the output is as active as its most active stream. A start is
+  reported when no other stream runs, a stop when no other stream is still
+  running, and a release when no other stream is running or stopped, so a guest
+  that plays on one stream and starts and stops the other sees the events of
+  the first. A device reset ends both streams the way the guest would:
+  `stopped` if either ran, then `released` if either had been prepared.
 - `silent` is said once when the guest has given a running stream 60 s of
   digital silence, in frames, or nothing at all for 60 s of the host's clock
   while it ran (a period covers its own length of the stream's time, up to the
@@ -209,14 +255,22 @@ returns promptly.
   the first wake. A hold begins or ends for the count at the moment the device
   first sees it, so the wake's latency (tens of milliseconds at most) counts as
   running time and spends a period's cover, and `silent` can come that much
-  early around a hold. The count is the output's, not a stream's: it
-  accumulates across streams, so a stream that is stopped, released and opened
-  again does not restart it. A period counts when it reaches a running stream,
+  early around a hold. Each stream keeps its own count, which accumulates
+  across its stops, releases and reopenings, and the output is silent only when
+  every running stream's count is: a stream that plays is never called silent
+  because the other is, and one that starts while the output is silent joins the
+  silence, so only its own audible period ends it. A stream whose own count is
+  silent that starts while the output is sound begins a fresh minute, since an
+  audible period anywhere restarts it. When the stream that played stops, the
+  output is silent if the streams still running are. The periods handed in
+  while a stream prepared are folded at its start, against the count it starts
+  with, in the order they came. A period counts when it
+  reaches a running stream,
   at its acceptance, whatever the output does with it afterwards; the periods
   handed in while the stream only prepared (as many as the guest hands in: the
   output may give some back before the start) count in their order at
   `PCM_START`, and a release, new parameters or a reset drops them. `sound` follows at the first audible period the guest
-  gives a running stream, on any stream, also a new one that was never itself
+  gives a running stream, on either stream, also a new one that was never itself
   reported, once per change from silence to sound. An audible period before any
   report restarts the count. Only a device reset (or a guest restart) returns
   to "not silent, zero accumulated".
@@ -344,17 +398,20 @@ changes are absent, since nothing is played.
 `virtio-sound-protocol` (with the activity events), `virtio-sound-microphone`
 (over fakes, never opening the microphone or showing a prompt),
 `audio-background-hold` (the mode, the observer, the session lease and the
-release that waits for a start, over a fake session), `audio-mute-clock`, `audio-output-cycle`, `audio-underrun` (when the output has run dry),
+release that waits for a start, over a fake session), `audio-mute-clock`, `audio-output-cycle`, `audio-interruption-record` (what an
+output made during an interruption knows), `audio-underrun` (when the output has run dry),
 `audio-service-thread` (the worker's quality of service),
 `audio-session-category` (the session's category and options),
 `audio-output-rest` (when the engine rests and restarts for a paused media
 session, with the guest's ring and a start that takes as long as the device
 measured),
 `guest-virtio-sound-suspend` (a guest suspended under a playing and a paused
-stream, see [`../../../kernel/common/README.md`](../../../kernel/common/README.md))
-and `guest-virtio-sound-delay` (a guest's `snd_pcm_delay()` against when its
-last period completes) cover the device. `UML_TEST_APPLE_AUDIO=ON` adds
-`apple-audio-playback`, `apple-audio-interruption` (on iOS 27, and
+stream, see [`../../../kernel/common/README.md`](../../../kernel/common/README.md)),
+`guest-virtio-sound-delay` (a guest's `snd_pcm_delay()` against when its
+last period completes) and `guest-virtio-sound-two-streams` (a guest that opens
+both playback substreams, plays on them at once, and closes and opens one
+beside the other, with the null output) cover the device.
+`UML_TEST_APPLE_AUDIO=ON` adds `apple-audio-playback`, `apple-audio-interruption` (on iOS 27, and
 `apple-audio-interruption-ios26` on iOS 26, the floor; they check the
 interruptions and the modes) and
 `guest-virtio-sound-delay-host` (see

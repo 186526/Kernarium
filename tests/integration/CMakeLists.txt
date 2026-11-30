@@ -913,6 +913,21 @@ if(UML_TEST_APPLE_AUDIO)
         CPUS 2)
 endif()
 
+# PCM device 0 has two playback substreams and the capture one: a second open
+# of the device takes the free playback substream, a third is refused, both
+# play at once at their own rate on the null audio output, one ends and opens
+# again beside the other, and the capture stream is where it was.
+uml_add_guest_integration_test(
+    NAME guest-virtio-sound-two-streams
+    SCRIPT support/run_guest_probe.py
+    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/audio/virtio_sound_two_streams_probe.py
+        --guest-argument=--audio-output=null
+        --console-failure "WARNING:|Oops|BUG:|Call Trace:"
+        --ncpus 2 --probe-timeout 90
+    LABELS guest;audio
+    TIMEOUT 300
+    CPUS 2)
+
 # Path and name strings copied from user memory keep their contract.
 uml_add_guest_integration_test(
     NAME guest-user-strings
