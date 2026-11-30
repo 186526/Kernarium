@@ -70,6 +70,9 @@ struct HomePerformanceTests {
             if let expected, found.contains(expected) { break }
             try await Task.sleep(for: .milliseconds(50))
         } while ContinuousClock.now < deadline
+        if expected != nil {
+            try #require(!found.isEmpty, "no label is exposed; is ApplicationAccessibilityEnabled on?")
+        }
         return found
     }
 
