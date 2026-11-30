@@ -8,6 +8,7 @@
 namespace {
 
 using uml::audio::OutputCycle;
+using uml::audio::OutputCycles;
 using uml::audio::PlaybackParameters;
 using uml::testing::require;
 
@@ -61,6 +62,33 @@ void degenerateParametersAreHarmless()
         "a stream without a rate asks for nothing");
 }
 
+// The output device keeps one cycle for the process: with two outputs it is the
+// shortest either asks, so that a stream with a deep buffer never lengthens
+// the cycle of one that needs a short one, and an output that asks nothing
+// does not count.
+void theProcessRunsAtTheShortestCycleAsked()
+{
+    OutputCycles cycles;
+    require(cycles.shortest() == 0.0, "nothing asked, nothing set");
+    const double deep = OutputCycle::seconds(stream(1920, 4));
+    const double quick = OutputCycle::seconds(stream(240, 4));
+    cycles.ask(1, deep);
+    require(cycles.shortest() == deep, "a lone deep stream runs at its cycle");
+    cycles.ask(0, quick);
+    require(cycles.shortest() == quick,
+        "the stream that needs the short cycle gets it");
+    cycles.ask(1, quick / 2.0);
+    require(cycles.shortest() == quick / 2.0, "either stream may be the shorter");
+    cycles.ask(1, 0.0);
+    require(cycles.shortest() == quick, "an output that ends asks nothing");
+    cycles.ask(0, 0.0);
+    cycles.ask(1, deep);
+    require(cycles.shortest() == deep,
+        "the deep stream's cycle returns once the other has ended");
+    cycles.ask(1, -1.0);
+    require(cycles.shortest() == 0.0, "a negative ask is no ask");
+}
+
 } // namespace
 
 int main()
@@ -68,5 +96,6 @@ int main()
     cycleIsAQuarterOfTheGuestBuffer();
     cycleIsBounded();
     degenerateParametersAreHarmless();
+    theProcessRunsAtTheShortestCycleAsked();
     return 0;
 }

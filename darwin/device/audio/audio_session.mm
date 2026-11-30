@@ -8,6 +8,8 @@
 #import <Foundation/Foundation.h>
 #import <TargetConditionals.h>
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -21,8 +23,32 @@ namespace uml::audio::session {
 namespace {
 
 std::mutex lock;
-bool playbackNeeds {};
-bool captureNeeds {};
+constexpr std::size_t clientCount = 3;
+static_assert(static_cast<std::size_t>(Client::playbackSecond) + 1 ==
+    clientCount);
+
+[[nodiscard]] constexpr std::size_t slot(Client client) noexcept
+{
+    return static_cast<std::size_t>(client);
+}
+
+// Whether each client needs the session, and the IO cycle it asked for.
+std::array<bool, clientCount> needs {};
+std::array<double, clientCount> cycles {};
+
+[[nodiscard]] bool captureNeeds() noexcept
+{
+    return needs[slot(Client::capture)];
+}
+
+[[nodiscard]] bool anyNeeds() noexcept
+{
+    for (const bool needed : needs) {
+        if (needed)
+            return true;
+    }
+    return false;
+}
 // What the session holds from the last category apply() set: the plan, and the
 // category, mode and options the session itself reported right after. A later
 // apply() sets a category only when the plan or those reports differ, so that
@@ -34,17 +60,14 @@ NSString* __strong heldMode;
 NSUInteger heldOptions {};
 // The session refused the Bluetooth options since the microphone last took it.
 bool bluetoothRefused {};
-double playbackCycle {};
-double captureCycle {};
 
 /* The shortest IO cycle a client that needs the session asks for, or 0. */
 double preferredCycle() noexcept
 {
     double cycle = 0.0;
-    for (const auto [needs, asked] :
-         {std::pair {playbackNeeds, playbackCycle},
-          std::pair {captureNeeds, captureCycle}}) {
-        if (needs && asked > 0.0 && (cycle == 0.0 || asked < cycle))
+    for (std::size_t client = 0; client < clientCount; ++client) {
+        const double asked = cycles[client];
+        if (needs[client] && asked > 0.0 && (cycle == 0.0 || asked < cycle))
             cycle = asked;
     }
     return cycle;
@@ -139,7 +162,7 @@ Applied apply(const Guard& guard, bool activate) noexcept
     @try {
         AVAudioSession* session = [AVAudioSession sharedInstance];
         NSError* error = nil;
-        const bool recording = captureNeeds;
+        const bool recording = captureNeeds();
         const CategoryPlan wanted = categoryPlan(recording, !bluetoothRefused);
         if (!holds(session, wanted)) {
             if (!guard())
@@ -197,9 +220,9 @@ bool otherAudioPlaying() noexcept
 Acquired acquire(Client client, Guard guard) noexcept
 {
     const std::lock_guard held(lock);
-    bool& needs = client == Client::capture ? captureNeeds : playbackNeeds;
-    const bool before = needs;
-    needs = true;
+    bool& needed = needs[slot(client)];
+    const bool before = needed;
+    needed = true;
     // The microphone starting, or built again after a route change that may
     // allow them, asks for the Bluetooth options once more; the output taking
     // the session does not.
@@ -209,20 +232,20 @@ Acquired acquire(Client client, Guard guard) noexcept
     case Applied::done:
         return Acquired::activated;
     case Applied::superseded:
-        needs = before;
+        needed = before;
         return Acquired::superseded;
     case Applied::failed:
         break;
     }
-    needs = before;
+    needed = before;
     return Acquired::refused;
 }
 
 void release(Client client) noexcept
 {
     const std::lock_guard guard(lock);
-    (client == Client::capture ? captureNeeds : playbackNeeds) = false;
-    if (playbackNeeds || captureNeeds) {
+    needs[slot(client)] = false;
+    if (anyNeeds()) {
         // The client that remains holds the session; what changed for it is
         // the category it needs, and giving this one back activates nothing.
         (void)apply({}, false);
@@ -242,11 +265,11 @@ void preferIoCycle(Client client, double seconds) noexcept
 {
     const std::lock_guard guard(lock);
     const double before = preferredCycle();
-    (client == Client::capture ? captureCycle : playbackCycle) = seconds;
+    cycles[slot(client)] = seconds;
     // A session a client holds runs at the new cycle now, not at the next
     // activation, which a held claim may never make.
     const double cycle = preferredCycle();
-    if (!(playbackNeeds || captureNeeds) || cycle == before || cycle <= 0.0)
+    if (!anyNeeds() || cycle == before || cycle <= 0.0)
         return;
     @try {
         NSError* error = nil;

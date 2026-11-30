@@ -4,6 +4,9 @@
 #include "playback_sink.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 namespace uml::audio {
@@ -41,6 +44,37 @@ struct OutputCycle final {
         return static_cast<double>(frames(parameters)) /
             static_cast<double>(parameters.sampleRate);
     }
+};
+
+/* What each playback output asks of the host's IO cycle. The output device
+ * keeps one cycle for the process, so the cycle it is set to is the shortest
+ * any output asks: a stream with a deep buffer never lengthens the cycle of a
+ * stream that needs a short one, and a stream that ends asks nothing. A
+ * stream that asks nothing (0) does not count. For any thread. */
+class OutputCycles final {
+public:
+    static constexpr std::size_t outputs = 2;
+
+    void ask(std::size_t output, double seconds) noexcept
+    {
+        asked_[output].store(seconds > 0.0 ? seconds : 0.0,
+            std::memory_order_release);
+    }
+
+    /* The shortest cycle asked, or 0 when no output asks one. */
+    [[nodiscard]] double shortest() const noexcept
+    {
+        double cycle = 0.0;
+        for (const auto& asked : asked_) {
+            const double seconds = asked.load(std::memory_order_acquire);
+            if (seconds > 0.0 && (cycle == 0.0 || seconds < cycle))
+                cycle = seconds;
+        }
+        return cycle;
+    }
+
+private:
+    std::array<std::atomic<double>, outputs> asked_ {};
 };
 
 } // namespace uml::audio

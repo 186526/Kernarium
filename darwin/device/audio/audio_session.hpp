@@ -5,13 +5,17 @@
 
 namespace uml::audio::session {
 
+/* `playback` is the guest's first output stream, `playbackSecond` its second
+ * one (a second player of the host's output); each is a client of its own, so
+ * that one stream's release never gives the session back under the other. */
 enum class Client : std::uint8_t {
     playback,
     capture,
+    playbackSecond,
 };
 
-/* The process's one audio session, shared by the guest's playback and its
- * microphone. iOS routes audio by the session's category, so it is chosen
+/* The process's one audio session, shared by the guest's playback streams and
+ * its microphone. iOS routes audio by the session's category, so it is chosen
  * from who needs it: playback alone uses the playback category, and the
  * category becomes play-and-record, still mixing with other audio, only while
  * the microphone is being captured, and returns to playback when capture

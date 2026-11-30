@@ -37,12 +37,6 @@ using uml::virtio::toBytes;
     }));
 }
 
-[[nodiscard]] bool validStreamHeader(
-    const protocol::PcmHeader& header) noexcept
-{
-    return header.streamId == protocol::streamId;
-}
-
 /* The parameters a stream of `minimumChannels` to `maximumChannels` accepts:
  * 48 kHz signed 16-bit frames, whole periods in a buffer of at most 256. */
 [[nodiscard]] bool supportedParameters(
@@ -65,14 +59,15 @@ using uml::virtio::toBytes;
         parameters.padding == 0;
 }
 
-/* A request for `count` consecutive entries of `entrySize` bytes each,
- * all of which exist. */
+/* A request for `count` consecutive entries of `entrySize` bytes each, of
+ * `available` entries, all of which exist. */
 [[nodiscard]] bool validQuery(
     const protocol::QueryInfo& query,
-    std::size_t entrySize) noexcept
+    std::size_t entrySize,
+    std::uint32_t available) noexcept
 {
-    return query.count != 0 && query.startId < protocol::streamCount &&
-        query.count <= protocol::streamCount - query.startId &&
+    return query.count != 0 && query.startId < available &&
+        query.count <= available - query.startId &&
         query.size == entrySize;
 }
 
@@ -88,17 +83,23 @@ constexpr auto minimumWake = std::chrono::microseconds(250);
 
 VirtioSoundDevice::VirtioSoundDevice(
     std::unique_ptr<PlaybackSink> sink,
+    std::unique_ptr<PlaybackSink> secondSink,
     std::unique_ptr<CaptureSource> capture,
     std::shared_ptr<PeriodClock> clock,
     std::shared_ptr<AudioBackground> background)
     : teardown_(background)
-    , sink_(std::move(sink))
     , capture_(std::move(capture))
     , clock_(std::move(clock))
     , background_(std::move(background))
 {
-    if (!sink_)
-        throw std::invalid_argument("Virtio Sound requires a playback sink");
+    playback_[0].sink = std::move(sink);
+    playback_[1].sink = std::move(secondSink);
+    for (const auto& stream : playback_) {
+        if (!stream.sink) {
+            throw std::invalid_argument(
+                "Virtio Sound requires a playback sink for each stream");
+        }
+    }
     if (!capture_)
         throw std::invalid_argument("Virtio Sound requires a capture source");
     if (!clock_)
@@ -129,8 +130,14 @@ void VirtioSoundDevice::endCall() const noexcept
     if (!background_)
         return;
     const auto hold = background_->hold();
-    if (hold.on && sink_->quietUnderHold(hold.generation))
-        background_->acknowledgeHold(hold.generation);
+    if (!hold.on)
+        return;
+    // Both outputs have applied the hold, and neither holds a claim.
+    for (const auto& stream : playback_) {
+        if (!stream.sink->quietUnderHold(hold.generation))
+            return;
+    }
+    background_->acknowledgeHold(hold.generation);
 }
 
 bool VirtioSoundDevice::answersKicksBeforeRunning() const noexcept
@@ -162,12 +169,44 @@ void VirtioSoundDevice::announce(ActivityEvent event, int detail) noexcept
     background_->report(event, detail);
 }
 
-std::size_t VirtioSoundDevice::outstandingLimit() const noexcept
+std::size_t VirtioSoundDevice::outstandingLimit(
+    const PlaybackStream& stream) noexcept
 {
-    if (parameters_.periodBytes == 0)
+    if (stream.parameters.periodBytes == 0)
         return 0;
     return std::max<std::size_t>(
-        1, parameters_.bufferBytes / parameters_.periodBytes);
+        1, stream.parameters.bufferBytes / stream.parameters.periodBytes);
+}
+
+bool VirtioSoundDevice::anyRunning() const noexcept
+{
+    return std::any_of(playback_.begin(), playback_.end(),
+        [](const PlaybackStream& stream) {
+            return stream.state == StreamState::running;
+        });
+}
+
+bool VirtioSoundDevice::anyLive() const noexcept
+{
+    return std::any_of(playback_.begin(), playback_.end(),
+        [](const PlaybackStream& stream) {
+            return stream.state == StreamState::running ||
+                stream.state == StreamState::prepared ||
+                stream.state == StreamState::stopped;
+        });
+}
+
+bool VirtioSoundDevice::runningSilent() const noexcept
+{
+    bool running = false;
+    for (const auto& stream : playback_) {
+        if (stream.state != StreamState::running)
+            continue;
+        if (stream.tally.level != ActivityEvent::silent)
+            return false;
+        running = true;
+    }
+    return running;
 }
 
 bool VirtioSoundDevice::fold(
@@ -190,41 +229,81 @@ bool VirtioSoundDevice::fold(
     return true;
 }
 
-void VirtioSoundDevice::applySilence(bool silent, std::uint64_t frames) noexcept
+void VirtioSoundDevice::applySilence(
+    PlaybackStream& stream, bool silent, std::uint64_t frames) noexcept
 {
-    SilenceTally tally {silentFrames_, idleCarry_, silenceActivity_};
-    const bool changed = fold(tally, silent, frames);
-    silentFrames_ = tally.frames;
-    idleCarry_ = tally.carry;
-    if (changed)
-        announce(tally.level);
+    if (fold(stream.tally, silent, frames))
+        levelChanged(stream);
+}
+
+/* The output's silence follows its streams' counts. A stream's audible period
+ * ends it at once, whichever stream gave it; it is said once the streams that
+ * run have all counted their minute, so that a stream that plays is never
+ * called silent because the other one is. The silence the output says stays
+ * through the time no stream runs. */
+void VirtioSoundDevice::levelChanged(const PlaybackStream& stream) noexcept
+{
+    if (stream.tally.level == ActivityEvent::sound) {
+        if (silenceActivity_ == ActivityEvent::silent)
+            announce(ActivityEvent::sound);
+        return;
+    }
+    if (silenceActivity_ == ActivityEvent::sound && runningSilent())
+        announce(ActivityEvent::silent);
+}
+
+void VirtioSoundDevice::settleLevel() noexcept
+{
+    if (silenceActivity_ == ActivityEvent::sound && runningSilent())
+        announce(ActivityEvent::silent);
+}
+
+/* A stream that starts while the output is silent joins the silence: only its
+ * own audible period ends it, as with the one stream the output had. */
+VirtioSoundDevice::SilenceTally VirtioSoundDevice::joinSilence(
+    const PlaybackStream& stream) const noexcept
+{
+    if (silenceActivity_ == ActivityEvent::silent &&
+        stream.tally.level != ActivityEvent::silent) {
+        return {.frames = silenceFrames, .carry = 0,
+            .level = ActivityEvent::silent};
+    }
+    return stream.tally;
 }
 
 /* Counts one period the guest gave a running stream, and says so once a minute
  * of digital silence has passed, and again when sound returns. The silence is a
  * fact of the output, not of one stream: the minute accumulates across the
- * streams the guest runs (one that is stopped, released and opened again does
- * not restart it), an audible period on any stream ends it, and only a device
- * reset starts the count over. A period counts when the guest gives it to the
- * running stream, whatever the output does with it after; the periods handed in
- * while the stream only prepared count in their order when it starts. The
- * period also covers its own length of the stream's time, up to the buffer's
- * worth ahead of now, so that the time after it is the only time in which the
- * stream was given nothing. */
-void VirtioSoundDevice::countGiven(bool silent) noexcept
+ * streams the guest runs one after the other (one that is stopped, released and
+ * opened again does not restart it), an audible period on any stream ends it,
+ * and only a device reset starts the count over. Streams that run together each
+ * count their own minute, and the output is silent when they all have. A
+ * period counts when the guest gives it to the running stream, whatever the
+ * output does with it after; the periods handed in while the stream only
+ * prepared count in their order when it starts. The period also covers its own
+ * length of the stream's time, up to the buffer's worth ahead of now, so that
+ * the time after it is the only time in which the stream was given nothing. */
+void VirtioSoundDevice::countGiven(PlaybackStream& stream, bool silent) noexcept
 {
     if (!background_)
         return;
     const auto now = clock_->now();
     // The time with nothing given until this period is counted first: the
     // minute it completes is said before the sound that follows it.
-    settleIdle(now);
-    applySilence(silent, parameters_.periodBytes / protocol::frameBytes);
-    const auto period = playbackPeriod();
-    fedUntil_ = std::min(
-        std::max(fedUntil_, now) + period,
-        now + period * static_cast<std::int64_t>(outstandingLimit()));
+    settleIdle(stream, now);
+    applySilence(stream, silent,
+        stream.parameters.periodBytes / protocol::frameBytes);
+    const auto period = playbackPeriod(stream);
+    stream.fedUntil = std::min(
+        std::max(stream.fedUntil, now) + period,
+        now + period * static_cast<std::int64_t>(outstandingLimit(stream)));
     rearmClock();
+}
+
+void VirtioSoundDevice::settleIdle(ClockTime now) noexcept
+{
+    for (auto& stream : playback_)
+        settleIdle(stream, now);
 }
 
 /* The time in which a running stream is given nothing counts toward the same
@@ -236,78 +315,88 @@ void VirtioSoundDevice::countGiven(bool silent) noexcept
  * time from then to the hold's end is dropped. A hold the device never saw on
  * costs the time since the count before it, and every call into the device
  * counts at its start, so that is at most one call. */
-void VirtioSoundDevice::settleIdle(ClockTime now) noexcept
+void VirtioSoundDevice::settleIdle(PlaybackStream& stream, ClockTime now) noexcept
 {
-    if (!background_ || state_ != StreamState::running)
+    if (!background_ || stream.state != StreamState::running)
         return;
     const auto hold = background_->hold();
-    const bool begins = hold.on && !holdSeen_.on &&
-        hold.generation == holdSeen_.generation + 1;
-    const bool held = hold.on || holdSeen_.on ||
-        hold.generation != holdSeen_.generation;
-    holdSeen_ = hold;
+    const bool begins = hold.on && !stream.holdSeen.on &&
+        hold.generation == stream.holdSeen.generation + 1;
+    const bool held = hold.on || stream.holdSeen.on ||
+        hold.generation != stream.holdSeen.generation;
+    stream.holdSeen = hold;
     if (held && !begins) {
         // The held time passes for nothing, and the time the given periods
         // still cover waits through it.
-        if (fedUntil_ > settledAt_)
-            fedUntil_ += now - settledAt_;
-        settledAt_ = std::max(settledAt_, now);
+        if (stream.fedUntil > stream.settledAt)
+            stream.fedUntil += now - stream.settledAt;
+        stream.settledAt = std::max(stream.settledAt, now);
         return;
     }
-    const auto from = std::max(settledAt_, fedUntil_);
+    const auto from = std::max(stream.settledAt, stream.fedUntil);
     // Covered by the given periods, or counted below: the time is accounted
     // for, and a hold that begins here starts from this moment.
-    settledAt_ = std::max(settledAt_, now);
+    stream.settledAt = std::max(stream.settledAt, now);
     if (now <= from)
         return;
-    countIdle(std::chrono::duration_cast<std::chrono::nanoseconds>(now - from));
+    countIdle(stream,
+        std::chrono::duration_cast<std::chrono::nanoseconds>(now - from));
 }
 
 /* Counts a span of idle time in frames. What is less than a frame is carried
  * to the next count, so that no pattern of short spans loses any time. More
  * than the minute saturates the count, and the rest is dropped. */
-void VirtioSoundDevice::countIdle(std::chrono::nanoseconds span) noexcept
+void VirtioSoundDevice::countIdle(
+    PlaybackStream& stream, std::chrono::nanoseconds span) noexcept
 {
     span = std::min(span, std::chrono::nanoseconds(std::chrono::minutes(2)));
-    const auto units = idleCarry_ +
+    const auto units = stream.tally.carry +
         static_cast<std::uint64_t>(span.count()) * protocol::sampleRate;
-    idleCarry_ = units % unitsPerFrame;
-    applySilence(true, units / unitsPerFrame);
+    stream.tally.carry = units % unitsPerFrame;
+    applySilence(stream, true, units / unitsPerFrame);
 }
 
-std::optional<ClockTime> VirtioSoundDevice::silenceDeadline() const noexcept
+std::optional<ClockTime> VirtioSoundDevice::silenceDeadline(
+    const PlaybackStream& stream) const noexcept
 {
     // While the host holds the guest nothing counts, and the end of the hold
     // wakes the device.
-    if (!background_ || state_ != StreamState::running ||
-        silenceActivity_ == ActivityEvent::silent ||
+    if (!background_ || stream.state != StreamState::running ||
+        stream.tally.level == ActivityEvent::silent ||
         background_->hold().on) {
         return std::nullopt;
     }
-    const auto remaining =
-        silenceFrames > silentFrames_ ? silenceFrames - silentFrames_ : 0;
+    const auto remaining = silenceFrames > stream.tally.frames
+        ? silenceFrames - stream.tally.frames
+        : 0;
     const auto missing = remaining * unitsPerFrame;
-    const auto units = missing > idleCarry_ ? missing - idleCarry_ : 0;
+    const auto units =
+        missing > stream.tally.carry ? missing - stream.tally.carry : 0;
     // Rounded up, so that a wake on the deadline finds all of it past.
-    return std::max(settledAt_, fedUntil_) +
+    return std::max(stream.settledAt, stream.fedUntil) +
         std::chrono::nanoseconds(static_cast<std::int64_t>(
             (units + protocol::sampleRate - 1) / protocol::sampleRate));
 }
 
 /* A period handed in while the stream only prepared is folded as the running
- * count would fold it, from the count the output stood at when the first of
+ * count would fold it, from the count the stream stood at when the first of
  * them came (nothing counts between that one and the start), and nothing is
  * said until the start. */
-void VirtioSoundDevice::countPrepared(bool silent) noexcept
+void VirtioSoundDevice::countPrepared(
+    PlaybackStream& stream, bool silent) noexcept
 {
-    if (!prepared_.any)
-        prepared_ = {
+    if (!stream.prepared.any) {
+        const auto base = joinSilence(stream);
+        stream.prepared = {
             .any = true,
-            .tally = {silentFrames_, idleCarry_, silenceActivity_},
+            .base = base.level,
+            .tally = base,
         };
-    ++prepared_.periods;
-    if (fold(prepared_.tally, silent, parameters_.periodBytes / protocol::frameBytes))
-        ++prepared_.changes;
+    }
+    ++stream.prepared.periods;
+    if (fold(stream.prepared.tally, silent,
+            stream.parameters.periodBytes / protocol::frameBytes))
+        ++stream.prepared.changes;
 }
 
 const char* VirtioSoundDevice::name() const noexcept
@@ -334,7 +423,7 @@ std::vector<std::uint8_t> VirtioSoundDevice::configuration() const
     const protocol::Configuration configuration {
         .jacks = 0,
         .streams = protocol::streamCount,
-        .channelMaps = protocol::streamCount,
+        .channelMaps = protocol::channelMapCount,
         .controls = 0,
     };
     return toBytes(configuration);
@@ -362,7 +451,8 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
         if (request.size() != sizeof(protocol::QueryInfo))
             return status(protocol::Status::badMessage, responseCapacity);
         const auto query = fromBytes<protocol::QueryInfo>(request);
-        if (!validQuery(query, sizeof(protocol::PcmInfo)))
+        if (!validQuery(query, sizeof(protocol::PcmInfo),
+                protocol::streamCount))
             return status(protocol::Status::badMessage, responseCapacity);
         auto response = toBytes(protocol::Header {
             .code = static_cast<std::uint32_t>(protocol::Status::ok),
@@ -394,7 +484,8 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
         if (request.size() != sizeof(protocol::QueryInfo))
             return status(protocol::Status::badMessage, responseCapacity);
         const auto query = fromBytes<protocol::QueryInfo>(request);
-        if (!validQuery(query, sizeof(protocol::ChannelMapInfo)))
+        if (!validQuery(query, sizeof(protocol::ChannelMapInfo),
+                protocol::channelMapCount))
             return status(protocol::Status::badMessage, responseCapacity);
         auto response = toBytes(protocol::Header {
             .code = static_cast<std::uint32_t>(protocol::Status::ok),
@@ -428,29 +519,11 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
             return processCaptureControl(
                 header.code, request, responseCapacity);
         }
-        if (!validStreamHeader(parameters.header))
+        const auto index = playbackIndex(parameters.header.streamId);
+        if (!index)
             return status(protocol::Status::badMessage, responseCapacity);
-        if (deferredTransfers_ != 0)
-            return status(protocol::Status::ioError, responseCapacity);
-        if (state_ == StreamState::running ||
-            state_ == StreamState::stopped ||
-            !supportedParameters(
-                parameters, protocol::channelCount, protocol::channelCount)) {
-            return status(protocol::Status::notSupported, responseCapacity);
-        }
-        PlaybackParameters selected {
-            .bufferBytes = parameters.bufferBytes,
-            .periodBytes = parameters.periodBytes,
-            .sampleRate = protocol::sampleRate,
-            .channels = protocol::channelCount,
-            .bytesPerSample = protocol::bytesPerSample,
-        };
-        if (!sink_->configure(selected))
-            return status(protocol::Status::ioError, responseCapacity);
-        parameters_ = selected;
-        dropPreparedPeriods();
-        state_ = StreamState::configured;
-        return status(protocol::Status::ok, responseCapacity);
+        return processPlaybackControl(
+            playback_[*index], header.code, request, responseCapacity);
     }
     case protocol::Request::pcmPrepare:
     case protocol::Request::pcmRelease:
@@ -463,91 +536,164 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processControl(
             return processCaptureControl(
                 header.code, request, responseCapacity);
         }
-        if (!validStreamHeader(pcm))
+        const auto index = playbackIndex(pcm.streamId);
+        if (!index)
             return status(protocol::Status::badMessage, responseCapacity);
-        const auto command = static_cast<protocol::Request>(header.code);
+        return processPlaybackControl(
+            playback_[*index], header.code, request, responseCapacity);
+    }
+    default:
+        return status(protocol::Status::notSupported, responseCapacity);
+    }
+}
+
+/* The playback stream a request names, by the index of its output: stream 0 is
+ * the first and stream 2 the second. */
+std::optional<std::size_t> VirtioSoundDevice::playbackIndex(
+    std::uint32_t streamId) noexcept
+{
+    for (std::size_t index = 0; index < protocol::playbackStreamCount; ++index) {
+        if (protocol::playbackStreamIds[index] == streamId)
+            return index;
+    }
+    return std::nullopt;
+}
+
+uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
+    PlaybackStream& stream,
+    std::uint32_t code,
+    std::span<const std::uint8_t> request,
+    std::size_t responseCapacity)
+{
+    // The other playback stream, whose state decides what the output as a
+    // whole reports.
+    const auto& other = playback_[&stream == &playback_[0] ? 1 : 0];
+    switch (static_cast<protocol::Request>(code)) {
+    case protocol::Request::pcmSetParameters: {
+        const auto parameters = fromBytes<protocol::PcmSetParameters>(request);
+        if (stream.deferredTransfers != 0)
+            return status(protocol::Status::ioError, responseCapacity);
+        if (stream.state == StreamState::running ||
+            stream.state == StreamState::stopped ||
+            !supportedParameters(
+                parameters, protocol::channelCount, protocol::channelCount)) {
+            return status(protocol::Status::notSupported, responseCapacity);
+        }
+        PlaybackParameters selected {
+            .bufferBytes = parameters.bufferBytes,
+            .periodBytes = parameters.periodBytes,
+            .sampleRate = protocol::sampleRate,
+            .channels = protocol::channelCount,
+            .bytesPerSample = protocol::bytesPerSample,
+        };
+        if (!stream.sink->configure(selected))
+            return status(protocol::Status::ioError, responseCapacity);
+        stream.parameters = selected;
+        dropPreparedPeriods(stream);
+        stream.state = StreamState::configured;
+        return status(protocol::Status::ok, responseCapacity);
+    }
+    case protocol::Request::pcmPrepare:
+    case protocol::Request::pcmRelease:
+    case protocol::Request::pcmStart:
+    case protocol::Request::pcmStop: {
+        const auto command = static_cast<protocol::Request>(code);
         if (command == protocol::Request::pcmPrepare) {
-            if ((state_ != StreamState::configured &&
-                 state_ != StreamState::prepared &&
-                 state_ != StreamState::released) ||
-                !sink_->prepare()) {
+            if ((stream.state != StreamState::configured &&
+                 stream.state != StreamState::prepared &&
+                 stream.state != StreamState::released) ||
+                !stream.sink->prepare()) {
                 return status(protocol::Status::ioError, responseCapacity);
             }
-            state_ = StreamState::prepared;
+            stream.state = StreamState::prepared;
         } else if (command == protocol::Request::pcmStart) {
-            if ((state_ != StreamState::prepared &&
-                 state_ != StreamState::stopped) ||
-                !sink_->start()) {
+            if ((stream.state != StreamState::prepared &&
+                 stream.state != StreamState::stopped) ||
+                !stream.sink->start()) {
                 return status(protocol::Status::ioError, responseCapacity);
             }
-            state_ = StreamState::running;
-            timePacedTransfers();
-            announce(ActivityEvent::started);
+            stream.state = StreamState::running;
+            timePacedTransfers(stream);
+            // The output starts when its first stream does.
+            if (other.state != StreamState::running)
+                announce(ActivityEvent::started);
             // The periods handed in while the stream only prepared reach it
             // now, in the order they came: the level changes they made, which
-            // alternate from the level the output stands at, and the count
-            // they leave.
-            const auto changes = prepared_.changes;
-            const auto frames = prepared_.tally.frames;
-            const auto carry = prepared_.tally.carry;
-            const auto periods = prepared_.periods;
-            const bool any = prepared_.any;
-            dropPreparedPeriods();
-            for (std::size_t index = 0; index < changes; ++index) {
-                announce(silenceActivity_ == ActivityEvent::silent
+            // alternate from the level the stream stood at, and the count
+            // they leave. A stream with none joins the silence the output is
+            // in.
+            const auto prepared = stream.prepared;
+            dropPreparedPeriods(stream);
+            if (prepared.any) {
+                stream.tally.level = prepared.base;
+                auto level = prepared.base;
+                for (std::size_t index = 0; index < prepared.changes; ++index) {
+                    level = level == ActivityEvent::silent
                         ? ActivityEvent::sound
-                        : ActivityEvent::silent);
-            }
-            if (any) {
-                silentFrames_ = frames;
-                idleCarry_ = carry;
+                        : ActivityEvent::silent;
+                    stream.tally.level = level;
+                    levelChanged(stream);
+                }
+                stream.tally = prepared.tally;
+            } else {
+                stream.tally = joinSilence(stream);
             }
             // The stream's time counts from here: the periods it holds cover
             // their length of it, up to its buffer, and the time before the
             // start counted for nothing.
             if (background_) {
                 const auto now = clock_->now();
-                const auto period = playbackPeriod();
-                const auto limit = static_cast<std::int64_t>(outstandingLimit());
-                settledAt_ = now;
-                fedUntil_ = now + std::min(
-                    coverLeft_ + period *
+                const auto period = playbackPeriod(stream);
+                const auto limit =
+                    static_cast<std::int64_t>(outstandingLimit(stream));
+                stream.settledAt = now;
+                stream.fedUntil = now + std::min(
+                    stream.coverLeft + period *
                         static_cast<std::int64_t>(std::min(
-                            periods, outstandingLimit())),
+                            prepared.periods, outstandingLimit(stream))),
                     period * limit);
-                holdSeen_ = background_->hold();
+                stream.holdSeen = background_->hold();
             }
-            coverLeft_ = {};
+            stream.coverLeft = {};
         } else if (command == protocol::Request::pcmStop) {
-            if (state_ != StreamState::running)
+            if (stream.state != StreamState::running)
                 return status(protocol::Status::ioError, responseCapacity);
             // The time the stream ran was counted at the start of this call
             // and none after it counts; what the given periods still cover
             // waits for the start.
             const auto now = clock_->now();
-            coverLeft_ = fedUntil_ > now
+            stream.coverLeft = stream.fedUntil > now
                 ? std::chrono::duration_cast<std::chrono::nanoseconds>(
-                      fedUntil_ - now)
+                      stream.fedUntil - now)
                 : std::chrono::nanoseconds {};
-            sink_->stop();
-            state_ = StreamState::stopped;
-            for (auto& transfer : paced_)
+            stream.sink->stop();
+            stream.state = StreamState::stopped;
+            for (auto& transfer : stream.paced)
                 transfer.timed = false;
-            announce(ActivityEvent::stopped);
+            // The output stops when its last running stream does.
+            if (other.state != StreamState::running)
+                announce(ActivityEvent::stopped);
+            settleLevel();
         } else {
-            if (state_ != StreamState::prepared &&
-                state_ != StreamState::stopped) {
+            if (stream.state != StreamState::prepared &&
+                stream.state != StreamState::stopped) {
                 return status(protocol::Status::ioError, responseCapacity);
             }
-            sink_->release();
-            state_ = StreamState::released;
-            dropPreparedPeriods();
-            coverLeft_ = {};
+            stream.sink->release();
+            stream.state = StreamState::released;
+            dropPreparedPeriods(stream);
+            stream.coverLeft = {};
             // A release returns every queued period at once.
-            for (const auto& transfer : paced_)
-                ready_.push_back({.requestId = transfer.requestId});
-            paced_.clear();
-            announce(ActivityEvent::released);
+            for (const auto& transfer : stream.paced)
+                stream.ready.push_back({.requestId = transfer.requestId});
+            stream.paced.clear();
+            // The output is released when no stream is left to run or to
+            // start again.
+            if (other.state != StreamState::running &&
+                other.state != StreamState::stopped) {
+                announce(ActivityEvent::released);
+            }
+            settleLevel();
         }
         rearmClock();
         return status(protocol::Status::ok, responseCapacity);
@@ -571,21 +717,23 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processTransmit(
         }));
     const auto transfer = fromBytes<protocol::PcmTransfer>(request);
     const auto pcm = request.subspan(sizeof(transfer));
-    if (transfer.streamId != protocol::streamId ||
-        (state_ != StreamState::prepared &&
-         state_ != StreamState::running) ||
-        pcm.size() != parameters_.periodBytes) {
+    const auto index = playbackIndex(transfer.streamId);
+    if (!index ||
+        (playback_[*index].state != StreamState::prepared &&
+         playback_[*index].state != StreamState::running) ||
+        pcm.size() != playback_[*index].parameters.periodBytes) {
         return complete(toBytes(protocol::PcmStatus {
             .status = protocol::Status::badMessage,
             .latencyBytes = 0,
         }));
     }
+    auto& stream = playback_[*index];
     // The guest has its buffer's worth of periods outstanding at most, whoever
     // holds them: a sink that discards, or a stream that waits to start, takes
     // no more than one that plays.
-    if (deferredTransfers_ >= outstandingLimit())
+    if (stream.deferredTransfers >= outstandingLimit(stream))
         return {};
-    const auto enqueueResult = sink_->enqueue(requestId, pcm);
+    const auto enqueueResult = stream.sink->enqueue(requestId, pcm);
     if (enqueueResult == PlaybackEnqueueResult::retry)
         return {};
     if (enqueueResult == PlaybackEnqueueResult::failed) {
@@ -594,16 +742,16 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processTransmit(
             .latencyBytes = 0,
         }));
     }
-    ++deferredTransfers_;
+    ++stream.deferredTransfers;
     if (background_) {
         const bool silent = digitalSilence(pcm);
-        if (state_ == StreamState::running)
-            countGiven(silent);
+        if (stream.state == StreamState::running)
+            countGiven(stream, silent);
         else
-            countPrepared(silent);
+            countPrepared(stream, silent);
     }
     if (enqueueResult == PlaybackEnqueueResult::discarded)
-        pace(requestId);
+        pace(stream, requestId);
     return {
         .action = uml::virtio::VhostUserQueueAction::defer,
         .response = {},
@@ -636,14 +784,14 @@ void VirtioSoundDevice::reset() noexcept
 {
     const Call call(*this);
     // The output is back to released and sound in one publication, and then
-    // the stream ends as the guest would end it.
-    const bool running = state_ == StreamState::running;
-    const bool live = running || state_ == StreamState::prepared ||
-        state_ == StreamState::stopped;
-    silentFrames_ = 0;
-    idleCarry_ = 0;
-    coverLeft_ = {};
-    dropPreparedPeriods();
+    // the streams end as the guest would end them.
+    const bool running = anyRunning();
+    const bool live = anyLive();
+    for (auto& stream : playback_) {
+        stream.tally = {};
+        stream.coverLeft = {};
+        dropPreparedPeriods(stream);
+    }
     if (background_) {
         streamActivity_ = ActivityEvent::released;
         silenceActivity_ = ActivityEvent::sound;
@@ -653,7 +801,14 @@ void VirtioSoundDevice::reset() noexcept
         if (live)
             background_->report(ActivityEvent::released, 0);
     }
-    sink_->reset();
+    for (auto& stream : playback_) {
+        stream.sink->reset();
+        stream.state = StreamState::unconfigured;
+        stream.parameters = {};
+        stream.deferredTransfers = 0;
+        stream.paced.clear();
+        stream.ready.clear();
+    }
     capture_->reset();
     captureState_ = StreamState::unconfigured;
     captureParameters_ = {};
@@ -661,11 +816,6 @@ void VirtioSoundDevice::reset() noexcept
     captureCredit_ = 0;
     clock_->cancel();
     armed_.reset();
-    state_ = StreamState::unconfigured;
-    parameters_ = {};
-    deferredTransfers_ = 0;
-    paced_.clear();
-    ready_.clear();
 }
 
 int VirtioSoundDevice::eventDescriptor() const noexcept
@@ -684,7 +834,8 @@ void VirtioSoundDevice::drainEventSource()
     if (armed_ && *armed_ <= now)
         armed_.reset();
     settleIdle(now);
-    sink_->handleEvents();
+    for (auto& stream : playback_)
+        stream.sink->handleEvents();
     capture_->handleEvents();
     releasePacedTransfers(now);
     advanceCapture(now);
@@ -697,35 +848,47 @@ bool VirtioSoundDevice::takeQueueCompletion(
     const Call call(*this);
     settleIdle(clock_->now());
     releasePacedTransfers(clock_->now());
+    for (auto& stream : playback_) {
+        if (takeStreamCompletion(stream, completion))
+            return true;
+    }
+    rearmClock();
+    return false;
+}
+
+/* The next period of one stream that has completed, the ones the device
+ * completes itself first. */
+bool VirtioSoundDevice::takeStreamCompletion(
+    PlaybackStream& stream,
+    uml::virtio::VhostUserQueueCompletion& completion)
+{
     for (;;) {
         std::uint32_t latencyBytes {};
         auto outcome = PlaybackOutcome::played;
         std::uint64_t requestId {};
-        if (!ready_.empty()) {
-            requestId = ready_.front().requestId;
-            ready_.pop_front();
+        if (!stream.ready.empty()) {
+            requestId = stream.ready.front().requestId;
+            stream.ready.pop_front();
         } else {
             PlaybackCompletion playback;
-            if (!sink_->takeCompletion(playback)) {
-                rearmClock();
+            if (!stream.sink->takeCompletion(playback))
                 return false;
-            }
             if (playback.outcome == PlaybackOutcome::discarded &&
-                (state_ == StreamState::running ||
-                    state_ == StreamState::prepared ||
-                    state_ == StreamState::stopped)) {
+                (stream.state == StreamState::running ||
+                    stream.state == StreamState::prepared ||
+                    stream.state == StreamState::stopped)) {
                 // The output dropped the period; the guest still waits for
                 // a period of real time to pass, and a stream that has not
                 // started, or is stopped, holds it until it runs again.
-                pace(playback.requestId);
+                pace(stream, playback.requestId);
                 continue;
             }
             requestId = playback.requestId;
             latencyBytes = playback.latencyBytes;
             outcome = playback.outcome;
         }
-        if (deferredTransfers_ != 0)
-            --deferredTransfers_;
+        if (stream.deferredTransfers != 0)
+            --stream.deferredTransfers;
         completion = {
             .requestId = requestId,
             .response = toBytes(protocol::PcmStatus {
@@ -739,44 +902,48 @@ bool VirtioSoundDevice::takeQueueCompletion(
     }
 }
 
-std::chrono::nanoseconds VirtioSoundDevice::playbackPeriod() const noexcept
+std::chrono::nanoseconds VirtioSoundDevice::playbackPeriod(
+    const PlaybackStream& stream) noexcept
 {
     const std::int64_t frames =
-        parameters_.periodBytes / protocol::frameBytes;
+        stream.parameters.periodBytes / protocol::frameBytes;
     return std::chrono::nanoseconds(
         frames * 1'000'000'000LL / protocol::sampleRate);
 }
 
-void VirtioSoundDevice::pace(std::uint64_t requestId)
+void VirtioSoundDevice::pace(PlaybackStream& stream, std::uint64_t requestId)
 {
     PacedTransfer transfer {.requestId = requestId};
-    if (state_ == StreamState::running) {
-        playHead_ = std::max(playHead_, clock_->now()) + playbackPeriod();
-        transfer.due = playHead_;
+    if (stream.state == StreamState::running) {
+        stream.playHead =
+            std::max(stream.playHead, clock_->now()) + playbackPeriod(stream);
+        transfer.due = stream.playHead;
         transfer.timed = true;
     }
-    paced_.push_back(transfer);
+    stream.paced.push_back(transfer);
     rearmClock();
 }
 
 /* A stream that starts plays what it has queued from now on, one period
  * after another. */
-void VirtioSoundDevice::timePacedTransfers()
+void VirtioSoundDevice::timePacedTransfers(PlaybackStream& stream)
 {
-    playHead_ = clock_->now();
-    for (auto& transfer : paced_) {
-        playHead_ += playbackPeriod();
-        transfer.due = playHead_;
+    stream.playHead = clock_->now();
+    for (auto& transfer : stream.paced) {
+        stream.playHead += playbackPeriod(stream);
+        transfer.due = stream.playHead;
         transfer.timed = true;
     }
 }
 
 void VirtioSoundDevice::releasePacedTransfers(ClockTime now)
 {
-    while (!paced_.empty() && paced_.front().timed &&
-           paced_.front().due <= now) {
-        ready_.push_back({.requestId = paced_.front().requestId});
-        paced_.pop_front();
+    for (auto& stream : playback_) {
+        while (!stream.paced.empty() && stream.paced.front().timed &&
+               stream.paced.front().due <= now) {
+            stream.ready.push_back({.requestId = stream.paced.front().requestId});
+            stream.paced.pop_front();
+        }
     }
 }
 
@@ -805,16 +972,20 @@ void VirtioSoundDevice::advanceCapture(ClockTime now)
 void VirtioSoundDevice::rearmClock()
 {
     std::optional<ClockTime> next;
-    if (!paced_.empty() && paced_.front().timed)
-        next = paced_.front().due;
-    if (captureState_ == StreamState::running &&
-        (!next || captureNextTick_ < *next)) {
-        next = captureNextTick_;
+    const auto earlier = [&next](ClockTime time) {
+        if (!next || time < *next)
+            next = time;
+    };
+    for (const auto& stream : playback_) {
+        if (!stream.paced.empty() && stream.paced.front().timed)
+            earlier(stream.paced.front().due);
     }
+    if (captureState_ == StreamState::running)
+        earlier(captureNextTick_);
     // The minute's end, while a running stream could still reach it.
-    if (const auto silence = silenceDeadline();
-        silence && (!next || *silence < *next)) {
-        next = silence;
+    for (const auto& stream : playback_) {
+        if (const auto silence = silenceDeadline(stream))
+            earlier(*silence);
     }
     if (next == armed_)
         return;

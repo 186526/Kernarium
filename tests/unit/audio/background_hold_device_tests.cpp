@@ -207,6 +207,7 @@ void aDeviceInsideConstructionACallOrTeardownIsNeverAccepted()
                 const AudioBackground::HoldBusy busy(hub);
                 return std::make_unique<uml::audio::VirtioSoundDevice>(
                     uml::audio::makeNullPlaybackSink(),
+                    uml::audio::makeNullPlaybackSink(),
                     std::make_unique<BlockingCapture>(gates),
                     uml::audio::makePeriodClock(), hub);
             });
@@ -322,6 +323,7 @@ void aDeviceBuiltUnderAHoldAcknowledgesItAtConstruction()
         const auto gates = std::make_shared<Gates>();
         const AudioBackground::HoldBusy busy(hub);
         device = std::make_unique<uml::audio::VirtioSoundDevice>(
+            uml::audio::makeNullPlaybackSink(),
             uml::audio::makeNullPlaybackSink(),
             std::make_unique<BlockingCapture>(gates),
             uml::audio::makePeriodClock(), hub);
