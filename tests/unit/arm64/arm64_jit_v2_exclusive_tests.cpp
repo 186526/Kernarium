@@ -758,11 +758,12 @@ void a_fused_run_ends_the_whole_monitor()
 		require(result.v2_counts.refused == 0);
 	}
 	/* The first load-exclusive and the system call are the legacy path's;
-	 * the branch and the run that follows it are v2's, the run in the
-	 * tracked variant that the load-exclusive's reservation calls for. */
+	 * the branch and the run that follows it are v2's units, each run as
+	 * the tracked variant that the load-exclusive's reservation calls for
+	 * (the branch's dispatch is a legacy block while the reservation ages). */
 	require(runs[0].v2.v2_counts.zero_length == 2);
 	require(runs[0].v2.v2_counts.guest_instructions == 6);
-	require(runs[0].v2.v2_counts.tracked == 1);
+	require(runs[0].v2.v2_counts.tracked == 2);
 	require(runs[1].v2.v2_counts.units == 0);
 }
 
@@ -1174,7 +1175,10 @@ void a_run_under_a_held_reservation_is_tracked()
 				check_exit_state(runs[index], c);
 			require(result.v2_counts.refused == 0);
 			require(result.v2_counts.tracked + result.v2_counts.tracked_single >= 1);
-			require(result.v2_counts.dispatches >= 1);
+			/* A run's rolled-back load re-arms the vCPU's own reservation,
+			 * and the dispatches that follow are legacy blocks, which
+			 * count as tracked ones. */
+			require(result.v2_counts.dispatches + result.v2_counts.tracked >= 1);
 		}
 	}
 }
@@ -1201,8 +1205,42 @@ void a_tracked_variant_that_stops_at_the_load_is_one_instruction()
 	require(result.cpu.registers[0] == 0x1234U);
 	require(result.cpu.registers[2] == 7U && result.cpu.registers[5] == 13U);
 	require(slot_value(result, 3) == 0x1234U);
-	require(result.v2_counts.tracked == 0);
+	/* The run's own dispatch is the load as one instruction (what follows,
+	 * under the reservation that load opened, is another row's). */
 	require(result.v2_counts.tracked_single == 1);
+}
+
+/* A software reservation this executor opened (an unfused load-exclusive)
+ * ages by dispatches and is cleared at the first dispatch end that finds it
+ * older than the bound. The dispatch boundaries are the legacy backend's,
+ * a block that ends at its first branch, store-free superblocks included, so
+ * the store-exclusive that follows branches that are not taken fails on
+ * both backends after the same number of them. */
+void a_reservation_ages_by_the_legacy_dispatches()
+{
+	unsigned failures = 0;
+	for (unsigned branches = 0; branches <= 9; ++branches) {
+		/* The load and the store name the base by two registers, so that
+		 * the pair is not a fused run. */
+		std::vector<std::uint32_t> words{load_exclusive(3, false, 0, 1)};
+		for (unsigned index = 0; index < branches; ++index)
+			words.push_back(compare_branch(true, true, 9, 40));
+		words.push_back(store_exclusive(3, false, 8, 0, 2));
+		words.push_back(system_call);
+		const auto cpu = start({{1, slot}, {2, slot}, {9, 0}});
+		const auto runs = sequence(words, {{0x1234U, 0, cpu}});
+		const auto &legacy = runs[0].legacy;
+		const auto &v2 = runs[0].v2;
+		require(v2.event == Event::system_call);
+		require(v2.executed == branches + 3U);
+		/* The branches each end a dispatch that ages the reservation: the
+		 * store-exclusive fails after more than the bound of them. */
+		const auto status = branches > arm64::reservation_bound_dispatches ? 1U : 0U;
+		require(legacy.cpu.registers[8] == status);
+		require(v2.cpu.registers[8] == status);
+		failures += status;
+	}
+	require(failures > 0 && failures < 10);
 }
 
 } // namespace
@@ -1236,6 +1274,7 @@ int main(int argc, char **argv)
 	ROW(every_size_of_the_access_fuses);
 	ROW(a_run_under_a_held_reservation_is_tracked);
 	ROW(a_tracked_variant_that_stops_at_the_load_is_one_instruction);
+	ROW(a_reservation_ages_by_the_legacy_dispatches);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

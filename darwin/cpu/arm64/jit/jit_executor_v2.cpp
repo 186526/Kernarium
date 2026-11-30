@@ -608,17 +608,20 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   const auto prefix = compiled.guest_instructions;
   const auto prefix_mask = prefix >= 64U ? ~std::uint64_t{0}
                                          : (std::uint64_t{1} << prefix) - 1U;
-  /* The rule: a variant that ends before the unit does so at a conditional
-   * branch, where the legacy block stops and the unit goes on, or it is not
-   * used. Otherwise it stopped at a word the legacy block hands to a helper
-   * (a load-exclusive) or at its own register limit, and its store mask
-   * says nothing of the stores after it: the helper of such a block runs
-   * inside the publication that the unit's own stores open, where it can wait
-   * for another vCPU's turn that waits for this publication. The dispatch then
-   * runs one instruction, outside any publication. */
+  /* The rule: for a unit with stores, a variant that ends before the unit
+   * does so at a conditional branch, where the legacy block stops and the
+   * unit goes on, or it is not used. Otherwise it stopped at a word the
+   * legacy block hands to a helper (a load-exclusive) or at its own register
+   * limit, and its store mask says nothing of the stores after it: the helper
+   * of such a block runs inside the publication that the unit's own stores
+   * open, where it can wait for another vCPU's turn that waits for this
+   * publication. The dispatch then runs one instruction, outside any
+   * publication. A unit without stores opens none, and its variant is the
+   * legacy block as it is. */
+  const bool stops_short = prefix < block.instruction_count;
   if (compiled.words.empty() || prefix == 0U ||
       prefix > block.instruction_count ||
-      (prefix < block.instruction_count &&
+      (block.direct_memory_write_mask != 0U && stops_short &&
        !v2::is_conditional_branch(instructions[prefix - 1U])) ||
       !valid_link_state_metadata(compiled.accesses_fp_state,
                                  compiled.native_fp) ||
@@ -644,7 +647,16 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   sample_dispatch();
 #endif
   v2_prepare_entry(cpu, generation, code_changes, block_key, block);
-  if (block.direct_memory_write_mask == 0)
+  /* The rule: while this executor ages a software reservation of its own (an
+   * unfused load-exclusive opened it), a dispatch is the legacy block of the
+   * unit's first words, which ends at the first branch, store-free units
+   * included. The reservation is cleared at the first dispatch end older
+   * than the bound, so it ages and clears where the legacy backend's does,
+   * not once for a whole superblock. A reservation another vCPU holds does
+   * not age here, and keeps the dispatch it had. */
+  const bool ages_own_reservation =
+      cpu.exclusive_size != 0U && cpu.jit_reservation.open;
+  if (block.direct_memory_write_mask == 0 && !ages_own_reservation)
     return enter_v2_unit(cpu, block, generation, code_changes, one_block,
                          executed);
   Event event{};
