@@ -70,7 +70,8 @@ public:
 		const std::vector<std::uint32_t> &words,
 		std::size_t pages = data_pages, bool writable = true,
 		std::size_t code_pages = 1, std::size_t code_offset = 0)
-		: generation_{generation}, pages_{pages}, code_{code_pages},
+		: generation_{generation}, pages_{pages}, code_pages_{code_pages},
+		  code_{code_pages},
 		  data_{pages},
 		  code_mapping_{generation, code_base, code_, code_pages},
 		  data_mapping_{generation, data_base, data_, pages,
@@ -116,9 +117,22 @@ public:
 		code_.put32(offset, word);
 	}
 
+	/* The whole address space flushed and the code mapped again: the change
+	 * that no range can name (`put_code32` first changes what is mapped). */
+	void flush_and_remap_code()
+	{
+		require(darwin_uml_static_vm_flush_generation(generation_) == 0);
+		require(darwin_uml_static_vm_activate(generation_) == 0);
+		require(darwin_uml_static_vm_map(
+				reinterpret_cast<void *>(code_base), code_.descriptor(), 0,
+				code_pages_ * page, PROT_READ | PROT_WRITE | PROT_EXEC, 1,
+				1) == 0);
+	}
+
 private:
 	unsigned long generation_;
 	std::size_t pages_;
+	std::size_t code_pages_;
 	JitBacking code_;
 	JitBacking data_;
 	JitMapping code_mapping_;

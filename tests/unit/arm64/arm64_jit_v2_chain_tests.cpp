@@ -645,6 +645,63 @@ void an_entry_beyond_the_list_is_cleared_when_its_unit_is_retired()
 		last[1][0].counts.indirect_clears == 1);
 }
 
+/* A flush of the whole address space names no range (a zero-length one): the
+ * patches of the address space go, and the units run the code that is mapped
+ * now, not the unit a patch still named. */
+void a_flush_of_the_whole_space_wipes_the_links_of_its_context()
+{
+	std::uint64_t final_x0[2]{};
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Image image;
+		image.put(0, {add_x0(1), branch_to(at(4), at(page))});
+		image.put(page, {add_x0(2), svc});
+		Machine machine{next_generation++, image.words, data_pages, true, 2};
+		auto executor = make_executor(backend);
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		auto cold_cpu = from_start();
+		(void)step(executor, machine, cold_cpu);
+		auto warm_cpu = from_start();
+		const auto warm = step(executor, machine, warm_cpu);
+		require(warm.x0 == 3);
+		/* The second unit's word differs where the space is mapped again. */
+		machine.put_code32(page, add_x0(8));
+		machine.flush_and_remap_code();
+		auto cpu = from_start();
+		final_x0[index] = step(executor, machine, cpu).x0;
+	}
+	require(final_x0[0] == 9 && final_x0[1] == final_x0[0]);
+}
+
+/* An indirect entry is trained only for a dispatch that sets up everything
+ * the target needs: a unit of vector words reached by a register branch from
+ * a unit that loads no vectors misses every time (a hit would enter it with
+ * the host's vector registers as the last run left them, not the guest's). */
+void an_indirect_target_that_needs_the_vectors_is_not_trained_by_a_unit_that_loads_none()
+{
+	constexpr std::uint32_t add_v0_4s_v1_v2 = 0x4ea2'8420U;
+	Image image;
+	image.put(0, {adr(16, at(0), at(page)), branch_register(16)});
+	image.put(page, {add_v0_4s_v1_v2, svc});
+	Result runs[2][3];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, image.words, data_pages, true, 2};
+		auto executor = make_executor(backend);
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		for (int pass = 0; pass < 3; ++pass) {
+			auto cpu = fp_state(0);
+			/* The guest's vector v1 differs from one run to the next. */
+			cpu.vectors[1].bytes[0] = static_cast<std::byte>(37 * pass + 1);
+			runs[index][pass] = run(executor, machine, cpu);
+		}
+	}
+	for (int pass = 0; pass < 3; ++pass) {
+		require_same(runs[0][pass], runs[1][pass]);
+		/* Every run missed, and none trained the vector unit. */
+		require(runs[1][pass].v2_counts.indirect_misses >= 1);
+		require(runs[1][pass].v2_counts.indirect_trains == 0);
+	}
+}
+
 /* The address spaces of an executor beyond its link contexts (64) take
  * the contexts of earlier ones. */
 constexpr int link_contexts = 64;
@@ -886,6 +943,8 @@ int main(int argc, char **argv)
 	ROW(a_run_with_a_side_exit_is_not_entered_through_a_branch_with_a_register_the_caller_wrote);
 	ROW(a_run_with_a_side_exit_is_not_entered_through_a_register_branch);
 	ROW(a_run_with_a_side_exit_is_not_entered_with_the_flags_the_caller_set);
+	ROW(a_flush_of_the_whole_space_wipes_the_links_of_its_context);
+	ROW(an_indirect_target_that_needs_the_vectors_is_not_trained_by_a_unit_that_loads_none);
 	ROW(a_displaced_owners_patches_are_gone_before_it_runs_again);
 	ROW(a_displaced_owner_returning_does_not_make_a_unit_list_loop);
 	if (rows_run == 0) {
