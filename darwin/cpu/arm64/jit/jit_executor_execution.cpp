@@ -234,19 +234,16 @@ template <bool V2>
     /* The span ends at the first block end; a lock sequence's is read on to
      * its store-exclusive (exclusive_run_span). A speculative fetch failure
      * leaves the ordinary prefix intact. */
-    const auto fetch_word = [&](std::uint64_t address, std::uint32_t &word) {
-      std::array<std::byte, sizeof(std::uint32_t)> encoded{};
-      if (!memory.fetch(address, encoded))
-        return false;
-      std::memcpy(&word, encoded.data(), encoded.size());
-      return true;
-    };
     /* A v2 unit is a superblock: it goes on past a conditional branch. */
-    std::size_t count;
-    if constexpr (V2)
-      count = fetch_superblock_words(cpu.pc, instructions, fetch_word);
-    else
-      count = fetch_translation_words(cpu.pc, instructions, fetch_word);
+    const auto count = fetch_block_words<V2>(
+        cpu.pc, instructions,
+        [&](std::uint64_t address, std::uint32_t &word) {
+          std::array<std::byte, sizeof(std::uint32_t)> encoded{};
+          if (!memory.fetch(address, encoded))
+            return false;
+          std::memcpy(&word, encoded.data(), encoded.size());
+          return true;
+        });
     if (count == 0) {
       record_fetch_fault(memory);
       return Event::memory_fault;
@@ -524,25 +521,12 @@ JitExecutor::Implementation::tracked_store_function(CompiledBlock &block, Static
 [[nodiscard]] JitFunction JitExecutor::Implementation::store_tracked_variant(
     CompiledBlock &block, const JitCompiler::Result &compiled,
     std::size_t guest_units) {
-  /* A v2 unit is a superblock, and the legacy backend's variant of it is the
-   * block that ends at its first branch: the dispatch that runs it retires
-   * that prefix and goes on from the dispatcher. */
-  const auto whole = !block.v2;
-  const auto prefix_mask =
-      compiled.guest_instructions >= 64U
-          ? ~std::uint64_t{0}
-          : (std::uint64_t{1} << compiled.guest_instructions) - 1U;
   if (compiled.words.empty() ||
-      (whole ? compiled.guest_instructions != block.instruction_count
-             : compiled.guest_instructions == 0U ||
-                   compiled.guest_instructions > block.instruction_count) ||
-      (whole ? guest_units != block.saved_units
-             : guest_units != compiled.guest_instructions) ||
+      compiled.guest_instructions != block.instruction_count ||
+      guest_units != block.saved_units ||
       !valid_link_state_metadata(compiled.accesses_fp_state,
                                  compiled.native_fp) ||
-      compiled.direct_memory_write_mask !=
-          (whole ? block.direct_memory_write_mask
-                 : block.direct_memory_write_mask & prefix_mask))
+      compiled.direct_memory_write_mask != block.direct_memory_write_mask)
     return nullptr;
 
   auto *code = tracked_store_arena_.store(compiled.words);

@@ -564,6 +564,52 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   return event;
 }
 
+[[nodiscard]] JitFunction JitExecutor::Implementation::tracked_store_function_v2(
+    CompiledBlock &block, StaticGuestMemory &memory) {
+  if (block.tracked_function != nullptr)
+    return block.tracked_function;
+  if (block.saved_guest_words == nullptr)
+    return nullptr;
+
+  std::array<std::uint32_t, maximum_block_instructions> instructions{};
+  for (std::size_t index = 0; index < block.instruction_count; ++index) {
+    if (!memory.fetch(
+            translation_key_pc(block.key) + index * sizeof(std::uint32_t),
+            std::as_writable_bytes(std::span{&instructions[index], 1})))
+      return nullptr;
+  }
+  if (!holds_saved_words(block, std::as_bytes(std::span{instructions}.first(
+                                    block.instruction_count))))
+    return nullptr;
+  compile_arena_.reset();
+  JitCompiler compiler{nullptr, nullptr, true, nullptr, &compile_arena_};
+  compiler.set_translation_mode(translation_key_mode(block.key));
+  const auto compiled = compiler.compile(
+      translation_key_pc(block.key),
+      std::span{instructions}.first(block.instruction_count));
+  /* The variant is a prefix of the unit, whose stores are the unit's own up
+   * to the prefix's end. */
+  const auto prefix = compiled.guest_instructions;
+  const auto prefix_mask = prefix >= 64U ? ~std::uint64_t{0}
+                                         : (std::uint64_t{1} << prefix) - 1U;
+  if (compiled.words.empty() || prefix == 0U ||
+      prefix > block.instruction_count ||
+      !valid_link_state_metadata(compiled.accesses_fp_state,
+                                 compiled.native_fp) ||
+      compiled.direct_memory_write_mask !=
+          (block.direct_memory_write_mask & prefix_mask))
+    return nullptr;
+  auto *code = tracked_store_arena_.store(compiled.words);
+  if (code == nullptr) {
+    clear_tracked_store_cache();
+    code = tracked_store_arena_.store(compiled.words);
+    if (code == nullptr)
+      return nullptr;
+  }
+  block.tracked_function = sign_jit_function<JitFunction>(code);
+  return block.tracked_function;
+}
+
 [[nodiscard]] Event JitExecutor::Implementation::run_v2_block(
     CpuState &cpu, StaticGuestMemory &memory, const ThreadCells &cells,
     CompiledBlock &block, unsigned long generation, std::uint64_t code_changes,
@@ -584,7 +630,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
       event = enter_v2_unit(cpu, block, generation, code_changes, one_block,
                             executed);
     } else {
-      const auto tracked = tracked_store_function(block, memory);
+      const auto tracked = tracked_store_function_v2(block, memory);
       if (tracked == nullptr)
         tracked_unavailable = true;
       else

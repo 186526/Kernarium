@@ -298,4 +298,16 @@ template <typename Fetch>
   return count;
 }
 
+/* The words of the block at `pc` the dispatcher compiles: a v2 unit's
+ * superblock, or the legacy backend's block that ends at its first branch. */
+template <bool V2, typename Fetch>
+[[nodiscard]] std::size_t fetch_block_words(std::uint64_t pc,
+                                            std::span<std::uint32_t> words,
+                                            Fetch &&fetch) {
+  if constexpr (V2)
+    return fetch_superblock_words(pc, words, fetch);
+  else
+    return fetch_translation_words(pc, words, fetch);
+}
+
 } // namespace uml::cpu::arm64

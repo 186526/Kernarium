@@ -126,6 +126,12 @@ private:
    * (see holds_saved_words), or the variant cannot be stored. */
   [[nodiscard]] JitFunction
   tracked_store_function(CompiledBlock &block, StaticGuestMemory &memory);
+  /* The same for a v2 unit, which is a superblock: the legacy backend's
+   * variant of it is the block that ends at the superblock's first branch,
+   * which the dispatch that runs it retires before it goes on from the
+   * dispatcher. */
+  [[nodiscard]] JitFunction
+  tracked_store_function_v2(CompiledBlock &block, StaticGuestMemory &memory);
   /* Whether `fetched`, the block's guest bytes read again, are the saved
    * words its validation holds. A block that kept no words (the arena was
    * full) has nothing to compare with, so no variant built from memory can
