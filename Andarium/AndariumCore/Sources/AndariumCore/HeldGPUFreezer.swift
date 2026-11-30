@@ -87,6 +87,9 @@ public enum HeldGPUFreezePolicy {
     /// How long the wake key waits for the thaw of its release before it goes
     /// without it (the thaw goes on).
     public static let thawWait = Duration.milliseconds(1500)
+    /// How often a process that Android did not thaw is tried again while the
+    /// application is in front.
+    public static let thawRetryInterval = Duration.seconds(10)
 
     public enum Refusal: Equatable, Sendable {
         /// The process is not in the activity manager's list.

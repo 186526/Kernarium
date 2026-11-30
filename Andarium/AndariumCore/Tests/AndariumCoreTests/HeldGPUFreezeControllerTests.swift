@@ -256,9 +256,13 @@ struct HeldGPUFreezeControllerTests {
         #expect(!rig.calls.contains("power-key"), "the key went before the bound")
         rig.timers.advance(by: 0.2)
         #expect(rig.calls.filter { $0 == "power-key" }.count == 1, "the key did not go at the bound: \(rig.calls)")
-        // The thaw ends later: the key does not go again.
+        // The thaw ends later: the key does not go again, and nothing is
+        // left to try again.
         rig.finishThaw()
         #expect(rig.calls.filter { $0 == "power-key" }.count == 1)
+        let asked = rig.calls.filter { $0 == "thaw" }.count
+        rig.timers.advance(by: 5 * HeldGPUFreezePolicy.thawRetryInterval.timeInterval)
+        #expect(rig.calls.filter { $0 == "thaw" }.count == asked, "a thaw that was confirmed was tried again")
     }
 
     /// Red: with nothing frozen the wake key waits, or the guest is asked.
@@ -326,18 +330,75 @@ struct HeldGPUFreezeControllerTests {
         #expect(rig.media.pendingThaws.isEmpty)
     }
 
-    /// Red: the thaw's bookkeeping (the key that waits) survives the end of the
-    /// run.
-    @Test func theEndOfTheRunDropsTheKeyThatWaits() throws {
+    /// Red: a process that Android left frozen at the return stays so while the
+    /// application is in front, or is tried again without a pause.
+    @Test func aThawThatFailsIsTriedAgainWhileTheApplicationStaysInFront() throws {
+        #expect(HeldGPUFreezePolicy.thawRetryInterval == .seconds(10))
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.willEnterForeground()
+        rig.controller.didBecomeActive()
+        rig.finishThaw(stillFrozen: 1)
+        rig.clearCalls()
+        // Not at once: the cadence is the interval.
+        rig.timers.advance(by: HeldGPUFreezePolicy.thawRetryInterval.timeInterval - 0.5)
+        #expect(!rig.calls.contains("thaw"), "the retry came before its interval")
+        rig.timers.advance(by: 1)
+        #expect(rig.calls.filter { $0 == "thaw" }.count == 1, "the process was not tried again in front: \(rig.calls)")
+        // It fails again: another try an interval later, and not before.
+        rig.finishThaw(stillFrozen: 1)
+        #expect(rig.calls.filter { $0 == "thaw" }.count == 1, "a failed retry was tried again at once")
+        rig.timers.advance(by: HeldGPUFreezePolicy.thawRetryInterval.timeInterval + 1)
+        #expect(rig.calls.filter { $0 == "thaw" }.count == 2)
+        // Android confirms it: nothing is asked again.
+        rig.finishThaw(stillFrozen: 0)
+        rig.timers.advance(by: 10 * HeldGPUFreezePolicy.thawRetryInterval.timeInterval)
+        #expect(rig.calls.filter { $0 == "thaw" }.count == 2, "a thawed run was tried again")
+        #expect(rig.controller.phase == .foreground)
+    }
+
+    /// Red: a retry that finds the guest asleep asks it anyway, or is lost
+    /// when the guest wakes.
+    @Test func aRetryThatFindsTheGuestAsleepWaitsForItsWake() throws {
+        let rig = try Rig()
+        rig.leaveWhilePlaying()
+        rig.controller.willEnterForeground()
+        rig.controller.didBecomeActive()
+        rig.finishThaw(stillFrozen: 1)
+        // The person leaves again in the Pause mode: the guest sleeps.
+        rig.settings.mode = .pause
+        rig.controller.didEnterBackground()
+        #expect(rig.controller.phase == .paused)
+        rig.clearCalls()
+        rig.timers.advance(by: HeldGPUFreezePolicy.thawRetryInterval.timeInterval + 1)
+        #expect(!rig.calls.contains("thaw"), "the guest was asked while it slept: \(rig.calls)")
+        // The return wakes it: the thaw follows the wake, once.
+        rig.controller.willEnterForeground()
+        rig.effects.pendingResume?()
+        #expect(rig.calls.filter { $0 == "thaw" }.count == 1, "\(rig.calls)")
+    }
+
+    /// Red: the thaw's bookkeeping (the key that waits, the retry) survives
+    /// the end of the run.
+    @Test func theEndOfTheRunDropsTheKeyAndTheRetry() throws {
         let rig = try Rig()
         rig.leaveWhilePlaying()
         rig.controller.willEnterForeground()
         rig.controller.guestDidEnd()
         rig.clearCalls()
-        rig.finishThaw()
+        rig.finishThaw(stillFrozen: 1)
         rig.timers.advance(by: 20)
         #expect(!rig.calls.contains("power-key"), "the wake key went into a run that ended: \(rig.calls)")
-        #expect(!rig.calls.contains("thaw"), "a thaw followed the end of the run: \(rig.calls)")
+        #expect(!rig.calls.contains("thaw"), "a retry followed the end of the run: \(rig.calls)")
+
+        let failed = try Rig()
+        failed.leaveWhilePlaying()
+        failed.controller.willEnterForeground()
+        failed.finishThaw(stillFrozen: 1)
+        failed.controller.guestDidRestart()
+        failed.clearCalls()
+        failed.timers.advance(by: 3 * HeldGPUFreezePolicy.thawRetryInterval.timeInterval)
+        #expect(!failed.calls.contains("thaw"), "a retry followed the restart of the guest: \(failed.calls)")
     }
 
     /// Red: the answer of an earlier run's thaw, coming after the run ended,

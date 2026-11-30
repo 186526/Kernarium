@@ -208,6 +208,9 @@ public final class PauseController {
     /// The wake key is due and waits for the thaw to end, or for its bound.
     private var keyWaitingForThaw = false
     private var thawKeyHandle: (any PauseTimerHandle)?
+    /// The next try of a process that Android did not thaw, while the
+    /// application stays in front.
+    private var thawRetryHandle: (any PauseTimerHandle)?
     /// The timers the machine armed, by kind, with the token they were armed
     /// under: a callback delivered after its timer was withdrawn must not
     /// unregister the timer armed since.
@@ -244,6 +247,7 @@ public final class PauseController {
     /// for it.
     isolated deinit {
         thawKeyHandle?.cancel()
+        thawRetryHandle?.cancel()
         for entry in timerHandles.values { entry.handle.cancel() }
         for handle in assertionHandles.values { handle.cancel() }
         answerSpaceRetries()
@@ -660,6 +664,8 @@ public final class PauseController {
     private func thawIfReady() {
         guard thawPending, !thawInFlight, machine.guestCanBeAsked, let media else { return }
         thawPending = false
+        thawRetryHandle?.cancel()
+        thawRetryHandle = nil
         thawInFlight = true
         let epoch = thawEpoch
         media.effects.thawHeldGPUWaiters { [weak self] stillFrozen in
@@ -668,13 +674,17 @@ public final class PauseController {
     }
 
     /// The thaw ended, with `stillFrozen` processes that Android did not
-    /// thaw: the wake key that waited for it goes, and a release that waited
-    /// for it is thawed.
+    /// thaw: the wake key that waited for it goes, a release that waited for
+    /// it is thawed, and what stayed frozen is tried again after an interval.
     private func thawFinished(stillFrozen: Int, epoch: Int) {
         guard epoch == thawEpoch else { return }
         thawInFlight = false
         if keyWaitingForThaw { sendWakeKey() }
-        if thawPending { thawIfReady() }
+        if thawPending {
+            thawIfReady()
+        } else if stillFrozen > 0 {
+            armThawRetry()
+        }
     }
 
     private func sendWakeKey() {
@@ -691,6 +701,23 @@ public final class PauseController {
         sendWakeKey()
     }
 
+    private func armThawRetry() {
+        guard freezeOutstanding, let media else { return }
+        thawRetryHandle?.cancel()
+        thawRetryHandle = media.timers.schedule(after: HeldGPUFreezePolicy.thawRetryInterval.timeInterval) { [weak self] in
+            self?.thawRetryFired()
+        }
+    }
+
+    /// A process that Android did not thaw is tried again: now if the guest
+    /// can be asked, or when it can be.
+    private func thawRetryFired() {
+        thawRetryHandle = nil
+        guard freezeOutstanding else { return }
+        thawPending = true
+        thawIfReady()
+    }
+
     private func forgetFrozenWaiters() {
         guard freezeOutstanding else { return }
         freezeOutstanding = false
@@ -701,6 +728,8 @@ public final class PauseController {
         keyWaitingForThaw = false
         thawKeyHandle?.cancel()
         thawKeyHandle = nil
+        thawRetryHandle?.cancel()
+        thawRetryHandle = nil
         media?.effects.forgetHeldGPUWaiters()
     }
 
