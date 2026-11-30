@@ -19,6 +19,7 @@
 using namespace uml::emulator::tests;
 namespace arm64 = uml::cpu::arm64;
 using ::uml::cpu::EngineEvent;
+using ::uml::cpu::JitBackend;
 
 /*
  * The hot lock sequences of the Android runtime on four executor threads,
@@ -30,12 +31,39 @@ using ::uml::cpu::EngineEvent;
  * host store-exclusives fail and retry; and another vCPU holds a software
  * reservation, so every block runs in its tracked variant. A lock row
  * increments a counter under its lock with plain stores (a lost update is a
- * failed mutual exclusion); a counter row's final value is exact.
+ * failed mutual exclusion); a counter row's final value is exact. Every row
+ * runs under the legacy backend and under the v2 backend, whose fused run is
+ * the unit up to and including the store-exclusive, the retry being the next
+ * unit.
  */
 
 namespace {
 
 using namespace a64;
+
+/* The backend of the executors the workers run. */
+JitBackend backend_under_test = JitBackend::legacy;
+
+[[nodiscard]] arm64::JitExecutor make_executor() {
+  return arm64::JitExecutor{
+      arm64::JitExecutorOptions{.jit_backend = backend_under_test}};
+}
+
+/* The widest block that retires a whole sequence of `length` words with its
+ * retry: the legacy block takes the retry too, a v2 unit ends at the
+ * store-exclusive. */
+[[nodiscard]] std::size_t whole_sequence(std::size_t length) {
+  return backend_under_test == JitBackend::v2 ? length - 1U : length;
+}
+
+/* Whether the widest block a native worker retired is the whole sequence: a
+ * legacy block may chain a second pass, and a v2 unit is the run and no more,
+ * which is also how a v2 executor that ran the legacy path would be told. */
+[[nodiscard]] bool native_widest(std::size_t widest, std::size_t length) {
+  return backend_under_test == JitBackend::v2
+             ? widest == whole_sequence(length)
+             : widest >= whole_sequence(length);
+}
 
 constexpr auto page = static_cast<std::uint64_t>(DARWIN_UML_GUEST_PAGE_SIZE);
 constexpr std::uint64_t base = 0x1a0'0000U;
@@ -233,7 +261,7 @@ const LockFamily l_lock{
 void lock_worker(World &world, const LockFamily &family, std::size_t index,
                  std::barrier<> &start, OwnerLog &log, Stats &stats) {
   const bool forced = world.config().semantic_worker && index == 0;
-  arm64::JitExecutor executor;
+  auto executor = make_executor();
   uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
   const auto generation = world.generation();
@@ -303,7 +331,7 @@ void counter_worker(World &world, const CounterFamily &family,
                     std::size_t index, std::barrier<> &start, OwnerLog &log,
                     Stats &stats) {
   const bool forced = world.config().semantic_worker && index == 0;
-  arm64::JitExecutor executor;
+  auto executor = make_executor();
   uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
   const auto generation = world.generation();
@@ -397,9 +425,9 @@ void check_paths(const Config &config, const std::array<Stats, workers> &stats,
       if (release != nullptr)
         require(stats[index].release_widest < release->length);
     } else {
-      require(stats[index].acquire_widest >= acquire.length);
+      require(native_widest(stats[index].acquire_widest, acquire.length));
       if (release != nullptr)
-        require(stats[index].release_widest >= release->length);
+        require(native_widest(stats[index].release_widest, release->length));
     }
     require(stats[index].operations == iterations);
     retried += stats[index].retried;
@@ -490,7 +518,7 @@ constexpr std::uint64_t pair_initial = 0xffff'ffff'ffff'fff0ULL;
 void pair_worker(World &world, std::size_t index, std::barrier<> &start,
                  Stats &stats) {
   const bool forced = world.config().semantic_worker && index == 0;
-  arm64::JitExecutor executor;
+  auto executor = make_executor();
   uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
   const auto generation = world.generation();
@@ -536,7 +564,7 @@ void pair_row(const Config &config) {
   for (std::size_t index = 0; index < workers; ++index) {
     const bool forced = config.semantic_worker && index == 0;
     require(forced ? stats[index].acquire_widest < 5U
-                   : stats[index].acquire_widest >= 5U);
+                   : native_widest(stats[index].acquire_widest, 5U));
     require(stats[index].operations == iterations);
     retried += stats[index].retried;
   }
@@ -579,7 +607,7 @@ constexpr std::uint64_t upper_value = 0x1122'3344'5566'7788ULL;
   world.backing().put64(data - base + 0x108U, upper_value);
   std::atomic<bool> stop{false};
   std::thread strikes;
-  arm64::JitExecutor executor;
+  auto executor = make_executor();
   uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
   require(executor.begin_execution(generation, base));
@@ -597,7 +625,7 @@ constexpr std::uint64_t upper_value = 0x1122'3344'5566'7788ULL;
     cpu.pc = base;
     cpu.registers[0] = base + pair_offset;
     const auto run = run_to_call(executor, memory, cpu, generation, 4U);
-    require(run.widest >= 4U);
+    require(native_widest(run.widest, 4U));
     again += run.passed_again ? 1U : 0U;
   }
   stop.store(true);
@@ -636,13 +664,16 @@ constexpr std::array<Config, 5> configurations{{
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 10));
-  for (const auto &config : configurations) {
-    lock_row(j_lock, config);
-    lock_row(l_lock, config);
-    counter_row(c1_word, config);
-    counter_row(c1_double, config);
-    pair_row(config);
+  for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+    backend_under_test = backend;
+    for (const auto &config : configurations) {
+      lock_row(j_lock, config);
+      lock_row(l_lock, config);
+      counter_row(c1_word, config);
+      counter_row(c1_double, config);
+      pair_row(config);
+    }
+    upper_half_row();
   }
-  upper_half_row();
   return 0;
 }
