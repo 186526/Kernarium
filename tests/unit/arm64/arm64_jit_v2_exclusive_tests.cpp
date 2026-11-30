@@ -534,6 +534,12 @@ void the_registers_the_frame_holds_in_a_run()
 				     store_exclusive(3, true, 5, r, 1),
 				     compare_branch(false, true, 5, -3), system_call},
 				    {}, 0x1235U});
+		// a register the run reads and does not write
+		programs.push_back({{load_exclusive(3, false, 0, 1),
+				     add_sub_register(true, false, false, 0, 0, r),
+				     store_exclusive(3, false, 5, 0, 1),
+				     compare_branch(false, true, 5, -3), system_call},
+				    {{r, 0x40U + r}}, 0x1234U + 0x40U + r});
 		// the status
 		programs.push_back({{load_exclusive(3, true, 0, 1),
 				     add_sub_immediate(true, false, false, 0, 0, 1),
@@ -647,12 +653,14 @@ void the_faults_of_a_run_are_the_semantic_paths()
 			require(result.v2_counts.terminals >= 1);
 		}
 	}
-	/* An address that is not aligned to the access: always a fault. */
+	/* An address that is not aligned to the access, across a sixteen-byte
+	 * block: always a fault, on a page the TLB holds as on one it does not. */
 	for (const std::uint64_t offset : {13U, 14U, 15U}) {
-		const auto runs = sequence(words, {{0U, 0, fault_state(slot + offset)},
+		const auto runs = sequence(words, {{0U, 0, fault_state(slot)},
+						   {0U, 0, fault_state(slot + offset)},
 						   {0U, 0, fault_state(slot + offset)}});
-		for (const auto &pair : runs) {
-			const auto &result = pair.v2;
+		for (const std::size_t index : {1U, 2U}) {
+			const auto &result = runs[index].v2;
 			require(result.event == Event::memory_fault);
 			require(result.fault_alignment);
 			require(result.executed == 0U);
@@ -660,7 +668,7 @@ void the_faults_of_a_run_are_the_semantic_paths()
 		}
 	}
 	/* A stack pointer that is not aligned to sixteen bytes, to the access or
-	 * to neither. */
+	 * to neither: a fault whether the page is cached or not. */
 	for (const std::uint64_t misalignment : {4U, 8U}) {
 		const std::vector<std::uint32_t> sp_words{
 			load_exclusive(3, false, 0, 31),
@@ -668,10 +676,12 @@ void the_faults_of_a_run_are_the_semantic_paths()
 			store_exclusive(3, false, 5, 0, 31),
 			compare_branch(false, true, 5, -3), system_call};
 		auto cpu = start({});
-		cpu.sp = slot + misalignment;
-		const auto runs = sequence(sp_words, {{0U, 0, cpu}, {0U, 0, cpu}});
-		for (const auto &pair : runs) {
-			const auto &result = pair.v2;
+		cpu.sp = slot;
+		auto bad = cpu;
+		bad.sp = slot + misalignment;
+		const auto runs = sequence(sp_words, {{0U, 0, cpu}, {0U, 0, bad}, {0U, 0, bad}});
+		for (const std::size_t index : {1U, 2U}) {
+			const auto &result = runs[index].v2;
 			require(result.event == Event::memory_fault);
 			require(result.fault_alignment);
 			require(result.executed == 0U);
