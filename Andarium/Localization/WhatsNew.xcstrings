@@ -139,29 +139,6 @@
         }
       }
     },
-    "Android apps can now use Bluetooth LE devices that need no pairing while Andarium is on screen. Turn on Bluetooth LE under Capabilities on Home." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andariumを画面に表示している間、Androidアプリでペアリング不要のBluetooth LEデバイスを使えるようになりました。“ホーム”の“デバイス機能”で“Bluetooth LE”をオンにしてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium显示在屏幕上时，Android应用现在可以使用无需配对的低功耗蓝牙设备。请在“主页”的“设备功能”中打开“低功耗蓝牙”。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Andarium顯示在螢幕上時，Android應用程式現在可以使用無需配對的低功耗藍牙裝置。請在「首頁」的「裝置功能」中開啟「低功耗藍牙」。"
-          }
-        }
-      }
-    },
     "Android can now receive a text message that you write. Choose Send text message… in Settings while Android is running, and it arrives as an incoming text." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -296,29 +273,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你在Magisk中允許的應用程式現在可以以Root身分執行。在「首頁」中開啟「Root權限」後，下次啟動時會安裝官方Magisk應用程式。"
-          }
-        }
-      }
-    },
-    "Bluetooth LE" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bluetooth LE"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "低功耗蓝牙"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "低功耗藍牙"
           }
         }
       }
@@ -1105,6 +1059,29 @@
         }
       }
     },
+    "Keep media playing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メディアの再生を続ける"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续播放媒体"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "持續播放媒體"
+          }
+        }
+      }
+    },
     "Keyboard, mouse and controllers" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1193,6 +1170,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更多記憶體"
+          }
+        }
+      }
+    },
+    "Music and podcasts now keep playing after you leave Andarium, with controls on the Lock Screen and in Control Center. It is the default choice under Background on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andariumから離れたあとも音楽とポッドキャストの再生が続き、ロック画面とコントロールセンターで操作できるようになりました。初期状態では、“ホーム”の“バックグラウンド”でこの設定が選ばれています。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开Andarium后，音乐和播客现在会继续播放，并可在锁定屏幕和控制中心操作。这是“主页”的“后台”中的默认选项。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "離開Andarium後，音樂和Podcast現在會繼續播放，並可在鎖定畫面和控制中心操作。這是「首頁」的「背景」中的預設選項。"
           }
         }
       }
@@ -1335,6 +1335,29 @@
         }
       }
     },
+    "On iPhone and iPad, Android can now keep running in a small window while you use other apps. Choose Picture in Picture under Background on Home." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhoneとiPadでは、ほかのアプリを使っている間もAndroidが小さなウインドウで動作し続けられるようになりました。“ホーム”の“バックグラウンド”で“ピクチャ・イン・ピクチャ”を選んでください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPhone和iPad上，使用其他应用时，Android现在可以在小窗口中继续运行。请在“主页”的“后台”中选择“画中画”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在iPhone和iPad上，使用其他應用程式時，Android現在可以在小視窗中繼續執行。請在「首頁」的「背景」中選擇「子母畫面」。"
+          }
+        }
+      }
+    },
     "On iPhone, the virtual machine’s vibration now plays on the Taptic Engine. You can turn it off in Capabilities on Home." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1354,6 +1377,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在iPhone上，虛擬機器的震動現在會透過Taptic Engine播放。可在「首頁」的「裝置功能」中將其關閉。"
+          }
+        }
+      }
+    },
+    "Picture in Picture" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ピクチャ・イン・ピクチャ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画中画"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "子母畫面"
           }
         }
       }

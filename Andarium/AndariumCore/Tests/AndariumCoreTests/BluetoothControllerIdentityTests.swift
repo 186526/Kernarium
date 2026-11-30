@@ -270,7 +270,7 @@ struct BluetoothControllerIdentityTests {
                         for simulator in [false, true] {
                             let requested = BluetoothStart.requested(
                                 switchOn: switchOn, authorization: authorization, releaseOffers: offers, compiledIn: compiled,
-                                simulator: simulator)
+                                simulator: simulator, availability: .on)
                             let all = switchOn && authorization == .allowedAlways && offers && compiled && !simulator
                             #expect(requested == all)
                             if requested { asked += 1 }

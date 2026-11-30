@@ -28,6 +28,7 @@ private final class Effects: PauseEffects, MediaBackgroundEffects {
     func setBackgroundBoost(_ raised: Bool) {}
     func setMicrophoneClosed(_ closed: Bool) {}
     func setAudioBackground(_ mode: AudioBackground) {}
+    func setMediaSessionPaused(_ paused: Bool) {}
     func stopPictureInPicture() {}
     func dispatchMedia(_ op: AndroidMediaOp, package: String) {}
 }

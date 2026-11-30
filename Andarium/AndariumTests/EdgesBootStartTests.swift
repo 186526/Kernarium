@@ -111,6 +111,114 @@ final class EdgesBootStartTests {
         }
     }
 
+    @Test func aFoldingPhoneWhoseHingeHasNotReportedKeepsTheStartWaitingAndAnIPhoneOrAnIPadDoesNot() async throws {
+        // The first reading comes 60 ms into the start. With a hinge still to report the start waits on, and with
+        // none to come (an iPhone that does not fold, an iPad) it begins at once, whatever the hinge's bound.
+        for (name, reading) in [("an iPhone", ScreenFixtures.island()), ("an iPad", ScreenFixtures.pad())] {
+            let (model, driver) = model(screen: nil)
+            model.sceneReadingBound = .seconds(30)
+            model.hingeReportBound = .seconds(30)
+            let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+            try await Task.sleep(for: .milliseconds(60))
+            #expect(driver.begun.isEmpty, "\(name): the start waits for the reading")
+            let readAt = ContinuousClock.now
+            self.read(model, reading)
+            await started.value
+            #expect(ContinuousClock.now - readAt < .seconds(1), "\(name): nothing waits on for a hinge")
+            #expect(driver.begun.count == 1 && model.edgesLink.outcome == .boot, "\(name)")
+        }
+        let (duo, duoDriver) = model(screen: nil)
+        duo.sceneReadingBound = .seconds(30)
+        duo.hingeReportBound = .seconds(30)
+        let started = Task { @MainActor in await duo.startAfterSceneReading(.normal) }
+        try await Task.sleep(for: .milliseconds(60))
+        read(duo, ScreenFixtures.innerTurnedBeforeTheHinge())
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(duoDriver.begun.isEmpty, "the Duo's reading without its hinge is not the one the start is made from")
+        #expect(duo.edgesNeed != nil && duo.edgesBootAwaitsScene(for: .normal))
+        read(duo, ScreenFixtures.innerTurned())
+        await started.value
+        #expect(duoDriver.begun.count == 1 && duo.edgesLink.outcome == .boot)
+        #expect(duo.edgesLink.held == duo.edgesNeed?.payload, "the shape held is the one the hinge's reading needs")
+    }
+
+    @Test func aHingeThatReportsLateWithAnUnsettledReadingIsWaitedForUntilTheReadingSettles() async throws {
+        // The first reading comes 60 ms into the start, the hinge reports at 600 ms, past the scene's bound, while the
+        // corner probe still has the old window's size, and the reading settles 100 ms later: the start goes on
+        // waiting under the hinge's bound and is made from the settled reading.
+        let (model, driver) = model(screen: nil)
+        let began = ContinuousClock.now
+        let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+        try await Task.sleep(for: .milliseconds(60))
+        read(model, ScreenFixtures.innerTurnedBeforeTheHinge())
+        try await Task.sleep(for: .milliseconds(540))
+        read(model, ScreenFixtures.innerTurnedUnsettled())
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(driver.begun.isEmpty, "the start waits for the reading to settle")
+        #expect(model.edgesNeed == nil, "the hinge's first reading does not agree with itself")
+        try await Task.sleep(for: .milliseconds(50))
+        read(model, ScreenFixtures.innerTurned())
+        await started.value
+        #expect(ContinuousClock.now - began < .seconds(2), "the wait ends with the settled reading")
+        #expect(driver.begun.count == 1 && model.edgesLink.outcome == .boot)
+        #expect(model.edgesLink.held == model.edgesNeed?.payload, "the shape held is the settled reading's")
+    }
+
+    @Test func aWaitForAHingeThatNeverReportsEndsAtTheHingesBoundNotAtTheSumOfTheTwo() async throws {
+        let (model, driver) = model(screen: nil)
+        model.sceneReadingBound = .milliseconds(400)
+        model.hingeReportBound = .milliseconds(800)
+        let began = ContinuousClock.now
+        let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+        try await Task.sleep(for: .milliseconds(40))
+        read(model, ScreenFixtures.innerTurnedBeforeTheHinge())
+        await started.value
+        let waited = ContinuousClock.now - began
+        #expect(waited >= .milliseconds(800), "the start waited \(waited) for a hinge that was not coming")
+        #expect(waited < .milliseconds(1100), "one bound from the start of the wait, not the scene's and then the hinge's: \(waited)")
+        #expect(driver.begun.count == 1)
+    }
+
+    @Test func aPlainIPhoneAndAnIPadWhoseReadingDoesNotSettleEndAtTheSceneBoundNotTheHinges() async throws {
+        for (name, reading) in [("an iPhone", ScreenFixtures.island()), ("an iPad", ScreenFixtures.pad())] {
+            var unsettled = reading
+            unsettled.corners = nil
+            let (model, driver) = model(screen: nil)
+            model.sceneReadingBound = .milliseconds(250)
+            model.hingeReportBound = .seconds(30)
+            let began = ContinuousClock.now
+            let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+            try await Task.sleep(for: .milliseconds(30))
+            self.read(model, unsettled)
+            await started.value
+            let waited = ContinuousClock.now - began
+            #expect(waited >= .milliseconds(250), "\(name): the start waited \(waited)")
+            #expect(waited < .seconds(2), "\(name): nothing waits on for a hinge: \(waited)")
+            #expect(driver.begun.count == 1 && model.edgesLink.outcome == .none, "\(name)")
+        }
+    }
+
+    @Test func theHingesWaitIsNoWaitOnTheSafeAreaOnAReleaseThatTakesNothingOrInRecovery() async throws {
+        let long = Duration.seconds(30)
+        var cases: [(String, AppModel, StartMode)] = []
+        let safe = model(area: .safeArea, screen: ScreenFixtures.innerTurnedBeforeTheHinge())
+        cases.append(("the safe area is the choice", safe.0, .normal))
+        let noOption = model(takesAtBoot: false, screen: ScreenFixtures.innerTurnedBeforeTheHinge())
+        cases.append(("the release does not take the shape", noOption.0, .normal))
+        let noHelper = model(displayEdges: 0, screen: ScreenFixtures.innerTurnedBeforeTheHinge())
+        cases.append(("the release has no helper", noHelper.0, .normal))
+        let recovery = model(screen: ScreenFixtures.innerTurnedBeforeTheHinge())
+        cases.append(("a recovery start", recovery.0, .recovery))
+        for (name, model, mode) in cases {
+            model.sceneReadingBound = long
+            model.hingeReportBound = long
+            #expect(!model.edgesBootAwaitsScene(for: mode), "\(name)")
+            let began = ContinuousClock.now
+            await model.awaitSceneReading(for: mode)
+            #expect(ContinuousClock.now - began < .seconds(1), "\(name)")
+        }
+    }
+
     @Test func aStartTheLaunchHasNoReadingForIsNotWaitedForOnAPersonsStart() throws {
         // A person's start is a tap on Home after the first layout: the reading is here, and `start` is told at once.
         let (model, driver) = model()
@@ -545,6 +653,133 @@ final class EdgesBootStartTests {
         let bounded = GuestInputCoordinateSpace.boundedDisplaySize(CGSize(width: rig.size.height, height: rig.size.width))
         let expected = EdgesBootValue.value(for: held, width: Int(bounded.width.rounded(.down)), height: Int(bounded.height.rounded(.down)))
         #expect(rig.values.all == [expected], "the size it ends at is handed on once the resize is over")
+        await finish(rig)
+    }
+
+    // MARK: Android going down
+
+    /// The guest's shell as it is while Android powers off: every command is parked, and fails once `open` says its
+    /// adb is gone. What the runtime asked of it is counted by kind.
+    @MainActor private final class DyingShell {
+        private let gate = EdgesRuntimeTests.Gate()
+        private(set) var exchanges = 0
+        private(set) var rotations = 0
+        func shell(_ command: String, _ limit: Duration) async throws -> ShellResult {
+            if command.contains(EdgesProtocol.requestKey) { exchanges += 1 } else { rotations += 1 }
+            await gate.wait()
+            throw CancellationError()
+        }
+        func open() { gate.open() }
+    }
+
+    /// What init prints on the console for a power-off it accepted: the request, then the record that it began the
+    /// shutdown.
+    private static let powerctl = Data("""
+        [  127.889770][   T84] init: Received sys.powerctl='shutdown,' from pid: 571 (system_server)
+        [  127.890463][    T1] init: Got shutdown_command 'shutdown,' Calling HandlePowerctlMessage()
+        [  127.890594][    T1] init: Clear action queue and start shutdown trigger
+
+        """.utf8)
+
+    /// What it prints for a request it refuses: a shell may write the property, and init has no userspace reboot.
+    private static let refusedPowerctl = Data("""
+        [  127.889770][   T84] init: Received sys.powerctl='reboot,userspace' from pid: 571 (sh)
+        [  127.889900][   T84] init: Unable to set property 'sys.powerctl' from uid:2000 gid:2000 pid:571: \
+        Userspace reboot is deprecated.
+
+        """.utf8)
+
+    /// A run whose Android has completed its boot, so that the first exchange and the display's rotation wait for
+    /// `shell`; `sink` is its console.
+    private func completedBoot(_ rig: RuntimeRig, _ shell: DyingShell) async throws -> ConsoleSink {
+        rig.runtime.runtimeShellOverride = { command, limit in try await shell.shell(command, limit) }
+        try await startAndRun(rig)
+        let sink = rig.runtime.makeConsoleSink()
+        rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        try #require(
+            await eventually { shell.exchanges == 1 && shell.rotations == 1 },
+            "the exchange after boot and the rotation are in flight")
+        return sink
+    }
+
+    @Test func anExchangeThatAndroidsPowerOffOvertakesRaisesNoNoticeAndShrinksNothing() async throws {
+        let rig = try runtimeRig()
+        let shell = DyingShell()
+        let sink = try await completedBoot(rig, shell)
+        #expect(rig.model.edgesLink.sending != nil, "the exchange after boot is in flight")
+        // init receives the power-off, its adb goes, and the exchange fails with it.
+        sink.feed(Self.powerctl)
+        #expect(rig.model.edgesLink.sending == nil, "the exchange in flight is let go")
+        shell.open()
+        // The application comes to the front while Android is going down.
+        rig.runtime.edges.foreground()
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(shell.exchanges == 1, "nothing more is asked of Android")
+        #expect(!rig.model.edgesNoticeShowing && rig.model.edgesLink.outcome == .boot, "no fallback is recorded")
+        #expect(rig.model.guestAreaKind == .whole, "the guest keeps the area it had")
+        await finish(rig)
+    }
+
+    @Test func aRestartInPlaceThatAndroidsPowerOffOvertookAnExchangeOfIsStillToldTheShapeItHeld() async throws {
+        let rig = try runtimeRig()
+        let shell = DyingShell()
+        let sink = try await completedBoot(rig, shell)
+        let held = try #require(rig.model.edgesLink.held)
+        sink.feed(Self.powerctl)
+        shell.open()
+        rig.runtime.edges.foreground()
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(!rig.values.all.contains { $0 == nil }, "nothing is forgotten for the next boot: \(rig.values.all)")
+        rig.runtime.guestRestarted(.began(restart: 1))
+        #expect(rig.model.edgesLink.outcome == .boot && rig.model.edgesLink.held == held, "the restart's boot is told it")
+        #expect(rig.model.edgesBootToldAtStart && rig.model.guestAreaKind == .whole)
+        // The restart's boot starts clean: its Android is asked once it is up.
+        #expect(!rig.runtime.androidIsGoingDown)
+        rig.runtime.reached([], bootCompleted: true, recoveryStarted: false)
+        #expect(await eventually { shell.exchanges == 2 }, "the next boot's exchange is sent")
+        await finish(rig)
+    }
+
+    @Test func aDisplayRotationThatAndroidsPowerOffOvertakesRaisesNoAlertAndIsNotAskedAgain() async throws {
+        let rig = try runtimeRig()
+        let shell = DyingShell()
+        let sink = try await completedBoot(rig, shell)
+        sink.feed(Self.powerctl)
+        shell.open()
+        // The scene changes and the application returns while Android is going down: nothing asks for the rotation.
+        rig.runtime.sceneGeometryDidChange()
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(rig.model.alert == nil, "no \"Display rotation unavailable\": \(String(describing: rig.model.alert?.title))")
+        #expect(shell.rotations == 1, "and nothing more is asked")
+        await finish(rig)
+    }
+
+    @Test func aPowerRequestThatInitRefusesLeavesTheLiveSessionAsking() async throws {
+        let rig = try runtimeRig()
+        let shell = DyingShell()
+        let sink = try await completedBoot(rig, shell)
+        sink.feed(Self.refusedPowerctl)
+        #expect(!rig.runtime.androidIsGoingDown && !rig.model.edgesLink.goingDown)
+        #expect(rig.model.edgesLink.sending != nil, "the exchange in flight is not let go")
+        // Android is still up, so what its shell does is its own: a failure now is a real one.
+        shell.open()
+        #expect(await eventually { rig.model.edgesLink.outcome == .failed }, "the failure is recorded")
+        #expect(rig.model.edgesNoticeShowing && rig.model.guestAreaKind == .safe, "and shown")
+        // A return is asked again: nothing latched for the session.
+        rig.runtime.edges.foreground()
+        #expect(await eventually { shell.exchanges == 2 }, "the session still asks")
+        await finish(rig)
+    }
+
+    @Test func aFailureBeforeAndroidsPowerOffKeepsItsNoticeInTheHostedRuntimeToo() async throws {
+        let rig = try runtimeRig()
+        let shell = DyingShell()
+        let sink = try await completedBoot(rig, shell)
+        shell.open()
+        #expect(await eventually { rig.model.edgesLink.outcome == .failed }, "the exchange failed while Android ran")
+        #expect(rig.model.edgesNoticeShowing)
+        sink.feed(Self.powerctl)
+        #expect(rig.model.edgesNoticeShowing && rig.model.edgesLink.outcome == .failed, "it stays announced")
         await finish(rig)
     }
 

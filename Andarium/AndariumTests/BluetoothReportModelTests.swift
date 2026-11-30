@@ -46,7 +46,9 @@ struct BluetoothReportModelTests {
         session.boot = 1
         session.streamsOpened = 2
         driver.bluetoothReport = BluetoothReport.entry(
-            .init(switchOn: true, authorization: .allowedAlways, releaseOffers: true, requested: true, session: session))
+            .init(
+                switchOn: true, authorization: .allowedAlways, releaseOffers: true, requested: true, session: session,
+                availability: .on))
         let named = try await entries(model, driver)
         let text = try #require(named["andarium/bluetooth.txt"])
         #expect(text.hasPrefix("bluetooth switch: on\n"))

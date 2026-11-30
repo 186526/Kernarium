@@ -23,7 +23,7 @@ struct BackgroundSectionTests {
 
     private func model(
         mediaBridge: Int? = nil, offered: Bool? = nil, background: BackgroundMode = .default,
-        pictureInPicture: Bool = false, modes: BackgroundModeAvailability = .on
+        pictureInPicture: Bool = false, modes: BackgroundModeAvailability? = nil
     ) -> (AppModel, StubDriver) {
         var host = host
         host.supportsPictureInPicture = pictureInPicture
@@ -38,9 +38,9 @@ struct BackgroundSectionTests {
         let driver = StubDriver(plan: .normal)
         model.driver = driver
         model.launchApplied = true
-        // The rows of the section run with the modes available, as a launch
-        // that states them has it; the rows of the modes off say so.
-        model.backgroundModes = modes
+        // The rows of the section run with the modes as a launch has them
+        // unless it turns them off; the rows of the modes off say so.
+        if let modes { model.backgroundModes = modes }
         if let offered { model.mediaPassthroughOffered = offered }
         return (model, driver)
     }
@@ -201,9 +201,9 @@ struct BackgroundSectionTests {
         #expect(driver.backgroundModeChanges == 0)
     }
 
-    // MARK: The modes are not available unless the launch says so
+    // MARK: The launch can turn the modes off
 
-    /// Every shipped build: Pause is the only mode, so Home has no Background
+    /// With the modes off Pause is the only mode, so Home has no Background
     /// section, whatever the image passes through, the device supports and the
     /// guest stored.
     @Test func withTheModesOffHomeHasNoBackgroundSection() async throws {
@@ -237,10 +237,11 @@ struct BackgroundSectionTests {
         }
     }
 
-    @Test func withTheModesOnTheSectionAndTheModesAreAsTheyWere() async throws {
+    @Test func byDefaultTheSectionAndTheModesAreOffered() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
-        let (model, _) = model(offered: true, pictureInPicture: true, modes: .on)
+        let (model, _) = model(offered: true, pictureInPicture: true)
+        #expect(model.backgroundModes == .on)
         #expect(model.backgroundOffer.modes == [.pause, .media, .pictureInPicture])
         #expect(model.backgroundModeInForce == .media)
         let section = try await read(model, expecting: "When you leave", in: lease)

@@ -41,7 +41,7 @@ struct LiveMediaGateTests {
 
     /// An application model on a real runtime over empty storage.
     private func rig(
-        background: BackgroundMode = .media, modes: BackgroundModeAvailability = .on, pictureInPicture: Bool = false
+        background: BackgroundMode = .media, modes: BackgroundModeAvailability? = nil, pictureInPicture: Bool = false
     ) throws -> Rig {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let systemDirectory = try #require(Bundle.main.resourceURL).appendingPathComponent(SystemFolder.name)
@@ -58,9 +58,9 @@ struct LiveMediaGateTests {
             system: SystemInfo(version: "17", release: "r2", kernel: "Linux", architecture: "arm64", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
         model.launchApplied = true
-        // The rows run with the modes available, as a launch that states
-        // them has it; the rows of the modes off say so.
-        model.backgroundModes = modes
+        // The rows run with the modes as a launch has them unless it turns
+        // them off; the rows of the modes off say so.
+        if let modes { model.backgroundModes = modes }
         let runtime = LiveRuntime(
             model: model, storage: storage, marker: PauseMarker(url: directory.appendingPathComponent("pause.json")))
         model.driver = runtime
@@ -145,7 +145,7 @@ struct LiveMediaGateTests {
         #expect(rig.runtime.effectiveBackgroundMode == .pause)
     }
 
-    /// The modes are not available unless the launch says so: a guest that
+    /// A launch can turn the modes off: a guest that
     /// stores each of the three choices has Pause in force on an image that
     /// passes media through and a device that shows a window, and Now Playing
     /// shows no card for the media that plays. The window is the next row's,
@@ -216,9 +216,10 @@ struct LiveMediaGateTests {
         #expect(window.currentController != nil, "the window is not armed with the modes on")
     }
 
-    @Test func withTheModesOnTheModeInForceIsTheStoredOneWhereItWorks() throws {
+    @Test func byDefaultTheModeInForceIsTheStoredOneWhereItWorks() throws {
         for stored in BackgroundMode.allCases {
-            let rig = try rig(background: stored, modes: .on, pictureInPicture: true)
+            let rig = try rig(background: stored, pictureInPicture: true)
+            #expect(rig.model.backgroundModes == .on)
             rig.model.mediaPassthroughOffered = true
             #expect(rig.runtime.effectiveBackgroundMode == stored, "\(stored)")
         }

@@ -76,7 +76,9 @@ struct CapabilitiesSectionTests {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let (offered, driver) = model(hapticsAvailable: true)
-        offered.bluetoothOffered = true
+        offered.bluetoothReleaseOffers = true
+        // The rows of Bluetooth LE run with the launch's value on, as a launch that states it has it.
+        offered.bluetoothLE = .on
         // A preview takes the access as given.
         offered.bluetoothAccess = .allowed
         let controller = try await host(offered, count: 5, in: lease)
@@ -99,7 +101,8 @@ struct CapabilitiesSectionTests {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let (simulated, _) = model(hapticsAvailable: false)
-        simulated.bluetoothOffered = true
+        simulated.bluetoothReleaseOffers = true
+        simulated.bluetoothLE = .on
         simulated.bluetoothAccess = .unavailable
         let controller = try await host(simulated, count: 4, in: lease)
         let bluetooth = try #require(switches(in: controller.view).last)
