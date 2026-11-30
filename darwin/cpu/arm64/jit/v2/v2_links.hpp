@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include "cpu/arm64/jit/v2/v2_indirect.hpp"
+#include "cpu/arm64/jit/v2/v2_patch_table.hpp"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace uml::cpu::arm64::jit::v2 {
+
+/*
+ * What an executor keeps of the links between its v2 units: the table of
+ * patched sites and active units, the table of indirect targets, and how the
+ * last dispatch left. Units leave through the exit that names its site or its
+ * indirect miss (v2_trampolines.S), and the dispatcher that runs the unit of
+ * the target next links the site or trains the table, if the run is the one
+ * the exit led to.
+ */
+struct PendingLink final {
+	bool valid{};
+	/* The site the unit left through (a patch word of `source`), or none. */
+	const void *site{};
+	UnitId source{};
+	/* The unit left through an indirect branch's miss. */
+	bool indirect{};
+	/* The next dispatch this is for: the target, the run it left, and the
+	 * state its links are valid in. */
+	std::uint64_t target_key{};
+	const void *cpu{};
+	unsigned long generation{};
+	std::uint64_t code_changes{};
+	std::uint64_t epoch{};
+	unsigned context{};
+	/* What the dispatch that led here set up, and its tag. */
+	std::uint8_t setup{};
+	std::uint64_t tag_bits{};
+};
+
+struct LinkState final {
+	LinkState(std::size_t units, std::size_t edges, const void *base)
+		: patches{units, edges, base}
+	{
+	}
+
+	PatchTable patches;
+	IndirectTable indirect;
+	PendingLink pending;
+	/* The table of edges was full: the dispatcher recycles the cache before it
+	 * enters another unit. */
+	bool reset_pending{};
+	/* The tag and requirements of the dispatch that is running. */
+	std::uint8_t setup{};
+	std::uint64_t tag_bits{};
+
+	/* Forgets every unit, edge and entry, with no write: the arena's code
+	 * goes with them. */
+	void reset() noexcept
+	{
+		patches.reset();
+		indirect.clear();
+		pending = {};
+		reset_pending = false;
+		setup = 0;
+		tag_bits = 0;
+	}
+};
+
+} // namespace uml::cpu::arm64::jit::v2

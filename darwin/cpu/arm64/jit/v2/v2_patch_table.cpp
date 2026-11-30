@@ -325,7 +325,7 @@ void PatchTable::reset() noexcept
 	edge_live_ = 0;
 	free_edges_ = 0;
 	for (auto &context : contexts_)
-		context.head = no_unit;
+		context = {};
 }
 
 std::size_t PatchTable::active_count(unsigned context) const noexcept

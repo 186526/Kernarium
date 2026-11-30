@@ -167,14 +167,23 @@ public:
 	/* What the executor remembers of a context between two dispatches (the
 	 * epoch and code changes it was brought to). */
 	struct Context final {
+		/* The epoch units are active in, drawn from new_epoch() at each
+		 * wipe; zero before the context first is brought up to date. */
 		std::uint64_t epoch{};
+		/* The executor's own link epoch the context was brought up to date
+		 * for, and the guest code changes it was brought to. */
+		std::uint64_t owner_epoch{};
 		std::uint64_t code_changes{};
-		/* The tag of the context in the indirect table, counted from one,
-		 * and the round of tags it was drawn in. */
-		std::uint16_t tag{};
+		/* The tags of the context in the indirect table, one for each set
+		 * of requirements a dispatch can set up, counted from one (zero:
+		 * none drawn), and the round of tags they were drawn in. */
+		std::array<std::uint16_t, 8> tags{};
 		std::uint32_t round{};
 		UnitId head{};
 	};
+	/* A number no earlier epoch had, for the context a wipe has just
+	 * emptied. */
+	[[nodiscard]] std::uint64_t new_epoch() noexcept { return ++epochs_; }
 	[[nodiscard]] Context &context(unsigned index) noexcept
 	{
 		return contexts_[index];
@@ -246,6 +255,7 @@ private:
 	std::size_t edge_used_{};
 	std::size_t edge_live_{};
 	std::uint32_t free_edges_{};
+	std::uint64_t epochs_{};
 	std::unique_ptr<Unit[]> units_;
 	std::unique_ptr<Edge[]> edges_;
 	std::array<Context, patch_context_count> contexts_{};

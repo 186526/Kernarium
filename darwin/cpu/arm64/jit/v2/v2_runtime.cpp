@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 
+#include "cpu/arm64/jit/v2/v2_links.hpp"
+
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
 #include "uml_darwin_guest.h"
 
@@ -27,6 +29,8 @@ enum Layout : std::size_t {
 	layout_illegal,
 	layout_breakpoint,
 	layout_memory_slow,
+	layout_link,
+	layout_indirect,
 };
 
 [[nodiscard]] bool exit_slot(Event event, std::size_t &slot) noexcept
@@ -75,6 +79,16 @@ std::uint32_t thunk_exit_offset(Event event) noexcept
 std::uint32_t thunk_memory_slow_offset() noexcept
 {
 	return uml_arm64_jit_v2_thunk_layout[layout_memory_slow];
+}
+
+std::uint32_t thunk_link_offset() noexcept
+{
+	return uml_arm64_jit_v2_thunk_layout[layout_link];
+}
+
+std::uint32_t thunk_indirect_offset() noexcept
+{
+	return uml_arm64_jit_v2_thunk_layout[layout_indirect];
 }
 
 bool SiteTable::reserve_more(std::size_t count) noexcept
@@ -199,6 +213,8 @@ RuntimeContext::RuntimeContext(std::size_t site_capacity) noexcept
 	: entries{&refill, &terminal}, sites{site_capacity}
 {
 }
+
+RuntimeContext::~RuntimeContext() = default;
 
 Installed install(jit::detail::ExecutableArena &arena,
 		  std::span<std::uint32_t> words,

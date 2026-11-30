@@ -2,10 +2,13 @@
 /*
  * The link table of the v2 backend (v2_patch_table.hpp) on words in plain
  * memory: when a link is made, what a retirement and a wipe restore, and that
- * a retired unit is never written to. The rows that run the patched code are
- * in the executor's rows (arm64_jit_v2_chain_tests.cpp).
+ * a retired unit is never written to; and the table of indirect targets
+ * (v2_indirect.hpp): what an entry names, which a retirement clears and when
+ * the tags run out. The rows that run the patched code are in the executor's
+ * rows (arm64_jit_v2_chain_tests.cpp).
  */
 #include "jit_test_support.hpp"
+#include "cpu/arm64/jit/v2/v2_indirect.hpp"
 #include "cpu/arm64/jit/v2/v2_patch_table.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 
@@ -370,6 +373,136 @@ void a_reset_forgets_the_lists_and_the_edges()
 		table.out_edges(c) == 0);
 }
 
+
+/* An entry holds the target with the tag, the unit's entry and its owner; a
+ * target no probe can match is not trained. */
+void an_indirect_entry_names_its_target_under_the_tag_of_its_dispatch()
+{
+	v2::IndirectTable table;
+	const std::uint64_t tag = v2::indirect_tag_bits(5, 4);
+	require(tag == ((std::uint64_t{5} << 51U) | (std::uint64_t{4} << 48U)));
+	const std::uint64_t target = 0x4000'1234 & ~std::uint64_t{3};
+	const char host = 0;
+	require(table.train(target, tag, &host, 3));
+	const auto &entry = table.entries()[v2::IndirectTable::index_of(target)];
+	require(entry.key == (target | tag));
+	require(entry.entry == reinterpret_cast<std::uint64_t>(&host));
+	/* No entry of a probe can hold these: a bit above 47 (the probe misses
+	 * for it before it indexes), a target that is not a word's, a zero tag
+	 * (which a cleared entry would match), no entry and no owner. */
+	require(!table.train(target | (std::uint64_t{1} << 48U), tag, &host, 3));
+	require(!table.train(target | 2U, tag, &host, 3));
+	require(!table.train(target, 0, &host, 3));
+	require(!table.train(target, tag, nullptr, 3));
+	require(!table.train(target, tag, &host, v2::no_unit));
+	/* Another tag is another key. */
+	const auto other = v2::indirect_tag_bits(6, 4);
+	require(table.train(target, other, &host, 3));
+	require(table.entries()[v2::IndirectTable::index_of(target)].key ==
+		(target | other));
+}
+
+bool is_dead_unit(const void *self, UnitId unit) noexcept
+{
+	return unit == *static_cast<const UnitId *>(self);
+}
+
+/* A ranged retirement clears the entries its units own and no others. */
+void a_retirement_clears_the_entries_the_retired_unit_owned()
+{
+	v2::IndirectTable table;
+	const auto tag = v2::indirect_tag_bits(1, 0);
+	const char host = 0;
+	require(table.train(0x1000, tag, &host, 1));
+	require(table.train(0x1004, tag, &host, 2));
+	require(table.train(0x1008, tag, &host, 2));
+	const UnitId dead = 2;
+	require(table.clear_dead(&is_dead_unit, &dead) == 2);
+	require(table.entries()[v2::IndirectTable::index_of(0x1000)].key != 0);
+	require(table.entries()[v2::IndirectTable::index_of(0x1004)].key == 0 &&
+		table.entries()[v2::IndirectTable::index_of(0x1004)].entry == 0);
+	require(table.entries()[v2::IndirectTable::index_of(0x1008)].key == 0);
+	/* Nothing is left to clear, and the entry of the live owner stays. */
+	require(table.clear_dead(&is_dead_unit, &dead) == 0);
+	require(table.entries()[v2::IndirectTable::index_of(0x1000)].key != 0);
+}
+
+/* More entries than the list holds set overflow, and the next retirement
+ * looks at every entry: the one of the 1,025th target is the retired
+ * unit's. */
+void a_list_that_overflowed_is_cleared_from_every_entry()
+{
+	v2::IndirectTable table;
+	const auto tag = v2::indirect_tag_bits(1, 0);
+	const char host = 0;
+	for (std::size_t index = 0; index < v2::indirect_dirty_capacity; ++index)
+		require(table.train(4U * (index + 1U), tag, &host, 1));
+	require(!table.overflowed() && table.listed() == v2::indirect_dirty_capacity);
+	const std::uint64_t last = 4U * (v2::indirect_dirty_capacity + 1U);
+	require(table.train(last, tag, &host, 9));
+	require(table.overflowed());
+	/* Training the same index again lists nothing more. */
+	require(table.train(last, tag, &host, 9));
+	require(table.listed() == v2::indirect_dirty_capacity);
+	const UnitId dead = 9;
+	require(table.clear_dead(&is_dead_unit, &dead) == 1);
+	require(table.entries()[v2::IndirectTable::index_of(last)].key == 0);
+	/* A whole clear forgets the overflow. */
+	table.clear();
+	require(!table.overflowed() && table.listed() == 0);
+	require(table.entries()[v2::IndirectTable::index_of(4)].key == 0);
+}
+
+/* A context draws one tag for each set of requirements, and a tag is never
+ * zero. A wipe takes them: the next dispatch has tags no key of the old ones
+ * carries. */
+void a_wipe_gives_the_context_tags_no_old_entry_carries()
+{
+	v2::IndirectTable table;
+	v2::PatchTable::Context context;
+	const auto first = table.tag_for(context, 0);
+	const auto other = table.tag_for(context, 3);
+	require(first != 0 && other != 0 && first != other);
+	require(table.tag_for(context, 0) == first);
+	v2::IndirectTable::drop_tags(context);
+	const auto second = table.tag_for(context, 0);
+	require(second != first && second != other);
+}
+
+/* When the 13-bit counter has run out the table is cleared whole and every
+ * context takes tags again: no tag value names two contexts. */
+void the_tags_running_out_clears_the_table_and_starts_a_round()
+{
+	v2::IndirectTable table;
+	std::vector<v2::PatchTable::Context> contexts(1100);
+	const char host = 0;
+	require(table.train(0x2000, v2::indirect_tag_bits(1, 0), &host, 1));
+	const auto round = table.round();
+	std::size_t drawn = 0;
+	/* Each context draws up to eight tags; stop short of the last. */
+	for (auto &context : contexts) {
+		for (unsigned needs = 0; needs < 8; ++needs) {
+			if (drawn == v2::indirect_tag_limit)
+				break;
+			require(table.tag_for(context, needs) != 0);
+			++drawn;
+		}
+	}
+	require(drawn == v2::indirect_tag_limit && table.round() == round);
+	require(table.entries()[v2::IndirectTable::index_of(0x2000)].key != 0);
+	const auto before = contexts[0].tags[0];
+	/* The next draw has none to give. */
+	v2::PatchTable::Context late;
+	const auto tag = table.tag_for(late, 0);
+	require(tag == 1 && table.round() == round + 1);
+	require(table.entries()[v2::IndirectTable::index_of(0x2000)].key == 0);
+	/* A context of the earlier round draws again, and gets another value than
+	 * it had. */
+	const auto again = table.tag_for(contexts[0], 0);
+	require(contexts[0].round == table.round() && again != before &&
+		again != tag);
+}
+
 const char *current_row = "";
 
 void report_row(int)
@@ -412,6 +545,11 @@ int main(int argc, char **argv)
 	ROW(a_target_beyond_the_reach_of_b_stays_unlinked);
 	ROW(a_unit_is_found_by_an_address_in_its_code);
 	ROW(a_reset_forgets_the_lists_and_the_edges);
+	ROW(an_indirect_entry_names_its_target_under_the_tag_of_its_dispatch);
+	ROW(a_retirement_clears_the_entries_the_retired_unit_owned);
+	ROW(a_list_that_overflowed_is_cleared_from_every_entry);
+	ROW(a_wipe_gives_the_context_tags_no_old_entry_carries);
+	ROW(the_tags_running_out_clears_the_table_and_starts_a_round);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

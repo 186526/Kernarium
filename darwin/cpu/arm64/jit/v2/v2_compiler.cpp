@@ -356,9 +356,9 @@ void lower_conditional_exits(UnitBuilder &unit, std::uint32_t native,
 			     std::uint64_t pc, std::uint64_t target) noexcept
 {
 	const auto taken = unit.emit_forward(native, kind);
-	unit.exit(ExitKind::end, index, pc + 4U);
+	unit.link_exit(ExitKind::end, index, pc + 4U);
 	unit.bind_forward(taken);
-	unit.exit(ExitKind::conditional, index, target);
+	unit.link_exit(ExitKind::conditional, index, target);
 }
 
 void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
@@ -373,7 +373,7 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 				     detail::sign_extend(word & 0x03ff'ffffU, 26) * 4);
 		if (decoded.kind == Kind::branch_link)
 			unit.load_constant(30, pc + 4U);
-		unit.exit(ExitKind::end, index, target);
+		unit.link_exit(ExitKind::end, index, target);
 		return;
 	}
 	case Kind::branch_conditional: {
@@ -407,7 +407,17 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::branch_register:
 	case Kind::branch_register_link: {
 		const unsigned rn = (word >> 5) & 31U;
-		/* The target is read before BLR writes the link register. */
+		const bool links = decoded.kind == Kind::branch_register_link;
+		/* A target in a host register that BLR leaves alone is probed in
+		 * the table of indirect targets, in place; any other is moved to
+		 * scratch0 first (it is read before BLR writes the link register)
+		 * and left to the dispatcher. */
+		if (guest_in_host(rn) && !(links && rn == 30U)) {
+			if (links)
+				unit.load_constant(30, pc + 4U);
+			unit.exit_indirect(ExitKind::end, index, rn);
+			return;
+		}
 		if (rn == 31U)
 			unit.emit(encode::move_x(scratch0, 31));
 		else if (is_virtual(rn))
@@ -508,9 +518,9 @@ void lower_unit(UnitBuilder &unit,
 		}
 	}
 	if (!ended)
-		unit.exit(ExitKind::end,
-			  static_cast<std::uint32_t>(words.size() - 1),
-			  unit.pc() + 4U * words.size());
+		unit.link_exit(ExitKind::end,
+			       static_cast<std::uint32_t>(words.size() - 1),
+			       unit.pc() + 4U * words.size());
 	unit.finish();
 }
 
