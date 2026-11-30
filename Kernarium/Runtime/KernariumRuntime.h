@@ -9,8 +9,10 @@
  * a request for the JIT, which 51 no longer does (KERNARIUM_RUNTIME_ENGINE_);
  * 52 adds hold_gpu_when_idle at the end of the table; 53 adds
  * android_display_edges to the boot request and set_android_display_edges at
- * the end of the table; 54 adds set_background_qos at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 54U
+ * the end of the table; 54 adds set_background_qos at the end of the table;
+ * 55 adds set_audio_media_paused at the end of the table; 56 adds
+ * read_gpu_waiters at the end of the table. */
+#define KERNARIUM_RUNTIME_API_VERSION 56U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -815,6 +817,51 @@ typedef struct kernarium_runtime_graphics_memory {
 typedef int (*kernarium_runtime_read_graphics_memory_function)(
     kernarium_runtime_graphics_memory* memory);
 
+/* How many processes one reading of the guest processes that wait on a held
+ * GPU carries, and the room for a process's command name (the guest kernel's,
+ * at most 15 characters). */
+#define KERNARIUM_RUNTIME_GPU_WAITERS 16U
+#define KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES 16U
+
+/* One guest process with a GPU request waiting behind the held gate. */
+typedef struct kernarium_runtime_gpu_waiter {
+    /* The guest process, as its kernel numbers it; never 0. */
+    uint32_t pid;
+    /* Its command name as the guest kernel gave it when the process made its
+     * graphics context, truncated and null-terminated. It is data the guest
+     * chose: a caller compares it and puts it in no command or format. */
+    char command[KERNARIUM_RUNTIME_GPU_WAITER_COMMAND_BYTES];
+} kernarium_runtime_gpu_waiter;
+
+/* The guest processes that wait on the GPU the application holds. The caller
+ * sets struct_size; the rest is the answer. */
+typedef struct kernarium_runtime_gpu_waiters {
+    /* Set by the caller to sizeof the structure. */
+    uint32_t struct_size;
+    /* 1 while the guest's GPU requests are held (set_gpu_hold, and the hold of
+     * hold_gpu_when_idle once it has landed), 0 otherwise. */
+    uint32_t held;
+    /* How many entries of `waiters` are filled: 0 when the gate is open. */
+    uint32_t count;
+    uint32_t reserved;
+    kernarium_runtime_gpu_waiter waiters[KERNARIUM_RUNTIME_GPU_WAITERS];
+} kernarium_runtime_gpu_waiters;
+/* Fills `waiters` with the guest processes that have a request left waiting
+ * behind the held gate (runtime API 56): the owners, as the guest kernel names
+ * the process of each graphics context (the guest kernel's process naming; a
+ * kernel without it names none), of the contexts whose requests the gate did
+ * not answer, each process once, at most KERNARIUM_RUNTIME_GPU_WAITERS of them
+ * in the order they began to wait. A request the gate kept (answered and left
+ * to run at the release) does not count, a context that the guest destroyed
+ * while the gate was held no longer does, and the set is empty from the
+ * release, and when the guest's connection ends, until the next hold. Returns
+ * 0, -ENODEV with no guest running or before its GPU starts, or -EINVAL for a
+ * null or short structure. It reads small tables; it may wait for a hold that
+ * is being taken (the call that takes it holds the runtime's GPU mutex while
+ * the guest's requests quiet), so any thread but the main one. */
+typedef int (*kernarium_runtime_read_gpu_waiters_function)(
+    kernarium_runtime_gpu_waiters* waiters);
+
 typedef struct kernarium_runtime_guest_memory {
     /* Set by the caller to sizeof the structure. */
     uint32_t struct_size;
@@ -1374,6 +1421,21 @@ enum {
  * the microphone through set_microphone. */
 typedef int (*kernarium_runtime_set_audio_background_function)(int mode);
 
+/* Says whether the media session the application keeps for the guest is paused
+ * (nonzero), or plays or is gone (zero), and returns 0 (runtime API 55). It is
+ * a level like the mode, which applies on the sound thread, which it wakes; the
+ * process starts with it off. While the mode is media and the level is on, an
+ * output on iOS that has been given digital silence for 150 ms (and for as long
+ * as the stream's whole buffer and the output's latency) pauses its engine, so
+ * that the system sees the output stop, and keeps the audio session. The
+ * guest's periods keep completing at the rate the output would have kept, and
+ * the engine starts again, off the sound thread, at the first period that is
+ * not silent and when the level goes off, the mode leaves media, or the host
+ * holds the guest. Nothing else the output does depends on it, and the output
+ * on macOS never rests. The application clears it when the media session plays,
+ * ends or is gone, and when the guest is quiesced. */
+typedef int (*kernarium_runtime_set_audio_media_paused_function)(int paused);
+
 /* The value (runtime API 53) that every restart of the run carries as
  * androidboot.kernarium.edges, in the grammar of
  * kernarium_runtime_boot.android_display_edges; null or an empty string says
@@ -1449,6 +1511,8 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_set_android_display_edges_function
         set_android_display_edges;
     kernarium_runtime_set_background_qos_function set_background_qos;
+    kernarium_runtime_set_audio_media_paused_function set_audio_media_paused;
+    kernarium_runtime_read_gpu_waiters_function read_gpu_waiters;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

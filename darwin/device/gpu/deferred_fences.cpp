@@ -128,8 +128,9 @@ std::size_t DeferredFences::completeAll()
     if (completed != 0) {
         std::fprintf(
             stderr,
-            "GPU guest ended with %zu fences pending and the host's GPU "
-            "kept from it: completing them without the renderer\n",
+            "GPU request gate closed with %zu fences pending and the host's "
+            "GPU kept from the guest: completing them without the "
+            "renderer\n",
             completed);
     }
     return completed;

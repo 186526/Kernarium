@@ -4,12 +4,14 @@
 #include "../../platform/descriptor.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <span>
 #include <utility>
 
 namespace uml::gpu {
@@ -20,7 +22,9 @@ namespace uml::gpu {
  * Closing the gate does not touch the guest's rings: a request that arrives
  * while it is closed stays in its ring, unconsumed, whatever the ring's
  * enabled state does meanwhile, and runs in arrival order once the gate
- * opens. A guest that suspends and resumes while the gate is closed finds
+ * opens, unless the device parks what it does not answer
+ * (VhostUserDevice::parksRequestsWhileHeld), which the server then keeps in
+ * the same order. A guest that suspends and resumes while the gate is closed finds
  * every request it queued still waiting. Only the device calls the server
  * makes for a request, and for the device's own event source (its timers), are
  * gated: the server leaves that source unread, a deferred request completing
@@ -48,8 +52,16 @@ namespace uml::gpu {
  * time, which a timer that fires every so often would otherwise push to the
  * limit.
  *
- * The server runs one thread; hold(), release(), discard() and
- * returnToHold() are for any other. */
+ * The gate also keeps who is waiting: the requesters (the device's own number
+ * for whoever sent it, which for the GPU is a context) with a request that the
+ * closed gate left unanswered. The server notes them as it offers each request
+ * to the device, any thread reads them (`waiters`), and the set lasts as long
+ * as the closing: release(), discard(), returnToHold() and the end of the
+ * server's connection empty it. It is bounded (`maximumWaiters`), so a guest
+ * that makes many requesters cannot grow it.
+ *
+ * The server runs one thread; hold(), release(), discard(),
+ * returnToHold() and waiters() are for any other. */
 class RequestGate final {
 public:
     enum class State : std::uint8_t {
@@ -106,6 +118,7 @@ public:
         std::unique_lock lock(mutex_);
         if (state_.load(std::memory_order_relaxed) == State::open) {
             state_.store(State::held, std::memory_order_release);
+            announceHold();
             /* A holdWhenQuiet() that waits meanwhile has nothing left to
              * wait for. */
             if (quietWaiters_ != 0)
@@ -145,6 +158,7 @@ public:
         QuietHold result;
         const auto closed = [&](Quiet outcome) {
             state_.store(State::held, std::memory_order_release);
+            announceHold();
             if (quietWaiters_ > 1)
                 idle_.notify_all();
             result.outcome = outcome;
@@ -191,6 +205,7 @@ public:
     {
         {
             std::lock_guard lock(mutex_);
+            waiterCount_ = 0;
             if (state_.exchange(State::open, std::memory_order_acq_rel) ==
                 State::open) {
                 return;
@@ -214,6 +229,8 @@ public:
                 return true;
             case State::held:
                 state_.store(State::discarding, std::memory_order_release);
+                /* Nothing waits any more: each request is completed. */
+                waiterCount_ = 0;
                 break;
             }
         }
@@ -226,6 +243,7 @@ public:
     void returnToHold() noexcept
     {
         std::lock_guard lock(mutex_);
+        waiterCount_ = 0;
         if (state_.load(std::memory_order_relaxed) == State::discarding)
             state_.store(State::held, std::memory_order_release);
     }
@@ -244,6 +262,60 @@ public:
     [[nodiscard]] bool discarding() const noexcept
     {
         return state() == State::discarding;
+    }
+
+    /* The most requesters the gate names at once. A requester that would
+     * pass it is not named, which leaves the application that reads them with
+     * fewer to act on and changes nothing else. */
+    static constexpr std::size_t maximumWaiters = 64;
+
+    /* For the server: a request of `requester` (nonzero) waits behind the
+     * closed gate. Named only while the gate is closed and not discarding,
+     * so a gate that opened meanwhile keeps none. */
+    void noteWaiter(std::uint32_t requester) noexcept
+    {
+        if (requester == 0)
+            return;
+        std::lock_guard lock(mutex_);
+        if (state_.load(std::memory_order_relaxed) != State::held)
+            return;
+        const auto end = waiters_.begin() + static_cast<std::ptrdiff_t>(waiterCount_);
+        if (std::find(waiters_.begin(), end, requester) != end ||
+            waiterCount_ == waiters_.size())
+            return;
+        waiters_[waiterCount_++] = requester;
+    }
+
+    /* For the server: `requester` is gone (a context was destroyed), and
+     * nobody waits on its behalf. */
+    void forgetWaiter(std::uint32_t requester) noexcept
+    {
+        std::lock_guard lock(mutex_);
+        const auto end = waiters_.begin() + static_cast<std::ptrdiff_t>(waiterCount_);
+        const auto found = std::find(waiters_.begin(), end, requester);
+        if (found == end)
+            return;
+        std::copy(found + 1, end, found);
+        --waiterCount_;
+    }
+
+    /* For the server: its connection ended, or its device was reset, and what
+     * waited went with it. */
+    void clearWaiters() noexcept
+    {
+        std::lock_guard lock(mutex_);
+        waiterCount_ = 0;
+    }
+
+    /* Copies the requesters that wait now, in the order they were named, as
+     * many as `out` holds, and returns how many it wrote. None while the gate
+     * is open. Any thread. */
+    [[nodiscard]] std::size_t waiters(std::span<std::uint32_t> out) const noexcept
+    {
+        std::lock_guard lock(mutex_);
+        const auto count = std::min(waiterCount_, out.size());
+        std::copy_n(waiters_.begin(), count, out.begin());
+        return count;
     }
 
     /* A device call in progress. An entry that does not own the gate means
@@ -323,7 +395,24 @@ public:
             idle_.notify_all();
     }
 
-    /* A descriptor that polls readable after release() or discard(), until
+    /* For the server: whether the device asks to be told when the gate closes
+     * (VhostUserDevice::wantsHoldNotice), which wakes the server then. A gate
+     * that has not been asked wakes it only at release() and discard(). */
+    void noticeHolds(bool wanted) noexcept
+    {
+        noticeHolds_.store(wanted, std::memory_order_release);
+    }
+
+    /* How many times the gate has closed from open, which only grows: a server
+     * that has told its device of a closing sees a later one by the count,
+     * whatever the gate did between. */
+    [[nodiscard]] std::uint64_t holds() const noexcept
+    {
+        return holds_.load(std::memory_order_acquire);
+    }
+
+    /* A descriptor that polls readable after release() or discard(), and after
+     * a closing when the server asked for it (noticeHolds()), until
      * acknowledgeWake(). */
     [[nodiscard]] int wakeDescriptor() const noexcept
     {
@@ -333,6 +422,14 @@ public:
     void acknowledgeWake() const noexcept { (void)wake_.drain(); }
 
 private:
+    /* The gate has just closed from open, under the lock. */
+    void announceHold() noexcept
+    {
+        holds_.fetch_add(1, std::memory_order_acq_rel);
+        if (noticeHolds_.load(std::memory_order_acquire))
+            (void)wake_.notify();
+    }
+
     void leave(Activity activity) noexcept
     {
         {
@@ -345,9 +442,11 @@ private:
     }
 
     uml::platform::WakeSocket wake_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable idle_;
     std::atomic<State> state_ {State::open};
+    std::atomic<std::uint64_t> holds_ {};
+    std::atomic<bool> noticeHolds_ {false};
     unsigned active_ {};
     /* Requests the device deferred and has not completed (setOwed). */
     std::size_t owed_ {};
@@ -356,6 +455,10 @@ private:
     Clock::time_point lastEvent_ {};
     /* Calls of holdWhenQuiet() that are waiting. */
     unsigned quietWaiters_ {};
+    /* The requesters with a request waiting (noteWaiter), the first
+     * `waiterCount_` of the array, in the order they were named. */
+    std::array<std::uint32_t, maximumWaiters> waiters_ {};
+    std::size_t waiterCount_ {};
 };
 
 } // namespace uml::gpu

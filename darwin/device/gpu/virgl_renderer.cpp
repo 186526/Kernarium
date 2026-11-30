@@ -857,6 +857,42 @@ int VirglRenderer::transferResource(
             0));
 }
 
+int VirglRenderer::transferResourceFromBytes(
+    std::uint32_t resourceId,
+    std::uint32_t contextId,
+    std::uint32_t level,
+    std::uint32_t stride,
+    std::uint32_t layerStride,
+    const Box& box,
+    std::span<const std::uint8_t> bytes) noexcept
+{
+    noteContextActivity(contextId);
+    virgl_box transferBox {
+        .x = box.x,
+        .y = box.y,
+        .z = box.z,
+        .w = box.width,
+        .h = box.height,
+        .d = box.depth,
+    };
+    /* The renderer reads the transfer's source through the vector. */
+    iovec vector {
+        .iov_base = const_cast<std::uint8_t*>(bytes.data()),
+        .iov_len = bytes.size(),
+    };
+    return checkGlDispatchResult(
+        virgl_renderer_transfer_write_iov(
+            resourceId,
+            contextId,
+            static_cast<int>(level),
+            stride,
+            layerStride,
+            &transferBox,
+            0,
+            &vector,
+            1));
+}
+
 int VirglRenderer::readResourceRectangle(
     std::uint32_t resourceId,
     std::span<std::uint8_t> destination,

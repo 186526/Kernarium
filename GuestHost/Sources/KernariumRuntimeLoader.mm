@@ -493,7 +493,9 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
         api->jit_matches_prepared == nullptr ||
         api->hold_gpu_when_idle == nullptr ||
         api->set_android_display_edges == nullptr ||
-        api->set_background_qos == nullptr) {
+        api->set_background_qos == nullptr ||
+        api->set_audio_media_paused == nullptr ||
+        api->read_gpu_waiters == nullptr) {
         std::fputs("Kernarium: runtime API validation failed\n", stderr);
         return false;
     }
@@ -1211,6 +1213,12 @@ extern "C" int kernarium_runtime_loader_set_audio_background(int mode)
     return runtime == nullptr ? -ENODEV : runtime->set_audio_background(mode);
 }
 
+extern "C" int kernarium_runtime_loader_set_audio_media_paused(int paused)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->set_audio_media_paused(paused);
+}
+
 extern "C" int kernarium_runtime_loader_set_android_display_edges(const char* _Nullable value)
 {
     const kernarium_runtime_api* runtime = api();
@@ -1358,6 +1366,13 @@ extern "C" int kernarium_runtime_loader_read_graphics_memory(
 {
     const kernarium_runtime_api* runtime = api();
     return runtime == nullptr ? -ENODEV : runtime->read_graphics_memory(memory);
+}
+
+extern "C" int kernarium_runtime_loader_read_gpu_waiters(
+    kernarium_runtime_gpu_waiters* waiters)
+{
+    const kernarium_runtime_api* runtime = api();
+    return runtime == nullptr ? -ENODEV : runtime->read_gpu_waiters(waiters);
 }
 
 extern "C" int kernarium_runtime_loader_read_guest_memory(

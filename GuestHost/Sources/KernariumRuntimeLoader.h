@@ -100,6 +100,12 @@ int kernarium_runtime_loader_read_statistics(
  * answer, or -ENODEV when no runtime is loaded. */
 int kernarium_runtime_loader_read_graphics_memory(
     kernarium_runtime_graphics_memory* memory);
+/* The guest processes that wait on the held GPU; see
+ * kernarium_runtime_read_gpu_waiters_function (runtime API 56). Returns the
+ * runtime's answer, or -ENODEV when no runtime is loaded. It may wait for a
+ * hold that is being taken: not on the main thread. */
+int kernarium_runtime_loader_read_gpu_waiters(
+    kernarium_runtime_gpu_waiters* waiters);
 /* The guest kernel's own memory figures; see
  * kernarium_runtime_read_guest_memory_function. Returns the runtime's answer,
  * or -ENODEV when no runtime is loaded. Call it away from the main thread: it
@@ -457,6 +463,14 @@ int kernarium_runtime_loader_audio_activity(
  * call made before a runtime is selected is not kept: the caller repeats it
  * after the selection. */
 int kernarium_runtime_loader_set_audio_background(int mode);
+/* Says whether the media session the application keeps is paused (nonzero) or
+ * not (zero), so that the output rests its engine while the guest gives it
+ * only silence (runtime API 55; see
+ * kernarium_runtime_set_audio_media_paused_function). Returns 0, or -ENODEV
+ * when no runtime is loaded. The runtime keeps it for a guest that starts
+ * later, but a call made before a runtime is selected is not kept: the caller
+ * repeats it after the selection. */
+int kernarium_runtime_loader_set_audio_media_paused(int paused);
 /* Sets the value that every later boot of the run carries as the guest's
  * display edges argument (runtime API 53; see
  * kernarium_runtime_set_android_display_edges_function for the grammar); null or

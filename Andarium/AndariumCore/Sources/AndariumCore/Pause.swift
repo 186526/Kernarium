@@ -74,6 +74,19 @@ public protocol PauseEffects: SpacePauseEffects {
     func quiesceGuest(reason: String, until deadline: DispatchTime?)
 }
 
+/// Whether the guest can be asked something over adb (`PauseController.guestCanBeAsked`),
+/// readable from any thread: the freezer asks it off the main actor, where a
+/// hop to the controller could wait behind the main actor's own work. The
+/// controller sets it at every step.
+public final class GuestAskability: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    public var canBeAsked: Bool { lock.withLock { value } }
+
+    func set(_ canBeAsked: Bool) { lock.withLock { value = canBeAsked } }
+}
+
 /// Decides what happens to the guest at each lifecycle edge. A guest runs in
 /// the foreground only, except in the media mode (`BackgroundMode.media`)
 /// while Android's own media plays (`MediaRule`): then it keeps running with
@@ -134,6 +147,8 @@ public final class PauseController {
     /// or it runs behind its screen for media and no resume is under way. The
     /// media channel asks it for the media session while the media plays.
     public var guestCanBeAsked: Bool { machine.guestCanBeAsked }
+    /// `guestCanBeAsked`, as of the last step, readable off the main actor.
+    public nonisolated let askability = GuestAskability()
     /// The guest run now under way. The media channel reads it before it
     /// reads the guest and passes it back with what it read
     /// (`mediaSessionDidChange`), so that a frame of an earlier run, still on
@@ -173,6 +188,29 @@ public final class PauseController {
     /// no media (every edge then pauses the guest, as before the phase).
     private let media: MediaBackground?
     private var machine = BackgroundMediaMachine()
+    /// A hold of a guest that keeps running was watched for waiters to freeze
+    /// in this run: what it froze is thawed at every release, and forgotten
+    /// when the run ends. False for every run that never held its GPU for
+    /// media or a window: the controller then does nothing about freezing.
+    private var freezeOutstanding = false
+    /// A hold that keeps the guest running is being watched: its read loop
+    /// runs until the release, or until the guest stops being kept.
+    private var watchingHeldWaiters = false
+    /// A release is waiting for the guest to be asked: the thaw follows at the
+    /// first input that leaves it can be asked.
+    private var thawPending = false
+    /// A thaw was asked of the effects and has not ended. The release does not
+    /// wait for it: the wake key does, up to `HeldGPUFreezePolicy.thawWait`.
+    private var thawInFlight = false
+    /// Which run's thaw it is: the end of a run drops what it was waiting for,
+    /// and an answer that comes after must not touch the next run's.
+    private var thawEpoch = 0
+    /// The wake key is due and waits for the thaw to end, or for its bound.
+    private var keyWaitingForThaw = false
+    private var thawKeyHandle: (any PauseTimerHandle)?
+    /// The next try of a process that Android did not thaw, while the
+    /// application stays in front.
+    private var thawRetryHandle: (any PauseTimerHandle)?
     /// The timers the machine armed, by kind, with the token they were armed
     /// under: a callback delivered after its timer was withdrawn must not
     /// unregister the timer armed since.
@@ -201,12 +239,15 @@ public final class PauseController {
         self.runClock = runClock
         self.media = media
         space = SpacePauser(effects: effects, wait: spaceWait)
+        askability.set(machine.guestCanBeAsked)
     }
 
     /// What is held for the machine ends with the controller: no timer fires
     /// for it, no assertion keeps the process scheduled, and no retry waits
     /// for it.
     isolated deinit {
+        thawKeyHandle?.cancel()
+        thawRetryHandle?.cancel()
         for entry in timerHandles.values { entry.handle.cancel() }
         for handle in assertionHandles.values { handle.cancel() }
         answerSpaceRetries()
@@ -230,7 +271,11 @@ public final class PauseController {
     /// application left the foreground is paused at once, as at the edge.
     public func guestDidStart() { feed(.guestDidStart) }
 
-    public func guestDidEnd() { feed(.guestDidEnd) }
+    public func guestDidEnd() {
+        // The guest the processes were frozen in is gone: nothing to thaw.
+        forgetFrozenWaiters()
+        feed(.guestDidEnd)
+    }
 
     /// Focus is lost but the process runs on: storage is written back and
     /// the guest keeps running, because stalling a user about to come straight
@@ -299,6 +344,7 @@ public final class PauseController {
     /// needs fresh evidence within the grace period to be kept.
     public func guestDidRestart() {
         guard media != nil else { return }
+        forgetFrozenWaiters()
         feed(.guestDidRestart)
     }
 
@@ -452,6 +498,10 @@ public final class PauseController {
 
     private func step(_ input: BackgroundMediaMachine.Input, at now: Double) {
         let deadline = DispatchTime.now() + Self.edgeBudget
+        // The person leaves again while the wake key waits for a thaw: the key
+        // goes first, as it would have gone at the return, so that the sleep
+        // key that follows leaves the screen off.
+        if keyWaitingForThaw, case .didEnterBackground = input { sendWakeKey() }
         let wasAwake = machine.guestIsAwake
         let result = machine.handle(input, env: environment(for: input), at: now)
         var waited = false
@@ -460,6 +510,9 @@ public final class PauseController {
         }
         // The wait for the screen may have outlasted the sound window.
         if waited { queued.append((.look, media?.now() ?? 0)) }
+        thawIfReady()
+        stopWatchingIfNotKept()
+        askability.set(machine.guestCanBeAsked)
         // A completion the machine accepted that leaves the guest of this run
         // awake, and only that: one of an earlier run changes nothing, and a
         // guest that was awake already did not just wake.
@@ -472,21 +525,45 @@ public final class PauseController {
         case .armGPUHold(let seconds):
             media?.effects.armGuestGPUHold(after: seconds)
         case .pressPowerKey:
-            media?.effects.pressPowerKey()
+            // A thaw that waited for the guest is begun first, and the wake
+            // key waits for its end: a screen that wakes while a process still
+            // waits on the GPU shows nothing from it. Only the key that wakes
+            // the screen waits (the guest is back in front); the one that turns
+            // it off, as the application leaves, does not.
+            thawIfReady()
+            if thawInFlight, machine.inForeground, let media {
+                keyWaitingForThaw = true
+                thawKeyHandle?.cancel()
+                thawKeyHandle = media.timers.schedule(after: HeldGPUFreezePolicy.thawWait.timeInterval) { [weak self] in
+                    self?.thawKeyBoundReached()
+                }
+            } else {
+                media?.effects.pressPowerKey()
+            }
         case .waitDisplayOff:
             let limit = min(deadline, DispatchTime.now() + .milliseconds(1500))
             _ = media?.effects.waitForGuestDisplayOff(until: limit)
             return true
         case .holdGPU:
             effects.holdGuestGPU()
+            watchHeldWaitersIfKept()
         case .holdGPUWhenIdle(let quiet):
             if let media {
                 media.effects.holdGuestGPUWhenIdle(quiet: quiet)
+                watchHeldWaitersIfKept()
             } else {
                 effects.holdGuestGPU()
             }
         case .releaseGPU:
             effects.releaseGuestGPU()
+            watchingHeldWaiters = false
+            // Before anything else of the return, the wake key above all:
+            // the hold ends here, and what waited on the GPU is thawed as soon
+            // as the gate is open, without the main actor waiting for it.
+            if freezeOutstanding, media?.effects.releaseHeldGPUWaiters() == true {
+                thawPending = true
+                thawIfReady()
+            }
         case .flush(let wait):
             effects.flushGuest(until: wait ? deadline : nil)
         case .quiesce(let reason, let wait):
@@ -526,6 +603,8 @@ public final class PauseController {
             media?.effects.setMicrophoneClosed(closed)
         case .setAudio(let mode):
             media?.effects.setAudioBackground(mode)
+        case .setMediaPaused(let paused):
+            media?.effects.setMediaSessionPaused(paused)
         case .dispatch(let op, let package):
             media?.effects.dispatchMedia(op, package: package)
         case .stopWindow:
@@ -559,6 +638,98 @@ public final class PauseController {
             timerHandles.removeValue(forKey: kind)?.handle.cancel()
         }
         return false
+    }
+
+    /// A hold that keeps the guest running is watched for the processes that
+    /// wait on it: frozen until the release. A hold of a paused guest is not.
+    private func watchHeldWaitersIfKept() {
+        guard keepsGuestRunning, let media else { return }
+        freezeOutstanding = true
+        watchingHeldWaiters = true
+        media.effects.watchHeldGPUWaiters()
+    }
+
+    /// The media ended and the guest is paused behind the GPU that is still
+    /// held: nobody reads the waiters any more, and what is frozen stays
+    /// booked for the release.
+    private func stopWatchingIfNotKept() {
+        guard watchingHeldWaiters, !keepsGuestRunning else { return }
+        watchingHeldWaiters = false
+        media?.effects.stopWatchingHeldGPUWaiters()
+    }
+
+    /// Starts the thaw that a release asked for, once the guest can be asked
+    /// something. One thaw runs at a time: a release that comes while it runs
+    /// is thawed when it ends.
+    private func thawIfReady() {
+        guard thawPending, !thawInFlight, machine.guestCanBeAsked, let media else { return }
+        thawPending = false
+        thawRetryHandle?.cancel()
+        thawRetryHandle = nil
+        thawInFlight = true
+        let epoch = thawEpoch
+        media.effects.thawHeldGPUWaiters { [weak self] stillFrozen in
+            self?.thawFinished(stillFrozen: stillFrozen, epoch: epoch)
+        }
+    }
+
+    /// The thaw ended, with `stillFrozen` processes that Android did not
+    /// thaw: a release that waited for it is thawed, the wake key goes once no
+    /// thaw runs (the key follows the last of them, or its own bound), and
+    /// what stayed frozen is tried again after an interval.
+    private func thawFinished(stillFrozen: Int, epoch: Int) {
+        guard epoch == thawEpoch else { return }
+        thawInFlight = false
+        let followed = thawPending
+        if followed { thawIfReady() }
+        if keyWaitingForThaw, !thawInFlight { sendWakeKey() }
+        if !followed, stillFrozen > 0 { armThawRetry() }
+    }
+
+    private func sendWakeKey() {
+        keyWaitingForThaw = false
+        thawKeyHandle?.cancel()
+        thawKeyHandle = nil
+        media?.effects.pressPowerKey()
+    }
+
+    /// The thaw is not over at its bound: the key goes without it.
+    private func thawKeyBoundReached() {
+        thawKeyHandle = nil
+        guard keyWaitingForThaw else { return }
+        sendWakeKey()
+    }
+
+    private func armThawRetry() {
+        guard freezeOutstanding, let media else { return }
+        thawRetryHandle?.cancel()
+        thawRetryHandle = media.timers.schedule(after: HeldGPUFreezePolicy.thawRetryInterval.timeInterval) { [weak self] in
+            self?.thawRetryFired()
+        }
+    }
+
+    /// A process that Android did not thaw is tried again: now if the guest
+    /// can be asked, or when it can be.
+    private func thawRetryFired() {
+        thawRetryHandle = nil
+        guard freezeOutstanding else { return }
+        thawPending = true
+        thawIfReady()
+    }
+
+    private func forgetFrozenWaiters() {
+        guard freezeOutstanding else { return }
+        freezeOutstanding = false
+        watchingHeldWaiters = false
+        thawPending = false
+        thawInFlight = false
+        thawEpoch += 1
+        keyWaitingForThaw = false
+        thawKeyHandle?.cancel()
+        thawKeyHandle = nil
+        thawRetryHandle?.cancel()
+        thawRetryHandle = nil
+        media?.effects.forgetHeldGPUWaiters()
     }
 
     private static func name(of kind: BackgroundMediaMachine.AssertionKind) -> String {

@@ -242,8 +242,15 @@ reads and runs them:
   the boot and the id of the exchange in flight, and is read as bytes: one ASCII
   line and its line ending. A start (a launch, a restart in the process, the
   end of a run) cancels the exchange that runs, and what it brings back is
-  ignored. A start of a release that names `edges` among its boot options tells
-  Android the shape at its boot (`androidboot.kernarium.edges=`,
+  ignored. Once init's record of accepting a power-off or restart (`Clear action
+  queue and start shutdown trigger`, a whole console line) appears, nothing more
+  is sent in that boot, a reply to the exchange in flight changes nothing, what
+  the boot came to and what Android holds stand, and the display's rotation is
+  not set either; a request init refuses is no such record. A boot that Android
+  completes again after it starts clean, as a new boot does. A start of a
+  release that names
+  `edges` among its boot options tells Android the shape at its boot
+  (`androidboot.kernarium.edges=`,
   `EdgesBootValue`, for the guest display's own size): the link then holds the
   shape from the start, the first exchange after boot is its check and its
   repair, and a restart in place begins with what Android held, for the
@@ -253,7 +260,9 @@ reads and runs them:
   place, is told none and stands in the safe area. A start at launch (the
   automated one, a request to open an Android app) waits for the scene's first
   reading, for 0.5 s at most, and past that starts as a release without the
-  option does. A boot that told a shape leaves a file from just before the
+  option does. On a folding iPhone (`FoldingModels`) it waits for the hinge's
+  first report and a settled reading too, for 1.5 s at most in all, and past
+  that is made from the reading it has. A boot that told a shape leaves a file from just before the
   guest runs until that boot completes in Android, or the guest is erased, or
   its memory is refused: while it is there, whatever ended the boot (a crash
   that needs a relaunch, the person's stop, a power-off, a Recovery), the next
@@ -463,7 +472,9 @@ reads, as Debug does. A launch that sets no `ANDARIUM_` or
   `NSBluetoothAlwaysUsageDescription` in both (the prompt's text, with its
   translations in `InfoPlist.xcstrings`); `AndariumPreview` inherits the
   condition but has no `Live/` code and no usage key. The feature is central
-  only, with no background mode. `check-release-archive.py` requires the usage
+  only, with no background mode, and is not offered unless the launch says so
+  (`ANDARIUM_BLUETOOTH_LE=on`); the usage text and the CoreBluetooth load stay in
+  every archive. `check-release-archive.py` requires the usage
   text, and a load command for the system's CoreBluetooth (its install name,
   strong or weak) in every slice of the executable the Info.plist names, or of
   its own `<executable>.debug.dylib` where a debug build keeps its code; the
@@ -806,15 +817,22 @@ out-of-memory status is not, and the failure screen names the
 memory and says to lower it; the settings offer only sizes the process's
 address space holds, so this is a fallback.
 
-- **Background.** A guest left behind the screen is paused (`PauseController`).
-  The two modes that keep it running, Keep media playing and Picture in
-  Picture, exist behind the launch setting `ANDARIUM_BACKGROUND_MODES=on`
-  (`BackgroundModeAvailability`) for testing and are not offered: without it
-  the mode in force is Pause for every guest whatever it stores (the stored
-  choice is neither read nor changed), nothing on screen names the modes, and
-  Now Playing shows no card. With the setting, a guest is paused except in the
-  media mode (`BackgroundMode.media`) and in Picture in Picture
-  (below): while an Android app plays
+- **Background.** A guest left behind the screen is paused (`PauseController`),
+  except in the media mode (`BackgroundMode.media`) and in Picture in Picture
+  (below). A test's launch setting `ANDARIUM_BACKGROUND_MODES=off`
+  (`BackgroundModeAvailability`) turns the two modes off: the mode in force is
+  then Pause for every guest whatever it stores (the stored choice is neither
+  read nor changed), nothing on screen names the modes, and Now Playing shows
+  no card. Android's background audio hardening, which mutes an app that is not
+  in front unless a foreground service of it may control audio, is off for the
+  guest's apps in every setting: the run sends the shell's
+  `cmd audio set-hardening disable` once at each Android boot
+  (`AudioHardeningOff`), as soon as the shell answers and again until Android
+  takes it, for 10 minutes of the guest's running time at most; a guest the
+  host holds still is asked again at its resume, a Recovery start is asked for
+  the Android its reboot starts, and a framework restart that keeps the kernel
+  (init starts the zygote again) is asked again at its completion. In the media
+  mode, while an Android app plays
   local media and its sound reaches the host's output (`MediaRule`), the guest
   keeps running with its screen off (the power key, the GPU held, the page
   cache trimmed, and the vCPUs at the system's background priority while no
@@ -827,7 +845,15 @@ address space holds, so this is a fallback.
   session through the media channel (`MediaChannel`); a command is for the card
   that stood when iOS handed it over (`RemoteCardBinding`) and reaches nobody if
   another session or run became current while it waited; a card that waits to be
-  taken away or replaced keeps the run it was shown for. The guest pauses once the
+  taken away or replaced keeps the run it was shown for. While the GPU is held
+  for a guest that keeps running, the app processes with a GPU request waiting
+  that have no activity, no sound, no foreground service of their own and are
+  not persistent (a process that is foreground only through a service bound
+  by its own app (the same package and uid), as Chrome's GPU process is while
+  the browser plays, may be frozen) are frozen with Android's freezer, and
+  thawed at every release
+  and again while the application is in front if Android did not
+  (`HeldGPUFreezeSession`). The guest pauses once the
   media has ended, or once the guest has not told its session for 40 s (a read
   that stalls, fails or cannot be read renews nothing). The person's Play from
   iOS that reaches a guest in that grace runs its vCPUs at full speed until the
@@ -853,7 +879,8 @@ do not wait for the release on them; what needs the GPU waits for it
 ([`darwin/device/gpu/README.md`](../darwin/device/gpu/README.md)). The media
 channel reads at most once
   a second (the request is stamped when the channel asks, so two source entries
-  can be closer when the main actor was busy), gives a read 15 s and drops its
+  can be closer when the main actor was busy; a change the bridge pushes is read
+  at once), gives a read 15 s and drops its
   late answer by the clock at receipt, asks a source nothing
   while a read it gave up on is still out, and sends or reads only for the run
   that asked: a call that waits for the source's own queue is cancelled with the
@@ -865,7 +892,15 @@ channel reads at most once
   refuses is asked again, a few times, unless a later request or the run's end
   comes first. Writes to iOS's Now Playing display are a second apart at least
   (`NowPlayingCenter`): a change inside the interval waits and the state that is
-  true at its end is the one written. A card looks again when it may change with
+  true at its end is the one written, except that a change between playing and
+  paused waits a quarter of a second at most. While the guest's own session
+  says it does not play, in the Keep media playing mode (never in a Picture in
+  Picture window, and not for a run that ends), the output is told so
+  (`set_audio_media_paused`, from the machine after the guest's own answer) and
+  rests its engine for the guest's silence. A Toggle follows the Play or Pause
+  the host last sent, or kept waiting for a wake, until the guest answers with
+  another session or contradicts it, or 2 s pass, so two taps in a row ask for
+  the opposite things. A card looks again when it may change with
   no input: the sound window of a stream that stopped ends, and a paused card ages
   out (`NowPlayingPlan.look`). The Android app's label and icon come from the
   host's cache through a lookup that runs off the main actor
@@ -949,7 +984,10 @@ channel reads at most once
   state frames per second with a burst allowance, unknown frames, pictures and
   their bytes per minute, a stalled frame, the shell traffic that carries no
   media, and the reader's own work in messages and packets); the host applies
-  at most four state frames a second. A violation,
+  at most four state frames a second, and only a new frame anchors the
+  position: a read that returns the frame the host holds
+  (`MediaSession.frame`) renews the reading's age and leaves the position
+  where it has come to stand. A violation,
   a stall, an end inside a frame (whose time runs from its first byte,
   whichever adb messages carry it) and an end after HELLO was due, with none
   said, close the stream as violations, and what the stream does is timed by
@@ -1169,10 +1207,12 @@ channel reads at most once
 
   The application on a device runs it
   (`ANDARIUM_BLUETOOTH`, [Configurations](#configurations)), for a run that
-  asks for it: the guest's Bluetooth switch is on, iOS allows Bluetooth, the
-  Android release offers it (`ReleaseBootOptions.bluetooth`) and this is not
-  the Simulator, which has no radio and never makes a central manager
-  (`BluetoothStart`). `BluetoothSession` is the run's one object: each boot
+  asks for it: Bluetooth LE is available in the launch
+  (`BluetoothLEAvailability`, below), the guest's Bluetooth switch is on, iOS
+  allows Bluetooth, the Android release offers it
+  (`ReleaseBootOptions.bluetooth`) and this is not the Simulator, which has no
+  radio and never makes a central manager (`BluetoothStart`).
+  `BluetoothSession` is the run's one object: each boot
   gets its own radio, gate, bridge, controller and stream, and its counters
   and the run's totals are what the bug report says. The first round of
   attempts to open the guest's stream starts with the boot, tries every
@@ -1213,7 +1253,9 @@ channel reads at most once
   carries `andarium/bluetooth.txt` (`BluetoothReport`): the switch, iOS's
   access, what the release offers, whether the run asked, and the counters of
   the session, controller, bridge, gate and radio, as fixed words and
-  numbers.
+  numbers. Where Bluetooth LE is not available it reads the switch as off,
+  gives no iOS access ("not read in this launch"), says the run asked for
+  nothing and adds "bluetooth LE in this launch: not available".
 - **Location.** Location is a per-guest switch under Capabilities on Home,
   off for a new guest and for one stored before. iOS is asked, for
   when-in-use access, only when the person turns it on; Andarium has no
@@ -1318,9 +1360,15 @@ channel reads at most once
   `CameraGuestTests` boots one through this runtime on the synthetic camera and
   reads the vendor SKU, the camera IDs and the lens cover of a live and a
   blocked session.
-- **Bluetooth LE switch.** Bluetooth LE is a per-guest switch under Capabilities
-  on Home, after Camera and before Haptics; it is off for a new guest and for one
-  stored before. Its tile shows the Bluetooth mark, a template image of the
+- **Bluetooth LE switch.** Bluetooth LE exists behind the launch setting
+  `ANDARIUM_BLUETOOTH_LE=on` (`BluetoothLEAvailability`) for testing and is not
+  offered: without it no row names it, no session is made, no Core Bluetooth
+  controller is made (so iOS is never asked), the boot request carries no
+  Bluetooth bit, the feedback has no line for it and a guest's stored switch is
+  neither read into behaviour nor changed. With the setting, Bluetooth LE is a
+  per-guest switch under Capabilities on Home, after Camera and before Haptics;
+  it is off for a new guest and for one stored before. Its tile shows the
+  Bluetooth mark, a template image of the
   asset catalog (`BluetoothMark.imageset`, a stroke drawn from the mark's
   geometry: SF Symbols has no public glyph for it), where the other rows show
   symbols. The row exists only in a build that has Bluetooth
@@ -1340,7 +1388,8 @@ channel reads at most once
   manager) the row is off and disabled with a note and keeps the person's
   choice. The preview shows each state (`-screen home-bluetooth-on`, `-denied`,
   `-restricted`, `-unavailable`, `-alert`, `-restricted-alert` and
-  `-not-offered`). The information block of a feedback mail ends with a line
+  `-not-offered`, each with `-bluetoothLE on`). The information block of a
+  feedback mail ends with a line
   for it, in English.
 - **Root.** Root is a per-guest switch in a section of its own on Home, after
   Capabilities (`RootSection`; the guest's `RootState`, off for a new guest and
@@ -1532,9 +1581,9 @@ channel reads at most once
   is stored as a scale and stays. Native's host allocations count against the
   same iOS process limit as guest RAM; neither the graphics-memory estimate
   nor the memory default counts the display's pixels.
-- **Background.** With the modes available (`ANDARIUM_BACKGROUND_MODES=on`;
-  otherwise Pause is the only mode and neither Home nor Settings has the
-  section), Home's Background section (`BackgroundSection`) has "When
+- **Background.** Unless a test's launch turns the modes off
+  (`ANDARIUM_BACKGROUND_MODES=off`, which leaves Pause as the only mode and
+  neither Home nor Settings with the section), Home's Background section (`BackgroundSection`) has "When
   you leave", a menu of the modes that work on the image (`BackgroundModeOffer`:
   Pause Android; Keep media playing where the media passes through; Picture in
   Picture where the system supports it, `HostDevice.supportsPictureInPicture`),
@@ -2081,12 +2130,9 @@ is on. `AndariumCore/Adb` speaks the protocol.
 
 ### Reporting a problem
 
-A public problem report uses the form
-[`.github/ISSUE_TEMPLATE/bug-report.yml`](../.github/ISSUE_TEMPLATE/bug-report.yml),
-which asks for the facts a report needs: the version and build (Info on Home),
-the installation route and Apple ID kind, the device and system, JIT, the
-settings changed and the steps. Questions and feature requests have forms of
-their own, and blank issues are off.
+A public problem report is a GitHub issue that gives the facts a report needs:
+the version and build (Info on Home), the installation route and Apple ID kind,
+the device and system, JIT, the settings changed and the steps.
 
 A bug report is never attached to a public issue: an attachment is readable by
 anyone and stays reachable after it is deleted, and Android's own report holds
@@ -2198,10 +2244,11 @@ otherwise decide. `ANDARIUM_SCREEN_AREA` (`safeArea`, `bottom` or `whole`), or
 `-screenArea` as the preview reads it, states Home's "Screen area" for the run;
 the stored choice stays, and a launch of any harness starts on the default and
 keeps nothing.
-`ANDARIUM_BACKGROUND_MODES=on` makes the two background modes available for the
-run (`BackgroundModeAvailability`, read once at the launch); any other value, and
-none, leaves Pause as the only mode. It states nothing else, so a launch that
-states only it is still the person's own, and the Preview takes `-backgroundModes on`.
+`ANDARIUM_BACKGROUND_MODES=off` turns the two background modes off for the run
+(`BackgroundModeAvailability`, read once at the launch), leaving Pause as the
+only mode; any other value, and none, offers them. It states nothing else, so a
+launch that states only it is still the person's own, and the Preview takes
+`-backgroundModes off`.
 `ANDARIUM_BACKGROUND_QOS` (`user-initiated`, the default, or `default`) states
 whether the vCPUs run at the user-initiated quality of service while a sound is
 lifted behind the screen; `default` leaves them as the system has them.
@@ -2228,6 +2275,10 @@ an image without the command.
 `ANDARIUM_ANDROID_APPS_PROBE=1`, with the probe, gives its session the played list of
 made-up Android apps that Add to Home Screen's preview screens use, in the cache and
 the App Shortcuts, so that Apple's Shortcuts shows their tiles under Andarium.
+`ANDARIUM_BLUETOOTH_LE=on` makes Bluetooth LE available for the run
+(`BluetoothLEAvailability`, read once at the launch); any other value, and none,
+leaves it off. It states nothing else, so a launch that states only it is still
+the person's own, and the Preview takes `-bluetoothLE on`.
 `ANDARIUM_BLUETOOTH_REPORT_SECONDS` (5 to 600; a Debug build only) prints the run's
 Bluetooth report on the console every that many seconds while a normal run goes on
 and once more when it ends, each line behind `Andarium bluetooth report: `.

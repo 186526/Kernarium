@@ -345,12 +345,59 @@ void backgroundQosTests()
     selectedApi.store(nullptr);
 }
 
+/* What the fake runtime was asked for the guest processes that wait on the
+ * held GPU, and what it answers. */
+struct FakeGpuWaiters {
+    int calls = 0;
+    int answer = 0;
+    std::uint32_t held = 0;
+    std::uint32_t count = 0;
+    std::uint32_t pid = 0;
+} fakeWaiters;
+
+int fakeReadGpuWaiters(kernarium_runtime_gpu_waiters* waiters)
+{
+    ++fakeWaiters.calls;
+    waiters->held = fakeWaiters.held;
+    waiters->count = fakeWaiters.count;
+    waiters->waiters[0].pid = fakeWaiters.pid;
+    return fakeWaiters.answer;
+}
+
+/* The loader's read of the waiters says no guest with no runtime (and asks
+ * none), and with one hands the runtime's answer and the structure it filled
+ * back. */
+void gpuWaitersTests()
+{
+    selectedApi.store(nullptr);
+    kernarium_runtime_gpu_waiters waiters {};
+    waiters.struct_size = sizeof(waiters);
+    check(kernarium_runtime_loader_read_gpu_waiters(&waiters) == -ENODEV,
+        "the read of the waiters took effect with no runtime");
+    check(fakeWaiters.calls == 0, "the read reached a runtime with none loaded");
+
+    static kernarium_runtime_api table;
+    table = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    table.read_gpu_waiters = fakeReadGpuWaiters;
+    selectedApi.store(&table);
+    fakeWaiters = {.answer = 0, .held = 1, .count = 1, .pid = 4321};
+    check(kernarium_runtime_loader_read_gpu_waiters(&waiters) == 0, "the runtime's answer did not reach the caller");
+    check(fakeWaiters.calls == 1 && waiters.held == 1 && waiters.count == 1 && waiters.waiters[0].pid == 4321U,
+        "the structure the runtime filled did not reach the caller");
+    fakeWaiters.answer = -ENODEV;
+    check(kernarium_runtime_loader_read_gpu_waiters(&waiters) == -ENODEV,
+        "the runtime's refusal did not reach the caller");
+    selectedApi.store(nullptr);
+}
+
 /* The loader takes the table of its own version and refuses one of any other,
  * a table too short for the entries it reads, and one that lacks an entry
- * added since version 39. Versions 49, 50, 51, 52 and 53 are refused by name: 49
- * reads every nonzero use_jit as a JIT request, 50 is another table's number, 51
- * has no hold that waits for quiet, 52 no way to tell the guest the screen's
- * shape and 53 no way to raise the vCPU threads' quality of service. */
+ * added since version 39. Versions 49, 50, 51, 52, 53, 54 and 55 are refused
+ * by name: 49 reads every nonzero use_jit as a JIT request, 50 is another
+ * table's number, 51 has no hold that waits for quiet, 52 no way to tell the
+ * guest the screen's shape, 53 no way to raise the vCPU threads' quality of
+ * service, 54 no way to say that the media session is paused and 55 no way to
+ * read the processes that wait on a held GPU. */
 void tableTests()
 {
     kernarium_runtime_api api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
@@ -359,14 +406,22 @@ void tableTests()
     check(!validApi(nullptr, KERNARIUM_RUNTIME_GUEST_LINUX), "a null table was taken");
 
     for (const uint32_t version : {39U, 40U, 41U, 42U, 43U, 44U, 45U, 46U, 47U, 48U, 49U, 50U,
-             51U, 52U, 53U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
+             51U, 52U, 53U, 54U, 55U, KERNARIUM_RUNTIME_API_VERSION + 1U}) {
         api = fullTable(version);
         check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table of another version was taken");
     }
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
-    api.struct_size = offsetof(kernarium_runtime_api, set_background_qos);
+    api.struct_size = offsetof(kernarium_runtime_api, read_gpu_waiters);
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last entry was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, set_audio_media_paused);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last two entries was taken");
+
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.struct_size = offsetof(kernarium_runtime_api, set_background_qos);
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a table without the last three entries was taken");
 
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     api.struct_size = offsetof(kernarium_runtime_api, set_android_display_edges);
@@ -428,12 +483,23 @@ void tableTests()
     check(api.struct_size == sizeof(api), "the table with no QoS raise is not of full size");
     check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "a full-size table without set_background_qos was taken");
     api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.set_audio_media_paused = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no media paused setter is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without set_audio_media_paused was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
+    api.read_gpu_waiters = nullptr;
+    check(api.struct_size == sizeof(api), "the table with no waiters read is not of full size");
+    check(!validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX),
+        "a full-size table without read_gpu_waiters was taken");
+    api = fullTable(KERNARIUM_RUNTIME_API_VERSION);
     check(validApi(&api, KERNARIUM_RUNTIME_GUEST_LINUX), "the table with every entry was refused");
 
     jitQueryTests();
     gpuIdleHoldTests();
     displayEdgesTests();
     backgroundQosTests();
+    gpuWaitersTests();
 
     std::puts("loader table: ok");
     std::fflush(stdout);
@@ -479,6 +545,15 @@ int fakeSetAudioBackground(int mode)
     if (mode < KERNARIUM_RUNTIME_AUDIO_BACKGROUND_FRONT || mode > KERNARIUM_RUNTIME_AUDIO_BACKGROUND_MEDIA)
         return -EINVAL;
     fakeAudio.mode = mode;
+    return 0;
+}
+
+/* What the fake runtime was told about the media session. */
+int fakeMediaPaused = -1;
+
+int fakeSetAudioMediaPaused(int paused)
+{
+    fakeMediaPaused = paused;
     return 0;
 }
 
@@ -682,12 +757,15 @@ void audioTests()
     table.set_input_status_callback = fakeSetInputStatusQuietly;
     table.set_audio_activity_callback = fakeSetAudioActivity;
     table.set_audio_background = fakeSetAudioBackground;
+    table.set_audio_media_paused = fakeSetAudioMediaPaused;
     table.get_audio_activity = fakeGetAudioActivity;
 
     /* No runtime: the mode has nowhere to go, the query has nothing to read
      * and a handler waits. */
     check(kernarium_runtime_loader_set_audio_background(KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED) == -ENODEV,
         "a mode was accepted with no runtime");
+    check(kernarium_runtime_loader_set_audio_media_paused(1) == -ENODEV && fakeMediaPaused == -1,
+        "the media session's state was accepted with no runtime");
     int stream = -1;
     int silence = -1;
     check(kernarium_runtime_loader_audio_activity(&stream, &silence) == -ENODEV,
@@ -755,6 +833,12 @@ void audioTests()
     check(kernarium_runtime_loader_set_audio_background(9) == -EINVAL &&
             fakeAudio.mode == KERNARIUM_RUNTIME_AUDIO_BACKGROUND_PAUSED,
         "a mode the runtime refuses was not reported or changed the setting");
+
+    /* The media session's state reaches the runtime as the caller gave it. */
+    check(kernarium_runtime_loader_set_audio_media_paused(1) == 0 && fakeMediaPaused == 1,
+        "the media session's pause did not reach the runtime");
+    check(kernarium_runtime_loader_set_audio_media_paused(0) == 0 && fakeMediaPaused == 0,
+        "the media session's end of pause did not reach the runtime");
 
     /* The events reach the handler on the main queue, in order, and none
      * before the queue runs. */

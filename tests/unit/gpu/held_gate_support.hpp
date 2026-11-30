@@ -98,6 +98,49 @@ inline constexpr std::chrono::milliseconds heldQuietTime {250};
     return submitOf(context, fence, words);
 }
 
+/* The contexts other than the first that a row's guest makes, for the
+ * commands of "another app". */
+inline constexpr std::uint32_t otherContextA = 5;
+inline constexpr std::uint32_t otherContextB = 6;
+
+/* `request` with the fence `fence` asked for in its header. */
+[[nodiscard]] inline std::vector<std::uint8_t> withFence(
+    std::vector<std::uint8_t> request, std::uint64_t fence)
+{
+    protocol::GpuControlHeader header {};
+    std::memcpy(&header, request.data(), sizeof(header));
+    header.flags |= protocol::gpuFlagFence;
+    header.fenceId = fence;
+    std::memcpy(request.data(), &header, sizeof(header));
+    return request;
+}
+
+/* What a render thread sends for glFinish on a context with nothing pending,
+ * as the phone's host log showed it: a submission of the padding of
+ * END_TRANSFERS (command 44) and SET_SUB_CTX (28), with the fence the thread
+ * waits for. The phone's was 4104 bytes; a guest page here holds a few
+ * requests, and the device looks at the commands, not the padding's length. */
+[[nodiscard]] inline std::vector<std::uint8_t> glFinishSubmit(
+    std::uint32_t context, std::uint64_t fence)
+{
+    std::vector<std::uint32_t> words(34, 0);
+    words[0] = virglCommand(44, 31);
+    words[32] = virglCommand(28, 1);
+    return submitOf(context, fence, words);
+}
+
+/* A submission of the PIPE_RESOURCE_CREATE command (48) that makes the
+ * resource a blob create names by `blobId`: the first thing a client's new
+ * rendering context sends (the host log shows 48 bytes), with no fence. */
+[[nodiscard]] inline std::vector<std::uint8_t> pipeResourceCreateSubmit(
+    std::uint32_t context, std::uint32_t blobId = 1)
+{
+    std::vector<std::uint32_t> words(12, 0);
+    words[0] = virglCommand(48, 11);
+    words[11] = blobId;
+    return submitOf(context, 0, words);
+}
+
 /* The bits of a Virgl resource's bind that put its storage in the guest's own
  * pages (VIRGL_BIND_CUSTOM, VIRGL_BIND_STAGING), and the target of a buffer
  * (PIPE_BUFFER) and of a texture (PIPE_TEXTURE_2D). */
@@ -165,6 +208,31 @@ inline constexpr std::uint32_t pipeTexture2d = 2;
     return bytes;
 }
 
+/* An attachment of backing made of several pieces of the guest's page: each
+ * entry is an offset into it and a length. */
+[[nodiscard]] inline std::vector<std::uint8_t> resourceAttachBackingEntries(
+    std::uint32_t resourceId,
+    std::span<const std::pair<std::size_t, std::size_t>> entries)
+{
+    protocol::GpuAttachBacking attach {};
+    attach.header.type = static_cast<std::uint32_t>(GpuCommand::resourceAttachBacking);
+    attach.resourceId = resourceId;
+    attach.entryCount = static_cast<std::uint32_t>(entries.size());
+    std::vector<std::uint8_t> bytes(
+        sizeof(attach) + entries.size() * sizeof(protocol::GpuMemoryEntry));
+    std::memcpy(bytes.data(), &attach, sizeof(attach));
+    for (std::size_t index = 0; index < entries.size(); ++index) {
+        const protocol::GpuMemoryEntry entry {
+            .address = SplitRing::guestBase + entries[index].first,
+            .length = static_cast<std::uint32_t>(entries[index].second),
+            .padding = 0,
+        };
+        std::memcpy(
+            bytes.data() + sizeof(attach) + index * sizeof(entry), &entry, sizeof(entry));
+    }
+    return bytes;
+}
+
 [[nodiscard]] inline std::vector<std::uint8_t> contextResource(
     GpuCommand command, std::uint32_t context, std::uint32_t resourceId)
 {
@@ -190,11 +258,13 @@ inline constexpr std::uint32_t pipeTexture2d = 2;
 
 /* A transfer between a resource and the guest's memory, either way. */
 [[nodiscard]] inline std::vector<std::uint8_t> transferHost3d(
-    GpuCommand command, std::uint32_t context, std::uint32_t resourceId)
+    GpuCommand command, std::uint32_t context, std::uint32_t resourceId,
+    std::uint64_t offset = 0)
 {
     protocol::GpuTransferHost3d transfer {};
     transfer.header.type = static_cast<std::uint32_t>(command);
     transfer.header.contextId = context;
+    transfer.offset = offset;
     transfer.box.width = 4;
     transfer.box.height = 4;
     transfer.box.depth = 1;
@@ -213,12 +283,13 @@ inline constexpr std::uint32_t pipeTexture2d = 2;
 }
 
 [[nodiscard]] inline std::vector<std::uint8_t> resourceCreateBlob(
-    std::uint32_t context, std::uint32_t resourceId)
+    std::uint32_t context, std::uint32_t resourceId, std::uint64_t blobId = 0)
 {
     protocol::GpuResourceCreateBlob create {};
     create.header.type = static_cast<std::uint32_t>(GpuCommand::resourceCreateBlob);
     create.header.contextId = context;
     create.resourceId = resourceId;
+    create.blobId = blobId;
     create.memory = protocol::blobMemoryHost3d;
     create.flags = protocol::blobFlagMappable;
     create.size = 4096;

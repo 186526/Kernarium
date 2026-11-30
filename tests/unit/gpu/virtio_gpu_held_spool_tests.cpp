@@ -16,7 +16,9 @@
 
 #include "virtio_gpu_device.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <functional>
 #include <string>
@@ -93,8 +95,8 @@ void queriesAreAnsweredFromTheDevicesOwnFigures()
 /* A query for a capability set that the guest has fetched already is
  * answered from the device's copy, with nothing asked of the renderer, and so
  * is one of a kind the device does not offer, which it refuses; a set it has
- * not fetched stays in its ring, with the requests behind it, and runs when
- * the gate opens.
+ * not fetched waits and runs when the gate opens, and a request behind it that
+ * the device can answer is answered meanwhile.
  * Mutant: the capability sets are not kept (the device asks the renderer
  * each time, so the cached query waits as the uncached one does). */
 void aCachedCapsetIsAnsweredAndAnUncachedOneWaits()
@@ -117,9 +119,13 @@ void aCachedCapsetIsAnsweredAndAnUncachedOneWaits()
         const auto behind = send(held, capsetInfoQuery(protocol::virglCapsetIndex), room);
         held.guest.kickControl();
         settle(held.socket);
-        require(held.answered() == 2 && held.calls() == 0,
+        awaitCondition([&] { return held.answered() >= 3; });
+        settle(held.socket);
+        require(held.answered() == 3 && held.calls() == 0,
                 "an unfetched capability set was answered, or the renderer asked, while the gate was closed");
-        releaseAndRequireAnswersInOrder(held, {cached, refused, uncached, behind});
+        require(held.guest.responseType(behind) == GpuResponse::okCapsetInfo,
+                "the request behind an unfetched capability set was not answered while held");
+        releaseAndRequireAnswersInOrder(held, {cached, refused, behind, uncached});
         require((held.events() == Events {"capset " + std::to_string(protocol::virgl2CapsetId)}),
                 "the renderer was asked for something other than the unfetched set, once");
         require(held.guest.responseType(uncached) == GpuResponse::okCapsetInfo);
@@ -260,9 +266,20 @@ void aBlobsEndIsKeptUnlessItIsVenus()
     }, setup);
 }
 
-/* A request the device cannot answer without the host stays in its ring,
- * with a request behind it that the device could have kept, and both run, in
- * order, when the gate opens. */
+/* Whether a request carries a fence. */
+[[nodiscard]] bool carriesAFence(const std::vector<std::uint8_t>& request)
+{
+    protocol::GpuControlHeader header {};
+    require(request.size() >= sizeof(header));
+    std::memcpy(&header, request.data(), sizeof(header));
+    return (header.flags & protocol::gpuFlagFence) != 0;
+}
+
+/* A request the device cannot answer without the host is not answered while
+ * the gate is closed, and runs, answered, when it opens. A request behind it
+ * that the device could keep is answered at once, unless the waiting request
+ * carries a fence that it must not overtake: then it waits too, and the two
+ * are answered in the order they came. */
 void requireItWaits(
     const char* what,
     const std::vector<std::uint8_t>& request,
@@ -272,18 +289,26 @@ void requireItWaits(
     withClosedGate([&](Held& held) {
         const auto waiting = send(held, request, room);
         const auto behind = send(held, fencedEmptySubmit(heldContextId, heldFenceId));
-        requireNoAnswer(held, what);
-        releaseAndRequireAnswersInOrder(held, {waiting, behind});
+        if (carriesAFence(request)) {
+            requireNoAnswer(held, what);
+            releaseAndRequireAnswersInOrder(held, {waiting, behind});
+        } else {
+            requireAnsweredWithoutTheGpu(held, 1, what);
+            require(held.guest.responseTo(behind).fenceId == heldFenceId,
+                    "the request behind a waiting one was not answered while held");
+            releaseAndRequireAnswersInOrder(held, {behind, waiting});
+        }
     }, setup);
 }
 
 /* The commands of a submission that return host data, move data between the
  * host and the guest's memory, or make something the device has no record of
  * keep the submission in its ring, as does one that does not walk to its end
- * or holds a command no one knows.
+ * or holds a command no one knows. PIPE_RESOURCE_CREATE (48) is among them,
+ * at its length too.
  * Mutant: the command check keeps every submission whose first command is
  * known, or follows the design's first list of numbers (21, 43, 44, 45, 47),
- * or keeps RESOURCE_INLINE_WRITE (9). */
+ * or keeps RESOURCE_INLINE_WRITE (9), or PIPE_RESOURCE_CREATE. */
 void aSubmissionOfCommandsThatNeedTheHostWaits()
 {
     constexpr std::uint32_t inlineWrite = 9;
@@ -301,6 +326,41 @@ void aSubmissionOfCommandsThatNeedTheHostWaits()
     }
     requireItWaits("a submission that does not end with a command was answered while held",
         submitOf(heldContextId, heldFenceId, {virglCommand(8, 7)}));
+    /* The command at the length a client sends it, first in its submission. */
+    std::vector<std::uint32_t> pipeResource(12, 0);
+    pipeResource[0] = virglCommand(pipeResourceCreate, 11);
+    requireItWaits("a PIPE_RESOURCE_CREATE of its length was answered while held",
+        submitOf(heldContextId, heldFenceId, pipeResource));
+}
+
+/* What a new client sends first, a PIPE_RESOURCE_CREATE and the blob that
+ * names it, waits for the gate to open like every request that makes
+ * something the device has no record of, and so do the attachment and the
+ * end of the blob behind them, which name a resource that is not there yet.
+ * They run in the order they were sent when it opens, and are answered then.
+ * Mutant: the device keeps a PIPE_RESOURCE_CREATE of its length and the blob
+ * that takes the resource by its blob ID. */
+void aPipeResourceAndTheBlobNamingItWait()
+{
+    withClosedGate([](Held& held) {
+        const auto made = send(held, pipeResourceCreateSubmit(heldContextId, 77));
+        const auto blob = send(held, resourceCreateBlob(heldContextId, 30, 77));
+        const auto attach = send(held, contextAttachResource(heldContextId, 30));
+        const auto end = send(held, resourceUnref(30));
+        requireNoAnswer(held,
+            "a pipe resource, its blob or what names the blob was answered while held");
+        require(held.events().empty() && held.calls() == 0,
+                "a pipe resource or its blob reached the renderer while held");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 4; });
+        settle(held.socket);
+        require(held.answered() == 4, "a request was answered twice");
+        requireAnswersInOrder(held, {made, blob, attach, end});
+        const auto events = held.events();
+        require(events.size() >= 3 && events[0] == "submit 3" && events[1] == "createBlob 30" &&
+                    events.back() == "unref 30",
+                "the pipe resource, its blob and its end did not run in order");
+    }, creationsSucceed);
 }
 
 /* The padding that a guest's flush puts before its commands, an END_TRANSFERS
@@ -363,36 +423,60 @@ void theDisplayAndTheScanoutWait()
     requireItWaits("a scanout was answered while held", {scanoutBytes.begin(), scanoutBytes.end()});
 }
 
-/* While a fence is owed to the guest, nothing is kept: its fences retire in
- * order, and a fence answered ahead of it would retire it as well. A query
- * with no fence is still answered.
- * Mutant: the device ignores the fences it owes. */
-void nothingIsKeptWhileAFenceIsOwed()
+/* A fence the guest is owed when the gate closes could not retire while it is
+ * closed, so it is answered then, without the renderer and with no request
+ * to prompt it, closing the gate after the request's time or at the limit of
+ * a wait for quiet. The guest's waits behind it end, and the fenced requests
+ * after it are answered with their own fences, in the order they came, as they
+ * are when no fence was owed: nothing is owed for the length of a hold.
+ * Mutant: the fence is answered only when the gate opens, or the device is
+ * not told of the closing. */
+void aFenceOwedWhenTheGateClosesIsAnsweredAtOnce()
 {
-    withOpenGate([](OpenGate& open) {
-        const auto draw = open.guest.post(fencedDraw(heldContextId, heldFenceId));
-        open.guest.kickControl();
-        awaitCondition([&] { return open.renderer.submissions() == 1; });
-        settle(open.socket);
-        require(open.gate.hold(std::chrono::milliseconds {500}));
-        open.guest.takeCalls();
-        const auto calls = open.renderer.rendererCalls();
-        const auto info = open.guest.post(displayInfoQuery(), sizeof(protocol::GpuDisplayInfo));
-        const auto sync = open.guest.post(fencedEmptySubmit(heldContextId, heldFenceId + 1));
-        const auto unref = open.guest.post(resourceUnref(9));
-        open.guest.kickControl();
-        awaitCondition([&] { return open.guest.controlUsed() == 2; });
-        settle(open.socket);
-        require(open.guest.controlUsed() == 2 && open.renderer.rendererCalls() == calls,
-                "a request with a fence was answered, or the renderer asked, while a fence was owed");
-        require(open.guest.responseType(info) == GpuResponse::okDisplayInfo);
-        open.renderer.retireFences();
-        open.gate.release();
-        awaitCondition([&] { return open.guest.controlUsed() == 5; });
-        (void)draw;
-        (void)sync;
-        (void)unref;
-    });
+    for (const bool atTheLimit : {false, true}) {
+        withOpenGate([&](OpenGate& open) {
+            const auto draw = open.guest.post(fencedDraw(heldContextId, heldFenceId));
+            open.guest.kickControl();
+            awaitCondition([&] { return open.renderer.submissions() == 1; });
+            settle(open.socket);
+            require(open.guest.controlUsed() == 1, "the draw was answered before its fence retired");
+            if (atTheLimit) {
+                const auto result = open.gate.holdWhenQuiet(
+                    std::chrono::milliseconds {50},
+                    RequestGate::Clock::now() + std::chrono::milliseconds {150},
+                    std::chrono::milliseconds {500});
+                require(result.outcome == RequestGate::Quiet::limit,
+                        "the gate closed before its limit with a fence owed");
+            } else {
+                require(open.gate.hold(std::chrono::milliseconds {500}));
+            }
+            awaitCondition([&] { return open.guest.controlUsed() == 2; });
+            const auto calls = open.renderer.rendererCalls();
+            const auto answer = open.guest.responseTo(draw);
+            require(answer.type == static_cast<std::uint32_t>(GpuResponse::okNoData) &&
+                        (answer.flags & protocol::gpuFlagFence) != 0 && answer.fenceId == heldFenceId,
+                    "the fence the guest was owed was not answered when the gate closed");
+
+            const auto info = open.guest.post(displayInfoQuery(), sizeof(protocol::GpuDisplayInfo));
+            const auto sync = open.guest.post(fencedEmptySubmit(heldContextId, heldFenceId + 1));
+            const auto unref = open.guest.post(resourceUnref(9));
+            open.guest.kickControl();
+            awaitCondition([&] { return open.guest.controlUsed() == 4; });
+            settle(open.socket);
+            require(open.guest.controlUsed() == 4 && open.renderer.rendererCalls() == calls,
+                    "a request was not answered with a fence owed before the closing, or the renderer was asked");
+            require(open.guest.responseType(info) == GpuResponse::okDisplayInfo);
+            require(open.guest.responseTo(sync).fenceId == heldFenceId + 1,
+                    "the fence of a request after the owed one was not answered");
+            open.renderer.retireFences();
+            open.gate.release();
+            awaitCondition([&] { return open.guest.controlUsed() == 5; });
+            settle(open.socket);
+            require(open.guest.controlUsed() == 5, "an answered request was answered again");
+            require(open.guest.responseType(unref) == GpuResponse::errorInvalidResource,
+                    "the request that waited did not run when the gate opened");
+        });
+    }
 }
 
 /* The spool's bounds: a command that would pass either bound waits in its
@@ -445,6 +529,290 @@ void theSpoolsBytesAreBounded()
         require(held.answered() == 3 && held.calls() == 0,
                 "the spool kept more than its bytes' bound, or asked the renderer");
         releaseAndRequireAnswersInOrder(held, numbers);
+    }, setup);
+}
+
+/* The backing the held rows give a resource: the guest's page at the offset
+ * of resourceAttachBacking(), 128 bytes. */
+constexpr std::size_t backingOffset = 0x300;
+constexpr std::size_t backingLength = 0x80;
+
+[[nodiscard]] std::vector<std::uint8_t> backingPattern(std::uint8_t first)
+{
+    std::vector<std::uint8_t> bytes(backingLength);
+    for (std::size_t index = 0; index < bytes.size(); ++index)
+        bytes[index] = static_cast<std::uint8_t>(first + index);
+    return bytes;
+}
+
+/* A resource with its backing made while the gate was open, whose bytes the
+ * guest has written. */
+[[nodiscard]] HeldSetup withABackedResource(std::uint8_t first, std::uint32_t bind = 2)
+{
+    HeldSetup setup = creationsSucceed;
+    setup.beforeHold = [first, bind](OpenGate& open) {
+        (void)sendOpen(open, resourceCreate3d(
+            heldContextId, 11, bind == 2 ? pipeTexture2d : pipeBuffer, bind));
+        (void)sendOpen(open, resourceAttachBacking(11));
+        const auto pattern = backingPattern(first);
+        std::memcpy(open.guest.memory().data() + backingOffset, pattern.data(), pattern.size());
+    };
+    return setup;
+}
+
+/* A transfer to the host is answered while the gate is closed with the bytes it
+ * reads copied from the guest's backing as they were when it arrived, from its
+ * offset on, and it runs on the copy when the gate opens, whatever the guest
+ * has put in its pages meanwhile. A transfer from the host, one of a resource
+ * a kept command made, one whose copy would pass the spool's bytes, one of a
+ * buffer that keeps its storage in the guest's pages, and one of a Venus
+ * context wait.
+ * Mutant: the transfer reads the guest's pages when it runs, or waits, or the
+ * copy is not bounded. */
+void aTransferToTheHostIsKeptWithTheBytesItReads()
+{
+    for (const std::uint64_t offset : {std::uint64_t {0}, std::uint64_t {0x10}}) {
+        withClosedGate([offset](Held& held) {
+            const auto transfer = send(held, transferHost3d(
+                GpuCommand::transferToHost3d, heldContextId, 11, offset));
+            const auto behind = send(held, fencedEmptySubmit(heldContextId, heldFenceId));
+            requireAnsweredWithoutTheGpu(held, 2, "a transfer to the host was not answered while held");
+            requireAnswersInOrder(held, {transfer, behind});
+            /* The guest reuses its pages once the transfer is answered. */
+            const auto reused = backingPattern(0xa0);
+            std::memcpy(held.guest.memory().data() + backingOffset, reused.data(), reused.size());
+            held.renderer.retireFences();
+            held.gate.release();
+            awaitCondition([&] { return !held.renderer.transferredBytes().empty(); });
+            settle(held.socket);
+            const auto sent = held.renderer.transferredBytes();
+            require(sent.size() == 1, "the transfer ran more than once");
+            const auto expected = backingPattern(0x20);
+            require(sent[0].size() == backingLength - offset &&
+                        std::equal(sent[0].begin(), sent[0].end(),
+                            expected.begin() + static_cast<std::ptrdiff_t>(offset)),
+                    "the transfer did not run on the bytes the guest had written when it sent it");
+            require(held.answered() == 2, "a request was answered twice");
+        }, withABackedResource(0x20));
+    }
+
+    requireItWaits("a transfer from the host was answered while held",
+        transferHost3d(GpuCommand::transferFromHost3d, heldContextId, 11), withABackedResource(0x20));
+    requireItWaits("a transfer past the end of the backing was answered while held",
+        transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11, backingLength), withABackedResource(0x20));
+    requireItWaits("a transfer of a buffer in the guest's pages was answered while held",
+        transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11), withABackedResource(0x20, virglBindCustom));
+    requireItWaits("a transfer of a resource that does not exist was answered while held",
+        transferHost3d(GpuCommand::transferToHost3d, heldContextId, 12), withABackedResource(0x20));
+
+    /* A resource a kept command ended is gone, though the device still has it. */
+    withClosedGate([](Held& held) {
+        const auto end = send(held, resourceUnref(11));
+        const auto transfer = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+        requireAnsweredWithoutTheGpu(held, 1, "the end of a resource was not answered while held");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 2; });
+        requireAnswersInOrder(held, {end, transfer});
+        require(held.guest.responseType(transfer) == GpuResponse::errorInvalidResource &&
+                    held.renderer.transferredBytes().empty(),
+                "a transfer of a resource a kept command ended was kept");
+    }, withABackedResource(0x20));
+
+    /* A resource made by a kept command has no backing of the device's yet. */
+    withClosedGate([](Held& held) {
+        const auto made = send(held, resourceCreate3d(heldContextId, 12));
+        const auto backed = send(held, resourceAttachBacking(12));
+        const auto transfer = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 12));
+        requireAnsweredWithoutTheGpu(held, 2,
+            "the creation and the backing of a resource were not answered while held");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 3; });
+        requireAnswersInOrder(held, {made, backed, transfer});
+        require(held.renderer.transferredBytes().empty(),
+                "a transfer of a resource made while held ran on a copy of pages it had no backing for");
+    }, withABackedResource(0x20));
+
+    /* A copy that would pass the spool's bytes waits, and is reported. */
+    HeldSetup small = withABackedResource(0x20);
+    const auto before = small.renderer;
+    small.renderer = [before](FenceHoldingRenderer& renderer) {
+        before(renderer);
+        renderer.setHeldSpoolBounds(64, sizeof(protocol::GpuTransferHost3d) + backingLength - 1U);
+    };
+    const auto text = captureStdout([&] {
+        requireItWaits("a transfer whose copy passes the spool's bytes was answered while held",
+            transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11), small);
+    });
+    require(text.find("bound_reached=1") != std::string::npos,
+            "the line of what the hold did does not say the bound was reached: " + text);
+
+    /* The copies count against the spool's bytes: the second of two transfers
+     * that would not fit together waits. */
+    HeldSetup two = withABackedResource(0x20);
+    const auto prepared = two.renderer;
+    two.renderer = [prepared](FenceHoldingRenderer& renderer) {
+        prepared(renderer);
+        renderer.setHeldSpoolBounds(
+            64, sizeof(protocol::GpuTransferHost3d) + backingLength + 100U);
+    };
+    withClosedGate([](Held& held) {
+        const auto first = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+        const auto second = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+        requireAnsweredWithoutTheGpu(held, 1,
+            "the second transfer was answered although the copies would pass the spool's bytes");
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 2; });
+        requireAnswersInOrder(held, {first, second});
+    }, two);
+}
+
+/* A command that names a resource whose creation is parked is parked too, and
+ * everything runs in the order it came: the device's view of the numbers has
+ * not seen the creation, and a kept command is judged by the view, so the
+ * backing and the end of such a buffer are not kept ahead of its creation.
+ * A draw sent after them is answered meanwhile.
+ * Mutant: a command that names an unknown number is kept. */
+void aCommandNamingAParkedCreationIsParkedToo()
+{
+    withClosedGate([](Held& held) {
+        const auto create = send(held, resourceCreate3d(heldContextId, 30, pipeBuffer, virglBindCustom));
+        const auto attach = send(held, resourceAttachBacking(30));
+        const auto attachContext = send(held, contextAttachResource(heldContextId, 30));
+        const auto end = send(held, resourceUnref(30));
+        const auto draw = send(held, fencedEmptySubmit(heldContextId, heldFenceId));
+        requireAnsweredWithoutTheGpu(held, 1,
+            "a command was answered ahead of the creation it names, or the draw behind it was not");
+        require(held.guest.responseTo(draw).fenceId == heldFenceId);
+        held.renderer.retireFences();
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 5; });
+        settle(held.socket);
+        require(held.answered() == 5, "a request was answered twice");
+        requireAnswersInOrder(held, {draw, create, attach, attachContext, end});
+        require(held.guest.responseType(create) == GpuResponse::okNoData &&
+                    held.guest.responseType(end) == GpuResponse::okNoData,
+                "the parked creation, or what names it, was refused when the gate opened");
+    }, creationsSucceed);
+}
+
+/* A transfer to the host is not kept behind a request that waits and may write
+ * the guest's pages: the readback ahead of it writes the backing it would copy,
+ * so the copy would be of bytes the guest's order has already replaced. It
+ * waits, in its place, and runs on the pages when the readback has written
+ * them. A request after it that needs nothing of the host is answered meanwhile.
+ * Mutant: the transfer is kept whatever waits ahead of it, or only when the
+ * readback names another resource. */
+void aTransferBehindAParkedReadbackRunsOnWhatTheReadbackWrote()
+{
+    /* The readback is of the resource the transfer names, and of another that
+     * shares its pages. */
+    for (const std::uint32_t readOf : {11U, 12U}) {
+        auto setup = withABackedResource(0x20);
+        const auto base = setup.renderer;
+        setup.renderer = [base](FenceHoldingRenderer& renderer) {
+            base(renderer);
+            renderer.readbackWrites(0x77);
+        };
+        const auto before = setup.beforeHold;
+        setup.beforeHold = [before](OpenGate& open) {
+            before(open);
+            (void)sendOpen(open, resourceCreate3d(heldContextId, 12, pipeTexture2d, 2));
+            (void)sendOpen(open, resourceAttachBacking(12));
+        };
+        withClosedGate([readOf](Held& held) {
+            const auto readback = send(held, transferHost3d(GpuCommand::transferFromHost3d, heldContextId, readOf));
+            const auto upload = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+            const auto draw = send(held, fencedEmptySubmit(heldContextId, heldFenceId));
+            requireAnsweredWithoutTheGpu(held, 1,
+                "the transfer behind a parked readback was answered while held, or the draw behind it was not");
+            require(held.guest.controlUsedHead(held.answeredAtHold) == 2U * draw);
+            held.renderer.retireFences();
+            held.gate.release();
+            awaitCondition([&] { return held.answered() == 3; });
+            settle(held.socket);
+            require(held.answered() == 3, "a request was answered twice");
+            requireAnswersInOrder(held, {draw, readback, upload});
+            const auto ran = held.renderer.pageTransfers();
+            require(ran.size() == 1 && !ran[0].empty() && ran[0][0] == 0x77 &&
+                        held.renderer.transferredBytes().empty(),
+                    "the transfer ran on bytes from before the readback");
+        }, setup);
+    }
+}
+
+/* The same for a transfer behind a parked request that names its resource: a
+ * detach that carries a fence waits behind a fenced request that waits (the
+ * guest retires its fences in order), and a transfer that carries none adds
+ * nothing to the order of the fences, so it would copy the backing the detach
+ * leaves in place. It waits behind the detach, and runs when the gate opens, on
+ * the resource the detach left without backing.
+ * Mutant: a transfer is kept whatever parked request names its resource. */
+void aTransferBehindAParkedRequestNamingItsResourceWaits()
+{
+    withClosedGate([](Held& held) {
+        /* A transfer of a resource the device does not know of waits, and its
+         * fence holds the later ones. */
+        const auto head = send(held, withFence(
+            transferHost3d(GpuCommand::transferToHost3d, heldContextId, 12), heldFenceId));
+        const auto detach = send(held, withFence(resourceDetachBacking(11), heldFenceId + 1));
+        const auto upload = send(held, transferHost3d(GpuCommand::transferToHost3d, heldContextId, 11));
+        requireNoAnswer(held,
+            "the detach was answered ahead of a fence, or the transfer behind it was answered while held");
+        held.renderer.retireFences();
+        held.gate.release();
+        awaitCondition([&] { return held.answered() == 3; });
+        settle(held.socket);
+        require(held.answered() == 3, "a request was answered twice");
+        std::vector<std::size_t> answered;
+        for (std::size_t position = 0; position < 3; ++position)
+            answered.push_back(held.guest.controlUsedHead(held.answeredAtHold + position) / 2U);
+        std::sort(answered.begin(), answered.end());
+        require((answered == std::vector<std::size_t> {head, detach, upload}),
+                "a request was not answered once the gate opened");
+        require(held.renderer.transferredBytes().empty(),
+                "the transfer ran on a copy of the backing the detach had ended");
+    }, withABackedResource(0x20));
+}
+
+/* The copy of a kept transfer is taken across every piece of backing it reads:
+ * from its offset to the end of the backing, whichever pieces of the guest's
+ * page they are.
+ * Mutant: the copy takes the first piece only, or restarts at each. */
+void aKeptTransferCopiesAcrossSeveralPiecesOfBacking()
+{
+    const std::vector<std::pair<std::size_t, std::size_t>> pieces {
+        {0x300, 0x30}, {0x340, 0x20}, {0x380, 0x40}};
+    HeldSetup setup = creationsSucceed;
+    setup.beforeHold = [pieces](OpenGate& open) {
+        (void)sendOpen(open, resourceCreate3d(heldContextId, 11, pipeTexture2d, 2));
+        (void)sendOpen(open, resourceAttachBackingEntries(11, pieces));
+        std::uint8_t value = 0x10;
+        for (const auto& [offset, length] : pieces) {
+            for (std::size_t index = 0; index < length; ++index)
+                open.guest.memory()[offset + index] = value++;
+        }
+    };
+    constexpr std::uint64_t offset = 0x38;
+    withClosedGate([&pieces](Held& held) {
+        std::vector<std::uint8_t> expected;
+        for (const auto& [start, length] : pieces) {
+            for (std::size_t index = 0; index < length; ++index)
+                expected.push_back(held.guest.memory()[start + index]);
+        }
+        expected.erase(expected.begin(), expected.begin() + offset);
+        const auto upload = send(held, transferHost3d(
+            GpuCommand::transferToHost3d, heldContextId, 11, offset));
+        requireAnsweredWithoutTheGpu(held, 1, "the transfer was not answered while held");
+        /* The guest reuses all of its pages once it is answered. */
+        for (const auto& [start, length] : pieces)
+            std::memset(held.guest.memory().data() + start, 0xee, length);
+        held.gate.release();
+        awaitCondition([&] { return !held.renderer.transferredBytes().empty(); });
+        settle(held.socket);
+        const auto sent = held.renderer.transferredBytes();
+        require(sent.size() == 1 && sent[0] == expected,
+                "the copy did not run on the bytes of every piece of the backing");
+        require(held.answered() == 1 && held.guest.responseTo(upload).type != 0);
     }, setup);
 }
 
@@ -738,11 +1106,17 @@ int main(int argc, char** argv)
         {"flush-padding", thePaddingOfAFlushIsKept},
         {"needs-the-host", whatNeedsTheHostWaits},
         {"display-and-scanout", theDisplayAndTheScanoutWait},
-        {"fence-owed", nothingIsKeptWhileAFenceIsOwed},
+        {"fence-owed", aFenceOwedWhenTheGateClosesIsAnsweredAtOnce},
         {"bound-entries", theSpoolsEntriesAreBounded},
         {"bound-bytes", theSpoolsBytesAreBounded},
         {"replay-order", theSpoolRunsInOrderWithoutItsFences},
         {"guest-page-buffers", aBufferInTheGuestsPagesWaits},
+        {"named-by-parked", aCommandNamingAParkedCreationIsParkedToo},
+        {"transfer-to-host", aTransferToTheHostIsKeptWithTheBytesItReads},
+        {"transfer-after-readback", aTransferBehindAParkedReadbackRunsOnWhatTheReadbackWrote},
+        {"transfer-after-named", aTransferBehindAParkedRequestNamingItsResourceWaits},
+        {"transfer-pieces", aKeptTransferCopiesAcrossSeveralPiecesOfBacking},
+        {"pipe-resource-blob", aPipeResourceAndTheBlobNamingItWait},
         {"bound-view", theViewOfKeptNumbersIsBoundedAcrossReHolds},
         {"replay-context-end", aReplayedContextEndIsReported},
         {"re-hold", aGateThatClosesAgainStopsTheReplay},

@@ -115,9 +115,12 @@ public final class DumpMediaSource: MediaSource, @unchecked Sendable {
 /// stops, one `interval` after the last while the stream runs, and one a
 /// moment after each command it sends. A guest whose sound is silent is never
 /// read, so it is never woken for this. At most one read is in flight, and no
-/// two start within `minimumGap`: a trigger that arrives meanwhile makes one
-/// more read, with the state of that moment, once the read has returned and
-/// the gap has passed. The caller gives the time of each call on one clock.
+/// two asked reads start within `minimumGap`: a trigger that arrives meanwhile
+/// makes one more read, with the state of that moment, once the read has
+/// returned and the gap has passed. A change the source pushes (the bridge's
+/// frame, which costs the guest nothing to read) is read at once, with no gap,
+/// the moment no read is in flight. The caller gives the time of each call on
+/// one clock.
 public struct MediaReadScheduler: Equatable, Sendable {
     /// How often a running stream's media is read, front and behind.
     public static let interval = 10.0
@@ -142,6 +145,9 @@ public struct MediaReadScheduler: Equatable, Sendable {
     public private(set) var streamRunning = false
     public private(set) var reading = false
     private var again = false
+    /// A change the source pushed while a read was out: it is read when that
+    /// one returns, whatever `minimumGap` says.
+    private var againPushed = false
     private var lastRead: Double?
 
     public init() {}
@@ -174,14 +180,29 @@ public struct MediaReadScheduler: Equatable, Sendable {
 
     /// The source has something new to read without being asked (the bridge's
     /// stream wrote a frame). The read costs the guest nothing, so it is made
-    /// whether or not the sound plays.
+    /// whether or not the sound plays, and the gap between asked reads, which
+    /// protects a guest that is asked by a shell command, does not apply: a
+    /// frame is at most four a second (`MediaBridgeModel`), and the card that
+    /// says what the person just did waits for this read.
     public mutating func sourceChanged(now: Double) -> Action {
-        trigger(now: now)
+        guard !reading else {
+            againPushed = true
+            return .none
+        }
+        reading = true
+        again = false
+        return .read
     }
 
     /// A read the scheduler asked for returned, or was skipped.
     public mutating func readFinished(now: Double) -> Action {
         reading = false
+        if againPushed {
+            againPushed = false
+            again = false
+            reading = true
+            return .read
+        }
         if again {
             again = false
             return trigger(now: now)

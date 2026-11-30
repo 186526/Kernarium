@@ -208,7 +208,9 @@ final class AccessibilityUITests: XCTestCase {
     @MainActor
     func testEveryScreenHasDescriptionsAndTraits() throws {
         continueAfterFailure = true
-        let cases = Self.screens.map { ($0.name, $0.ready, [String]()) }
+        // The screens of the Bluetooth row run with Bluetooth LE available (`-bluetoothLE on`, as the application's
+        // `ANDARIUM_BLUETOOTH_LE=on`): without it Home has no row to audit.
+        let cases = Self.screens.map { ($0.name, $0.ready, $0.name.hasPrefix("home-bluetooth") ? ["-bluetoothLE", "on"] : [String]()) }
             + [("session", "screen-reader-card", ["-voiceOver", "YES"])]
         for (screen, ready, arguments) in cases {
             let app = XCUIApplication()

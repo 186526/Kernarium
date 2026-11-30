@@ -1878,6 +1878,142 @@ struct FoldSessionHostingTests {
             #expect(!frame.intersects(division.frame), "\(pose): \(frame) is on the fold \(division.frame)")
         }
     }
+
+    // MARK: A start at launch on the folding display
+
+    /// Whether the hinge has reported, which the scene's readers are asked for.
+    @MainActor
+    private final class Hinge {
+        var reported = false
+        /// The screen reader's reading agrees with itself once the hinge has reported (the corner probe has measured
+        /// the window's size); before, a reading with the fold in it does not.
+        var settled = true
+    }
+
+    /// The scene as a start at launch finds it on the turned inner display under Whole screen, a release that takes
+    /// the shape at boot, the scene's first reading made and the hinge not yet reported: until it has, the fold
+    /// reader gives none and the screen reader the plain phone's reading at launch, after it the pose's own.
+    private func launchRig(hinge: Hinge, hingeReportBound: Duration) async throws -> Rig {
+        let rig = try await Rig(
+            .turnedFlat, phase: .home, withMachine: true, plain: true, whole: true, release: .helperBeforeAnswer,
+            test: self)
+        let model = rig.model
+        rig.controller.foldReader.stub = { hinge.reported ? Pose.turnedFlat.reading : nil }
+        rig.controller.screenReader.stub = {
+            guard hinge.reported else { return ScreenFixtures.innerTurnedBeforeTheHinge() }
+            return hinge.settled ? ScreenFixtures.innerTurned() : ScreenFixtures.innerTurnedUnsettled()
+        }
+        rig.driver.plan = .normal
+        model.refreshPlan()
+        model.screenArea = .whole
+        model.releaseTakesEdgesAtBoot = true
+        model.sceneReadingBound = .milliseconds(100)
+        model.hingeReportBound = hingeReportBound
+        rig.sceneDidChange()
+        _ = await eventually { model.screen == ScreenFixtures.innerTurnedBeforeTheHinge() }
+        return rig
+    }
+
+    /// A start made as the app launches decides the boot's shape before the hinge has reported on a folding iPhone,
+    /// from a reading whose pose is plain. It waits for the hinge, so that the shape Android is told at boot is the
+    /// one the display needs at the launch, and the guest is whole from its first frame.
+    @Test func aStartAtLaunchOnTheTurnedInnerDisplayWaitsForTheHingeAndBootsToldItsShape() async throws {
+        let hinge = Hinge()
+        let rig = try await launchRig(hinge: hinge, hingeReportBound: .seconds(10))
+        defer { rig.end() }
+        let model = rig.model
+        #expect(model.fold == nil && model.edgesNeed != nil, "the scene is read and the hinge has not reported")
+        #expect(model.edgesBootAwaitsScene(for: .normal), "the reading is of a folding phone with no hinge")
+        let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+        // The hinge reports 200 ms into the start.
+        let reports = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(200))
+            hinge.reported = true
+            rig.controller.foldReader.hingeDidChange?()
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(rig.driver.begun.isEmpty && model.edgesLink.held == nil, "the start holds its shape until the hinge has reported")
+        await started.value
+        await reports.value
+        #expect(hinge.reported && model.fold == Pose.turnedFlat.reading, "the start began with the hinge's reading")
+        #expect(rig.driver.begun.count == 1)
+        let need = try #require(model.edgesNeed)
+        #expect(model.edgesLink.outcome == .boot && model.edgesLink.held == need.payload, "the shape held is the fold body")
+        // Under Whole screen the inner display takes Extend to bottom's area: it has no housing to tell.
+        #expect(model.edgesBootToldAtStart && model.guestAreaKind == .bottom)
+        // The launch makes the kernel argument from it, for the display the guest is laid out at.
+        let layout = try #require(need.layout)
+        let size = try #require(
+            GuestDisplayLayout(scale: model.resolution, points: layout.guest.size, nativeScale: model.screenNativeScale))
+        let told = try #require(model.edgesBootTelling(width: size.width, height: size.height), "the boot is told the shape")
+        #expect(told.payload == need.payload)
+        // The guest is the whole display from its first frame.
+        model.phase = .running(.normal)
+        var first: CGRect?
+        let end = ContinuousClock.now + .seconds(10)
+        while first == nil, ContinuousClock.now < end {
+            rig.controller.view.layoutIfNeeded()
+            if let display = descendants(of: rig.controller.view).compactMap({ $0 as? GuestMetalView }).first,
+               display.bounds.width > 0 {
+                first = display.convert(display.bounds, to: rig.holder)
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let frame = try #require(first, "the guest's display did not appear")
+        #expect(near(frame, Pose.turnedFlat.guest(whole: true)), "the guest's first frame is at \(frame)")
+    }
+
+    /// A hinge that reports late, past the scene's bound, with a reading that has not settled yet (the corner probe
+    /// still has the old window's size) is waited for: the start goes on under the hinge's bound and is made from the
+    /// settled reading, so Android is told the shape the display needs.
+    @Test func aHingeThatReportsLateWithAnUnsettledReadingStillBootsToldTheSettledShape() async throws {
+        let hinge = Hinge()
+        let rig = try await launchRig(hinge: hinge, hingeReportBound: .seconds(10))
+        defer { rig.end() }
+        let model = rig.model
+        let started = Task { @MainActor in await model.startAfterSceneReading(.normal) }
+        let reports = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            hinge.settled = false
+            hinge.reported = true
+            rig.controller.foldReader.hingeDidChange?()
+            try? await Task.sleep(for: .milliseconds(100))
+            hinge.settled = true
+            rig.controller.foldReader.hingeDidChange?()
+        }
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(rig.driver.begun.isEmpty && model.edgesLink.held == nil, "the start waits for the settled reading")
+        await started.value
+        await reports.value
+        #expect(rig.driver.begun.count == 1)
+        let need = try #require(model.edgesNeed, "the reading settled")
+        #expect(model.edgesLink.outcome == .boot && model.edgesLink.held == need.payload, "the shape held is the settled one")
+        let layout = try #require(need.layout)
+        let size = try #require(
+            GuestDisplayLayout(scale: model.resolution, points: layout.guest.size, nativeScale: model.screenNativeScale))
+        #expect(model.edgesBootTelling(width: size.width, height: size.height) != nil, "the boot is told the shape")
+    }
+
+    /// A hinge that never reports holds a start at launch no longer than the bound: it then begins as it did
+    /// before, from the reading it has.
+    @Test func aStartAtLaunchWhoseHingeNeverReportsStartsAsBeforeWhenTheBoundPasses() async throws {
+        let hinge = Hinge()
+        let bound = Duration.milliseconds(400)
+        let rig = try await launchRig(hinge: hinge, hingeReportBound: bound)
+        defer { rig.end() }
+        let model = rig.model
+        let reading = try #require(model.edgesNeed)
+        let began = ContinuousClock.now
+        await model.startAfterSceneReading(.normal)
+        let waited = ContinuousClock.now - began
+        #expect(waited >= bound, "the start waited \(waited) for a hinge that was not coming")
+        #expect(waited < bound + .seconds(2), "the start is not held beyond the bound: \(waited)")
+        #expect(rig.driver.begun.count == 1)
+        #expect(!hinge.reported && model.fold == nil)
+        #expect(
+            model.edgesLink.outcome == .boot && model.edgesLink.held == reading.payload,
+            "the start is made from the reading it has, as it was before the wait")
+    }
 }
 
 /// The Simulator's own display, in the pose the harness put it in

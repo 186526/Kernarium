@@ -60,6 +60,12 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// silence. `false` restores what the person's switch says.
     func setMicrophoneClosed(_ closed: Bool)
     func setAudioBackground(_ mode: AudioBackground)
+    /// Tells the output whether the media session the guest is kept for is
+    /// paused: its Now Playing card shows paused (`set_audio_media_paused` of
+    /// the runtime). The output then pauses its engine once the guest has
+    /// written only silence for a moment, and starts it again with the first
+    /// sound or when this is withdrawn.
+    func setMediaSessionPaused(_ paused: Bool)
     /// Closes the Picture in Picture window, which a window that is up over a
     /// guest that is paused would leave showing a picture that no longer moves.
     /// It does nothing while no window is up.
@@ -67,6 +73,37 @@ public protocol MediaBackgroundEffects: AnyObject {
     /// Asks Android's media session of `package` for `op`. The package names
     /// the session the host chose, so the command reaches it and no other.
     func dispatchMedia(_ op: AndroidMediaOp, package: String)
+    /// The GPU is held and the guest keeps running behind it (Keep media
+    /// playing, or Picture in Picture before its window shows): the guest
+    /// processes that wait on it are frozen with Android's freezer until the
+    /// release (`HeldGPUFreezeSession`). Asked only after a hold of such a
+    /// guest, never for a guest that is paused.
+    func watchHeldGPUWaiters()
+    /// The guest no longer keeps running behind the held GPU (the media ended
+    /// and it is paused): the waiters are read no more. What is frozen stays
+    /// booked for the release.
+    func stopWatchingHeldGPUWaiters()
+    /// A release ends the hold: nothing more is frozen for it. Says whether
+    /// anything may be frozen, which is whether a thaw is due. It asks the
+    /// guest nothing and returns at once.
+    func releaseHeldGPUWaiters() -> Bool
+    /// Thaws what the releases left frozen, off the main actor, and returns at
+    /// once. `done` runs on the main actor when the thaw is over, with the
+    /// number of processes that are still frozen (Android did not confirm
+    /// their thaw).
+    func thawHeldGPUWaiters(done: @escaping @MainActor (_ stillFrozen: Int) -> Void)
+    /// The run ended or the guest restarted: what was frozen is forgotten.
+    func forgetHeldGPUWaiters()
+}
+
+extension MediaBackgroundEffects {
+    // An application that freezes nothing (the tests of the policy that are
+    // not about it) takes the defaults.
+    public func watchHeldGPUWaiters() {}
+    public func stopWatchingHeldGPUWaiters() {}
+    public func releaseHeldGPUWaiters() -> Bool { false }
+    public func thawHeldGPUWaiters(done: @escaping @MainActor (_ stillFrozen: Int) -> Void) { done(0) }
+    public func forgetHeldGPUWaiters() {}
 }
 
 /// A timer or an assertion that can be withdrawn.

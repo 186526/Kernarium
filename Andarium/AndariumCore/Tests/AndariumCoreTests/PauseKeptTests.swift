@@ -88,6 +88,9 @@ private final class KeptMediaFake: MediaBackgroundEffects {
     func setAudioBackground(_ mode: AudioBackground) {
         log.calls.append("audio(\(["front", "paused", "media"][mode.rawValue]))")
     }
+    /// Every word the output was told about the media session's pause.
+    var mediaPausedWords: [Bool] = []
+    func setMediaSessionPaused(_ paused: Bool) { mediaPausedWords.append(paused) }
     func stopPictureInPicture() { log.calls.append("stop-window") }
     func dispatchMedia(_ op: AndroidMediaOp, package: String) {
         ops.append(op)
@@ -385,6 +388,35 @@ struct PauseKeptWindowTests {
         #expect(!rig.calls.contains("task:media-grace"))
         #expect(!rig.calls.contains("power-key"))
         #expect(rig.controller.phase == .pictureInPicture)
+    }
+
+    /// A game's silence in the window: the output stays in the media mode and
+    /// is told nothing, so its silence is never a rest.
+    @Test func aGameInTheWindowIsNeverToldThatAMediaSessionIsPaused() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.controller.audioEvent(.outputStarted)
+        rig.controller.audioEvent(.silence)
+        rig.timers.advance(by: 120)
+        #expect(rig.calls.contains("audio(media)"))
+        #expect(rig.media.mediaPausedWords.isEmpty)
+    }
+
+    /// A Picture in Picture window passes the output through exactly as it
+    /// did before the rest existed: the guest's own answer that it paused
+    /// tells the output nothing there.
+    @Test func aPausedSessionInTheWindowIsToldNothing() throws {
+        let rig = try Rig.pictureInPicture()
+        rig.play()
+        rig.controller.didEnterBackground()
+        rig.controller.windowDidStart()
+        rig.controller.remoteCommand(.pause)
+        #expect(rig.media.mediaPausedWords.isEmpty)
+        rig.controller.mediaSessionDidChange(musicSession(state: AndroidPlayback.paused))
+        rig.controller.audioEvent(.outputStopped)
+        rig.timers.advance(by: 30)
+        #expect(rig.media.mediaPausedWords.isEmpty)
     }
 
     @Test func aCommandReachesAndroidWhileTheWindowIsKept() throws {

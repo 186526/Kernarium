@@ -339,21 +339,70 @@ public:
     [[nodiscard]] HeldAnswer answerWhileHeld(
         std::uint32_t index,
         std::span<const std::uint8_t> request,
-        std::size_t responseCapacity) override
+        std::size_t responseCapacity,
+        const HeldAhead& ahead) override
     {
         const bool cursorQueue = index == protocol::gpuCursorQueue;
         auto answer = gpu_.processHeld(
-            request, cursorQueue, !fences_.empty(), responseCapacity);
+            request,
+            cursorQueue,
+            VirtioGpuDevice::HeldAhead {
+                .fenced = ahead.fenced,
+                .readback = ahead.readback,
+                .resources = ahead.resources,
+            },
+            responseCapacity);
         if (!answer.answered) {
             if (heldFirstParked_.empty())
                 heldFirstParked_ = describeRequest(index, request);
-            return {};
+            return {
+                .blocksLater = answer.fenced,
+                .readback = answer.readback,
+                .resource = answer.resource,
+            };
         }
         /* The evaluation of the memory report is a timer that waits in the
          * event source, which a held gate does not read. */
         if (isMemoryQuery(cursorQueue, request))
             armMemoryDeadline();
         return {.answered = true, .response = std::move(answer.response)};
+    }
+
+    /* The context a request belongs to, for the requesters the gate says are
+     * waiting; a context that the kept commands made or ended has an owner
+     * the host does not know yet, and is not named. */
+    [[nodiscard]] Requester requesterOf(
+        std::uint32_t index,
+        std::span<const std::uint8_t> request) const noexcept override
+    {
+        if (index == protocol::gpuCursorQueue ||
+            request.size() < sizeof(protocol::GpuControlHeader))
+            return {};
+        const auto header =
+            loadUnaligned<protocol::GpuControlHeader>(request.data());
+        const bool ends = static_cast<protocol::GpuCommand>(header.type) ==
+            protocol::GpuCommand::contextDestroy;
+        if (header.contextId == 0 ||
+            (!ends && gpu_.contextChangedWhileHeld(header.contextId)))
+            return {};
+        return {.id = header.contextId, .ends = ends};
+    }
+
+    /* What the device does not answer while the gate is held is taken out of
+     * its ring, so that a glFinish or a teardown behind it is answered. */
+    [[nodiscard]] bool parksRequestsWhileHeld() const noexcept override
+    {
+        return true;
+    }
+
+    [[nodiscard]] std::uint64_t heldWorkAdded() const noexcept override
+    {
+        return gpu_.spoolAdded();
+    }
+
+    [[nodiscard]] std::uint64_t heldWorkRun() const noexcept override
+    {
+        return gpu_.spoolRun();
     }
 
     [[nodiscard]] bool hasHeldWork() const noexcept override
@@ -381,16 +430,42 @@ public:
     }
 
     /* The guest is ending while the gate keeps the host's GPU from it: what
-     * was kept never runs, and what the guest is owed behind a fence is
-     * answered without the renderer, so that its shutdown can finish. */
+     * was kept never runs. What the guest was owed behind a fence was
+     * answered when the gate closed (holdBegun()), so its shutdown can
+     * finish. */
     void dropHeldWork() noexcept override
     {
         gpu_.discardSpool();
+    }
+
+    [[nodiscard]] bool wantsHoldNotice() const noexcept override
+    {
+        return true;
+    }
+
+    /* The gate has closed with the host's GPU about to be taken from the
+     * guest, so no fence the guest is owed can retire for as long as it is
+     * closed: they are answered now, without the renderer, and nothing is
+     * owed for the length of a hold. A guest thread that waits for one (a
+     * glFinish at a context's teardown) goes on, and the fenced requests of
+     * the other threads are answered as the device answers any, by the order
+     * the guest sent them, with no earlier fence left to retire behind.
+     *
+     * The risk is the job in flight at the closing, which is more than one
+     * frame: a fence answered here may still have its host work queued, so the
+     * guest may read or write mapped blob memory while that job runs (wrong
+     * readback or compute data for it), and a layer the job was to draw that
+     * iOS dropped stays missing until the guest draws it again. Host memory is
+     * safe: the commands that end what the job uses are kept and run after
+     * it, and the host's GPU is idle again when the gate opens. */
+    void holdBegun() noexcept override
+    {
         try {
             (void)fences_.completeAll();
         } catch (const std::exception&) {
-            /* A completion that cannot be queued is not answered: the guest
-             * is ending, and what it was owed goes with the device's state. */
+            /* A completion that cannot be queued is not answered, and the
+             * guest is not left waiting on a fence the device has forgotten:
+             * it is the same loss as the end of a guest's context. */
             fences_.clear();
         }
     }

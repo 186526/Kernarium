@@ -78,4 +78,75 @@ struct NowPlayingPublicationTests {
         #expect(publication.wouldPublish(plan(title: "Next"), now: 101))
         #expect(!publication.wouldPublish(plan(), now: 101))
     }
+
+    // MARK: How long a change waits to be written
+
+    /// The card of a session that played and was paused: it keeps its card.
+    private func pausedPlan(title: String = "Tone") -> NowPlayingPlan? {
+        var state = mediaState(musicSession(title: title), at: 100)
+        state.update(session: musicSession(state: AndroidPlayback.paused, title: title), at: 101)
+        return NowPlayingPlan.make(state: state, mode: .media, now: 101)
+    }
+
+    private func waits(
+        _ publication: NowPlayingPublication, _ plan: NowPlayingPlan?, shown: NowPlayingPlan?, lastWrite: Double?,
+        now: Double
+    ) -> Double? {
+        publication.wait(for: plan, shown: shown, lastWrite: lastWrite, now: now)
+    }
+
+    @Test func aChangeInsideTheIntervalWaitsForItsEnd() throws {
+        var publication = NowPlayingPublication()
+        let shown = plan()
+        _ = publication.shouldPublish(shown, now: 100)
+        let wait = try #require(waits(publication, plan(title: "Other"), shown: shown, lastWrite: 100, now: 100.3))
+        #expect(abs(wait - 0.7) < 1e-9)
+        #expect(waits(publication, plan(title: "Other"), shown: shown, lastWrite: 100, now: 101) == nil)
+        // Nothing to write waits for nothing; the first write is at once.
+        #expect(waits(publication, plan(), shown: shown, lastWrite: 100, now: 100.3) == nil)
+        #expect(waits(NowPlayingPublication(), plan(), shown: nil, lastWrite: nil, now: 100) == nil)
+        // The card taken away waits as well.
+        #expect(waits(publication, nil, shown: shown, lastWrite: 100, now: 100.3) != nil)
+    }
+
+    @Test func aChangeOfPlayingAndPausedWaitsAQuarterSecondAtMost() throws {
+        var publication = NowPlayingPublication()
+        let playing = plan()
+        _ = publication.shouldPublish(playing, now: 100)
+        let paused = pausedPlan()
+        #expect(paused?.playback == .paused && playing?.playback == .playing)
+        // 0.1 s after the last write: the rest of a quarter second.
+        let wait = try #require(waits(publication, paused, shown: playing, lastWrite: 100, now: 100.1))
+        #expect(abs(wait - 0.15) < 1e-9)
+        // 0.3 s after it, and the glyph is written at once, not at 1.0 s.
+        #expect(waits(publication, paused, shown: playing, lastWrite: 100, now: 100.3) == nil)
+        // A paused card that plays again, the same.
+        var other = NowPlayingPublication()
+        _ = other.shouldPublish(paused, now: 200)
+        #expect(waits(other, playing, shown: paused, lastWrite: 200, now: 200.3) == nil)
+        // A change that is not that keeps the interval, and so does a flip that
+        // comes with a card of another session taken away.
+        #expect(waits(other, pausedPlan(title: "Other"), shown: paused, lastWrite: 200, now: 200.3) != nil)
+    }
+
+    @Test func aGuestThatFlipsAtWillGetsAWriteEveryQuarterSecondAtMost() {
+        var publication = NowPlayingPublication()
+        let playing = plan()
+        let paused = pausedPlan()
+        var shown = playing
+        _ = publication.shouldPublish(playing, now: 100)
+        var lastWrite = 100.0
+        var writes = 0
+        for step in 1...400 {
+            let now = 100 + Double(step) * 0.01
+            let plan = step.isMultiple(of: 2) ? playing : paused
+            if waits(publication, plan, shown: shown, lastWrite: lastWrite, now: now) == nil, publication.shouldPublish(plan, now: now) {
+                shown = plan
+                lastWrite = now
+                writes += 1
+            }
+        }
+        // Four seconds of flipping at a hundred a second.
+        #expect(writes <= 17 && writes >= 8)
+    }
 }

@@ -36,6 +36,7 @@ struct BluetoothSystemSourceTests {
             capabilities: .device, createRequirementBytes: 1)
         model.driver = StubDriver(plan: .normal)
         model.openSettings = {}
+        model.bluetoothLE = .on
         model.bluetooth = BluetoothController(model: model, source: SystemBluetoothSource())
         #expect(model.bluetoothAccess == .unavailable && !model.bluetoothAccess.offered)
         model.setBluetooth(true)
@@ -53,6 +54,7 @@ struct BluetoothSystemSourceTests {
                 version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
             capabilities: .device, createRequirementBytes: 1)
         model.driver = StubDriver(plan: .normal)
+        model.bluetoothLE = .on
         let fake = FakeBluetooth(access)
         model.bluetooth = BluetoothController(model: model, source: fake)
         model.guest?.bluetooth = switchOn
@@ -61,7 +63,8 @@ struct BluetoothSystemSourceTests {
         model.bluetooth?.refresh()
         let run = BluetoothRun(
             identityFile: { URL(fileURLWithPath: "/nonexistent/identity.json") },
-            authorization: { model.bluetoothAccess.authorization }, simulator: simulator)
+            authorization: { model.bluetoothAccess.authorization }, simulator: simulator,
+            availability: { model.bluetoothLE })
         return run.begin(switchOn: model.guest?.bluetooth == true, releaseOffers: offered)
     }
 
