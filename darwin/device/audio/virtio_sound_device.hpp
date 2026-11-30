@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -19,21 +20,29 @@
 
 namespace uml::audio {
 
+/* Makes the output of the second playback stream, when the guest first sets
+ * that stream up. */
+using PlaybackSinkFactory = std::function<std::unique_ptr<PlaybackSink>()>;
+
 /* The guest's sound device: two playback streams (stream 0 and stream 2) and
  * one capture stream (stream 1) in one function group. Each playback stream
  * has an output of its own, and the host mixes them: the first for the guest's
  * low-latency output, the second for another that plays at the same time. A
  * guest that opens only the first behaves as it did when the device had no
- * other. */
+ * other: the second output does not exist until the guest sets its stream up
+ * (and again only after a reset), so that it takes no part in the audio
+ * session before then. */
 class VirtioSoundDevice final : public uml::virtio::VhostUserDevice {
 public:
-    /* `sink` plays stream 0 and `secondSink` stream 2. `clock` is the one the
-     * sinks signal their completions on. `background`, when given, is told how
-     * the guest's playback goes (see ActivityEvent) and wakes the clock when
-     * the host sets its mode. */
+    /* `sink` plays stream 0; `secondSink` makes the output that plays stream
+     * 2, when the guest first sets that stream up after the device was made or
+     * reset (the output is dropped at a reset). `clock` is the one the sinks
+     * signal their completions on. `background`, when given, is told how the
+     * guest's playback goes (see ActivityEvent) and wakes the clock when the
+     * host sets its mode. */
     VirtioSoundDevice(
         std::unique_ptr<PlaybackSink> sink,
-        std::unique_ptr<PlaybackSink> secondSink,
+        PlaybackSinkFactory secondSink,
         std::unique_ptr<CaptureSource> capture,
         std::shared_ptr<PeriodClock> clock,
         std::shared_ptr<AudioBackground> background = {});
@@ -125,18 +134,24 @@ private:
         ActivityEvent level {ActivityEvent::sound};
     };
 
-    // The periods handed in while a stream only prepared, folded in the
-    // order they came into the count they leave and the level changes they
-    // make. Every one has the stream's period length, so the count and the
-    // changes, which alternate, are all that a start replays. The output may
-    // give periods back before the start, so no bound of the periods
-    // outstanding bounds the periods accepted, and no record of each one
-    // could keep them all.
+    // The periods handed in while a stream only prepared, as the start
+    // replays them against the count the stream starts with, which is not
+    // known until then: the output's silence may change in between. Every one
+    // has the stream's period length, so what is left of them is the silent
+    // frames before the first audible period, and from that period on the
+    // count they leave (from a fresh sound count) and the level changes they
+    // make, which alternate. The output may give periods back before the
+    // start, so no bound of the periods outstanding bounds the periods
+    // accepted, and no record of each one could keep them all.
     struct PreparedPeriods final {
         bool any {};
-        // The level the stream's count stood at when the first came.
-        ActivityEvent base {ActivityEvent::sound};
-        SilenceTally tally;
+        // Frames of digital silence before the first audible period, or all
+        // of them when none came.
+        std::uint64_t leadFrames {};
+        bool audible {};
+        // The count after the first audible period and what followed it, and
+        // the level changes that made, the first of them to silent.
+        SilenceTally after;
         std::size_t changes {};
         std::size_t periods {};
     };
@@ -154,7 +169,14 @@ private:
      * streams share the device's clock, its capture stream and the output's
      * published state (the pair of the stream's state and the silence). */
     struct PlaybackStream final {
+        // The stream's output. A stream whose output is made when the guest
+        // first sets it up (`make`) has one that plays nothing and is never
+        // asked for anything until then, and again after a reset; `idle`
+        // holds whichever of the two is not in use.
         std::unique_ptr<PlaybackSink> sink;
+        std::unique_ptr<PlaybackSink> idle;
+        PlaybackSinkFactory make;
+        bool made {};
         StreamState state {StreamState::unconfigured};
         PlaybackParameters parameters {};
         // Frames of digital silence the guest gave the running stream in a
@@ -233,10 +255,17 @@ private:
     // A running stream left (stopped, released or reset): the silence of the
     // streams still running may be all that is left of the output's.
     void settleLevel() noexcept;
-    // The count a stream joins the output with: its own, or the silence the
-    // output is in when the stream is not in it yet.
-    [[nodiscard]] SilenceTally joinSilence(
+    // The count a stream starts with: its own when it agrees with the output's
+    // silence, the silence the output is in when the stream is not in it yet
+    // (only its own audible period ends it), and a fresh count when the output
+    // is sound and the stream's own is silent (an audible period anywhere
+    // restarts the minute).
+    [[nodiscard]] SilenceTally entryTally(
         const PlaybackStream& stream) const noexcept;
+    // Replays the periods handed in while the stream prepared, in their
+    // order, against the count it starts with.
+    void replayPrepared(
+        PlaybackStream& stream, const PreparedPeriods& prepared) noexcept;
     // One period the guest gave a running stream, silent or not (the silence
     // count and the pair the output publishes), and the time it covers.
     void countGiven(PlaybackStream& stream, bool silent) noexcept;

@@ -207,7 +207,7 @@ void aDeviceInsideConstructionACallOrTeardownIsNeverAccepted()
                 const AudioBackground::HoldBusy busy(hub);
                 return std::make_unique<uml::audio::VirtioSoundDevice>(
                     uml::audio::makeNullPlaybackSink(),
-                    uml::audio::makeNullPlaybackSink(),
+                    [] { return uml::audio::makeNullPlaybackSink(); },
                     std::make_unique<BlockingCapture>(gates),
                     uml::audio::makePeriodClock(), hub);
             });
@@ -324,7 +324,7 @@ void aDeviceBuiltUnderAHoldAcknowledgesItAtConstruction()
         const AudioBackground::HoldBusy busy(hub);
         device = std::make_unique<uml::audio::VirtioSoundDevice>(
             uml::audio::makeNullPlaybackSink(),
-            uml::audio::makeNullPlaybackSink(),
+            [] { return uml::audio::makeNullPlaybackSink(); },
             std::make_unique<BlockingCapture>(gates),
             uml::audio::makePeriodClock(), hub);
         require(!hub->holdSettled(), "the construction is in progress");

@@ -83,7 +83,7 @@ constexpr auto minimumWake = std::chrono::microseconds(250);
 
 VirtioSoundDevice::VirtioSoundDevice(
     std::unique_ptr<PlaybackSink> sink,
-    std::unique_ptr<PlaybackSink> secondSink,
+    PlaybackSinkFactory secondSink,
     std::unique_ptr<CaptureSource> capture,
     std::shared_ptr<PeriodClock> clock,
     std::shared_ptr<AudioBackground> background)
@@ -92,14 +92,15 @@ VirtioSoundDevice::VirtioSoundDevice(
     , clock_(std::move(clock))
     , background_(std::move(background))
 {
-    playback_[0].sink = std::move(sink);
-    playback_[1].sink = std::move(secondSink);
-    for (const auto& stream : playback_) {
-        if (!stream.sink) {
-            throw std::invalid_argument(
-                "Virtio Sound requires a playback sink for each stream");
-        }
+    if (!sink || !secondSink) {
+        throw std::invalid_argument(
+            "Virtio Sound requires a playback sink for each stream");
     }
+    playback_[0].sink = std::move(sink);
+    // The second stream's output is made when the guest first sets the stream
+    // up: until then nothing of it exists to claim the audio session.
+    playback_[1].sink = makeNullPlaybackSink();
+    playback_[1].make = std::move(secondSink);
     if (!capture_)
         throw std::invalid_argument("Virtio Sound requires a capture source");
     if (!clock_)
@@ -258,9 +259,14 @@ void VirtioSoundDevice::settleLevel() noexcept
         announce(ActivityEvent::silent);
 }
 
-/* A stream that starts while the output is silent joins the silence: only its
- * own audible period ends it, as with the one stream the output had. */
-VirtioSoundDevice::SilenceTally VirtioSoundDevice::joinSilence(
+/* The count a stream that starts begins from. The output's silence is the one
+ * the guest hears, so the stream agrees with it: a stream that starts while
+ * the output is silent joins the silence, and only its own audible period ends
+ * it, as with the one stream the output had; a stream whose own count is
+ * silent that starts while the output is sound starts a fresh count, since an
+ * audible period anywhere restarts the minute. With one stream its count is
+ * always the output's, and nothing changes. */
+VirtioSoundDevice::SilenceTally VirtioSoundDevice::entryTally(
     const PlaybackStream& stream) const noexcept
 {
     if (silenceActivity_ == ActivityEvent::silent &&
@@ -268,7 +274,38 @@ VirtioSoundDevice::SilenceTally VirtioSoundDevice::joinSilence(
         return {.frames = silenceFrames, .carry = 0,
             .level = ActivityEvent::silent};
     }
+    if (silenceActivity_ == ActivityEvent::sound &&
+        stream.tally.level == ActivityEvent::silent) {
+        return {.frames = 0, .carry = 0, .level = ActivityEvent::sound};
+    }
     return stream.tally;
+}
+
+/* The periods handed in while the stream prepared reach it as the running
+ * count would fold them: the silent frames before the first audible period
+ * first, against the count the stream starts with (which only the start knows:
+ * the output's silence may have changed since the first of them came), then
+ * that period, then the level changes the rest of them made, in their order. */
+void VirtioSoundDevice::replayPrepared(
+    PlaybackStream& stream, const PreparedPeriods& prepared) noexcept
+{
+    if (!prepared.any)
+        return;
+    if (prepared.leadFrames != 0 &&
+        fold(stream.tally, true, prepared.leadFrames))
+        levelChanged(stream);
+    if (!prepared.audible)
+        return;
+    if (fold(stream.tally, false, 0))
+        levelChanged(stream);
+    auto level = ActivityEvent::sound;
+    for (std::size_t index = 0; index < prepared.changes; ++index) {
+        level = level == ActivityEvent::silent ? ActivityEvent::sound
+                                               : ActivityEvent::silent;
+        stream.tally.level = level;
+        levelChanged(stream);
+    }
+    stream.tally = prepared.after;
 }
 
 /* Counts one period the guest gave a running stream, and says so once a minute
@@ -378,25 +415,31 @@ std::optional<ClockTime> VirtioSoundDevice::silenceDeadline(
             (units + protocol::sampleRate - 1) / protocol::sampleRate));
 }
 
-/* A period handed in while the stream only prepared is folded as the running
- * count would fold it, from the count the stream stood at when the first of
- * them came (nothing counts between that one and the start), and nothing is
- * said until the start. */
+/* A period handed in while the stream only prepared is kept as far as the
+ * start needs it (PreparedPeriods), and nothing is said until the start,
+ * which folds them against the count the stream starts with: nothing counts
+ * between the first of them and the start, and the output's silence may
+ * change meanwhile. */
 void VirtioSoundDevice::countPrepared(
     PlaybackStream& stream, bool silent) noexcept
 {
-    if (!stream.prepared.any) {
-        const auto base = joinSilence(stream);
-        stream.prepared = {
-            .any = true,
-            .base = base.level,
-            .tally = base,
-        };
+    auto& prepared = stream.prepared;
+    prepared.any = true;
+    ++prepared.periods;
+    const std::uint64_t frames =
+        stream.parameters.periodBytes / protocol::frameBytes;
+    if (!prepared.audible) {
+        if (silent) {
+            prepared.leadFrames += frames;
+            return;
+        }
+        prepared.audible = true;
+        prepared.after = {
+            .frames = 0, .carry = 0, .level = ActivityEvent::sound};
+        return;
     }
-    ++stream.prepared.periods;
-    if (fold(stream.prepared.tally, silent,
-            stream.parameters.periodBytes / protocol::frameBytes))
-        ++stream.prepared.changes;
+    if (fold(prepared.after, silent, frames))
+        ++prepared.changes;
 }
 
 const char* VirtioSoundDevice::name() const noexcept
@@ -586,6 +629,15 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             .channels = protocol::channelCount,
             .bytesPerSample = protocol::bytesPerSample,
         };
+        // The output of a stream that has none yet is made now.
+        if (stream.make && !stream.made) {
+            auto made = stream.make();
+            if (!made)
+                return status(protocol::Status::ioError, responseCapacity);
+            stream.idle = std::move(stream.sink);
+            stream.sink = std::move(made);
+            stream.made = true;
+        }
         if (!stream.sink->configure(selected))
             return status(protocol::Status::ioError, responseCapacity);
         stream.parameters = selected;
@@ -617,27 +669,15 @@ uml::virtio::VhostUserQueueResult VirtioSoundDevice::processPlaybackControl(
             // The output starts when its first stream does.
             if (other.state != StreamState::running)
                 announce(ActivityEvent::started);
-            // The periods handed in while the stream only prepared reach it
-            // now, in the order they came: the level changes they made, which
-            // alternate from the level the stream stood at, and the count
-            // they leave. A stream with none joins the silence the output is
-            // in.
+            // The stream joins the output's silence (entryTally), and the
+            // periods handed in while it only prepared reach it now, in the
+            // order they came, against the count it starts with.
             const auto prepared = stream.prepared;
             dropPreparedPeriods(stream);
-            if (prepared.any) {
-                stream.tally.level = prepared.base;
-                auto level = prepared.base;
-                for (std::size_t index = 0; index < prepared.changes; ++index) {
-                    level = level == ActivityEvent::silent
-                        ? ActivityEvent::sound
-                        : ActivityEvent::silent;
-                    stream.tally.level = level;
-                    levelChanged(stream);
-                }
-                stream.tally = prepared.tally;
-            } else {
-                stream.tally = joinSilence(stream);
-            }
+            stream.tally = entryTally(stream);
+            replayPrepared(stream, prepared);
+            // The stream runs: the streams that run agree on the silence.
+            settleLevel();
             // The stream's time counts from here: the periods it holds cover
             // their length of it, up to its buffer, and the time before the
             // start counted for nothing.
@@ -803,6 +843,14 @@ void VirtioSoundDevice::reset() noexcept
     }
     for (auto& stream : playback_) {
         stream.sink->reset();
+        if (stream.made) {
+            // The output goes with the guest it served; the next one is made
+            // when the next guest sets the stream up.
+            auto served = std::move(stream.sink);
+            stream.sink = std::move(stream.idle);
+            stream.made = false;
+            served.reset();
+        }
         stream.state = StreamState::unconfigured;
         stream.parameters = {};
         stream.deferredTransfers = 0;

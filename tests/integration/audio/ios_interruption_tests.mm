@@ -956,7 +956,7 @@ public:
         std::shared_ptr<uml::audio::AudioBackground> background = {})
         : clock_(uml::audio::makePeriodClock())
         , device_(uml::audio::makeApplePlaybackSink(clock_, background),
-              uml::audio::makeNullPlaybackSink(),
+              [] { return uml::audio::makeNullPlaybackSink(); },
               uml::audio::makeSilentCaptureSource(), clock_, background)
         , periodFrames_(periodFrames)
         , periodBytes_(periodFrames * channels * sizeof(std::int16_t))

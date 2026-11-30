@@ -743,6 +743,9 @@ public:
         settleResumption();
 #endif
         refresh(false);
+        // A stream that recovers from an underrun starts again without being
+        // set up: its release withdrew the request that set up made.
+        askOutputCycle(outputCycle_);
         state_->underruns.forget();
         // A start that finds the output at rest (the plan's restart) ends it
         // here: the engine starts below.
@@ -876,8 +879,9 @@ public:
         abortPending();
         forgetRest(RestEnd::release);
         // A released stream asks nothing of the output's cycle until it is set
-        // up again.
-        processOutputCycles().ask(outputIndex(), 0.0);
+        // up again or starts again; the cycle of an output that remains
+        // applies.
+        askOutputCycle(0.0);
         // The engine's pause and the session's return wait for a start that
         // may follow at once (ReleaseDeferral), unless something ends the
         // stream for good. The player has stopped and the periods are back
@@ -917,7 +921,7 @@ public:
         cancelEndTimer();
         forgetRest(RestEnd::reset);
         cancelRestTimer();
-        processOutputCycles().ask(outputIndex(), 0.0);
+        askOutputCycle(0.0);
         claim_.release();
 #if TARGET_OS_IPHONE
         endStreamMute();
@@ -1950,10 +1954,25 @@ private:
                 std::lround(range.mMinimum), std::lround(range.mMaximum)));
             (void)AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize,
                 kAudioUnitScope_Global, 0, &frames, sizeof(frames));
+            processOutputCycles().applied(cycle);
         } @catch (NSException*) {
         }
     }
 #endif
+
+    /* This output's request for the IO cycle changes (0 withdraws it). On
+     * macOS the device keeps one cycle for the process, so the cycle that is
+     * now the shortest asked is set when it is not the one the device runs at;
+     * iOS asks the session, whose clients each state their own. */
+    void askOutputCycle(double seconds) noexcept
+    {
+#if TARGET_OS_IPHONE
+        processOutputCycles().ask(outputIndex(), seconds);
+#else
+        if (processOutputCycles().set(outputIndex(), seconds) > 0.0)
+            applyOutputCycle();
+#endif
+    }
 
     enum class OutputStart : std::uint8_t {
         running,

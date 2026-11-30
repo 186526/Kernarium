@@ -101,6 +101,8 @@ public:
     unsigned releaseCount {};
     unsigned resetCount {};
     unsigned drainCount {};
+    // Times the device dropped the output this test double stood in for.
+    unsigned dropped {};
     bool quiet {true};
     bool configureResult {true};
     bool prepareResult {true};
@@ -143,25 +145,73 @@ public:
     unsigned readCount {};
 };
 
+/* The output the device makes for the second playback stream: it forwards to
+ * the fixture's one test double for it, which outlives the output the device
+ * drops at a reset, so that a test follows the stream across them. */
+class SecondOutput final : public uml::audio::PlaybackSink {
+public:
+    explicit SecondOutput(std::shared_ptr<TestSink> target)
+        : target_(std::move(target))
+    {
+    }
+    ~SecondOutput() override { ++target_->dropped; }
+
+    bool configure(const uml::audio::PlaybackParameters& parameters) override
+    {
+        return target_->configure(parameters);
+    }
+    bool prepare() override { return target_->prepare(); }
+    bool start() override { return target_->start(); }
+    void stop() noexcept override { target_->stop(); }
+    void release() noexcept override { target_->release(); }
+    void reset() noexcept override { target_->reset(); }
+    uml::audio::PlaybackEnqueueResult enqueue(
+        std::uint64_t requestId, std::span<const std::uint8_t> pcm) override
+    {
+        return target_->enqueue(requestId, pcm);
+    }
+    void handleEvents() override { target_->handleEvents(); }
+    bool quietUnderHold(std::uint64_t generation) noexcept override
+    {
+        return target_->quietUnderHold(generation);
+    }
+    bool takeCompletion(uml::audio::PlaybackCompletion& completion) override
+    {
+        return target_->takeCompletion(completion);
+    }
+
+private:
+    std::shared_ptr<TestSink> target_;
+};
+
 struct Fixture final {
     explicit Fixture(
         std::shared_ptr<uml::audio::AudioBackground> background = {})
-        : clock(std::make_shared<TestClock>())
+        : secondTarget(std::make_shared<TestSink>())
+        , made(std::make_shared<unsigned>(0))
+        , clock(std::make_shared<TestClock>())
     {
         auto owned = std::make_unique<TestSink>();
         sink = owned.get();
-        auto ownedSecond = std::make_unique<TestSink>();
-        second = ownedSecond.get();
+        second = secondTarget.get();
         auto source = std::make_unique<TestCapture>();
         capture = source.get();
         device = std::make_unique<uml::audio::VirtioSoundDevice>(
-            std::move(owned), std::move(ownedSecond), std::move(source),
-            clock, std::move(background));
+            std::move(owned),
+            [target = secondTarget, count = made] {
+                ++*count;
+                return std::make_unique<SecondOutput>(target);
+            },
+            std::move(source), clock, std::move(background));
     }
 
-    // The sinks of the first and the second playback stream.
+    // The sink of the first playback stream, and the test double of the
+    // second's, which the device makes an output for when the stream is first
+    // set up (`made` counts them).
     TestSink* sink {};
     TestSink* second {};
+    std::shared_ptr<TestSink> secondTarget;
+    std::shared_ptr<unsigned> made;
     TestCapture* capture {};
     std::shared_ptr<TestClock> clock;
     std::unique_ptr<uml::audio::VirtioSoundDevice> device;
@@ -765,7 +815,7 @@ void nullOutputPlaysNothingInRealTime()
     auto clock = std::make_shared<TestClock>();
     uml::audio::VirtioSoundDevice device(
         uml::audio::makeNullPlaybackSink(),
-        uml::audio::makeNullPlaybackSink(),
+        [] { return uml::audio::makeNullPlaybackSink(); },
         uml::audio::makeSilentCaptureSource(), clock);
     const auto selected = pacedParameters();
     require(responseStatus(control(device, bytes(selected))) ==
@@ -3693,12 +3743,21 @@ void aStreamThatStartsInSilenceJoinsIt()
             std::vector<ActivityEvent> {ActivityEvent::sound});
 }
 
-/* The host's hold is acknowledged only when both outputs are quiet. */
+/* The host's hold is acknowledged only when both outputs are quiet, and an
+ * output that does not exist yet is not waited for. */
 void aHoldWaitsForBothOutputs()
 {
     const auto background = std::make_shared<uml::audio::AudioBackground>();
     Fixture fixture(background);
+    // The second stream has no output until the guest sets it up: nothing of
+    // it holds the hold.
     fixture.second->quiet = false;
+    require(background->beginHold());
+    (void)fixture.device->features();
+    require(background->holdSettled());
+    background->endHold();
+
+    prepareOn(fixture, parametersOn(protocol::secondStreamId));
     require(background->beginHold());
     (void)fixture.device->features();
     require(!background->holdSettled());
@@ -3731,6 +3790,207 @@ void theSecondStreamNeverOpenedIsNeverTouched()
             fixture.second->releaseCount == 0 &&
             fixture.second->resetCount == 0 &&
             fixture.second->enqueuedRequest == 0);
+}
+
+
+/* A period the second stream was given while it prepared is heard at its
+ * start as the level the output is in then, not as the one it was in when the
+ * period came: the first stream's minute ended in between. */
+void preparedPeriodsAreFoldedAgainstTheLevelAtStart()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    const auto first = parametersOn(protocol::streamId);
+    const auto second = parametersOn(protocol::secondStreamId);
+    const std::uint32_t periodBytes = first.periodBytes;
+    const std::uint64_t periodsPerMinute =
+        uml::audio::silenceFrames / (periodBytes / protocol::frameBytes);
+    prepareOn(fixture, first);
+    drive(fixture, protocol::streamId, protocol::Request::pcmStart);
+    // The first stream is one period short of its minute of silence when the
+    // second is given audible sound while it only prepares.
+    for (std::uint64_t index = 0; index + 1 < periodsPerMinute; ++index)
+        playOn(fixture, protocol::streamId, periodBytes, 0);
+    prepareOn(fixture, second);
+    (void)handInOn(fixture, protocol::secondStreamId, periodBytes, 0x30);
+    require(silenceEvents(heard).empty());
+    // The minute ends: the output is silent.
+    playOn(fixture, protocol::streamId, periodBytes, 0);
+    require(silenceEvents(heard) ==
+            std::vector<ActivityEvent> {ActivityEvent::silent});
+    // The second stream starts, and the sound it was given is heard now.
+    drive(fixture, protocol::secondStreamId, protocol::Request::pcmStart);
+    require(silenceEvents(heard) ==
+            (std::vector<ActivityEvent> {
+                ActivityEvent::silent, ActivityEvent::sound}));
+    require(background->activity().silence == ActivityEvent::sound);
+    // More sound says nothing more.
+    for (std::uint64_t index = 0; index < 8; ++index)
+        playOn(fixture, protocol::secondStreamId, periodBytes, 0x30);
+    require(silenceEvents(heard).size() == 2);
+}
+
+/* The other order: the second stream's periods were silent when they came and
+ * the output was silent; sound arrives from the first stream before the
+ * start. The second stream has not counted a minute of its own. */
+void silentPreparedPeriodsAreNotAMinuteWhenTheOutputSoundedBeforeTheStart()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Heard heard(*background);
+    Fixture fixture(background);
+    const auto first = parametersOn(protocol::streamId);
+    const auto second = parametersOn(protocol::secondStreamId);
+    const std::uint32_t periodBytes = first.periodBytes;
+    const std::uint64_t periodsPerMinute =
+        uml::audio::silenceFrames / (periodBytes / protocol::frameBytes);
+    prepareOn(fixture, first);
+    drive(fixture, protocol::streamId, protocol::Request::pcmStart);
+    for (std::uint64_t index = 0; index < periodsPerMinute; ++index)
+        playOn(fixture, protocol::streamId, periodBytes, 0);
+    require(silenceEvents(heard) ==
+            std::vector<ActivityEvent> {ActivityEvent::silent});
+    prepareOn(fixture, second);
+    for (std::uint64_t index = 0; index < 3; ++index)
+        (void)handInOn(fixture, protocol::secondStreamId, periodBytes, 0);
+    // Sound from the first stream, then the second starts and the first ends.
+    playOn(fixture, protocol::streamId, periodBytes, 0x40);
+    drive(fixture, protocol::secondStreamId, protocol::Request::pcmStart);
+    drive(fixture, protocol::streamId, protocol::Request::pcmStop);
+    const auto sounded = std::vector<ActivityEvent> {
+        ActivityEvent::silent, ActivityEvent::sound};
+    require(silenceEvents(heard) == sounded);
+    // The three periods it was given count toward its own minute, which ends
+    // with the rest of it.
+    for (std::uint64_t index = 3 + 1; index < periodsPerMinute; ++index)
+        playOn(fixture, protocol::secondStreamId, periodBytes, 0);
+    require(silenceEvents(heard) == sounded);
+    playOn(fixture, protocol::secondStreamId, periodBytes, 0);
+    require(silenceEvents(heard) ==
+            (std::vector<ActivityEvent> {ActivityEvent::silent,
+                ActivityEvent::sound, ActivityEvent::silent}));
+}
+
+/* A stream whose own count is silent starts while the output is sound: the
+ * output is silent only when the guest has given it a minute of silence, and
+ * that minute begins with the start. Neither stream's stale count says it
+ * early or never. */
+void aSilentStreamThatStartsWhileTheOutputSoundsStartsAFreshCount()
+{
+    using namespace std::chrono_literals;
+    const auto first = parametersOn(protocol::streamId);
+    const auto second = parametersOn(protocol::secondStreamId);
+    const std::uint32_t periodBytes = first.periodBytes;
+    const std::uint64_t periodsPerMinute =
+        uml::audio::silenceFrames / (periodBytes / protocol::frameBytes);
+
+    // The first stream ran a silent minute with nothing given, and the second
+    // sounded: the output is sound. Both end, and the first alone runs again
+    // with a period of silence, then nothing.
+    {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareOn(fixture, first);
+        drive(fixture, protocol::streamId, protocol::Request::pcmStart);
+        runFor(fixture, 61s);
+        require(silenceEvents(heard) ==
+                std::vector<ActivityEvent> {ActivityEvent::silent});
+        prepareOn(fixture, second);
+        drive(fixture, protocol::secondStreamId, protocol::Request::pcmStart);
+        playOn(fixture, protocol::secondStreamId, periodBytes, 0x33);
+        require(background->activity().silence == ActivityEvent::sound);
+        for (const auto id : {protocol::streamId, protocol::secondStreamId}) {
+            drive(fixture, id, protocol::Request::pcmStop);
+            drive(fixture, id, protocol::Request::pcmRelease);
+        }
+        prepareOn(fixture, first);
+        (void)handInOn(fixture, protocol::streamId, periodBytes, 0);
+        drive(fixture, protocol::streamId, protocol::Request::pcmStart);
+        heard.events.clear();
+        runFor(fixture, 59s);
+        require(silenceEvents(heard).empty());
+        runFor(fixture, 2s);
+        require(silenceEvents(heard) ==
+                std::vector<ActivityEvent> {ActivityEvent::silent});
+        require(background->activity().silence == ActivityEvent::silent);
+    }
+
+    // The second stream counted a silent minute and stopped; the first sounded
+    // and stopped; the second runs again with silence only.
+    for (const bool standby : {false, true}) {
+        const auto background = std::make_shared<uml::audio::AudioBackground>();
+        Heard heard(*background);
+        Fixture fixture(background);
+        prepareOn(fixture, second);
+        drive(fixture, protocol::secondStreamId, protocol::Request::pcmStart);
+        for (std::uint64_t index = 0; index < periodsPerMinute; ++index)
+            playOn(fixture, protocol::secondStreamId, periodBytes, 0);
+        require(background->activity().silence == ActivityEvent::silent);
+        drive(fixture, protocol::secondStreamId, protocol::Request::pcmStop);
+        if (standby) {
+            drive(fixture, protocol::secondStreamId, protocol::Request::pcmRelease);
+            prepareOn(fixture, second);
+        }
+        prepareOn(fixture, first);
+        drive(fixture, protocol::streamId, protocol::Request::pcmStart);
+        playOn(fixture, protocol::streamId, periodBytes, 0x40);
+        drive(fixture, protocol::streamId, protocol::Request::pcmStop);
+        drive(fixture, protocol::streamId, protocol::Request::pcmRelease);
+        require(background->activity().silence == ActivityEvent::sound);
+        heard.events.clear();
+        drive(fixture, protocol::secondStreamId, protocol::Request::pcmStart);
+        for (std::uint64_t index = 0; index + 1 < periodsPerMinute; ++index)
+            playOn(fixture, protocol::secondStreamId, periodBytes, 0);
+        require(silenceEvents(heard).empty());
+        playOn(fixture, protocol::secondStreamId, periodBytes, 0);
+        require(silenceEvents(heard) ==
+                std::vector<ActivityEvent> {ActivityEvent::silent});
+    }
+}
+
+/* The second stream's output does not exist until the guest sets the stream
+ * up: with one stream, nothing reaches it and it makes no call into the host's
+ * audio session, which is what the one stream always did. Its output goes with
+ * the guest at a reset, and the next guest's setup makes another. */
+void theSecondOutputIsMadeWhenItsStreamIsFirstSetUp()
+{
+    const auto background = std::make_shared<uml::audio::AudioBackground>();
+    Fixture fixture(background);
+    // The first stream alone, through a whole life, with the device woken for
+    // the sinks and a host's mode set in between.
+    prepareStream(fixture, parameters());
+    command(fixture, protocol::Request::pcmStart);
+    play(fixture, 1024, 0x11);
+    background->setMode(uml::audio::BackgroundMode::media);
+    wake(fixture);
+    command(fixture, protocol::Request::pcmStop);
+    command(fixture, protocol::Request::pcmRelease);
+    wake(fixture);
+    require(fixture.sink->drainCount >= 2);
+    require(*fixture.made == 0);
+    require(fixture.second->drainCount == 0 &&
+            fixture.second->configureCount == 0 &&
+            fixture.second->resetCount == 0);
+
+    // Setting the second stream up makes its output, once.
+    prepareOn(fixture, parametersOn(protocol::secondStreamId));
+    require(*fixture.made == 1 && fixture.second->configureCount == 1 &&
+            fixture.second->prepareCount == 1);
+    wake(fixture);
+    require(fixture.second->drainCount == 1);
+    drive(fixture, protocol::secondStreamId, protocol::Request::pcmRelease);
+    prepareOn(fixture, parametersOn(protocol::secondStreamId, 16384, 4096));
+    require(*fixture.made == 1 && fixture.second->configureCount == 2);
+
+    // The guest ends: the output goes with it, and nothing reaches it after.
+    fixture.device->reset();
+    require(fixture.second->resetCount == 1 && fixture.second->dropped == 1);
+    wake(fixture);
+    require(fixture.second->drainCount == 1);
+    // The next guest's setup makes the next one.
+    prepareOn(fixture, parametersOn(protocol::secondStreamId));
+    require(*fixture.made == 2 && fixture.second->configureCount == 3);
 }
 
 int main()
@@ -3819,6 +4079,10 @@ int main()
     RUN(aStreamThatStartsInSilenceJoinsIt);
     RUN(aHoldWaitsForBothOutputs);
     RUN(theSecondStreamNeverOpenedIsNeverTouched);
+    RUN(preparedPeriodsAreFoldedAgainstTheLevelAtStart);
+    RUN(silentPreparedPeriodsAreNotAMinuteWhenTheOutputSoundedBeforeTheStart);
+    RUN(aSilentStreamThatStartsWhileTheOutputSoundsStartsAFreshCount);
+    RUN(theSecondOutputIsMadeWhenItsStreamIsFirstSetUp);
 #undef RUN
     return EXIT_SUCCESS;
 }

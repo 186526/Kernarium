@@ -30,7 +30,11 @@ transmit queue, which carries the stream id of each request, and the output
 state described under [Activity](#activity). The first stream is the low
 latency one, with the output cycle below; the second runs the same output
 with its own parameters, so a guest can give it a deep buffer and mix both on
-the host.
+the host. The second stream's output is made when the guest first sets that
+stream up, and goes with the guest at a device reset, so a guest that plays on
+one stream has one output in the audio session, as it always did: the other
+makes no call into the session and reads nothing of it until the guest opens
+its stream.
 
 macOS and Android enable the service with `--audio`; Kernarium supplies it to
 every guest it runs.
@@ -51,7 +55,10 @@ While a stream plays, the host output runs at an IO cycle of a quarter of the
 guest's buffer, between 64 and 512 frames (`OutputCycle`): the output consumes
 a cycle at a time, so a guest with a short buffer keeps time to refill it, and
 a long buffer keeps the usual cycle. macOS sets the cycle on the output device
-for this process, to the shortest either stream asks for. iOS asks the audio
+for this process, to the shortest either stream asks for (`OutputCycles`): a
+stream that starts again after its release, as a guest recovering from an
+underrun does without setting the stream up, asks again, and the release of one
+stream sets the cycle the other asks. iOS asks the audio
 session, which runs at the shortest cycle its clients ask for, rounded to one
 the hardware supports. Each playback stream's output is a client of the session
 (the second output has its own engine and player, as the microphone has), and
@@ -247,9 +254,13 @@ returns promptly.
   early around a hold. Each stream keeps its own count, which accumulates
   across its stops, releases and reopenings, and the output is silent only when
   every running stream's count is: a stream that plays is never called silent
-  because the other is, and one that starts joins the silence the output is in,
-  so only its own audible period ends it. When the stream that played stops, the
-  output is silent if the streams still running are. A period counts when it
+  because the other is, and one that starts while the output is silent joins the
+  silence, so only its own audible period ends it. A stream whose own count is
+  silent that starts while the output is sound begins a fresh minute, since an
+  audible period anywhere restarts it. When the stream that played stops, the
+  output is silent if the streams still running are. The periods handed in
+  while a stream prepared are folded at its start, against the count it starts
+  with, in the order they came. A period counts when it
   reaches a running stream,
   at its acceptance, whatever the output does with it afterwards; the periods
   handed in while the stream only prepared (as many as the guest hands in: the

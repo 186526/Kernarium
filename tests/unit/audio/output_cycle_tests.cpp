@@ -89,6 +89,46 @@ void theProcessRunsAtTheShortestCycleAsked()
     require(cycles.shortest() == 0.0, "a negative ask is no ask");
 }
 
+// A request that ends leaves the device at a cycle some output no longer asks:
+// the cycle of the outputs that remain is the one to set. With no output left
+// the device keeps what it has.
+void aWithdrawnRequestLetsTheSurvivorApply()
+{
+    OutputCycles cycles;
+    const double deep = OutputCycle::seconds(stream(1920, 4));
+    const double quick = OutputCycle::seconds(stream(240, 4));
+    require(cycles.set(0, quick) == quick,
+        "the first stream's cycle is set when it asks");
+    cycles.applied(quick);
+    require(cycles.set(1, deep) == 0.0,
+        "a deeper stream leaves the device at the short cycle");
+    require(cycles.set(0, 0.0) == deep,
+        "the first stream's release lets the second's cycle apply");
+    cycles.applied(deep);
+    require(cycles.set(1, 0.0) == 0.0,
+        "the last request that ends leaves the device where it is");
+}
+
+// A guest that recovers from an underrun releases its stream and starts it
+// again without setting it up: the request its release withdrew is asked
+// again, and sets the cycle the other stream's request had left.
+void aStreamThatStartsAgainAsksAgain()
+{
+    OutputCycles cycles;
+    const double deep = OutputCycle::seconds(stream(1920, 4));
+    const double quick = OutputCycle::seconds(stream(240, 4));
+    require(cycles.set(0, quick) == quick);
+    cycles.applied(quick);
+    require(cycles.set(1, deep) == 0.0);
+    require(cycles.set(0, 0.0) == deep);
+    cycles.applied(deep);
+    require(cycles.set(0, quick) == quick,
+        "the stream that starts again gets its short cycle back");
+    cycles.applied(quick);
+    require(cycles.set(0, quick) == 0.0,
+        "an ask for the cycle the device runs at changes nothing");
+}
+
 } // namespace
 
 int main()
@@ -97,5 +137,7 @@ int main()
     cycleIsBounded();
     degenerateParametersAreHarmless();
     theProcessRunsAtTheShortestCycleAsked();
+    aWithdrawnRequestLetsTheSurvivorApply();
+    aStreamThatStartsAgainAsksAgain();
     return 0;
 }

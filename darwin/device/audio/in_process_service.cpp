@@ -32,14 +32,18 @@ std::unique_ptr<uml::gpu::InProcessVhostUserService> makeInProcessService(
             const AudioBackground::HoldBusy busy(options.background);
             auto clock = makePeriodClock();
             // One output for each of the guest's two playback streams: the
-            // host mixes them.
-            const auto makeSink = [&](PlaybackOutput output) {
+            // host mixes them. The second is made when the guest first sets
+            // its stream up, so that a guest that plays on one stream never
+            // has a second output in the audio session.
+            const auto makeSink = [options, clock](PlaybackOutput output) {
                 return options.output == OutputMode::null
                     ? makeNullPlaybackSink()
                     : makeApplePlaybackSink(clock, options.background, output);
             };
             auto sink = makeSink(PlaybackOutput::first);
-            auto secondSink = makeSink(PlaybackOutput::second);
+            PlaybackSinkFactory secondSink = [makeSink] {
+                return makeSink(PlaybackOutput::second);
+            };
             auto capture = options.microphone
                 ? makeMicrophoneCaptureSource(
                       options.microphone, makeAppleMicrophoneInput(), clock)
