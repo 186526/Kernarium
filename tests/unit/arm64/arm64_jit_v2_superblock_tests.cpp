@@ -440,6 +440,65 @@ void the_superblock_counts_follow_the_interior_conditionals()
 	}
 }
 
+/* The worst unit the compiler cuts: sixty-four instructions with six
+ * conditional branches among them and ordered accesses in all the rest,
+ * which each carry an alignment guard beside their probe. It compiles, runs
+ * and is the legacy backend's result. */
+void a_full_unit_of_six_conditionals_and_ordered_accesses_compiles()
+{
+	std::vector<std::uint32_t> words;
+	std::size_t offset = 0;
+	while (words.size() < 64) {
+		if ((words.size() % 10 == 9 && words.size() < 50) || words.size() == 63)
+			words.push_back(cbz(9, 100 - static_cast<int>(words.size())));
+		else
+			words.push_back(0xd900'0023U | ((offset++ % 31) * 8U << 12U)); // stlur x3, [x1, #n]
+	}
+	words.push_back(svc);
+	put_landing(words, 100, 1000);
+	auto cpu = initial_state();
+	cpu.registers[1] = data_base + 0x100;
+	cpu.registers[9] = 1;
+	cpu.registers[0] = 0;
+	const auto result = both(words, cpu);
+	require(result.v2.event == Event::system_call);
+	require_v2_ran(result.v2, 64);
+	require(result.v2.v2_counts.units == 1 && result.v2.v2_counts.superblock_units == 1);
+}
+
+/* The taken side of a conditional branch is a linked exit like any other: the
+ * first run goes through the dispatcher to the target and links the site, and
+ * the second goes from one unit to the other in one dispatch. */
+void a_taken_conditional_exit_of_a_superblock_links_to_its_target()
+{
+	const std::vector<std::uint32_t> words{
+		add_imm(0, 0, 1),
+		cbz(9, 4),          // taken: to the add at word 5
+		add_imm(0, 0, 2),
+		add_imm(0, 0, 2),
+		svc,
+		add_imm(0, 0, 4),
+		svc,
+	};
+	Result cold[2], warm[2];
+	for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+		Machine machine{next_generation++, words};
+		auto executor = make_executor(backend);
+		auto first = looping_state();
+		first.registers[9] = 0;
+		const auto index = backend == JitBackend::v2 ? 1 : 0;
+		cold[index] = run(executor, machine, first);
+		auto second = looping_state();
+		second.registers[9] = 0;
+		warm[index] = run(executor, machine, second);
+	}
+	require_same(cold[0], cold[1]);
+	require_same(warm[0], warm[1]);
+	require(warm[1].cpu.registers[0] == 5);
+	require(cold[1].v2_counts.links >= 1 && cold[1].v2_counts.dispatches >= 2);
+	require(warm[1].v2_counts.dispatches == 1 && warm[1].v2_counts.units == 0);
+}
+
 /* A loop inside a loop that outlasts a dispatch leaves at the head of the
  * loop it was in, whichever of the two the budget ran out in, and the guest
  * goes on from there: the result is the legacy backend's whatever the counts. */
@@ -926,6 +985,8 @@ int main(int argc, char **argv)
 	ROW(a_forward_conditional_inside_the_unit_skips_its_words);
 	ROW(every_conditional_form_loops_as_a_back_edge);
 	ROW(nested_loops_and_two_back_edges_to_one_target_retire_exactly);
+	ROW(a_full_unit_of_six_conditionals_and_ordered_accesses_compiles);
+	ROW(a_taken_conditional_exit_of_a_superblock_links_to_its_target);
 	ROW(the_superblock_counts_follow_the_interior_conditionals);
 	ROW(a_nested_loop_that_outlasts_a_dispatch_resumes_at_the_head_it_left);
 	ROW(a_loop_longer_than_a_dispatch_returns_within_the_bound_and_goes_on);
