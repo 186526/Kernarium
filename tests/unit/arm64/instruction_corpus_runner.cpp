@@ -1750,9 +1750,10 @@ struct Options final {
   std::vector<std::uint32_t> ordinals;
   bool run_gadgets{true};
   bool run_jit{true};
-  /* The v2 backend's lane (--engine jit-v2): it runs, against the gadget and
-   * legacy lanes it is compared with, the cases whose programs hold a word
-   * v2 lowers. */
+  /* The v2 backend's lane (--engine jit-v2): it runs every case against the
+   * gadget and legacy lanes it is compared with, on the default
+   * configuration: the words v2 lowers, and the legacy backend's blocks for
+   * every other. */
   bool run_jit_v2{};
   /* The control (--force-legacy-v2): the lane's executor is made with the
    * legacy backend, and the run passes only if the lane then fails for the
@@ -1985,8 +1986,8 @@ struct Counts final {
   /* The v2 lane. By the lowering predicate over the pack's words (v2::lowers,
    * not observed): the cases it ran; of them, those whose first word v2
    * lowers and those whose first word the legacy backend runs; the program
-   * words it lowers and does not; and the cases left out for holding no word
-   * v2 lowers. */
+   * words it lowers and does not; and the cases that hold no word v2 lowers,
+   * which its executor hands to the legacy backend from the first word. */
   std::size_t jit_v2{};
   std::size_t v2_entry_lowered{};
   std::size_t v2_entry_handed{};
@@ -2203,8 +2204,8 @@ private:
     const auto &native = corpus_.native_sets[test_case.native];
 
     /* The v2 backend lowers a part of the A64 words (v2/v2_compiler.hpp):
-     * its lane runs, with the lanes it is compared with, the cases whose
-     * programs hold such a word, and counts the words by who runs them. */
+     * its lane runs, with the lanes it is compared with, every case, and
+     * counts the words by who runs them. */
     std::size_t lowered_words = 0;
     V2MemoryWords memory_words;
     V2OtherWords other_words;
@@ -2262,10 +2263,8 @@ private:
                               form->ordering == Ordering::compare_swap;
       memory_words.zero_blocks += form->zero_block;
     }
-    if (options_.run_jit_v2 && lowered_words == 0U) {
+    if (options_.run_jit_v2 && lowered_words == 0U)
       ++counts_.v2_cases_without_lowered_words;
-      return true;
-    }
     /* What each lane that passed its own check produced, for the lane
      * comparison below. */
     std::array<std::optional<Outcome>, 3> produced;
@@ -2981,9 +2980,9 @@ void usage() {
       "                     (repeatable, with --producer)\n"
       "  --engine NAME      run only the gadgets or jit lane; jit-v2 (the\n"
       "                     diagnostics build) runs the v2 backend's lane\n"
-      "                     against both, on the cases whose programs hold a\n"
-      "                     word v2 lowers, and fails a case whose entry word\n"
-      "                     it lowers where the executor entered no unit\n"
+      "                     against both, on every case, and fails a case\n"
+      "                     whose entry word v2 lowers where the executor\n"
+      "                     entered no unit\n"
       "  --force-legacy-v2  with jit-v2: make the lane's executor with the\n"
       "                     legacy backend; passes only if the lane then fails\n"
       "                     with nothing but that failure (the control)\n"

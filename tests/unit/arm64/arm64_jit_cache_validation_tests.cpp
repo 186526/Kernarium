@@ -94,7 +94,7 @@ void unrelated_page_change_reuses_exact_block()
 	backing.put32(0, move_immediate(0, 1));
 	backing.put32(4, system_call);
 	JitMapping mapping{generation, base, backing, 2};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 
@@ -129,7 +129,7 @@ void in_block_change_rejects_saved_words()
 	backing.put32(0, move_immediate(0, 1));
 	backing.put32(4, system_call);
 	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 
@@ -160,7 +160,7 @@ void executable_permission_change_rejects_saved_block()
 	backing.put32(0, move_immediate(0, 3));
 	backing.put32(4, system_call);
 	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 
@@ -202,7 +202,7 @@ void remapped_code_is_refetched_from_the_current_mapping()
 	replacement.put32(0, move_immediate(0, 6));
 	replacement.put32(4, system_call);
 	JitMapping mapping{generation, base, original, 1};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 
@@ -234,7 +234,7 @@ void cross_page_block_is_validated_completely()
 	backing.put32(page - sizeof(std::uint32_t), move_immediate(0, 4));
 	backing.put32(page, system_call);
 	JitMapping mapping{generation, base, backing, 3};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 
@@ -285,7 +285,7 @@ struct ThreeBlocks final {
 	static constexpr auto unrelated = base + 3 * page;
 	JitBacking backing{4};
 	JitMapping mapping;
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	unsigned long generation;
@@ -443,7 +443,7 @@ void aarch32_change_retires_only_the_blocks_it_touches(bool thumb)
 	}
 	set_third(2);
 	JitMapping mapping{generation, base, backing, 4};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.a32 = 1;
@@ -585,7 +585,7 @@ void cross_page_block_is_retired_by_either_page()
 	backing.put32(2 * page, 0x9100'0800U);     // add x0, x0, #2
 	backing.put32(2 * page + 4, system_call);
 	JitMapping mapping{generation, base, backing, 4};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	const auto chain = [&] {
@@ -657,7 +657,7 @@ void record_refreshed_without_selectors_is_listed_later()
 	JitBacking backing{3};
 	backing.put32(0, branch(base, target));
 	JitMapping mapping{generation, base, backing, 3};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	const auto version = [&](std::uint32_t first, std::uint32_t second) {
@@ -723,7 +723,7 @@ void process_switches_retain_only_their_own_validated_links()
 		mappings[index] = std::make_unique<JitMapping>(
 			first_generation + index, base, *backings[index], 1);
 	}
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	const auto run = [&](std::size_t index, bool linked, unsigned expected) {
@@ -780,7 +780,7 @@ void link_many_short_lived_address_spaces(
 	constexpr auto indirect_target = base + 0x108;
 	// Each process needs four direct records and one indirect site.
 	constexpr std::size_t processes = 24;
-	JitExecutor executor{JitExecutorOptions{}, diagnostics};
+	JitExecutor executor{legacy_jit_backend(), diagnostics};
 	StaticGuestMemory memory;
 	for (std::size_t index = 0; index < processes; ++index) {
 		const auto generation = first_generation + index;
@@ -871,7 +871,7 @@ void cache_replacement_keeps_validation_metadata_bounded()
 	for (const auto offset : offsets)
 		backing.put32(offset, system_call);
 	JitMapping mapping{generation, base, backing, pages};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	for (const auto offset : offsets) {
@@ -912,7 +912,7 @@ void arena_reset_discards_saved_validation_words()
 	backing.put(0, std::as_bytes(std::span{instructions}));
 	JitMapping mapping{generation, base, backing, 1};
 	JitExecutor executor{
-		JitExecutorOptions{},
+		legacy_jit_backend(),
 		JitExecutorDiagnosticsOptions{
 			.reuse_validated_stale_blocks = true,
 			.code_arena_size = 16U * 1024U,
@@ -966,7 +966,7 @@ void full_saved_word_arena_runs_blocks_unvalidated()
 		backing.put32(block * 4U, system_call);
 	JitMapping mapping{generation, base, backing, 2};
 	JitExecutor executor{
-		JitExecutorOptions{},
+		legacy_jit_backend(),
 		JitExecutorDiagnosticsOptions{.saved_word_capacity = 2}};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
@@ -1020,7 +1020,7 @@ void arena_reset_recompiles_link_descriptors()
 	backing.put32(target - base, system_call);
 	JitMapping mapping{generation, base, backing, 1};
 	JitExecutor executor{
-		JitExecutorOptions{},
+		legacy_jit_backend(),
 		JitExecutorDiagnosticsOptions{.code_arena_size = 4096}};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
@@ -1067,7 +1067,7 @@ void reordered_words_cannot_hide_behind_a_digest_collision()
 	backing.put32(4, second);
 	backing.put32(8, system_call);
 	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 
@@ -1105,7 +1105,7 @@ struct Timing final {
 	backing.put32(4, system_call);
 	JitMapping mapping{generation, base, backing, 2};
 	JitExecutor executor{
-		JitExecutorOptions{},
+		legacy_jit_backend(),
 		JitExecutorDiagnosticsOptions{
 			.reuse_validated_stale_blocks = reuse,
 		}};
@@ -1179,7 +1179,7 @@ void private_cache_retains_its_bounded_working_set()
 		backing.put32(block * 8U + 4U, system_call);
 	}
 	JitMapping mapping{generation, base, backing, pages};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 
@@ -1246,7 +1246,7 @@ void native_translation_preserves_fault_prefixes()
 	backing.put32(132, 0U); // UDF: the faulting instruction does not retire.
 	backing.put32(page - 4U, move_immediate(0, 31));
 	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.pc = base;
@@ -1327,7 +1327,7 @@ void pointer_authentication_instructions_are_undefined()
 			0xd503'201fU | hints[index] << 5);
 	backing.put32(hint_offset + hints.size() * 4U, system_call);
 	JitMapping mapping{generation, base, backing, 1};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	for (std::size_t index = 0; index < unavailable.size(); ++index) {
@@ -1365,7 +1365,7 @@ void exclusive_and_system_blocks_are_translated()
 	backing.put32(68, system_call);
 	backing.put64(page, 41);
 	JitMapping mapping{generation, base, backing, 2};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.pc = base;
@@ -1398,7 +1398,7 @@ void dispatches_count_the_reservation_held_at_their_start()
 	backing.put32(132, system_call);
 	backing.put64(page, 41);
 	JitMapping mapping{generation, base, backing, 2};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	arm64::CpuState cpu{};
 	cpu.registers[1] = base + page;
@@ -1484,7 +1484,7 @@ void single_instruction_dispatches_are_counted_once()
 			.active_reservations;
 	};
 	{
-		JitExecutor executor;
+		JitExecutor executor{legacy_jit_backend()};
 		StaticGuestMemory memory;
 		arm64::CpuState cpu{};
 		cpu.pc = base;
@@ -1512,7 +1512,7 @@ void single_instruction_dispatches_are_counted_once()
 	}
 	/* A single step: every instruction is a dispatch. */
 	{
-		JitExecutor executor;
+		JitExecutor executor{legacy_jit_backend()};
 		StaticGuestMemory memory;
 		arm64::CpuState cpu{};
 		cpu.pc = base + 12U;
@@ -1554,7 +1554,7 @@ void aarch32_single_instruction_dispatches_are_counted_once()
 		return event;
 	};
 	{
-		JitExecutor executor;
+		JitExecutor executor{legacy_jit_backend()};
 		executor.set_single_step(true);
 		arm64::CpuState cpu{};
 		cpu.a32 = 1;
@@ -1569,7 +1569,7 @@ void aarch32_single_instruction_dispatches_are_counted_once()
 		require(diagnostics.reserved_dispatches == 0);
 	}
 	{
-		JitExecutor executor;
+		JitExecutor executor{legacy_jit_backend()};
 		arm64::CpuState cpu{};
 		cpu.a32 = 1;
 		cpu.a32_itstate = 0xe8; // the last instruction of an IT AL block
@@ -1609,9 +1609,9 @@ void a_peer_reservation_counts_for_the_other_executors_dispatches()
 	};
 	/* The budget admits two executors. The peer keeps no saved words, so it
 	 * cannot rebuild a block's tracked variant. */
-	JitExecutor holder;
+	JitExecutor holder{legacy_jit_backend()};
 	JitExecutor peer{
-		JitExecutorOptions{},
+		legacy_jit_backend(),
 		JitExecutorDiagnosticsOptions{.saved_word_capacity = 0}};
 	StaticGuestMemory memory;
 	arm64::CpuState holder_cpu{};
@@ -1723,7 +1723,7 @@ void aarch32_blocks_are_counted_like_aarch64_ones()
 		}
 		require(false);
 	};
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	run_to_svc(executor);
 	const auto diagnostics = executor.cache_validation_diagnostics();
 	require(diagnostics.translations == 2);

@@ -91,7 +91,7 @@ void many_return_targets_stay_in_the_chain(unsigned long generation,
   backing.put32((function + 1) * 4U, ret);
   JitMapping mapping{generation, base, backing, 1};
 
-  JitExecutor executor{JitExecutorOptions{}, JitExecutorDiagnosticsOptions{}};
+  JitExecutor executor{legacy_jit_backend(), JitExecutorDiagnosticsOptions{}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.tbi_enabled = tbi;
@@ -133,7 +133,7 @@ void targets_are_per_address_space(bool tbi) {
   program(100, backing_hundred);
   JitMapping mapping_one{first, base, backing_one, 1};
   JitMapping mapping_hundred{second, base, backing_hundred, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu_one{}, cpu_hundred{};
   cpu_one.tbi_enabled = tbi;
@@ -267,7 +267,7 @@ void trained_site(unsigned long generation, std::uint64_t base, bool tbi) {
                      PROT_READ | PROT_EXEC};
   StaticGuestMemory memory;
   memory.set_generation(generation);
-  auto engine = ::uml::cpu::make_cpu_engine(::uml::cpu::EngineKind::jit);
+  auto engine = ::uml::cpu::make_cpu_engine(::uml::cpu::EngineKind::jit, legacy_jit_backend());
   require(engine != nullptr &&
           engine->kind() == ::uml::cpu::EngineKind::jit);
   arm64::CpuState cpu{};
@@ -312,7 +312,7 @@ void tbi_is_part_of_the_target_key(unsigned long generation,
   }
   backing.put64(page, value);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   const auto run = [&](bool tbi, unsigned i) {
@@ -345,7 +345,7 @@ void tbi_is_part_of_the_target_key(unsigned long generation,
 void code_change_retires_targets(unsigned long generation, std::uint64_t base) {
   BranchSite site{base};
   JitMapping mapping{generation, base, site.backing, 1};
-  JitExecutor executor;
+  JitExecutor executor{legacy_jit_backend()};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   for (unsigned round = 0; round < 6; ++round)
@@ -389,7 +389,7 @@ void few_targets_stay_on_the_cells(unsigned long generation, unsigned targets,
     backing.put64(page + 8U * i, base + 32U + 8U * function);
   }
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor{JitExecutorOptions{}, JitExecutorDiagnosticsOptions{}};
+  JitExecutor executor{legacy_jit_backend(), JitExecutorDiagnosticsOptions{}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.tbi_enabled = tbi;
