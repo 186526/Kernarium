@@ -1160,9 +1160,9 @@ void a_site_table_refuses_what_would_pass_its_capacity()
 	require(table.size() == 0);
 	require(table.reserve_more(4));
 	require(!table.reserve_more(5));
-	/* An arena's capacity is one record to 48 bytes, and a unit's worth at
+	/* An arena's capacity is one record to 96 bytes, and a unit's worth at
 	 * the least. */
-	require(v2::site_capacity(16 * 1024) == 341);
+	require(v2::site_capacity(16 * 1024) == 170);
 	require(v2::site_capacity(1024) == v2::maximum_unit_instructions);
 }
 

@@ -17,7 +17,7 @@ using namespace v2_rows;
  * geometry's cache leaves no arena for the v2 tables, and the smallest budget
  * that funds them (the pins of arm64_jit_cache_geometry_tests.cpp). */
 constexpr std::size_t window_budget = 3'700'000U;
-constexpr std::size_t floor_budget = 985'432U;
+constexpr std::size_t floor_budget = 1'007'256U;
 
 struct Outcome final {
 	std::uint64_t x0{};

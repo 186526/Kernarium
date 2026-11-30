@@ -185,10 +185,12 @@ of links at the next dispatch, each before any unit is entered. A
 load or store probes the TLB inline; a miss refills and resumes in the unit,
 a crossing or a fault takes the legacy terminal helper, and a unit with
 stores runs as the legacy tracked variant while a reservation is held; the
-table of the stubs' records is bounded by the arena's size, and a unit that
-would pass it goes to the legacy backend. The linking tables are charged to
-the executor's budget, and one whose budget cannot fund them beside the
-smallest code arena runs the legacy backend.
+table of the stubs' records holds one record to 96 bytes of arena, and a unit
+that would pass it goes to the legacy backend. The linking tables, the table
+of records at that capacity, the runtime context and a saved-word arena sized
+from the units (eight words each) are charged to the executor's budget, which
+is the legacy executor's: the code arena takes what they leave, and a budget
+that cannot fund them beside the smallest code arena runs the legacy backend.
 Every other word, a guest in an SME mode, a single step and trapped floating
 point run on the legacy backend, which compiles a block from the PC that v2
 hands over; so does AArch32.
