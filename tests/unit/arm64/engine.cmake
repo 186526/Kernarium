@@ -330,6 +330,13 @@ get_property(_uml_static_mmu GLOBAL PROPERTY UML_STATIC_MMU_TARGET)
     target_link_libraries(uml_arm64_jit_cache_geometry_tests PRIVATE
         uml_cpu_jit_component)
 
+    # The measurement build's counters: the line sums the executors that are
+    # live and the ones that have gone.
+    uml_add_arm64_unit_test(jit_measurement WITHOUT_HARNESS
+        OBJECTS $<TARGET_OBJECTS:uml_arm64_jit_measurement_probe>)
+    target_compile_definitions(uml_arm64_jit_measurement_tests PRIVATE
+        UML_JIT_MEASUREMENT=1)
+
     uml_add_arm64_unit_test(jit_executor_pool WITHOUT_HARNESS
         OBJECTS ${UML_ARM64_RUNTIME_DIAGNOSTIC_TEST_OBJECTS} LABELS tsan)
     uml_add_arm64_unit_test(single_step WITHOUT_HARNESS

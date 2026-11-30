@@ -6,6 +6,7 @@
 #include "jit_cache_geometry.hpp"
 #include "jit_compile_arena.hpp"
 #include "jit_executor.hpp"
+#include "jit_measurement.hpp"
 #include "jit_publication.hpp"
 #include "jit_runtime_contract.hpp"
 #include "uml_darwin_static_mmu.h"
@@ -482,12 +483,25 @@ private:
       std::uint64_t code_changes, std::uint64_t block_key,
       std::optional<std::uint64_t> pending_source, const ThreadCells &cells,
       bool one_block, std::size_t &executed) {
-    return v2_ ? run_translated_block_of<true>(
-                     cpu, memory, generation, code_changes, block_key,
-                     pending_source, cells, one_block, executed)
-               : run_translated_block_of<false>(
-                     cpu, memory, generation, code_changes, block_key,
-                     pending_source, cells, one_block, executed);
+#if UML_JIT_MEASUREMENT
+    /* A run that entered a v2 unit counted a v2 dispatch. */
+    const auto v2_before = measurement_.v2_dispatches;
+    const auto event =
+#else
+    return
+#endif
+        v2_ ? run_translated_block_of<true>(
+                  cpu, memory, generation, code_changes, block_key,
+                  pending_source, cells, one_block, executed)
+            : run_translated_block_of<false>(
+                  cpu, memory, generation, code_changes, block_key,
+                  pending_source, cells, one_block, executed);
+#if UML_JIT_MEASUREMENT
+    (measurement_.v2_dispatches != v2_before ? measurement_.retired_v2
+                                             : measurement_.retired_legacy) +=
+        executed;
+    return event;
+#endif
   }
   /* The body of run_translated_block for an executor of one backend: the
    * legacy instantiation holds no v2 code, so that the legacy cache hit
@@ -552,6 +566,10 @@ private:
    * path and the sites of its cold stubs; made with the executor when it is
    * a v2 one. Last, so that no other member moves. */
   std::unique_ptr<jit::v2::RuntimeContext> v2_context_;
+#if UML_JIT_MEASUREMENT
+  /* The counters of a phone measurement build (jit_measurement.hpp). */
+  JitMeasurement measurement_{};
+#endif
 };
 
 #if UML_AOT

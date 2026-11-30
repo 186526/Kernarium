@@ -254,6 +254,19 @@ family's lowering; these contracts span them.
   semantic library. It lowers the forms that are the host's own instruction
   (`a32_compiler_armv8.cpp`) and runs the rest in the semantic library.
 
+## Measurement build
+
+`-DUML_JIT_MEASUREMENT=ON` at configure compiles `jit_measurement.{hpp,cpp}`
+into the executor a product links: counters of the guest instructions each
+path retires (v2 units, legacy blocks, the ahead-of-time series and its
+steps), the cost of compiling on each backend, and how often each table
+recycled the cache, with a reporter that writes their sum over the process's
+executors to stderr as one `JITMEAS` line every ten seconds and at exit. It
+is the build for a phone measurement and holds no test hook.
+`scripts/check-no-aot-diagnostics.py` refuses it in every package that does
+not name it (`package-ios-frameworks.sh --jit-measurement`), the Andarium
+archive and the XCFrameworks included.
+
 ## Build and test
 
 ```sh

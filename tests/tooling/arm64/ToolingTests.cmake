@@ -109,6 +109,41 @@ if(TARGET uml_arm64_aot_runtime)
         TIMEOUT 60)
 endif()
 
+# The JIT executor a product links holds none of the measurement build's
+# counters or reporter (UML_JIT_MEASUREMENT, off); the packaging check refuses
+# the reporter unless the package names a measurement build, and the probe the
+# unit tree compiles with the option on shows that it finds the real object.
+# A composition that links the AOT diagnostics build is the one that does not
+# read as a product.
+if(TARGET uml_arm64_jit_executor AND NOT UML_AOT_DIAGNOSTICS)
+    uml_add_tooling_test(
+        NAME arm64-jit-executor-product-carries-no-measurement
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/scripts/check-no-aot-diagnostics.py
+            $<TARGET_PROPERTY:uml_arm64_jit_executor,BINARY_DIR>/CMakeFiles/uml_arm64_jit_executor.dir
+        LABELS audit;package
+        TIMEOUT 60)
+endif()
+if(TARGET uml_arm64_jit_measurement_probe)
+    uml_add_tooling_test(
+        NAME arm64-jit-measurement-fails-packaging
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/scripts/check-no-aot-diagnostics.py
+            $<TARGET_PROPERTY:uml_arm64_jit_measurement_probe,BINARY_DIR>/CMakeFiles/uml_arm64_jit_measurement_probe.dir
+        LABELS audit;package
+        TIMEOUT 60)
+    set_tests_properties(arm64-jit-measurement-fails-packaging
+        PROPERTIES PASS_REGULAR_EXPRESSION "JIT measurement build's")
+    uml_add_tooling_test(
+        NAME arm64-jit-measurement-named-by-packaging
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/scripts/check-no-aot-diagnostics.py
+            --allow-jit-measurement
+            $<TARGET_PROPERTY:uml_arm64_jit_measurement_probe,BINARY_DIR>/CMakeFiles/uml_arm64_jit_measurement_probe.dir
+        LABELS audit;package
+        TIMEOUT 60)
+endif()
+
 # The SME image scan and idiom corpus classify the words SME code executes
 # at PSTATE.SM = 0 against the SM=0 family, on synthetic ELF fixtures.
 uml_add_tooling_test(

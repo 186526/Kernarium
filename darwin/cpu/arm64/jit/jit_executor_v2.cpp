@@ -110,6 +110,9 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_unit_pool_resets;
 #endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.v2_unit_pool_resets;
+#endif
     clear_cache();
     arena_.reset();
   }
@@ -126,6 +129,9 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     /* The cache's recycling, as a full arena takes the legacy backend's. */
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.arena_resets;
+#endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.arena_resets;
 #endif
     clear_cache();
     arena_.reset();
@@ -172,6 +178,11 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   cache_validation_diagnostics_.v2_guest_instructions += length;
   cache_validation_diagnostics_.v2_words += unit.words().size();
 #endif
+#if UML_JIT_MEASUREMENT
+  ++measurement_.v2_units;
+  measurement_.v2_guest_instructions += length;
+  measurement_.v2_words += unit.words().size();
+#endif
   /* A store of the unit is a direct store of its block: it is published
    * (run_v2_block), and tracked while a reservation is held. */
   auto &block = store_native(
@@ -193,6 +204,9 @@ void JitExecutor::Implementation::v2_prepare_dispatch(
      * dispatcher is where the cache and the arena are recycled. */
 #if UML_JIT_RUNTIME_DIAGNOSTICS
     ++cache_validation_diagnostics_.v2_edge_pool_resets;
+#endif
+#if UML_JIT_MEASUREMENT
+    ++measurement_.v2_edge_pool_resets;
 #endif
     clear_cache();
     arena_.reset();
@@ -452,6 +466,9 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   count_dispatch();
   ++cache_validation_diagnostics_.v2_dispatches;
+#endif
+#if UML_JIT_MEASUREMENT
+  ++measurement_.v2_dispatches;
 #endif
   const auto *code = reinterpret_cast<const void *>(callable_address(
       reinterpret_cast<const void *>(block.function)));
