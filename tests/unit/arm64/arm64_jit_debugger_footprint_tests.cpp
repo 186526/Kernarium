@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/jit_linking.hpp"
+#include "cpu/arm64/jit/v2/v2_links.hpp"
 #include "cpu/jit_memory/executable_memory.hpp"
 #include "cpu/jit_memory/executable_memory_testing.hpp"
 #include "require.hpp"
@@ -396,7 +397,10 @@ int run_patched()
 		blocks.push_back(static_cast<std::byte *>(code));
 	}
 	const auto base = static_cast<const std::byte *>(arena.base());
-	jit::PatchedPageSet patched_pages;
+	/* The patches go through the v2 link state, as the executor's do, and it
+	 * gives the pages back when it resets. */
+	uml::cpu::arm64::jit::v2::LinkState links{4, 4, arena};
+	const auto writer = links.writer();
 	const auto before = footprint();
 	const auto asked_before = hooks::retirement_attempts();
 	/* One word of the first block of each of 235 pages: the arena gave back
@@ -413,7 +417,7 @@ int run_patched()
 			continue;
 		last_page = page;
 		/* The second nop of the block becomes a branch to the next word. */
-		require(arena.patch_word(block + 8, 0x1400'0001U, patched_pages),
+		require(writer.write(writer.self, block + 8, 0x1400'0001U),
 			"a word of the arena was not patched");
 		++patched;
 		require(call(block) == 5, "a patched block did not run");
@@ -426,8 +430,9 @@ int run_patched()
 	/* Without the batches every page would hold its entry: patched * 16 KiB. */
 	require(grown <= 512U * kib,
 		"the pages the patches wrote were not given back");
-	/* The owner gives the pages back before the arena resets. */
-	arena.give_back_patched(patched_pages);
+	/* The cache is cleared, which resets the link state, before the arena
+	 * resets. */
+	links.reset();
 	arena.reset();
 	/* The eleven that waited, and the chunk the fill had not given back. */
 	require(hooks::retirement_attempts() - asked_before == 224 + 11 + 1,
