@@ -911,7 +911,11 @@ channel reads at most once
   position starts over) flush nothing, and
   the end of a track excuses a transition to the next one, not a jump within
   it, except the jump back to its start from inside its tail (a track that
-  repeats). A stop of a playing session plays its sound out, through the session's
+  repeats). Around a hold the guest reports the held sound as presented, so
+  from the session's paused reading until 2 x (depth + 2 s) after the resume a
+  position is judged against where the held sound starts (carried on from the
+  resume), and is a seek only if more than 1.5 s behind it or more than the
+  depth and 1.5 s ahead. A stop of a playing session plays its sound out, through the session's
   stopped reading and its removal (the stop is for that session, and another
   one ends it), and sound held for a pause is dropped, as it
   is when the session stops or is gone, the mode stops passing media through,

@@ -297,6 +297,105 @@ struct MediaCushionPlanTests {
         #expect(plan.held)
     }
 
+    /// A held pause as the guest reports it: the paused session creeps toward
+    /// the paused head while the output holds, the Play reads that head, and
+    /// the reading after it is the heard sound again.
+    @Test func theGuestsAccountAroundAHoldIsNoSeek() {
+        var plan = CushionPlan()
+        let playing = frame(1, position: 140_000)
+        #expect(read(&plan, nil, playing, at: 0) == [])
+        #expect(plan.sent(.pause, at: 3.6) == [.hold])
+        let paused = frame(2, position: 143_592, state: AndroidPlayback.paused)
+        #expect(read(&plan, playing, paused, at: 3.7) == [])
+        let crept = frame(3, position: 144_574, state: AndroidPlayback.paused)
+        #expect(read(&plan, paused, crept, at: 8.7) == [])
+        let head = frame(4, position: 146_700, state: AndroidPlayback.paused)
+        #expect(read(&plan, crept, head, at: 30) == [], "the paused head is no seek")
+        #expect(plan.sent(.play, at: 40) == [.resume])
+        let resumed = frame(5, position: 146_750)
+        #expect(read(&plan, head, resumed, at: 40.2) == [])
+        let heard = frame(6, position: 148_600)
+        #expect(read(&plan, resumed, heard, at: 45.2) == [], "the sound plays on from where it paused")
+        let later = frame(7, position: 158_600)
+        #expect(read(&plan, heard, later, at: 55.2) == [])
+        let sought = frame(8, position: 100_000)
+        #expect(read(&plan, later, sought, at: 56) == [.flush], "once the held sound is heard, a seek flushes")
+    }
+
+    /// A player that publishes on its events only (a Media3 player): nothing
+    /// while paused, a Play reading from its playback head, the next reading
+    /// at its next pause.
+    @Test func aPlayerThatReportsItsEventsOnlyIsJudgedByThePlayedTime() {
+        var plan = CushionPlan()
+        let playing = frame(1, position: 0)
+        _ = read(&plan, nil, playing, at: 0)
+        #expect(plan.sent(.pause, at: 34.4) == [.hold])
+        let paused = frame(2, position: 34_209, state: AndroidPlayback.paused)
+        #expect(read(&plan, playing, paused, at: 34.5) == [])
+        #expect(plan.sent(.play, at: 42.5) == [.resume])
+        let resumed = frame(3, position: 37_249)
+        #expect(read(&plan, paused, resumed, at: 42.6) == [], "a Play read from the playback head")
+        #expect(plan.sent(.pause, at: 67.6) == [.hold])
+        let again = frame(4, position: 59_327, state: AndroidPlayback.paused)
+        #expect(read(&plan, resumed, again, at: 67.7) == [], "the next pause is where the sound played to")
+    }
+
+    @Test func theAnchorEndsOnceTheHeldSoundIsHeard() {
+        var plan = CushionPlan()
+        let playing = frame(1, position: 140_000)
+        _ = read(&plan, nil, playing, at: 0)
+        _ = plan.sent(.pause, at: 3.6)
+        let paused = frame(2, position: 143_592, state: AndroidPlayback.paused)
+        _ = read(&plan, playing, paused, at: 3.7)
+        #expect(plan.sent(.play, at: 20) == [.resume])
+        // Within the window a position that far ahead is the guest's account.
+        let near = frame(3, position: 147_500)
+        #expect(read(&plan, paused, near, at: 20.1) == [])
+        // Past 2 x (3 s + 2 s) after the Play it is judged by the last
+        // reading again: 4.5 s ahead of where that was going is a seek.
+        let heard = frame(4, position: 154_000)
+        #expect(read(&plan, near, heard, at: 31) == [])
+        let jumped = frame(5, position: 163_500)
+        #expect(read(&plan, heard, jumped, at: 36) == [.flush], "4.5 s ahead of 159 s")
+    }
+
+    @Test func aSeekTheHostSentAroundAHoldFlushesAtOnce() {
+        var plan = CushionPlan()
+        let playing = frame(1, position: 140_000)
+        _ = read(&plan, nil, playing, at: 0)
+        _ = plan.sent(.pause, at: 3.6)
+        let paused = frame(2, position: 143_592, state: AndroidPlayback.paused)
+        _ = read(&plan, playing, paused, at: 3.7)
+        #expect(plan.sent(.seek(positionMs: 100_000), at: 5) == [.flush], "the anchor does not hold it back")
+        #expect(plan.held)
+    }
+
+    @Test func aSeekAroundAHoldStillFlushes() {
+        let cases: [(Int64, [CushionCommand])] = [(130_000, [.flush]), (143_000, []), (147_000, []), (149_100, [.flush])]
+        for (position, commands) in cases {
+            var plan = CushionPlan()
+            let playing = frame(1, position: 140_000)
+            _ = read(&plan, nil, playing, at: 0)
+            _ = plan.sent(.pause, at: 3.6)
+            let paused = frame(2, position: 143_592, state: AndroidPlayback.paused)
+            _ = read(&plan, playing, paused, at: 3.7)
+            let moved = frame(3, position: position, state: AndroidPlayback.paused)
+            #expect(read(&plan, paused, moved, at: 8) == commands, "paused, then at \(position)")
+            #expect(plan.held)
+        }
+        var plan = CushionPlan()
+        let playing = frame(1, position: 140_000)
+        _ = read(&plan, nil, playing, at: 0)
+        _ = plan.sent(.pause, at: 3.6)
+        let paused = frame(2, position: 143_592, state: AndroidPlayback.paused)
+        _ = read(&plan, playing, paused, at: 3.7)
+        _ = plan.sent(.play, at: 20)
+        let resumed = frame(3, position: 143_600)
+        #expect(read(&plan, paused, resumed, at: 20.1) == [])
+        let back = frame(4, position: 120_000)
+        #expect(read(&plan, resumed, back, at: 22) == [.flush], "a seek back right after the Play")
+    }
+
     @Test func aTrackChangeInTheMiddleFlushesButANaturalOneDoesNot() {
         var plan = CushionPlan()
         // The person skipped in the guest's own controls.

@@ -45,7 +45,12 @@ public enum CushionCommand: Int, Equatable, Sendable {
 ///   way. A track that ended and went on to the next flushes nothing: its last
 ///   seconds are heard, and so does a track that repeats (a jump back to its
 ///   start from inside its tail). A new length of the same track is a
-///   correction, no seek.
+///   correction, no seek. From the session's paused reading while the output
+///   holds until twice the depth and the tail margin after the hold ends, a
+///   position is judged against where the held sound starts (carried on from
+///   the resume), not against the last reading: up to the depth ahead of it is
+///   the guest's own account of the held sound, behind it or further ahead a
+///   seek.
 /// - A Stop that goes out while the media plays plays out quietly. Held sound
 ///   is dropped (and the hold ends) by a stop, a session that is gone, another
 ///   application's session, the end of the run and the mode that switches the
@@ -78,6 +83,19 @@ struct CushionPlan: Equatable, Sendable {
     /// session's removal that follow are the end of that sound, which plays
     /// out.
     private var stoppedAt: Double?
+    /// Where the held sound starts: the position of the session's first paused
+    /// reading while the output holds, and the host's time at which the output
+    /// played on from there (nil while it holds). The guest counts the buffers
+    /// it could not give the held output as presented, so a position read from
+    /// its timestamp runs ahead of the sound by up to the sound held while the
+    /// output holds, and again after the hold until that sound is heard. While
+    /// the anchor stands, a reading that far ahead of it is no seek.
+    private var anchor: Anchor?
+
+    private struct Anchor: Equatable, Sendable {
+        var positionMs: Int64
+        var resumedAt: Double?
+    }
 
     /// How long the host's Stop is remembered for the session's answer and
     /// removal, in seconds.
@@ -91,11 +109,12 @@ struct CushionPlan: Equatable, Sendable {
         case .pause:
             return hold(byPerson: true, at: now)
         case .play:
-            return release()
+            return release(at: now)
         case .stop:
             // The sound plays out quietly; sound held for a pause is dropped.
             return held ? discard() : []
         case .next, .previous, .fastForward, .rewind, .seek:
+            anchor = nil
             return [.flush]
         }
     }
@@ -126,6 +145,7 @@ struct CushionPlan: Equatable, Sendable {
             // the first one is read): its sound is not played on, and a Stop
             // was for the session it was sent to.
             stoppedAt = nil
+            anchor = nil
             if old != nil { commands.append(.flush) }
             commands += release()
             return commands
@@ -148,6 +168,14 @@ struct CushionPlan: Equatable, Sendable {
                 // an advance by; a title that begins at the start is the next
                 // track, not a seek of this one. A skip the host sent flushed
                 // through `sent`.
+            } else if let anchor, new.positionMs >= 0, new.frame == nil || new.frame != old.frame {
+                // Around a hold the guest's account runs ahead of the sound:
+                // a reading is judged against where the held sound starts.
+                if departs(old, new, from: anchor, depthMilliseconds: depth, at: now),
+                    !(ended && new.positionMs <= Self.seekSlackMilliseconds)
+                {
+                    commands.append(.flush)
+                }
             } else if Self.seeked(old, new, expected: position) {
                 // The end of a track excuses its transition only: a jump
                 // within the same track is a seek wherever it starts, but the
@@ -158,8 +186,15 @@ struct CushionPlan: Equatable, Sendable {
                 }
             }
         }
+        if commands.contains(.flush) {
+            anchor = nil
+        } else if let resumedAt = anchor?.resumedAt, now > resumedAt + Self.settleSeconds(depth) {
+            // The held sound has been heard: the next reading is judged by
+            // this one.
+            anchor = nil
+        }
         if new.isPlaying {
-            if held, !awaitingGuest { commands += release() }
+            if held, !awaitingGuest { commands += release(at: now) }
         } else {
             awaitingGuest = false
             if new.state == AndroidPlayback.paused {
@@ -170,6 +205,9 @@ struct CushionPlan: Equatable, Sendable {
                 commands += discard()
             }
         }
+        if held, new.state == AndroidPlayback.paused, new.positionMs >= 0, anchor == nil || anchor?.resumedAt != nil {
+            anchor = Anchor(positionMs: new.positionMs)
+        }
         return commands
     }
 
@@ -179,13 +217,14 @@ struct CushionPlan: Equatable, Sendable {
         guard held, awaitingGuest, now >= heldAt + Self.pauseAnswerBound else { return [] }
         awaitingGuest = false
         guard session?.isPlaying == true else { return [] }
-        return release()
+        return release(at: now)
     }
 
     /// The guest's run began, ended or restarted: nothing of what was held
     /// belongs to the next one.
     mutating func runEnded() -> [CushionCommand] {
         stoppedAt = nil
+        anchor = nil
         return discard()
     }
 
@@ -194,6 +233,7 @@ struct CushionPlan: Equatable, Sendable {
     /// the hold ends, so that no Play finds sound that is no one's.
     mutating func discard() -> [CushionCommand] {
         guard held else { return [] }
+        anchor = nil
         return [.flush] + release()
     }
 
@@ -205,11 +245,36 @@ struct CushionPlan: Equatable, Sendable {
         return [.hold]
     }
 
-    private mutating func release() -> [CushionCommand] {
+    private mutating func release(at now: Double? = nil) -> [CushionCommand] {
         awaitingGuest = false
         guard held else { return [] }
         held = false
+        if let now { anchor?.resumedAt = now }
         return [.resume]
+    }
+
+    /// How long after a hold the guest's account may still run ahead of the
+    /// sound: the held sound is heard within the depth, and a player that
+    /// keeps its position from going back holds it that long again.
+    private static func settleSeconds(_ depth: Int) -> Double {
+        2 * Double(Int64(depth) + tailMarginMilliseconds) / 1000
+    }
+
+    /// Whether `new` is not where the held sound puts it: behind it by more
+    /// than the slack, or ahead by more than the depth and the slack. After
+    /// the hold the sound played on from the resume until now, or until the
+    /// output held again for a reading that says paused.
+    private func departs(
+        _ old: MediaSession, _ new: MediaSession, from anchor: Anchor, depthMilliseconds depth: Int, at now: Double
+    ) -> Bool {
+        var expected = anchor.positionMs
+        if let resumedAt = anchor.resumedAt {
+            let end = !new.isPlaying && held && heldAt > resumedAt ? heldAt : now
+            let rate = new.isPlaying ? new.playbackRate : old.isPlaying ? old.playbackRate : 1
+            if end > resumedAt { expected += Int64(((end - resumedAt) * 1000 * rate).rounded()) }
+        }
+        let ahead = new.positionMs - expected
+        return ahead < -Self.seekSlackMilliseconds || ahead > Int64(depth) + Self.seekSlackMilliseconds
     }
 
     // MARK: What a reading says
