@@ -49,6 +49,9 @@ struct LinkState final {
 	/* The table of edges was full: the dispatcher recycles the cache before it
 	 * enters another unit. */
 	bool reset_pending{};
+	/* Whether the dispatcher makes links and trains the table (a diagnostics
+	 * executor may run units unlinked). */
+	bool enabled{true};
 	/* The tag and requirements of the dispatch that is running. */
 	std::uint8_t setup{};
 	std::uint64_t tag_bits{};

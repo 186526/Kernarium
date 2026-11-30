@@ -330,8 +330,28 @@ private:
   struct ThreadCells;
   [[nodiscard]] Event run_v2_block(CpuState &cpu, StaticGuestMemory &memory,
                                    const ThreadCells &cells,
-                                   CompiledBlock &block, bool one_block,
+                                   CompiledBlock &block,
+                                   unsigned long generation,
+                                   std::uint64_t code_changes,
+                                   std::uint64_t block_key, bool one_block,
                                    std::size_t &executed);
+  /* The links between v2 units. The dispatcher alone writes them, outside
+   * any unit: v2_prepare_dispatch runs before a dispatch looks anything up
+   * (it recycles the cache when a table of links was full, and brings the
+   * address space's links up to date with the guest's code, retiring the
+   * units a change touched), v2_prepare_entry before a unit is entered (it
+   * links the site the last unit left by to this one, or trains the table of
+   * indirect targets, if the run is the one the exit led to), and
+   * v2_note_exit after (it keeps how the unit left). A retired unit is
+   * dead, and its cached block is dropped at its next lookup. */
+  void v2_prepare_dispatch(unsigned long generation, std::uint64_t code_changes);
+  void v2_sync_links(unsigned long generation, std::uint64_t code_changes);
+  [[nodiscard]] bool v2_unit_dead(const CompiledBlock &block) const noexcept;
+  void v2_prepare_entry(CpuState &cpu, unsigned long generation,
+                        std::uint64_t code_changes, std::uint64_t block_key,
+                        const CompiledBlock &block);
+  void v2_note_exit(CpuState &cpu, unsigned long generation,
+                    std::uint64_t code_changes, const CompiledBlock &block);
   /* Makes CpuState's vectors current and the FP environment live for a unit
    * that holds SIMD or FP words, and tells the trampoline whether to load
    * them. */
@@ -340,6 +360,8 @@ private:
    * tracked variant of its words (run_v2_block publishes the block's stores
    * as the legacy path does, and a reservation held by any vCPU tracks them). */
   [[nodiscard]] Event enter_v2_unit(CpuState &cpu, CompiledBlock &block,
+                                    unsigned long generation,
+                                    std::uint64_t code_changes,
                                     bool one_block, std::size_t &executed);
   [[nodiscard]] Event enter_v2_tracked(CpuState &cpu, CompiledBlock &block,
                                        JitFunction tracked,

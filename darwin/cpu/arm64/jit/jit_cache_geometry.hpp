@@ -37,6 +37,12 @@ struct JitCacheGeometry final {
 	std::size_t indirect_links{};
 	std::size_t arena_bytes{};
 	std::size_t tracked_store_arena_bytes{};
+	/* The v2 backend's tables of units and of links between them, and its
+	 * table of indirect targets; zero for the legacy geometry (an executor of
+	 * the v2 backend has the geometry of rebalance_jit_cache_geometry_for_v2).
+	 */
+	std::size_t v2_units{};
+	std::size_t v2_edges{};
 
 	[[nodiscard]] bool operator==(const JitCacheGeometry &) const noexcept =
 		default;
@@ -145,6 +151,16 @@ minimum_jit_cache_budget_per_executor() noexcept;
 /* Exact minimum whole-process budget: every executor's minimum. */
 [[nodiscard]] std::size_t
 minimum_jit_cache_budget(unsigned executors) noexcept;
+
+/* The geometry of an executor of the v2 backend, from the legacy geometry of
+ * the same budget: the same total bytes at most, with the v2 tables (its
+ * units and links, in proportion to its code, and the table of indirect
+ * targets) paid for out of the code arena and the legacy link records, which
+ * the legacy blocks that remain need less of. A budget too small for the
+ * tables gets the legacy geometry's arena at its minimum and the tables
+ * regardless. */
+[[nodiscard]] JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
+	const JitCacheGeometry &legacy) noexcept;
 
 /* The per-executor geometry derived from the published budget. */
 [[nodiscard]] JitCacheGeometry jit_cache_geometry() noexcept;

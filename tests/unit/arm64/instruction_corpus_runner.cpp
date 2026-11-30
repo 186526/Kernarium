@@ -1150,6 +1150,17 @@ struct V2Counts final {
    * backend (a tracked variant, a single instruction) is not an entry. */
   std::uint64_t exclusive_runs{};
   std::uint64_t exclusive_run_entries{};
+  /* The links between units, as the dispatcher made them: the sites it
+   * patched, the entries that came from an unlinked site (the dispatches a
+   * link then took away from the next traversal) and from an indirect
+   * branch's miss, the entries it trained, the links it refused and the
+   * units a change retired. */
+  std::uint64_t links_made{};
+  std::uint64_t link_site_exits{};
+  std::uint64_t link_refusals{};
+  std::uint64_t indirect_misses{};
+  std::uint64_t indirect_trains{};
+  std::uint64_t units_retired{};
 
   /* Whether the handoffs these counts hold are the executor's design for a
    * case entered in the state `entry`: an SME mode, which the executor
@@ -1189,7 +1200,13 @@ struct V2Counts final {
             refills - before.refills,
             terminals - before.terminals,
             exclusive_runs - before.exclusive_runs,
-            exclusive_run_entries - before.exclusive_run_entries};
+            exclusive_run_entries - before.exclusive_run_entries,
+            links_made - before.links_made,
+            link_site_exits - before.link_site_exits,
+            link_refusals - before.link_refusals,
+            indirect_misses - before.indirect_misses,
+            indirect_trains - before.indirect_trains,
+            units_retired - before.units_retired};
   }
   V2Counts &operator+=(const V2Counts &other) noexcept {
     units_compiled += other.units_compiled;
@@ -1210,6 +1227,12 @@ struct V2Counts final {
     terminals += other.terminals;
     exclusive_runs += other.exclusive_runs;
     exclusive_run_entries += other.exclusive_run_entries;
+    links_made += other.links_made;
+    link_site_exits += other.link_site_exits;
+    link_refusals += other.link_refusals;
+    indirect_misses += other.indirect_misses;
+    indirect_trains += other.indirect_trains;
+    units_retired += other.units_retired;
     return *this;
   }
 };
@@ -1320,7 +1343,13 @@ public:
               seen.v2_refills,
               seen.v2_terminals,
               seen.v2_exclusive_runs,
-              seen.v2_exclusive_run_entries};
+              seen.v2_exclusive_run_entries,
+              seen.v2_links_made,
+              seen.v2_link_site_exits,
+              seen.v2_link_refusals,
+              seen.v2_indirect_misses,
+              seen.v2_indirect_trains,
+              seen.v2_units_retired};
     }
 #endif
     return {};
@@ -3396,6 +3425,14 @@ int main(int argc, char **argv) {
                       std::count(counts.v2_pinned_served.begin(),
                                  counts.v2_pinned_served.end(), true)),
                   pinned_accesses().size());
+      std::printf("jit-v2 lane, links counted by its executor: "
+                  "links-made=%" PRIu64 " link-site-exits=%" PRIu64
+                  " links-refused=%" PRIu64
+                  " indirect-misses=%" PRIu64 " indirect-trains=%" PRIu64
+                  " units-retired=%" PRIu64 "\n",
+                  seen.links_made, seen.link_site_exits, seen.link_refusals,
+                  seen.indirect_misses, seen.indirect_trains,
+                  seen.units_retired);
     }
     if (!counts.gadgets_missing_features.empty()) {
       std::printf("gadgets host-feature skips:");

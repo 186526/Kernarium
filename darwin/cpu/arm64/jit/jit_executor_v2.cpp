@@ -4,7 +4,7 @@
 // v2 lowers into the executor's arena as a cached block, and running it. A v2
 // block is the cache's like any other (found by its key, validated by its
 // saved words, replaced and cleared with the cache) but has no link record:
-// every exit returns to the dispatcher.
+// the units are linked to each other by v2's own table (v2/v2_links.hpp).
 
 #include "jit_executor_internal.hpp"
 #include "jit_semantic_memory.hpp"
@@ -12,6 +12,7 @@
 
 #include "v2/v2_compiler.hpp"
 #include "v2/v2_exclusive.hpp"
+#include "v2/v2_links.hpp"
 #include "v2/v2_runtime.hpp"
 
 #include "cpu/arm64/jit/jit_emitter.hpp"
@@ -53,6 +54,14 @@ void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
     site.sp_base = record.sp_base;
     table.add(site);
   }
+}
+
+/* The word writer of the link table: the arena's, which gives the word to
+ * the instruction stream as a branch or a nop may be changed while another
+ * thread executes it. */
+bool patch_arena_word(void *self, void *site, std::uint32_t word) noexcept {
+  return static_cast<jit::detail::ExecutableArena *>(self)->patch_word(site,
+                                                                       word);
 }
 
 #if UML_JIT_RUNTIME_DIAGNOSTICS
@@ -103,6 +112,15 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   auto &unit = v2_context_->unit;
   unit.reset(pc, length, tbi);
   v2::lower_unit(unit, fetched.first(length));
+  /* A table of units that is full recycles the cache, as a full arena does. */
+  auto &links = *v2_context_->links;
+  if (unit.ok() && !links.patches.has_room()) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_unit_pool_resets;
+#endif
+    clear_cache();
+    arena_.reset();
+  }
   /* The room for the unit's stubs' records is made before the unit is placed,
    * so that a placed unit always has them. */
   if (!unit.ok() || !v2_context_->sites.reserve_more(unit.sites().size())) {
@@ -128,7 +146,27 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     return nullptr;
   }
   register_sites(v2_context_->sites, unit, installed.code);
+  /* What a dispatch sets up that the unit needs, which a link to it checks
+   * against the source's. */
+  auto needs = link_state_requirements(unit.uses_vectors(),
+                                       unit.uses_fp_environment());
+  if (unit.store_mask() != 0)
+    needs |= link_capability(JitLinkCapability::store_publication);
+  const auto id = links.patches.add_unit(
+      {.key = key,
+       .entry = installed.code,
+       .code_bytes = static_cast<std::uint32_t>(unit.words().size_bytes()),
+       .span_bytes = static_cast<std::uint16_t>(4U * length),
+       .needs = needs});
+  if (id == v2::no_unit) {
+    /* An arena that was reset without the cache (it never is): start over. */
+    clear_cache();
+    arena_.reset();
+    return nullptr;
+  }
 #if UML_JIT_RUNTIME_DIAGNOSTICS
+  if (links.patches.units() > cache_validation_diagnostics_.v2_unit_high_water)
+    cache_validation_diagnostics_.v2_unit_high_water = links.patches.units();
   if (!unit.sites().empty())
     v2_memory_unit_code_.insert(reinterpret_cast<std::uintptr_t>(installed.code));
   ++cache_validation_diagnostics_.v2_units;
@@ -144,12 +182,213 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
    * (run_v2_block), and tracked while a reservation is held. */
   auto &block = store_native(
       generation, changes, key,
-      sign_jit_function<JitFunction>(const_cast<void *>(installed.code)), 0,
+      sign_jit_function<JitFunction>(const_cast<void *>(installed.code)), id,
       nullptr, {}, 0, fetched.first(length), length, length,
       unit.store_mask(), unit.store_mask(), unit.uses_vectors(), false,
       unit.uses_fp_environment(), false);
+  /* The block names its unit by the number the table gave it. */
   block.v2 = true;
   return &block;
+}
+
+void JitExecutor::Implementation::v2_prepare_dispatch(
+    unsigned long generation, std::uint64_t code_changes) {
+  auto &links = *v2_context_->links;
+  if (links.reset_pending) {
+    /* A table of links was full: nothing has been entered since, and the
+     * dispatcher is where the cache and the arena are recycled. */
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    ++cache_validation_diagnostics_.v2_edge_pool_resets;
+#endif
+    clear_cache();
+    arena_.reset();
+  }
+  v2_sync_links(generation, code_changes);
+}
+
+/* Brings the address space's links up to date with the guest's code: a
+ * context of the executor that has not been seen, or whose link epoch the
+ * executor took anew, takes every patch back; code changes are retired by the
+ * ranges that were published (every unit the ranges touch, on either of its
+ * pages), or, when they cannot be had, as a wipe. */
+void JitExecutor::Implementation::v2_sync_links(unsigned long generation,
+                                                std::uint64_t code_changes) {
+  auto &links = *v2_context_->links;
+  if (link_context_ == nullptr)
+    return;
+  const auto index =
+      static_cast<unsigned>(link_context_ - link_contexts_.data());
+  auto &context = links.patches.context(index);
+  const v2::WordWriter writer{&arena_, &patch_arena_word};
+  const auto wipe = [&] {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    cache_validation_diagnostics_.v2_link_wipes += context.epoch != 0;
+#endif
+    links.patches.wipe_context(writer, index);
+    v2::IndirectTable::drop_tags(context);
+    context.epoch = links.patches.new_epoch();
+    context.owner_epoch = link_epoch_;
+    context.code_changes = code_changes;
+    links.pending = {};
+  };
+  if (context.owner_epoch != link_epoch_) {
+    wipe();
+    return;
+  }
+  if (context.code_changes == code_changes)
+    return;
+  /* The counters of one address space only grow; anything else is a history
+   * these links were not made in. */
+  std::array<darwin_uml_static_code_change, 32> ranges;
+  std::array<v2::CodeRange, 32> retired;
+  std::uint64_t current = 0;
+  int count = -1;
+  if (execution_context_ != nullptr && execution_generation_ == generation &&
+      context.code_changes < code_changes)
+    count = darwin_uml_static_vm_execution_context_code_change_ranges(
+        execution_context_, context.code_changes, ranges.data(), ranges.size(),
+        &current);
+  bool usable = count >= 0 && current >= code_changes;
+  for (int item = 0; usable && item < count; ++item) {
+    const auto &range = ranges[static_cast<std::size_t>(item)];
+    usable = range.length != 0;
+    retired[static_cast<std::size_t>(item)] = {range.address, range.length};
+  }
+  if (!usable) {
+    wipe();
+    return;
+  }
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+  ++cache_validation_diagnostics_.v2_ranged_passes;
+  const auto before = links.patches.edges();
+  (void)before;
+#endif
+  const auto units = links.patches.retire_overlapping(
+      writer, index, {retired.data(), static_cast<std::size_t>(count)});
+  if (units != 0) {
+    const auto cleared = links.indirect.clear_dead(
+        [](const void *self, v2::UnitId unit) noexcept {
+          return static_cast<const v2::PatchTable *>(self)->dead(unit);
+        },
+        &links.patches);
+    (void)cleared;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    cache_validation_diagnostics_.v2_units_retired += units;
+    cache_validation_diagnostics_.v2_indirect_clears += cleared;
+#endif
+    links.pending = {};
+  }
+  context.code_changes = code_changes;
+}
+
+[[nodiscard]] bool JitExecutor::Implementation::v2_unit_dead(
+    const CompiledBlock &block) const noexcept {
+  return v2_context_->links->patches.dead(
+      static_cast<v2::UnitId>(block.internal_entry));
+}
+
+void JitExecutor::Implementation::v2_prepare_entry(
+    CpuState &cpu, unsigned long generation, std::uint64_t code_changes,
+    std::uint64_t block_key, const CompiledBlock &block) {
+  auto &links = *v2_context_->links;
+  /* The compile of this dispatch may have recycled the cache. */
+  v2_sync_links(generation, code_changes);
+  const auto index =
+      static_cast<unsigned>(link_context_ - link_contexts_.data());
+  auto &context = links.patches.context(index);
+  const auto unit = static_cast<v2::UnitId>(block.internal_entry);
+  links.patches.activate(unit, index, context.epoch);
+  const auto needs = links.patches.needs_of(unit);
+  const auto pending = links.pending;
+  links.pending = {};
+  /* The exit is the one this run is for: the same vCPU, address space and
+   * code, and the PC and mode the exit's unit went to. */
+  if (pending.valid && pending.cpu == &cpu && pending.generation == generation &&
+      pending.code_changes == code_changes && pending.epoch == context.epoch &&
+      pending.context == index && pending.target_key == block_key) {
+    if (pending.site != nullptr) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_link_site_exits;
+#endif
+      const v2::WordWriter writer{&arena_, &patch_arena_word};
+      switch (links.patches.link(writer, pending.source, pending.site, unit,
+                                 context.epoch)) {
+      case v2::LinkOutcome::linked:
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+        ++cache_validation_diagnostics_.v2_links_made;
+        if (links.patches.edges() >
+            cache_validation_diagnostics_.v2_edge_high_water)
+          cache_validation_diagnostics_.v2_edge_high_water =
+              links.patches.edges();
+#endif
+        break;
+      case v2::LinkOutcome::edge_pool_full:
+        /* The site stays as it was, and the cache is recycled by the next
+         * dispatch, before any unit is entered. */
+        links.reset_pending = true;
+        break;
+      case v2::LinkOutcome::not_linkable:
+      case v2::LinkOutcome::requirements:
+      case v2::LinkOutcome::out_of_reach:
+      case v2::LinkOutcome::write_failed:
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+        ++cache_validation_diagnostics_.v2_link_refusals;
+#endif
+        break;
+      }
+    }
+    if (pending.indirect) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+      ++cache_validation_diagnostics_.v2_indirect_misses;
+#endif
+      /* The entry is for a dispatch that sets up what the unit needs. */
+      if ((needs & ~pending.setup) == 0U &&
+          links.indirect.train(translation_key_pc(block_key),
+                               pending.tag_bits,
+                               links.patches.entry_of(unit), unit)) {
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+        ++cache_validation_diagnostics_.v2_indirect_trains;
+#endif
+      }
+    }
+  }
+  links.setup = needs;
+  links.tag_bits = v2::indirect_tag_bits(
+      links.indirect.tag_for(context, needs), translation_key_mode(block.key));
+  v2_context_->itab = links.indirect.entries();
+  v2_context_->tag = links.tag_bits;
+}
+
+void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
+                                               unsigned long generation,
+                                               std::uint64_t code_changes,
+                                               const CompiledBlock &block) {
+  auto &links = *v2_context_->links;
+  const auto site = v2_context_->site;
+  const bool indirect = v2_context_->indirect_miss != 0U;
+  if ((site == nullptr && !indirect) || !links.enabled)
+    return;
+  const auto index =
+      static_cast<unsigned>(link_context_ - link_contexts_.data());
+  links.pending = {
+      .valid = true,
+      .site = site,
+      .source = site != nullptr ? links.patches.unit_containing(site)
+                                : v2::no_unit,
+      .indirect = indirect,
+      .target_key = translation_key(cpu.pc, translation_key_mode(block.key)),
+      .cpu = &cpu,
+      .generation = generation,
+      .code_changes = code_changes,
+      .epoch = links.patches.context(index).epoch,
+      .context = index,
+      .setup = links.setup,
+      .tag_bits = links.tag_bits,
+  };
+  /* A site no unit holds is nothing to link. */
+  if (site != nullptr && links.pending.source == v2::no_unit &&
+      !indirect)
+    links.pending = {};
 }
 
 /* A unit that holds SIMD or FP words runs with the guest's vectors in
@@ -169,8 +408,8 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 }
 
 [[nodiscard]] Event JitExecutor::Implementation::enter_v2_unit(
-    CpuState &cpu, CompiledBlock &block, bool one_block,
-    std::size_t &executed) {
+    CpuState &cpu, CompiledBlock &block, unsigned long generation,
+    std::uint64_t code_changes, bool one_block, std::size_t &executed) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   count_dispatch();
   ++cache_validation_diagnostics_.v2_dispatches;
@@ -179,6 +418,8 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
       reinterpret_cast<const void *>(block.function)));
   prepare_v2_fp_state(cpu, block);
   v2_context_->deferred_exclusive = 0;
+  v2_context_->site = nullptr;
+  v2_context_->indirect_miss = 0;
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   if (v2_context_->entries.refill != &counting_refill)
     v2_context_->entries = {&counting_refill, &counting_terminal};
@@ -202,6 +443,10 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   /* An atomic left to the dispatcher has not run: its own run reconciles. */
   if (v2_context_->deferred_exclusive == 0U)
     reconcile_reservation(cpu, executed);
+  /* A unit that left through a link site or an indirect miss tells the next
+   * dispatch which. */
+  if (event == Event::continued)
+    v2_note_exit(cpu, generation, code_changes, block);
   return event;
 }
 
@@ -247,19 +492,23 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 
 [[nodiscard]] Event JitExecutor::Implementation::run_v2_block(
     CpuState &cpu, StaticGuestMemory &memory, const ThreadCells &cells,
-    CompiledBlock &block, bool one_block, std::size_t &executed) {
+    CompiledBlock &block, unsigned long generation, std::uint64_t code_changes,
+    std::uint64_t block_key, bool one_block, std::size_t &executed) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   sample_dispatch();
 #endif
+  v2_prepare_entry(cpu, generation, code_changes, block_key, block);
   if (block.direct_memory_write_mask == 0)
-    return enter_v2_unit(cpu, block, one_block, executed);
+    return enter_v2_unit(cpu, block, generation, code_changes, one_block,
+                         executed);
   Event event{};
   bool tracked_unavailable = false;
   {
     JitBlockPublication publication{store_participant_,
                                     *cells.store_participant};
     if (!publication.needs_tracking()) {
-      event = enter_v2_unit(cpu, block, one_block, executed);
+      event = enter_v2_unit(cpu, block, generation, code_changes, one_block,
+                            executed);
     } else {
       const auto tracked = tracked_store_function(block, memory);
       if (tracked == nullptr)

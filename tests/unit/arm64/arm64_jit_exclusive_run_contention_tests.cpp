@@ -47,14 +47,18 @@ namespace {
 
 using namespace a64;
 
-/* The backend of the executors the workers run. */
+/* The backend of the executors the workers run, and whether a v2 executor
+ * links its units: an unlinked v2 executor enters every unit by a dispatch,
+ * so its count of the entries into fused runs is of their executions, and a
+ * linked one is the same rows under the links the dispatcher makes. */
 JitBackend backend_under_test = JitBackend::legacy;
+bool links_under_test = false;
 
 /* The workers' executors count what v2 does with the fused runs. */
 [[nodiscard]] arm64::JitExecutor make_executor() {
   return arm64::JitExecutor{
       arm64::JitExecutorOptions{.jit_backend = backend_under_test},
-      arm64::JitExecutorDiagnosticsOptions{}};
+      arm64::JitExecutorDiagnosticsOptions{.v2_links = links_under_test}};
 }
 
 /* The widest block that retires a whole sequence of `length` words with its
@@ -65,10 +69,11 @@ JitBackend backend_under_test = JitBackend::legacy;
 }
 
 /* Whether the widest block a native worker retired is the whole sequence: a
- * legacy block may chain a second pass, and a v2 unit is the run and no more,
- * which is also how a v2 executor that ran the legacy path would be told. */
+ * legacy block may chain a second pass, a linked v2 chain may run on past it,
+ * and an unlinked v2 unit is the run and no more, which is also how a v2
+ * executor that ran the legacy path would be told. */
 [[nodiscard]] bool native_widest(std::size_t widest, std::size_t length) {
-  return backend_under_test == JitBackend::v2
+  return backend_under_test == JitBackend::v2 && !links_under_test
              ? widest == whole_sequence(length)
              : widest >= whole_sequence(length);
 }
@@ -487,7 +492,7 @@ void run_workers(World &world, const Config &config,
  * otherwise a native worker entered fused runs (a forced-semantic copy
  * has none, and may meet a reservation of its own now and then). */
 void require_v2_path(const Config &config, bool forced, const Stats &stats) {
-  if (backend_under_test != JitBackend::v2 || forced)
+  if (backend_under_test != JitBackend::v2 || forced || links_under_test)
     return;
   if (config.holder) {
     require(stats.fused_entries == 0U);
@@ -722,7 +727,8 @@ constexpr std::uint64_t upper_value = 0x1122'3344'5566'7788ULL;
     strikes.join();
   Stats counted;
   count_v2(executor, warm, counted);
-  require(backend_under_test != JitBackend::v2 || counted.fused_entries > 0U);
+  require(backend_under_test != JitBackend::v2 || links_under_test ||
+          counted.fused_entries > 0U);
   executor.end_execution();
   require(world.backing().get64(pair_offset) == operations);
   require(world.backing().get64(pair_offset + 8U) == upper_value);
@@ -756,8 +762,11 @@ constexpr std::array<Config, 5> configurations{{
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 10));
-  for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
-    backend_under_test = backend;
+  /* The legacy backend, v2 with every unit entered by a dispatch, and v2
+   * with the links the dispatcher makes. */
+  for (const auto variant : {0, 1, 2}) {
+    backend_under_test = variant == 0 ? JitBackend::legacy : JitBackend::v2;
+    links_under_test = variant == 2;
     for (const auto &config : configurations) {
       lock_row(j_lock, config);
       lock_row(l_lock, config);

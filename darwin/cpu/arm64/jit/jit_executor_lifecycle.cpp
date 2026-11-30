@@ -2,6 +2,7 @@
 
 #include "jit_executor_internal.hpp"
 #include "jit_reservation_life.hpp"
+#include "v2/v2_links.hpp"
 #include "v2/v2_runtime.hpp"
 
 #include <algorithm>
@@ -27,7 +28,11 @@ JitExecutor::Implementation::Implementation(
     , JitExecutorDiagnosticsOptions diagnostics
 #endif
 )
-    : cache_lease_{std::move(lease)}, geometry_{cache_lease_.geometry()},
+    : cache_lease_{std::move(lease)},
+      geometry_{options.jit_backend == ::uml::cpu::JitBackend::v2
+                    ? rebalance_jit_cache_geometry_for_v2(
+                          cache_lease_.geometry())
+                    : cache_lease_.geometry()},
       block_cache_{std::make_unique<BlockCache>(geometry_.cache_sets)},
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       saved_words_capacity_{diagnostic_table_capacity(
@@ -77,6 +82,19 @@ JitExecutor::Implementation::Implementation(
     ::uml::cpu::arm64::jit::v2::use_slabs(arena_);
     v2_context_ = std::make_unique<::uml::cpu::arm64::jit::v2::RuntimeContext>(
         ::uml::cpu::arm64::jit::v2::site_capacity(arena_.size()));
+    auto v2_units = geometry_.v2_units;
+    auto v2_edges = geometry_.v2_edges;
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    v2_units = diagnostic_table_capacity(diagnostics.v2_unit_capacity, v2_units);
+    v2_edges = diagnostic_table_capacity(diagnostics.v2_edge_capacity, v2_edges);
+    cache_validation_diagnostics_.v2_unit_capacity = v2_units;
+    cache_validation_diagnostics_.v2_edge_capacity = v2_edges;
+#endif
+    v2_context_->links = std::make_unique<::uml::cpu::arm64::jit::v2::LinkState>(
+        v2_units, v2_edges, arena_.base());
+#if UML_JIT_RUNTIME_DIAGNOSTICS
+    v2_context_->links->enabled = diagnostics.v2_links;
+#endif
   }
 #if UML_AOT
   aot_selected_ = ::uml::cpu::arm64::aot::enabled();
@@ -115,6 +133,8 @@ JitExecutor::Implementation::~Implementation() {
 void JitExecutor::Implementation::end_execution() noexcept {
   thread_cells_ = {};
   pending_indirect_ = {};
+  if (v2_context_ != nullptr)
+    v2_context_->links->pending = {};
   prepared_memory_ = nullptr;
   /* A clearing by the bound ends with its run: the entry that follows
    * cleared the monitor, so the next store-exclusive's failure is the
