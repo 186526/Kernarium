@@ -107,6 +107,8 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_memory_units{};
 	std::uint64_t v2_refills{};
 	std::uint64_t v2_terminals{};
+	/* The units compiled that are a fused exclusive run. */
+	std::uint64_t v2_exclusive_runs{};
 };
 
 struct JitIndirectLinkDiagnostics final {

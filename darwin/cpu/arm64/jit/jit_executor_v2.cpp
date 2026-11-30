@@ -11,6 +11,7 @@
 #include "jit_semantic_reservation.hpp"
 
 #include "v2/v2_compiler.hpp"
+#include "v2/v2_exclusive.hpp"
 #include "v2/v2_runtime.hpp"
 
 #include "cpu/arm64/jit/jit_emitter.hpp"
@@ -129,6 +130,8 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
   if (!unit.sites().empty())
     v2_memory_unit_code_.insert(reinterpret_cast<std::uintptr_t>(installed.code));
   ++cache_validation_diagnostics_.v2_units;
+  if (v2::decode_exclusive_run(fetched.first(length)))
+    ++cache_validation_diagnostics_.v2_exclusive_runs;
   cache_validation_diagnostics_.v2_guest_instructions += length;
   cache_validation_diagnostics_.v2_words += unit.words().size();
 #endif
