@@ -3,28 +3,28 @@
 import Foundation
 
 /// What Home and Welcome say when this installation of Andarium was signed
-/// without Increased Memory Limit or Extended Virtual Addressing
-/// (`MemoryEntitlements`): which one is missing, what it costs, and where the
-/// way to a signature that has it is written. Start stays possible, so the
-/// card is only a notice and has no way to put it away. The capability names
-/// are Apple's, inserted as constants and never translated.
+/// without a capability its memory needs (`MemoryEntitlements`): which one is
+/// missing, what it costs, and where the way to a signature that has it is
+/// written. Start stays possible, so the card is only a notice and has no way
+/// to put it away. The capability names are Apple's, inserted as constants and
+/// never translated.
+///
+/// Increased Memory Limit also gives the process the large address space on a
+/// device where it takes effect, so its card is the one shown whenever it is
+/// missing, whatever Extended Virtual Addressing says. Extended Virtual
+/// Addressing is optional: its card is shown only where the address space
+/// holds no virtual machine at all.
 public enum EntitlementNotice: Equatable, Sendable {
     case increasedMemoryLimit
     case extendedVirtualAddressing
-    case both
 
     /// The notice for what is missing, or none: unknown, not applicable and
     /// present add nothing, so an installation that cannot be judged, the
     /// Simulator and a Mac show nothing.
     public static func showing(_ entitlements: MemoryEntitlements) -> EntitlementNotice? {
-        switch (entitlements.missing.contains(.increasedMemoryLimit),
-            entitlements.missing.contains(.extendedVirtualAddressing))
-        {
-        case (true, true): .both
-        case (true, false): .increasedMemoryLimit
-        case (false, true): .extendedVirtualAddressing
-        case (false, false): nil
-        }
+        if entitlements.missing.contains(.increasedMemoryLimit) { return .increasedMemoryLimit }
+        if entitlements.missing.contains(.extendedVirtualAddressing) { return .extendedVirtualAddressing }
+        return nil
     }
 
     /// The page of the project's wiki about sideloading, which the button
@@ -42,8 +42,6 @@ public enum EntitlementNotice: Equatable, Sendable {
             String(localized: "Installed without \(MemoryCapability.increasedMemoryLimit.name)", bundle: .module)
         case .extendedVirtualAddressing:
             String(localized: "Installed without \(MemoryCapability.extendedVirtualAddressing.name)", bundle: .module)
-        case .both:
-            String(localized: "Installed without two memory capabilities", bundle: .module)
         }
     }
 
@@ -53,15 +51,13 @@ public enum EntitlementNotice: Equatable, Sendable {
         switch self {
         case .increasedMemoryLimit:
             String(
-                localized: "Android gets less memory, and iOS may close Andarium more often.",
+                localized:
+                    "Android gets less memory, and iOS may close Andarium more often. A free Apple Account can keep this capability.",
                 bundle: .module)
         case .extendedVirtualAddressing:
             String(
-                localized: "The virtual machine gets little memory and may not start. Enabling it needs a paid Apple Developer account or certificate.",
-                bundle: .module)
-        case .both:
-            String(
-                localized: "The virtual machine gets little memory, and iOS may close Andarium more often.",
+                localized:
+                    "This device has no room for the virtual machine without it. Enabling it needs a paid Apple Developer account.",
                 bundle: .module)
         }
     }

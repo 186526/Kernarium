@@ -4,9 +4,10 @@ import AndariumCore
 import SwiftUI
 
 /// Home's and Welcome's card for a capability this installation of Andarium was
-/// signed without: Increased Memory Limit, Extended Virtual Addressing or both.
-/// It explains what the virtual machine's memory row below it offers, and its
-/// one button, How to fix, opens the project's notes on sideloading. Start
+/// signed without: Increased Memory Limit, or Extended Virtual Addressing where
+/// the address space holds no virtual machine. It explains what the virtual
+/// machine's memory row below it offers, and its one button, How to fix, opens
+/// the project's notes on sideloading. Start
 /// stays possible, so the card has no close button: it shows for as long as
 /// something is missing, before every start. A session shows none, and
 /// nothing is shown where nothing is missing or the installation cannot be
