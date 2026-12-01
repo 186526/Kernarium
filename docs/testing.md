@@ -644,7 +644,9 @@ account), `audio-media-cushion-device` (the device over a player model on a
 test clock, with the held sound of a stream the guest ends),
 `audio-media-cushion-transport` (the periods such a stream offers before its
 START, behind the real transport), the cushion rows
-of `audio-output-rest` and `kernarium-loader-api-table`, and, for when the
+of `audio-output-rest` and `kernarium-loader-api-table`, `audio-output-recovery`
+(what a failed start or restart of its output is, how the wait ends and what
+the poll asks), and, for when the
 policy tells it to hold, resume or flush, by `andarium-core`
 (`MediaCushionPlanTests`). The output's own handling of the modes, the claim and the
 hold on iOS is in `apple-audio-interruption`, whose binary runs only the cases

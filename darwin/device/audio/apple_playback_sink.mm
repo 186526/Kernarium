@@ -849,6 +849,10 @@ public:
                 return true;
             break;
         case OutputStart::failed:
+            // A stream with the cushion's slots waits for the output, with
+            // the session it took (see waitOnFailure).
+            if (waitOnFailure())
+                return true;
             break;
         }
         claim_.release();
@@ -1138,7 +1142,8 @@ public:
                 } else if (refused && waitForOutput(WaitCause::session)) {
                     // Asked again by the mute's poll.
                 } else if (result != OutputStart::noRoute) {
-                    failOutput("the output did not restart after a change");
+                    if (!waitOnFailure())
+                        failOutput("the output did not restart after a change");
                 } else if (!waitForOutput(WaitCause::route)) {
                     abortPending();
                     // A missing route is asked for again with the next change.
@@ -1448,7 +1453,9 @@ private:
     // The system took the session while the stream runs, or the output has no
     // route: mute, or restart a mute the stream was stopped in. `line` is
     // what a mute that is not a flap says, and `cause` what a rest in force
-    // says when the mute ends it.
+    // says when the mute ends it. No `line` is a mute that goes on: a wait
+    // that a hand-back which did not play took back into the mute, which
+    // already said so and keeps its start.
     void enterMute(const char* line =
                        "Audio muted: another app holds the audio session\n",
         RestEnd cause = RestEnd::interruption)
@@ -1460,11 +1467,13 @@ private:
                 sayRestEnded(cause);
             disarmRestTimer();
             muted_ = true;
-            muteStarted_ = now;
-            // One line per mute, and none for a mute that follows a recovery
-            // closely: a session the system keeps taking back would otherwise
-            // log every second.
-            muteLogged_ = !flap_.flapping(now);
+            if (line != nullptr) {
+                muteStarted_ = now;
+                // One line per mute, and none for a mute that follows a
+                // recovery closely: a session the system keeps taking back
+                // would otherwise log every second.
+                muteLogged_ = !flap_.flapping(now);
+            }
             // The handlers of buffers the player still holds stand down:
             // their periods are the clock's from here on.
             state_->epoch.fetch_add(1, std::memory_order_acq_rel);
@@ -1473,7 +1482,7 @@ private:
                 [engine_ pause];
             } @catch (NSException*) {
             }
-            if (muteLogged_)
+            if (muteLogged_ && line != nullptr)
                 say(line);
         }
         muteClock_.restart(now);
@@ -1571,8 +1580,11 @@ private:
         dispatch_semaphore_t __strong rendered {};
     };
 
-    // Starts taking the session back, unless that is already under way.
-    void beginResume()
+    // Starts taking the session back, unless that is already under way. An
+    // attempt `fromWait` is the poll's, in a wait with the cushion's sound
+    // that the system did not advise to end: it looks again whether another
+    // app plays, immediately before the session is taken (mayActivate).
+    void beginResume(bool fromWait = false)
     {
         if (resumption_ != nullptr)
             return;
@@ -1618,7 +1630,10 @@ private:
                       notifications->sessionEpoch, hub.get());
                   const Claim::Decision decision {conditions, decided};
                   const auto taken =
-                      session::acquire(client, decision.guard());
+                      mayActivate(fromWait,
+                          fromWait && session::otherAudioPlaying())
+                      ? session::acquire(client, decision.guard())
+                      : session::Acquired::refused;
                   if (taken == session::Acquired::superseded) {
                       outcome = Resumption::Outcome::superseded;
                   } else if (taken == session::Acquired::activated) {
@@ -1717,6 +1732,19 @@ private:
      * thread failed: it keeps the session and its way back. */
     void failRecovery(bool interruptedSince = false) noexcept
     {
+        // A stream with the cushion's slots waits for the engine instead, in
+        // the mute that kept its sound, with the session it took and the
+        // wait's first deadline. An interruption that began meanwhile owns
+        // the mute and its way back, so no wait begins then.
+        if (cushionStream()) {
+            if (!interruptedSince) {
+                interrupted_.settle();
+                (void)waitOnFailure();
+            }
+            nextHintPoll_ = Clock::now() + hintPollInterval;
+            armMute();
+            return;
+        }
         restartFailed("the engine did not start after the session came back");
         failOutput("the engine did not start after the session came back");
         if (interruptedSince)
@@ -1746,6 +1774,11 @@ private:
     void completeResume()
     {
         bool playing = false;
+        bool raised = false;
+        // Leaving the mute ends the wait of a stream with the cushion's
+        // slots before the player has started: its first deadline goes on
+        // if the player does not play.
+        const RouteWait carriedWait = routeWait_;
         // The mute is the rest's restart or a recovery's: only the second
         // arms the flap suppression of the interruption lines.
         const bool fromRest = restMute_;
@@ -1772,6 +1805,7 @@ private:
             if (playing && held_)
                 [player_ pause];
         } @catch (NSException*) {
+            raised = true;
         }
         if (playing) {
             faulted_ = false;
@@ -1787,6 +1821,16 @@ private:
             }
             return;
         }
+        // A player that will not play takes the periods back into the mute,
+        // and the stream stays in its wait; an exception stays terminal.
+        if (cushionStream()) {
+            routeWait_ = carriedWait;
+            if (waitOnFailure(raised)) {
+                nextHintPoll_ = Clock::now() + hintPollInterval;
+                armMute();
+                return;
+            }
+        }
         restartFailed("the engine did not start after the session came back");
         failOutput("the engine did not start after the session came back");
         endMute();
@@ -1801,6 +1845,13 @@ private:
             return;
         const auto now = Clock::now();
         const auto state = state_;
+        // The wait of a stream with the cushion's slots counts the time the
+        // app ran. A turn that comes long after the last was a suspension,
+        // which the clock counts: the periods that fell due meanwhile were not
+        // played, so the mute's clock goes on from here instead of completing
+        // them at once, and the wait is owed an attempt before it may expire.
+        if (cushionStream() && routeWait_.look(now) != Clock::duration::zero())
+            muteClock_.restart(now);
         if (held_) {
             // The media the host holds keeps its sound: the mute's clock
             // does not consume it, and runs on from the end of the hold.
@@ -1811,24 +1862,22 @@ private:
                 completeOldest(*state);
             }
         }
-        // An interruption ends a wait (refresh), so a wait
-        // that expires never reports an interruption as a failure.
-        if (resumption_ == nullptr && !interrupted_ && routeWait_.expired(now)) {
-            // The output did not start in time: it has failed. Another change
-            // of the route, or a new start, asks again. The session it took
-            // stays with nobody.
-            const bool route = routeWait_.cause() == WaitCause::route;
-            const char* const reason = route
-                ? "the output route did not come back"
-                : "the audio session would not activate";
-            restartFailed(reason);
-            abortPending();
-            claim_.release();
-            fault(reason);
-            endMute();
+        const bool inFlight = resumption_ != nullptr;
+        const bool pollDue = !inFlight && now >= nextHintPoll_;
+        // An interruption ends a wait (refresh), so a wait that expires never
+        // reports an interruption as a failure.
+        const auto action = pollAction({.running = running_,
+            .muted = muted_,
+            .resumptionInFlight = inFlight,
+            .interrupted = static_cast<bool>(interrupted_),
+            .expired = routeWait_.expired(now),
+            .pollDue = pollDue,
+            .otherAudioPlaying = pollDue && session::otherAudioPlaying()});
+        if (action == PollAction::expire) {
+            expireWait();
             return;
         }
-        if (resumption_ != nullptr) {
+        if (inFlight) {
             auto outcome = Resumption::Outcome::sessionRefused;
             bool finished = false;
             {
@@ -1864,7 +1913,14 @@ private:
                     armMute();
                     return;
                 }
-                switch (handback(outcome, interruptedSince, changedSince)) {
+                // The session is taken already, so another app that plays now
+                // is a reason to stay muted, not to play over it: only for a
+                // stream that waits with the cushion's sound.
+                const bool otherAudio = outcome == Resumption::Outcome::ready &&
+                    cushionStream() && routeWait_.waiting() &&
+                    session::otherAudioPlaying();
+                switch (handback(
+                    outcome, interruptedSince, changedSince, otherAudio)) {
                 case HandbackAction::play:
                     completeResume();
                     return;
@@ -1896,12 +1952,43 @@ private:
             } else {
                 nextHintPoll_ = now + hintPollInterval;
             }
-        } else if (now >= nextHintPoll_) {
+        } else if (pollDue) {
             nextHintPoll_ = now + hintPollInterval;
-            if (!session::otherAudioPlaying())
-                beginResume();
+            // The wait's attempt is made, or declined for another app that
+            // plays: either way it is no longer owed.
+            routeWait_.attempted();
+            if (action == PollAction::attempt)
+                beginResume(cushionStream() && routeWait_.waiting());
         }
         armMute();
+    }
+
+    /* The end of a wait whose time ran out, whoever sees it (the poll, or the
+     * site of a failed start): the output has failed. Another change of the
+     * route, or the next start, asks again. Every period it held is given
+     * back once, and the session it took goes back with them (ExpiryAction).
+     * The stream stays running. */
+    void expireWait() noexcept
+    {
+        const WaitCause cause = routeWait_.cause();
+        const char* const reason = cause == WaitCause::route
+            ? "the output route did not come back"
+            : cause == WaitCause::restart
+            ? "the output did not restart in time"
+            : "the audio session would not activate";
+        const ExpiryAction end = expiryAction();
+        if (end.sayFailure)
+            restartFailed(reason);
+        if (end.retireTickets)
+            abortPending();
+        if (end.releaseSession)
+            claim_.release();
+        if (end.sayFailure)
+            fault(reason);
+        if (!end.keepRunning)
+            running_ = false;
+        if (end.endWait)
+            endMute();
     }
 
     // Wakes the device thread when the next period or the next poll is due.
@@ -2258,10 +2345,15 @@ private:
         faulted_ = false;
         const char* const line = cause == WaitCause::route
             ? "Audio muted: the output route is not available\n"
+            : cause == WaitCause::restart
+            ? "Audio muted: the output would not restart\n"
             : "Audio muted: the audio session would not activate\n";
         if (!muted_) {
-            enterMute(line,
-                cause == WaitCause::route ? RestEnd::route : RestEnd::session);
+            // A wait that is under way and is not muted is one that a
+            // hand-back which did not play took back (completeResume).
+            enterMute(said ? nullptr : line,
+                cause == WaitCause::session ? RestEnd::session
+                                            : RestEnd::route);
         } else if (!said && muteLogged_) {
             // Already muted, by an interruption that has just ended or by the
             // other cause.
@@ -2271,6 +2363,40 @@ private:
 #else
         (void)cause;
         return false;
+#endif
+    }
+
+    /* Whether the stream has the cushion's slots, which only a cushion that
+     * was reserved gives it (reserve() is never called with the cushion
+     * off). */
+    [[nodiscard]] bool cushionStream() const noexcept
+    {
+        const auto state = state_;
+        return state->slotCount > state->guestSlots;
+    }
+
+    /* A start or a restart of the output that failed. A stream with the
+     * cushion's slots on iOS waits for the output in the mute, with the wait's
+     * deadline and the session it took: the mute keeps the sound it holds, the
+     * poll asks again, and only the end of the wait gives up (expireWait),
+     * once. A wait under way keeps its first deadline. False says to fail as
+     * the output always did: a stream with no cushion, macOS (which has no
+     * mute to wait in), and a failure that was an exception (`raised`). */
+    [[nodiscard]] bool waitOnFailure(bool raised = false)
+    {
+#if TARGET_OS_IPHONE
+        const auto action = failureAction(cushionStream(), true, raised,
+            routeWait_.expired(Clock::now()));
+        if (action == FailureAction::expire) {
+            expireWait();
+            return true;
+        }
+        if (action == FailureAction::wait)
+            return waitForOutput(WaitCause::restart);
+        return false;
+#else
+        return failureAction(cushionStream(), false, raised, false) !=
+            FailureAction::fail;
 #endif
     }
 

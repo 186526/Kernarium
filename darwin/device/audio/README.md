@@ -158,6 +158,16 @@ unavailable, naming which of the two it waited for; an interruption ends that
 wait, and the wait begins again if the route is missing when the interruption
 ends.
 
+On iOS a stream with the cushion's slots waits in the same mute when the output
+does not start or restart (after a route change, at a start, or when the engine
+or player will not run once the session came back), keeping the sound it holds
+and the session it took: it asks again once a second, never while another app
+plays, and gives up once after 15 s of time the app ran, a suspension counting
+for nothing and one attempt made at the wake first. The end gives every period
+and the session back and leaves the stream running, so that the next route
+change or start asks the output again; macOS and a stream with no cushion fail
+as before.
+
 ## Background
 
 The application that hosts the guest sets how the output behaves while it is
@@ -491,7 +501,10 @@ changes are absent, since nothing is played.
 `virtio-sound-protocol` (with the activity events), `virtio-sound-microphone`
 (over fakes, never opening the microphone or showing a prompt),
 `audio-background-hold` (the mode, the observer, the session lease and the
-release that waits for a start, over a fake session), `audio-mute-clock`, `audio-output-cycle`, `audio-interruption-record` (what an
+release that waits for a start, over a fake session), `audio-mute-clock`,
+`audio-output-recovery` (the output's waits, how they end and what a stream with
+the cushion does when the output will not start), `audio-output-cycle`,
+`audio-interruption-record` (what an
 output made during an interruption knows), `audio-underrun` (when the output has run dry),
 `audio-service-thread` (the worker's quality of service),
 `audio-session-category` (the session's category and options),
