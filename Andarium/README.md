@@ -911,14 +911,23 @@ channel reads at most once
   position starts over) flush nothing, and
   the end of a track excuses a transition to the next one, not a jump within
   it, except the jump back to its start from inside its tail (a track that
-  repeats). Around a hold the guest reports the held sound as presented, so
-  from the session's paused reading until 2 x (depth + 2 s) after the resume a
-  position is judged against where the held sound starts (carried on from the
-  resume), and is a seek only if more than 1.5 s behind it or more than the
-  depth and 1.5 s ahead. A flush a reading decides is followed by no other
-  that a reading decides for 2 x (depth + 2 s) after each such reading, because
-  the sound it dropped makes the next reading jump; a skip or seek the host
-  sent, another session, a discard and the end of the run are not held back.
+  repeats). The guest counts sound the cushion holds or drops as played, so
+  two windows keep its position from reading as a seek. Window A runs from the
+  session's first paused reading while the output holds until 2 x (depth + 2 s)
+  after the hold ends (a hold that ends inside it moves the end to 2 x (depth
+  + 2 s) after its own resume); window B runs from a flush a reading decides
+  for as long, and no reading renews it. Inside either, a reading decides no
+  seek flush (a track that advances, repeats or stops is judged as ever), and
+  the first reading after a window whose predecessor was read inside one is a
+  seek only if more than the depth and 1.5 s from where that one was going. A
+  reading inside window A more than 1.5 s behind the position of the paused
+  reading that opened it (a player that rewinds as it resumes) is a seek: it
+  flushes, closes A and opens B; a track that restarts, repeats or stops is
+  never judged by that position. A skip, a seek or a fast forward the host
+  sent, a track change in the middle of a track and another session are never
+  held back, and close both windows, as do a stop, a session that is gone, a
+  discard (held or not), the end of the run and the mode that stops passing
+  media through; a hold neither opens nor closes window B.
   A stop of a playing session plays its sound out, through the session's
   stopped reading and its removal (the stop is for that session, and another
   one ends it), and sound held for a pause is dropped, as it
