@@ -1697,6 +1697,78 @@ void a_store_free_chain_under_a_held_reservation_holds_no_publication()
 	arm64::end_jit_reservation(holder);
 }
 
+/* A dispatch ends after the same number of instructions with a reservation
+ * held as without, so a vCPU takes a pending interrupt or timer, which the
+ * executor looks for between dispatches, as soon as it did. U and V (units
+ * with no store) loop on each other, U to V by a link and V to U by a
+ * back-edge, for far more instructions than a dispatch's budget. The dispatch
+ * with another vCPU's reservation held runs the chain as one dispatch, in the
+ * tracked budget (the sign of what is left is still bit 61), and ends where
+ * the dispatch with none held does, within a unit of the budget. */
+void a_tracked_store_free_chain_ends_at_the_budget_an_untracked_one_does()
+{
+	constexpr std::uint32_t sub_x5_one = 0xd100'04a5U;
+	constexpr std::uint64_t budget = 4096;
+	constexpr std::uint64_t longest_unit = 64;
+	std::vector<std::uint32_t> words(page / 4U + 4U);
+	/* U: add x0, b V.  V: add x0, sub x5, cbnz x5 U, the system call. */
+	words[0] = add_x0_one;
+	words[1] = branch_between(code_base + 4U, code_base + page);
+	words[page / 4U] = add_x0_one;
+	words[page / 4U + 1U] = sub_x5_one;
+	words[page / 4U + 2U] = compare_branch_nonzero(5, code_base + page + 8U,
+						       code_base);
+	words[page / 4U + 3U] = svc;
+	Machine machine{next_generation++, words, data_pages, true, 2};
+	auto executor = make_executor(JitBackend::v2);
+	const auto start = [](std::uint64_t iterations) {
+		auto cpu = initial_state();
+		cpu.registers[0] = 0;
+		cpu.registers[5] = iterations;
+		return cpu;
+	};
+	/* Two short runs make the link and train the back-edge. */
+	for (int warm = 0; warm < 2; ++warm) {
+		auto cpu = start(3);
+		const auto first = run(executor, machine, cpu);
+		require(first.event == Event::system_call &&
+			cpu.registers[0] == 6U);
+	}
+	StaticGuestMemory memory;
+	const auto dispatch = [&](bool held) {
+		arm64::CpuState holder{};
+		if (held)
+			require(arm64::begin_jit_reservation(holder));
+		auto cpu = start(20'000);
+		require(executor.begin_execution(machine.generation(), cpu.pc));
+		const auto before = counts_of(executor);
+		std::size_t executed = 0;
+		const auto event = executor.run_block(cpu, memory,
+						      machine.generation(),
+						      executed);
+		const auto counts = counts_of(executor) - before;
+		executor.end_execution();
+		if (held)
+			arm64::end_jit_reservation(holder);
+		/* One dispatch, not run by the tracked variant of a unit. */
+		require(event == Event::continued && counts.dispatches == 1 &&
+			counts.tracked == 0);
+		/* It stopped at a unit's entry: five instructions to the
+		 * iteration, U's two done when it stopped at V. */
+		const bool at_v = cpu.pc == code_base + page;
+		require(at_v || cpu.pc == code_base);
+		const std::uint64_t done = 20'000U - cpu.registers[5];
+		require(executed == 5U * done + (at_v ? 2U : 0U));
+		require(cpu.registers[0] == 2U * done + (at_v ? 1U : 0U));
+		return executed;
+	};
+	const auto free = dispatch(false);
+	const auto held = dispatch(true);
+	/* It ended at the budget, not at its first unit or at the system call. */
+	require(free + longest_unit >= budget && free <= budget + longest_unit);
+	require(held == free);
+}
+
 /* While a reservation is held, a unit whose legacy tracked variant ends
  * before it at a word that is not a conditional branch has no tracked
  * variant: the variant is the load-exclusive alone here (the legacy block
@@ -1758,6 +1830,7 @@ int main(int argc, char **argv)
 	ROW(a_warm_retry_loop_completes_at_the_attempt_legacy_does);
 	ROW(a_store_free_dispatch_holds_the_publication_across_a_linked_store);
 	ROW(a_store_free_chain_under_a_held_reservation_holds_no_publication);
+	ROW(a_tracked_store_free_chain_ends_at_the_budget_an_untracked_one_does);
 	ROW(a_store_unit_inside_the_window_takes_the_attempts_legacy_takes);
 	ROW(every_word_that_may_write_stops_a_tracked_chain_at_its_entry);
 	ROW(a_tracked_variant_that_stops_at_the_load_is_one_instruction);
