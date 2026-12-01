@@ -1506,15 +1506,36 @@ void a_store_unit_inside_the_window_takes_the_attempts_legacy_takes()
  * registers and the memory the legacy backend leaves. */
 void every_word_that_may_write_stops_a_tracked_chain_at_its_entry()
 {
+	/* `next` is the word after it, `pattern` what the memory it may write
+	 * holds when the tracked run starts, and `comparand` (when not zero) what
+	 * x7 holds: a compare-and-swap writes only to a memory that holds its
+	 * comparand, here the value the machine's own data has at the address. */
 	struct Kind final {
 		const char *name;
 		std::uint32_t word;
 		std::uint64_t address;
+		std::uint32_t next = add_x0_four;
+		std::uint64_t pattern = 0x5a5a'5a5a'5a5a'5a5aULL;
+		std::uint64_t comparand = 0;
 	};
+	const std::uint64_t machine_data_at_x1 = [] {
+		std::uint64_t value = 0;
+		for (std::size_t byte = 0; byte < 8; ++byte)
+			value |= static_cast<std::uint64_t>(
+					 ((0x100U + byte) * 7U + 3U) & 0xffU)
+				 << (8U * byte);
+		return value;
+	}();
 	const std::uint64_t inside = data_base + 0x100;
 	const std::uint64_t crossing = data_base + page - 4U;
 	const std::array kinds{
 		Kind{"str x", str_x3_x1_word, inside},
+		/* Two stores in a row, which the compiler lowers as one run. */
+		Kind{"str run", str_x3_x1_word, inside, 0xf900'0424U},  // str x4, [x1, #8]
+		Kind{"cas", 0xc8a7'7c24U, inside, add_x0_four, machine_data_at_x1,
+		     machine_data_at_x1},                               // cas x7, x4, [x1]
+		Kind{"stlur", 0xd900'0023U, inside},                    // stlur x3, [x1]
+		Kind{"stnp", 0xa800'1023U, inside},                     // stnp x3, x4, [x1]
 		Kind{"strb", 0x3900'0023U, inside},
 		Kind{"stp", 0xa900'1023U, inside},
 		Kind{"stlr", 0xc89f'fc23U, inside},
@@ -1529,10 +1550,13 @@ void every_word_that_may_write_stops_a_tracked_chain_at_its_entry()
 	for (const auto &kind : kinds) {
 		auto words = store_free_then_store();
 		words[page / 4U] = kind.word;
+		words[page / 4U + 1U] = kind.next;
 		const auto start = [&] {
 			auto cpu = initial_state();
 			cpu.registers[0] = 0;
 			cpu.registers[1] = kind.address;
+			if (kind.comparand != 0U)
+				cpu.registers[7] = kind.comparand;
 			return cpu;
 		};
 		Machine machine{next_generation++, words, data_pages, true, 2};
@@ -1546,9 +1570,9 @@ void every_word_that_may_write_stops_a_tracked_chain_at_its_entry()
 		/* What the word writes, which the warm runs made as the word does,
 		 * is a pattern that nothing writes back: a write shows. */
 		for (std::size_t offset = 0xc0; offset < 0x180; offset += 8U)
-			machine.put_data64(offset, 0x5a5a'5a5a'5a5a'5a5aULL);
-		machine.put_data64(page - 8U, 0x5a5a'5a5a'5a5a'5a5aULL);
-		machine.put_data64(page, 0x5a5a'5a5a'5a5a'5a5aULL);
+			machine.put_data64(offset, kind.pattern);
+		machine.put_data64(page - 8U, kind.pattern);
+		machine.put_data64(page, kind.pattern);
 		const auto untouched = machine.data();
 		arm64::CpuState holder{};
 		require(arm64::begin_jit_reservation(holder));
@@ -1769,6 +1793,66 @@ void a_tracked_store_free_chain_ends_at_the_budget_an_untracked_one_does()
 	require(held == free);
 }
 
+/* The back-edge of a loop inside one unit with no store also tests the sign
+ * of what is left of the budget, not the bit that a store's charge tests: it
+ * stays one dispatch under a held reservation and ends where the dispatch
+ * with none held does, at the same instruction. */
+void a_loop_inside_one_unit_ends_at_the_budget_under_a_held_reservation()
+{
+	constexpr std::uint32_t sub_x5_one = 0xd100'04a5U;
+	constexpr std::uint64_t budget = 4096;
+	constexpr std::uint64_t longest_unit = 64;
+	std::vector<std::uint32_t> words(4);
+	/* add x0, sub x5, cbnz x5 to the add, the system call. */
+	words[0] = add_x0_one;
+	words[1] = sub_x5_one;
+	words[2] = compare_branch_nonzero(5, code_base + 8U, code_base);
+	words[3] = svc;
+	Machine machine{next_generation++, words, data_pages, true, 2};
+	auto executor = make_executor(JitBackend::v2);
+	const auto start = [](std::uint64_t iterations) {
+		auto cpu = initial_state();
+		cpu.registers[0] = 0;
+		cpu.registers[5] = iterations;
+		return cpu;
+	};
+	/* Two short runs train the back-edge. */
+	for (int warm = 0; warm < 2; ++warm) {
+		auto cpu = start(3);
+		const auto first = run(executor, machine, cpu);
+		require(first.event == Event::system_call &&
+			cpu.registers[0] == 3U);
+	}
+	StaticGuestMemory memory;
+	const auto dispatch = [&](bool held) {
+		arm64::CpuState holder{};
+		if (held)
+			require(arm64::begin_jit_reservation(holder));
+		auto cpu = start(20'000);
+		require(executor.begin_execution(machine.generation(), cpu.pc));
+		const auto before = counts_of(executor);
+		std::size_t executed = 0;
+		const auto event = executor.run_block(cpu, memory,
+						      machine.generation(),
+						      executed);
+		const auto counts = counts_of(executor) - before;
+		executor.end_execution();
+		if (held)
+			arm64::end_jit_reservation(holder);
+		require(event == Event::continued && counts.dispatches == 1 &&
+			counts.tracked == 0);
+		/* It left at the back-edge, whole iterations of three. */
+		const std::uint64_t done = 20'000U - cpu.registers[5];
+		require(cpu.pc == code_base && cpu.registers[0] == done);
+		require(executed == 3U * done);
+		return executed;
+	};
+	const auto free = dispatch(false);
+	const auto held = dispatch(true);
+	require(free + longest_unit >= budget && free <= budget + longest_unit);
+	require(held == free);
+}
+
 /* While a reservation is held, a unit whose legacy tracked variant ends
  * before it at a word that is not a conditional branch has no tracked
  * variant: the variant is the load-exclusive alone here (the legacy block
@@ -1831,6 +1915,7 @@ int main(int argc, char **argv)
 	ROW(a_store_free_dispatch_holds_the_publication_across_a_linked_store);
 	ROW(a_store_free_chain_under_a_held_reservation_holds_no_publication);
 	ROW(a_tracked_store_free_chain_ends_at_the_budget_an_untracked_one_does);
+	ROW(a_loop_inside_one_unit_ends_at_the_budget_under_a_held_reservation);
 	ROW(a_store_unit_inside_the_window_takes_the_attempts_legacy_takes);
 	ROW(every_word_that_may_write_stops_a_tracked_chain_at_its_entry);
 	ROW(a_tracked_variant_that_stops_at_the_load_is_one_instruction);
