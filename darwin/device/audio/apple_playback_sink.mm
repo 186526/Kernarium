@@ -188,6 +188,9 @@ struct PlaybackState final {
         AVAudioPCMBuffer* __strong buffer {};
         std::atomic<std::uint64_t> ticket {};
         std::uint64_t requestId {};
+        // The device completed the period early: its sound is the cushion.
+        // The device thread's.
+        bool ahead {};
     };
 
     explicit PlaybackState(std::shared_ptr<const Waker> source)
@@ -266,7 +269,10 @@ public:
     // Bumped when a mute or a new engine takes over the queued periods: the
     // completion handlers of buffers scheduled before it then stand down.
     std::atomic<std::uint64_t> epoch {};
+    // The slots the sink uses: the guest's periods (`guestSlots`) and the
+    // ones reserved beyond them for the media cushion.
     std::size_t slotCount {};
+    std::size_t guestSlots {};
     std::uint32_t periodBytes {};
     std::uint64_t nextTicket {1};
     std::size_t nextSlot {};
@@ -390,6 +396,8 @@ enum class EngineStart : std::uint8_t {
     // The output node reports no route: nothing was started.
     noRoute,
     failed,
+    // An exception was raised: terminal, never a wait.
+    raised,
 };
 
 /* Starts the engine of `output` with the session active. An engine that is to
@@ -441,7 +449,7 @@ enum class EngineStart : std::uint8_t {
             stale = true;
         }
     } @catch (NSException*) {
-        return EngineStart::failed;
+        return EngineStart::raised;
     }
 }
 
@@ -652,7 +660,9 @@ public:
             state_ = std::make_shared<PlaybackState>(wake_);
             auto state = state_;
             state->slotCount = parameters.bufferBytes / parameters.periodBytes;
+            state->guestSlots = state->slotCount;
             state->periodBytes = parameters.periodBytes;
+            parked_ = false;
             format_ = [[AVAudioFormat alloc]
                 initWithCommonFormat:AVAudioPCMFormatInt16
                          sampleRate:parameters.sampleRate
@@ -773,6 +783,8 @@ public:
         }
         running_ = true;
 #if TARGET_OS_IPHONE
+        // A mute that said so, and that this start ends, says that it ended.
+        const bool mutedLogged = muted_ && muteLogged_;
         // Another app holds the session: the stream starts muted and the
         // sink takes the session when that app lets go, not before.
         bool sessionReady = false;
@@ -832,16 +844,64 @@ public:
             return true;
         }
 #endif
-        switch (bringUpOutput()) {
+#if TARGET_OS_IPHONE
+        // A wait that this start found under way (a recovery that failed
+        // while the start settled it) is this start's attempt, and its mute
+        // goes on through the bring-up: the sound it holds is handed to the
+        // player once the player runs and, for media the host holds, is
+        // paused (a player that is given periods first renders them between
+        // its play and its pause). If the bring-up fails, the wait goes on
+        // with its first deadline.
+        const bool waited =
+            cushionStream() && muted_ && routeWait_.waiting();
+#endif
+        const auto brought = bringUpOutput();
+        switch (brought) {
         case OutputStart::running:
             faulted_ = false;
+#if TARGET_OS_IPHONE
+            if (waited)
+                leaveMute();
+            if (mutedLogged && !muted_)
+                sayResumed(Clock::now());
+#endif
             return true;
         case OutputStart::noRoute:
+#if TARGET_OS_IPHONE
+            if (waited)
+                enterMute(nullptr);
+#endif
             if (waitForOutput(WaitCause::route))
                 return true;
             break;
         case OutputStart::failed:
+        case OutputStart::raised: {
+            const bool raised = brought == OutputStart::raised;
+            // An exception ends the output: its player stops and the
+            // callbacks of what it holds stand down before the periods go
+            // back and the session with them. A wait that goes on keeps the
+            // mute that it is in, which no longer stops an engine that runs
+            // under a player that would not play.
+#if TARGET_OS_IPHONE
+            if (raised || waited)
+                haltOutput();
+            if (waited && !raised)
+                enterMute(nullptr);
+#else
+            if (raised)
+                haltOutput();
+#endif
+            // A stream with the cushion's slots waits for the output, with
+            // the session it took (see waitOnFailure); an exception is not
+            // waited for.
+            if (waitOnFailure(raised))
+                return true;
+#if TARGET_OS_IPHONE
+            if (waited)
+                endMute();
+#endif
             break;
+        }
         }
         claim_.release();
         failToStart();
@@ -943,6 +1003,8 @@ public:
             // allocation failure. The stopped state remains safe to replace
             // on the next successful configure request.
         }
+        held_ = false;
+        parked_ = false;
         configured_ = false;
         prepared_ = false;
         running_ = false;
@@ -989,6 +1051,7 @@ public:
 
             ticket = state->nextTicket++;
             selected->requestId = requestId;
+            selected->ahead = false;
             selected->ticket.store(ticket, std::memory_order_release);
             [[maybe_unused]] const auto queued =
                 state->pending.fetch_add(1, std::memory_order_release);
@@ -996,7 +1059,7 @@ public:
             if (restArmed() || rest_.resting()) {
                 RestEffects effects {*this};
                 switch (rest_.arrived(restArmed(), pcm, queued == 0,
-                    OutputRest::Clock::now(), effects)) {
+                    OutputRest::Clock::now(), effects, queued)) {
                 case OutputRest::Verdict::play:
                     break;
                 case OutputRest::Verdict::held:
@@ -1073,11 +1136,22 @@ public:
                 notifications_->engineChanged.exchange(
                     false, std::memory_order_acq_rel);
             if (configurationChanged && configured_) {
+                // The cushion's sound survives the change: the handlers of
+                // the buffers the player holds stand down, so that stopping it
+                // does not complete them as played, and the output plays that
+                // sound again when it runs.
+                const bool keepsAhead = holdsAhead();
+                if (keepsAhead)
+                    state_->epoch.fetch_add(1, std::memory_order_acq_rel);
                 [player_ stop];
                 [engine_ stop];
                 // A muted sink's periods belong to the mute clock.
-                if (!mutedNow())
-                    abortPending();
+                if (!mutedNow()) {
+                    if (keepsAhead)
+                        abortPendingKeepingAhead();
+                    else
+                        abortPending();
+                }
 #if !TARGET_OS_IPHONE
                 // The output may be another device now.
                 applyOutputCycle();
@@ -1101,6 +1175,10 @@ public:
                 const auto taken = takeNow();
                 if (taken == Take::taken) {
                     result = bringUpOutput();
+                    // The engine that was kept runs the player again with
+                    // nothing scheduled: the cushion's sound plays on.
+                    if (result == OutputStart::running)
+                        playParked();
                 } else if (taken == Take::refused) {
                     refused = true;
                 } else {
@@ -1112,7 +1190,8 @@ public:
                 } else if (refused && waitForOutput(WaitCause::session)) {
                     // Asked again by the mute's poll.
                 } else if (result != OutputStart::noRoute) {
-                    failOutput("the output did not restart after a change");
+                    if (!waitOnFailure(result == OutputStart::raised))
+                        failOutput("the output did not restart after a change");
                 } else if (!waitForOutput(WaitCause::route)) {
                     abortPending();
                     // A missing route is asked for again with the next change.
@@ -1154,6 +1233,106 @@ public:
         PlaybackCompletion& completion) override
     {
         return state_->completions.pop(completion);
+    }
+
+    /* The media cushion (see PlaybackSink). The sink holds the sound it was
+     * given in slots, each one a buffer the player holds from its arrival: the
+     * guest's periods, and the ones reserved beyond them. */
+    [[nodiscard]] bool reserve(std::size_t periods) override
+    {
+        const auto state = state_;
+        if (!configured_ || state->guestSlots == 0)
+            return false;
+        const auto total = state->guestSlots + periods;
+        if (total > protocol::maximumPeriods)
+            return false;
+        if (total <= state->slotCount)
+            return true;
+        @try {
+            for (std::size_t index = state->slotCount; index < total; ++index) {
+                if (state->slots[index].buffer != nil)
+                    continue;
+                state->slots[index].buffer = [[AVAudioPCMBuffer alloc]
+                    initWithPCMFormat:format_
+                        frameCapacity:periodFrames_];
+                if (state->slots[index].buffer == nil)
+                    return false;
+            }
+        } @catch (NSException*) {
+            return false;
+        }
+        state->slotCount = total;
+        return true;
+    }
+
+    void markAhead(std::uint64_t requestId) noexcept override
+    {
+        const auto state = state_;
+        for (std::size_t index = 0; index < state->slotCount; ++index) {
+            auto& slot = state->slots[index];
+            if (slot.ticket.load(std::memory_order_acquire) != 0 &&
+                slot.requestId == requestId) {
+                slot.ahead = true;
+                return;
+            }
+        }
+    }
+
+    void hold(bool held) noexcept override
+    {
+        held_ = held;
+        if (!configured_ || !running_)
+            return;
+        if (mutedNow()) {
+#if TARGET_OS_IPHONE
+            // A mute plays nothing while the host holds the media: its clock
+            // starts again where the hold ends.
+            if (!held && muted_) {
+                muteClock_.restart(MuteClock::Clock::now());
+                armMute();
+            }
+#endif
+            return;
+        }
+        @try {
+            if (held)
+                [player_ pause];
+            else if (engine_.isRunning && !player_.isPlaying &&
+                effective_ != BackgroundMode::paused) {
+                NSError* error = nil;
+                (void)startPlayer(player_, &error);
+            }
+        } @catch (NSException*) {
+        }
+    }
+
+    void flushQueued() noexcept override
+    {
+        // The handlers of the buffers the player holds stand down first, so
+        // that stopping it does not complete them as played.
+        state_->epoch.fetch_add(1, std::memory_order_acq_rel);
+        @try {
+            [player_ stop];
+        } @catch (NSException*) {
+        }
+        abortPending();
+        parked_ = false;
+        // The player plays on with what the guest gives next.
+        if (configured_ && running_ && !held_ && !mutedNow() &&
+            effective_ != BackgroundMode::paused) {
+            @try {
+                if (engine_.isRunning) {
+                    NSError* error = nil;
+                    (void)startPlayer(player_, &error);
+                }
+            } @catch (NSException*) {
+            }
+        }
+    }
+
+    [[nodiscard]] std::uint32_t outputLatencyBytes() const noexcept override
+    {
+        return state_->outputLatencyBytes.load(std::memory_order_relaxed);
     }
 
 private:
@@ -1209,9 +1388,29 @@ private:
             }];
     }
 
-    // Hands the periods the sink holds to the player, oldest first.
+    /* The output plays again after the host's hold: the cushion's sound that
+     * stayed in its slots goes to the player, oldest first. A mute holds it
+     * for the mute clock, which hands it back when the output runs. */
+    void playParked() noexcept
+    {
+        // A sink that cannot play keeps the sound parked: the flag ends when
+        // the slots are scheduled.
+        if (!parked_ || mutedNow() || !running_ || faulted_)
+            return;
+        @try {
+            scheduleQueued();
+        } @catch (NSException*) {
+            abortPending();
+            fault("a period could not be queued");
+        }
+    }
+
+    // Hands the periods the sink holds to the player, oldest first. Every
+    // period the sink holds goes, the cushion's parked sound included, so
+    // nothing is left parked to be scheduled again.
     void scheduleQueued()
     {
+        parked_ = false;
         const auto state = state_;
         std::array<std::pair<std::uint64_t, std::size_t>,
             protocol::maximumPeriods> queued;
@@ -1302,7 +1501,9 @@ private:
     // The system took the session while the stream runs, or the output has no
     // route: mute, or restart a mute the stream was stopped in. `line` is
     // what a mute that is not a flap says, and `cause` what a rest in force
-    // says when the mute ends it.
+    // says when the mute ends it. No `line` is a mute that goes on: a wait
+    // that a hand-back which did not play took back into the mute, which
+    // already said so and keeps its start.
     void enterMute(const char* line =
                        "Audio muted: another app holds the audio session\n",
         RestEnd cause = RestEnd::interruption)
@@ -1314,11 +1515,13 @@ private:
                 sayRestEnded(cause);
             disarmRestTimer();
             muted_ = true;
-            muteStarted_ = now;
-            // One line per mute, and none for a mute that follows a recovery
-            // closely: a session the system keeps taking back would otherwise
-            // log every second.
-            muteLogged_ = !flap_.flapping(now);
+            if (line != nullptr) {
+                muteStarted_ = now;
+                // One line per mute, and none for a mute that follows a
+                // recovery closely: a session the system keeps taking back
+                // would otherwise log every second.
+                muteLogged_ = !flap_.flapping(now);
+            }
             // The handlers of buffers the player still holds stand down:
             // their periods are the clock's from here on.
             state_->epoch.fetch_add(1, std::memory_order_acq_rel);
@@ -1327,7 +1530,7 @@ private:
                 [engine_ pause];
             } @catch (NSException*) {
             }
-            if (muteLogged_)
+            if (muteLogged_ && line != nullptr)
                 say(line);
         }
         muteClock_.restart(now);
@@ -1384,7 +1587,7 @@ private:
         // A command that is tearing the stream down does not start a thread
         // for it: nothing would collect that thread once the stream stopped.
         if (running_ && mayResume)
-            beginResume();
+            beginResume(cushionStream() && !resumeRecommended);
         else
             leaveMute();
     }
@@ -1407,6 +1610,8 @@ private:
         std::condition_variable ended;
         bool finished {};
         Outcome outcome {Outcome::sessionRefused};
+        // The attempt ended in an exception: terminal, never a wait.
+        bool raised {};
         // The engine and player the thread works on. The sink hands its own
         // over (it has none while the thread runs, and the muted stream
         // needs none) and takes back what the thread leaves, which is a
@@ -1425,8 +1630,35 @@ private:
         dispatch_semaphore_t __strong rendered {};
     };
 
-    // Starts taking the session back, unless that is already under way.
-    void beginResume()
+    /* What the thread that takes the session back asks the session layer
+     * before each of its calls: the claim's own conditions, and for an attempt
+     * the system did not advise (`unadvised`) that no other app plays
+     * (mayActivate), as late as the layer lets it ask. */
+    struct ActivationGuard final {
+        const Claim::Decision& decision;
+        bool unadvised;
+
+        [[nodiscard]] session::Guard guard() const noexcept
+        {
+            return {&ActivationGuard::check, this};
+        }
+
+    private:
+        [[nodiscard]] static bool check(const void* context) noexcept
+        {
+            const auto& self = *static_cast<const ActivationGuard*>(context);
+            return self.decision.guard()() &&
+                mayActivate(self.unadvised,
+                    self.unadvised && session::otherAudioPlaying());
+        }
+    };
+
+    // Starts taking the session back, unless that is already under way. An
+    // attempt the system did not advise (`unadvised`: the poll's, or the end
+    // of an interruption with no advice to resume) of a stream with the
+    // cushion's sound looks again whether another app plays, immediately
+    // before the session is taken (mayActivate).
+    void beginResume(bool unadvised = false)
     {
         if (resumption_ != nullptr)
             return;
@@ -1467,12 +1699,19 @@ private:
               auto outcome = Resumption::Outcome::sessionRefused;
               Output& output = resumption->output;
               bool replaced = false;
+              bool raised = false;
               @try {
                   const Conditions conditions(
                       notifications->sessionEpoch, hub.get());
                   const Claim::Decision decision {conditions, decided};
+                  // An attempt from a wait looks for another app first, which
+                  // spares the category change, and again in the guard.
+                  const ActivationGuard activation {decision, unadvised};
                   const auto taken =
-                      session::acquire(client, decision.guard());
+                      mayActivate(unadvised,
+                          unadvised && session::otherAudioPlaying())
+                      ? session::acquire(client, activation.guard())
+                      : session::Acquired::refused;
                   if (taken == session::Acquired::superseded) {
                       outcome = Resumption::Outcome::superseded;
                   } else if (taken == session::Acquired::activated) {
@@ -1482,6 +1721,7 @@ private:
                       const auto started = startEngine(output, format, stale,
                           state->epoch, replaced, notifications);
                       const bool running = started == EngineStart::running;
+                      raised = started == EngineStart::raised;
                       outcome = running ? Resumption::Outcome::ready
                           : started == EngineStart::noRoute
                           ? Resumption::Outcome::noRoute
@@ -1519,10 +1759,12 @@ private:
                   }
               } @catch (NSException*) {
                   outcome = Resumption::Outcome::engineFailed;
+                  raised = true;
               }
               {
                   const std::lock_guard lock(resumption->mutex);
                   resumption->outcome = outcome;
+                  resumption->raised = raised;
                   resumption->replaced = replaced;
                   resumption->finished = true;
               }
@@ -1545,13 +1787,14 @@ private:
                 lock, [this] { return resumption_->finished; });
         }
         const auto outcome = resumption_->outcome;
+        const bool raised = resumption_->raised;
         const bool interruptedSince =
             interruptions_ != resumption_->interruptions;
         collectResumption();
         // An engine that would not start ends the output, as it does when the
         // device thread finds it out itself.
         if (outcome == Resumption::Outcome::engineFailed)
-            failRecovery(interruptedSince);
+            failRecovery(interruptedSince, raised);
     }
 
     // Asks the thread that is taking the session back to give up, and ends
@@ -1569,8 +1812,23 @@ private:
      * ran is about the stream that ended, so it claims nothing after it. An
      * interruption that began while the thread ran is not over because the
      * thread failed: it keeps the session and its way back. */
-    void failRecovery(bool interruptedSince = false) noexcept
+    void failRecovery(
+        bool interruptedSince = false, bool raised = false) noexcept
     {
+        // A stream with the cushion's slots waits for the engine instead, in
+        // the mute that kept its sound, with the session it took and the
+        // wait's first deadline. An interruption that began meanwhile owns
+        // the mute and its way back, so no wait begins then. An exception is
+        // terminal.
+        if (cushionStream() && !raised) {
+            if (!interruptedSince) {
+                interrupted_.settle();
+                (void)waitOnFailure();
+            }
+            nextHintPoll_ = Clock::now() + hintPollInterval;
+            armMute();
+            return;
+        }
         restartFailed("the engine did not start after the session came back");
         failOutput("the engine did not start after the session came back");
         if (interruptedSince)
@@ -1594,12 +1852,27 @@ private:
         adoptOutput(std::move(resumption->output), resumption->replaced);
     }
 
+    // The mute that said so ends: how long it lasted.
+    void sayResumed(Clock::time_point resumed) noexcept
+    {
+        const auto milliseconds =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                resumed - muteStarted_);
+        sayf("Audio resumed after %lld ms\n",
+            static_cast<long long>(milliseconds.count()));
+    }
+
     /* Plays again with the session taken and the engine running: hands the
      * periods the mute clock still holds to the player and ends the mute. A
      * failure of the engine itself ends the mute too, as a fault. */
     void completeResume()
     {
         bool playing = false;
+        bool raised = false;
+        // Leaving the mute ends the wait of a stream with the cushion's
+        // slots before the player has started: its first deadline goes on
+        // if the player does not play.
+        const RouteWait carriedWait = routeWait_;
         // The mute is the rest's restart or a recovery's: only the second
         // arms the flap suppression of the interruption lines.
         const bool fromRest = restMute_;
@@ -1621,27 +1894,65 @@ private:
             if (restartWatch_.active())
                 state_->watchFirstConsumed.store(
                     true, std::memory_order_release);
-            leaveMute();
-            playing = startPlayer(player_, &error);
+            if (held_) {
+                // The host holds the guest's media: the player, which the
+                // thread that took the session back started, is checked and
+                // paused while it holds nothing, and is handed the periods
+                // after that, so that none of the held sound plays in between.
+                playing = startPlayer(player_, &error);
+                if (playing) {
+                    [player_ pause];
+                    leaveMute();
+                }
+            } else {
+                leaveMute();
+                playing = startPlayer(player_, &error);
+            }
         } @catch (NSException*) {
+            raised = true;
         }
+        // An exception is terminal whatever came before it.
+        if (raised)
+            playing = false;
         if (playing) {
             faulted_ = false;
             const auto resumed = Clock::now();
             flap_.resumed(resumed, fromRest);
             restartWatch_.started(resumed);
-            if (muteLogged_) {
-                const auto milliseconds =
-                    std::chrono::duration_cast<std::chrono::milliseconds>(
-                        resumed - muteStarted_);
-                sayf("Audio resumed after %lld ms\n",
-                    static_cast<long long>(milliseconds.count()));
-            }
+            if (muteLogged_)
+                sayResumed(resumed);
             return;
+        }
+        // A player that will not play takes the periods back into the mute,
+        // and the stream stays in its wait; an exception stays terminal.
+        if (cushionStream()) {
+            // The engine the thread started stops here: a hand-back under the
+            // host's hold went on in the mute, which would not stop it.
+            haltOutput();
+            routeWait_ = carriedWait;
+            if (waitOnFailure(raised)) {
+                nextHintPoll_ = Clock::now() + hintPollInterval;
+                armMute();
+                return;
+            }
         }
         restartFailed("the engine did not start after the session came back");
         failOutput("the engine did not start after the session came back");
         endMute();
+    }
+
+    /* The wait of a stream with the cushion's slots counts the time the app
+     * ran. It is looked at wherever the device thread has been away from it
+     * for a while: at each turn, at the beginning of an interruption that
+     * ends it, and at a failure site after a call that blocked. A look that
+     * comes long after the last was a suspension, which the clock counts: the
+     * periods that fell due meanwhile were not played, so the mute's clock
+     * goes on from here instead of completing them at once, and the wait is
+     * owed an attempt before it may expire. */
+    void lookAtWait(Clock::time_point now)
+    {
+        if (cushionStream() && routeWait_.look(now) != Clock::duration::zero())
+            muteClock_.restart(now);
     }
 
     // Completes the periods that are due, finishes a resumption that has
@@ -1653,34 +1964,41 @@ private:
             return;
         const auto now = Clock::now();
         const auto state = state_;
-        while (state->pending.load(std::memory_order_acquire) != 0 &&
-               muteClock_.take(now)) {
-            completeOldest(*state);
+        lookAtWait(now);
+        if (held_) {
+            // The media the host holds keeps its sound: the mute's clock
+            // does not consume it, and runs on from the end of the hold.
+            muteClock_.restart(now);
+        } else {
+            while (state->pending.load(std::memory_order_acquire) != 0 &&
+                   muteClock_.take(now)) {
+                completeOldest(*state);
+            }
         }
-        // An interruption ends a wait (refresh), so a wait
-        // that expires never reports an interruption as a failure.
-        if (resumption_ == nullptr && !interrupted_ && routeWait_.expired(now)) {
-            // The output did not start in time: it has failed. Another change
-            // of the route, or a new start, asks again. The session it took
-            // stays with nobody.
-            const bool route = routeWait_.cause() == WaitCause::route;
-            const char* const reason = route
-                ? "the output route did not come back"
-                : "the audio session would not activate";
-            restartFailed(reason);
-            abortPending();
-            claim_.release();
-            fault(reason);
-            endMute();
+        const bool inFlight = resumption_ != nullptr;
+        const bool pollDue = !inFlight && now >= nextHintPoll_;
+        // An interruption ends a wait (refresh), so a wait that expires never
+        // reports an interruption as a failure.
+        const auto action = pollAction({.running = running_,
+            .muted = muted_,
+            .resumptionInFlight = inFlight,
+            .interrupted = static_cast<bool>(interrupted_),
+            .expired = routeWait_.expired(now),
+            .pollDue = pollDue,
+            .otherAudioPlaying = pollDue && session::otherAudioPlaying()});
+        if (action == PollAction::expire) {
+            expireWait();
             return;
         }
-        if (resumption_ != nullptr) {
+        if (inFlight) {
             auto outcome = Resumption::Outcome::sessionRefused;
             bool finished = false;
+            bool raised = false;
             {
                 const std::lock_guard lock(resumption_->mutex);
                 finished = resumption_->finished;
                 outcome = resumption_->outcome;
+                raised = resumption_->raised;
             }
             if (finished) {
                 const bool interruptedSince =
@@ -1697,7 +2015,7 @@ private:
                 // An engine that did not start fails the output whatever came
                 // meanwhile: the session the thread took goes back.
                 if (outcome == Resumption::Outcome::engineFailed) {
-                    failRecovery(interruptedSince);
+                    failRecovery(interruptedSince, raised);
                     return;
                 }
                 // The pause is applied before any of the guest's audio goes
@@ -1710,7 +2028,14 @@ private:
                     armMute();
                     return;
                 }
-                switch (handback(outcome, interruptedSince, changedSince)) {
+                // The session is taken already, so another app that plays now
+                // is a reason to stay muted, not to play over it: only for a
+                // stream that waits with the cushion's sound.
+                const bool otherAudio = outcome == Resumption::Outcome::ready &&
+                    cushionStream() && routeWait_.waiting() &&
+                    session::otherAudioPlaying();
+                switch (handback(
+                    outcome, interruptedSince, changedSince, otherAudio)) {
                 case HandbackAction::play:
                     completeResume();
                     return;
@@ -1736,18 +2061,59 @@ private:
                     // Another app still holds the session, or an interruption
                     // began meanwhile: stay muted and ask again after the next
                     // poll interval.
+                    // The thread took the session and started the output
+                    // before the interruption began or that app began to
+                    // play: the output it started stops, and the session
+                    // goes back to the app, unless an interruption owns it.
+                    if (outcome == Resumption::Outcome::ready)
+                        haltOutput();
+                    if (otherAudio && !interruptedSince)
+                        claim_.release();
                     nextHintPoll_ = now + hintPollInterval;
                     break;
                 }
             } else {
                 nextHintPoll_ = now + hintPollInterval;
             }
-        } else if (now >= nextHintPoll_) {
+        } else if (pollDue) {
             nextHintPoll_ = now + hintPollInterval;
-            if (!session::otherAudioPlaying())
-                beginResume();
+            // The wait's attempt is made, or declined for another app that
+            // plays: either way it is no longer owed.
+            routeWait_.attempted();
+            if (action == PollAction::attempt)
+                beginResume(cushionStream());
         }
         armMute();
+    }
+
+    /* The end of a wait whose time ran out, whoever sees it (the poll, or the
+     * site of a failed start): the output has failed. Another change of the
+     * route, or the next start, asks again. Every period it held is given
+     * back once, and the session it took goes back with them (ExpiryAction).
+     * The stream stays running. */
+    void expireWait() noexcept
+    {
+        const WaitCause cause = routeWait_.cause();
+        const char* const reason = cause == WaitCause::route
+            ? "the output route did not come back"
+            : cause == WaitCause::restart
+            ? "the output did not restart in time"
+            : "the audio session would not activate";
+        const ExpiryAction end = expiryAction();
+        if (end.sayFailure)
+            restartFailed(reason);
+        if (end.stopOutput)
+            haltOutput();
+        if (end.retireTickets)
+            abortPending();
+        if (end.releaseSession)
+            claim_.release();
+        if (end.sayFailure)
+            fault(reason);
+        if (!end.keepRunning)
+            running_ = false;
+        if (end.endWait)
+            endMute();
     }
 
     // Wakes the device thread when the next period or the next poll is due.
@@ -1758,7 +2124,7 @@ private:
             return;
         }
         auto next = nextHintPoll_;
-        if (state_->pending.load(std::memory_order_acquire) != 0)
+        if (!held_ && state_->pending.load(std::memory_order_acquire) != 0)
             next = std::min(next, muteClock_.deadline());
         if (muteTimer_ == nil) {
             muteTimer_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
@@ -1992,6 +2358,8 @@ private:
         // The output has no route, so it was not started.
         noRoute,
         failed,
+        // An exception was raised: terminal, never a wait.
+        raised,
     };
 
     /* Starts the engine and the player with the session active, and measures
@@ -2012,14 +2380,21 @@ private:
         adoptOutput(std::move(output), replaced);
         if (started != EngineStart::running) {
             return started == EngineStart::noRoute ? OutputStart::noRoute
+                : started == EngineStart::raised   ? OutputStart::raised
                                                    : OutputStart::failed;
         }
         @try {
             NSError* error = nil;
             measureOutputLatency();
-            if (startPlayer(player_, &error))
+            if (startPlayer(player_, &error)) {
+                // The host holds the guest's media: the player waits, with
+                // what it was given.
+                if (held_)
+                    [player_ pause];
                 return OutputStart::running;
+            }
         } @catch (NSException*) {
+            return OutputStart::raised;
         }
         return OutputStart::failed;
     }
@@ -2099,10 +2474,15 @@ private:
         faulted_ = false;
         const char* const line = cause == WaitCause::route
             ? "Audio muted: the output route is not available\n"
+            : cause == WaitCause::restart
+            ? "Audio muted: the output would not restart\n"
             : "Audio muted: the audio session would not activate\n";
         if (!muted_) {
-            enterMute(line,
-                cause == WaitCause::route ? RestEnd::route : RestEnd::session);
+            // A wait that is under way and is not muted is one that a
+            // hand-back which did not play took back (completeResume).
+            enterMute(said ? nullptr : line,
+                cause == WaitCause::session ? RestEnd::session
+                                            : RestEnd::route);
         } else if (!said && muteLogged_) {
             // Already muted, by an interruption that has just ended or by the
             // other cause.
@@ -2112,6 +2492,43 @@ private:
 #else
         (void)cause;
         return false;
+#endif
+    }
+
+    /* Whether the stream has the cushion's slots, which only a cushion that
+     * was reserved gives it (reserve() is never called with the cushion
+     * off). */
+    [[nodiscard]] bool cushionStream() const noexcept
+    {
+        const auto state = state_;
+        return state->slotCount > state->guestSlots;
+    }
+
+    /* A start or a restart of the output that failed. A stream with the
+     * cushion's slots on iOS waits for the output in the mute, with the wait's
+     * deadline and the session it took: the mute keeps the sound it holds, the
+     * poll asks again, and only the end of the wait gives up (expireWait),
+     * once. A wait under way keeps its first deadline. False says to fail as
+     * the output always did: a stream with no cushion, macOS (which has no
+     * mute to wait in), and a failure that was an exception (`raised`). */
+    [[nodiscard]] bool waitOnFailure(bool raised = false)
+    {
+#if TARGET_OS_IPHONE
+        // The call that failed may have blocked across a suspension.
+        const auto now = Clock::now();
+        lookAtWait(now);
+        const auto action = failureAction(
+            cushionStream(), true, raised, routeWait_.expired(now));
+        if (action == FailureAction::expire) {
+            expireWait();
+            return true;
+        }
+        if (action == FailureAction::wait)
+            return waitForOutput(WaitCause::restart);
+        return false;
+#else
+        return failureAction(cushionStream(), false, raised, false) !=
+            FailureAction::fail;
 #endif
     }
 
@@ -2186,7 +2603,9 @@ private:
                 // full limit, if the output has no route when the
                 // interruption ends. A paused output has no output to mute:
                 // it takes the session back, if it needs it, when the mode
-                // changes.
+                // changes. If the app was asleep, the mute's clock goes on
+                // from here (serviceMute does that for a wait that goes on).
+                lookAtWait(Clock::now());
                 routeWait_.end();
                 if (running_ && !muted_ &&
                     effective_ != BackgroundMode::paused)
@@ -2232,7 +2651,7 @@ private:
             sink.settleResumption();
 #endif
         }
-        void silence() override { sink.silenceOutput(); }
+        void silence() override { sink.silenceOutput(true); }
         void endInterruption(bool resumeAdvised) override
         {
 #if TARGET_OS_IPHONE
@@ -2258,6 +2677,7 @@ private:
             // guest's own start would, with every check that has.
             sink.running_ = false;
             (void)sink.start();
+            sink.playParked();
         }
         bool interruptedAfterEnd(bool looked) override
         {
@@ -2674,27 +3094,73 @@ private:
                                             : word.mode);
     }
 
-    /* The output's I/O stops and the periods it holds go back unplayed, for
-     * the device to pace: the handlers of the buffers the player holds stand
-     * down first, so that stopping the player does not complete them as
-     * played. Nothing else is touched, so a caller gives the session back
-     * only after this. */
-    void silenceOutput() noexcept
+    /* The output's I/O stops: the handlers of the buffers the player holds
+     * stand down first, so that stopping it does not complete them as played,
+     * and no output runs on a session that is given back. */
+    void haltOutput() noexcept
     {
-        // The engine pauses here, so no release is left waiting to pause it.
-        endDeferral_.forget();
-        disarmEndTimer();
-        forgetRest(RestEnd::silence);
         state_->epoch.fetch_add(1, std::memory_order_acq_rel);
         @try {
             [player_ stop];
             [engine_ pause];
         } @catch (NSException*) {
         }
+    }
+
+    /* The output's I/O stops and the periods it holds go back unplayed, for
+     * the device to pace: the handlers of the buffers the player holds stand
+     * down first, so that stopping the player does not complete them as
+     * played. Nothing else is touched, so a caller gives the session back
+     * only after this. */
+    void silenceOutput(bool keepAhead = false) noexcept
+    {
+        // The engine pauses here, so no release is left waiting to pause it.
+        endDeferral_.forget();
+        disarmEndTimer();
+        forgetRest(RestEnd::silence);
+        haltOutput();
 #if TARGET_OS_IPHONE
         endStreamMute();
 #endif
-        abortPending();
+        if (keepAhead)
+            abortPendingKeepingAhead();
+        else
+            abortPending();
+    }
+
+    // Whether a period the sink holds is the cushion's: sound the guest was
+    // told is played.
+    [[nodiscard]] bool holdsAhead() const noexcept
+    {
+        const auto state = state_;
+        for (std::size_t index = 0; index < state->slotCount; ++index) {
+            if (state->slots[index].ahead &&
+                state->slots[index].ticket.load(std::memory_order_acquire) != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /* The host holds the guest, or pauses the output: the periods the guest
+     * still owes go back, and the cushion's sound stays in its slots, for the
+     * output to play when it runs again. */
+    void abortPendingKeepingAhead() noexcept
+    {
+        auto state = state_;
+        state->underruns.forget();
+        for (std::size_t index = 0; index < state->slotCount; ++index) {
+            auto& slot = state->slots[index];
+            if (slot.ahead &&
+                slot.ticket.load(std::memory_order_acquire) != 0) {
+                parked_ = true;
+                continue;
+            }
+            const auto ticket =
+                slot.ticket.exchange(0, std::memory_order_acq_rel);
+            if (ticket != 0)
+                state->finish(slot.requestId, PlaybackOutcome::discarded, 0);
+        }
     }
 
     /* The output cannot run again until the guest starts it: it stops, its
@@ -2788,6 +3254,10 @@ private:
     bool prepared_ {};
     bool running_ {};
     bool faulted_ {};
+    // The host holds the guest's media: the player waits with what it holds.
+    bool held_ {};
+    // The cushion's sound stays in the slots while the output is paused.
+    bool parked_ {};
     std::chrono::steady_clock::time_point faultLogged_ {};
     // The completion counts the pace check last looked at, and when.
     std::chrono::steady_clock::time_point paceSampled_ {};

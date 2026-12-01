@@ -294,6 +294,9 @@ struct Sim {
                 if world.mediaPaused == paused { fail("redundant setMediaPaused(\(paused))") }
                 if paused, world.audio != .media { fail("I17: the output was told the session is paused outside the media mode") }
                 world.mediaPaused = paused
+            // The model's world has no cushion: `MediaCushionPlanTests` and
+            // `MediaCushionMachineTests` reach it.
+            case .cushion: break
             case .pressPowerKey: world.display.toggle()
             case .waitDisplayOff: break
             // The model's world has no window: only the machine's own tests

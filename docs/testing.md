@@ -639,7 +639,16 @@ the sound device produces them, by
 `virtio-sound-protocol` (the events, the silence count and the query read while
 the device runs, over two playback streams), `audio-background-hold` (the output's rules and the hub's
 hold, over fakes) and `audio-background-hold-device` (the host's hold against
-the real device). The output's own handling of the modes, the claim and the
+the real device). The media cushion is checked by `audio-media-cushion` (its
+account), `audio-media-cushion-device` (the device over a player model on a
+test clock, with the held sound of a stream the guest ends),
+`audio-media-cushion-transport` (the periods such a stream offers before its
+START, behind the real transport), the cushion rows
+of `audio-output-rest` and `kernarium-loader-api-table`, `audio-output-recovery`
+(what a failed start or restart of its output is, how the wait ends and what
+the poll asks), and, for when the
+policy tells it to hold, resume or flush, by `andarium-core`
+(`MediaCushionPlanTests`). The output's own handling of the modes, the claim and the
 hold on iOS is in `apple-audio-interruption`, whose binary runs only the cases
 named on its command line.
 

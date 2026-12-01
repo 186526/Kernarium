@@ -1237,7 +1237,8 @@ The sound device offers the guest two playback streams, which the host mixes,
 and one capture stream; the output is as active as its more active stream. The
 application that hosts the guest sets how the output behaves while it is not in
 front and hears what the guest's sound does, through the runtime API (`set_audio_background`, with the
-front, paused and media modes, `set_audio_media_paused` and `set_audio_activity_callback`). Both belong to
+front, paused and media modes, `set_audio_media_paused`, the media cushion's `set_audio_cushion` and
+`audio_cushion_command`, and `set_audio_activity_callback`). Both belong to
 the process and not to a boot: a setting made between two guests reaches the
 next. Paused plays nothing and holds no audio session while the device paces the
 guest on its clock, so the system can suspend the application; media keeps the

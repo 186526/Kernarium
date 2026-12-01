@@ -3,6 +3,7 @@
 
 #include "audio_background.hpp"
 #include "capture_source.hpp"
+#include "media_cushion.hpp"
 #include "period_clock.hpp"
 #include "playback_sink.hpp"
 #include "protocol.hpp"
@@ -162,6 +163,9 @@ private:
     // released one never played.
     struct ReadyTransfer final {
         std::uint64_t requestId {};
+        // What the status reports: 0 for a period nothing plays, and for a
+        // media stream with a cushion the sound still ahead of it.
+        std::uint32_t latencyBytes {};
     };
 
     /* One of the guest's two playback streams: its output, its state and its
@@ -209,6 +213,39 @@ private:
         std::deque<ReadyTransfer> ready;
         // When the paced data queued so far would finish playing.
         ClockTime playHead {};
+        // The media cushion (media_cushion.hpp): a media stream's account of
+        // the periods it completed before the output consumed them. It counts
+        // only while the application has set a depth.
+        MediaCushion cushion;
+        // The stream is a media stream and the application set a depth.
+        bool cushionCapable {};
+        // Periods beyond the guest's buffer the sink was asked to hold.
+        std::size_t reserved {};
+        // The application's hold of the guest's media is applied to the sink,
+        // and to the periods the device paces itself, which stand still from
+        // `heldAt` until the hold ends.
+        bool holdApplied {};
+        ClockTime heldAt {};
+        // The guest stopped, or released, a stream whose sink still plays
+        // the cushion out: the sink is stopped, or released, once it has.
+        bool stopDeferred {};
+        bool releaseDeferred {};
+        // The guest stopped or released the stream while the host held its
+        // media: the sound the sink keeps waits for the Play (`heldReleaseAt`
+        // is when the guest's stream ended), and the stream the guest sets up
+        // next continues behind it (`adopted`: the sink is not set up again).
+        bool heldRelease {};
+        bool adopted {};
+        // A period of the stream was left on the guest's ring until its START
+        // (the transport offers it again when the device wakes it).
+        bool awaitsStart {};
+        ClockTime heldReleaseAt {};
+        // The hub's flush generation this stream has acted on.
+        std::uint64_t flushesSeen {};
+        // The cushion's level as the console last said it: its state, and
+        // when it was said.
+        std::uint8_t cushionReported {};
+        ClockTime cushionReportedAt {};
     };
 
     [[nodiscard]] static std::optional<std::size_t> playbackIndex(
@@ -216,6 +253,57 @@ private:
     [[nodiscard]] static std::chrono::nanoseconds playbackPeriod(
         const PlaybackStream& stream) noexcept;
     void pace(PlaybackStream& stream, std::uint64_t requestId);
+
+    // The media cushion. Which streams have one, and what it is doing, is
+    // read from the hub's levels at every turn (syncCushion); the guest's
+    // completions then follow media_cushion.hpp.
+    [[nodiscard]] static bool mediaStream(const PlaybackStream& stream) noexcept;
+    void syncCushion(ClockTime now);
+    void syncCushion(PlaybackStream& stream, ClockTime now);
+    // Completes the periods the cushion owes now into the stream's ready
+    // list, and ends a play-out that has played out.
+    void settleCushion(PlaybackStream& stream, ClockTime now);
+    // One console line on the cushion's level when its state changes, and
+    // every two seconds while it builds or drains.
+    void reportCushion(PlaybackStream& stream, ClockTime now);
+    // What the status of a completion reports while `ahead` periods are ahead.
+    [[nodiscard]] std::uint32_t cushionLatency(
+        const PlaybackStream& stream, std::size_t ahead, bool played) const noexcept;
+    // The hold of the media begins or ends for the periods the device paces:
+    // the time of the hold passes for nothing.
+    void holdPaced(PlaybackStream& stream, bool held, ClockTime now);
+    // The guest's stream ended while the host held the media: its sound stays
+    // for the Play.
+    void keepHeldSound(PlaybackStream& stream, ClockTime now) noexcept;
+    // Drops the cushion, and the sound the sink holds.
+    void flushCushion(PlaybackStream& stream, ClockTime now);
+    // Takes the sink's completions after it dropped what it held.
+    void swallowSinkCompletions(PlaybackStream& stream, ClockTime now);
+    // Whether the guest's completion for what the sink reported is owed; sets
+    // what it reports.
+    [[nodiscard]] bool sinkCompletion(
+        PlaybackStream& stream,
+        const PlaybackCompletion& playback,
+        ClockTime now,
+        std::uint32_t& latencyBytes,
+        PlaybackOutcome& outcome);
+    // Completes the periods the cushion let go into the stream's ready list.
+    void queueEarlyCompletions(
+        PlaybackStream& stream,
+        const std::vector<MediaCushion::Completion>& completions);
+    // The periods the sink holds that the guest was told are played.
+    [[nodiscard]] static bool retainsSound(const PlaybackStream& stream) noexcept;
+    [[nodiscard]] static std::size_t aheadInSink(
+        const PlaybackStream& stream) noexcept;
+    [[nodiscard]] static std::size_t outstandingInSink(
+        const PlaybackStream& stream) noexcept;
+    // A release of a stream the cushion counts: the periods the device times
+    // itself end, the rest complete at once and play out.
+    void releaseCushion(PlaybackStream& stream);
+    // The sink was stopped, or released, behind the guest's stop: it is now.
+    void finishPlayout(PlaybackStream& stream) noexcept;
+    // A stream that is set up, prepared or reset ends its play-out at once.
+    void abandonPlayout(PlaybackStream& stream, ClockTime now);
     void timePacedTransfers(PlaybackStream& stream);
     void releasePacedTransfers(ClockTime now);
     [[nodiscard]] bool takeStreamCompletion(

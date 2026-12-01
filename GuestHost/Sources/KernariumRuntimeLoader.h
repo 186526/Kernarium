@@ -475,6 +475,20 @@ int kernarium_runtime_loader_set_audio_background(int mode);
  * later, but a call made before a runtime is selected is not kept: the caller
  * repeats it after the selection. */
 int kernarium_runtime_loader_set_audio_media_paused(int paused);
+/* Sets how much sound the output may hold for the guest's media behind the
+ * screen, in milliseconds, 0 for none (runtime API 57; see
+ * kernarium_runtime_set_audio_cushion_function). Returns 0, or a negated
+ * errno: -ENODEV when no runtime is loaded, -EINVAL for a value the runtime
+ * refuses. The runtime keeps it for a guest that starts later, but a call made
+ * before a runtime is selected is not kept: the caller repeats it after the
+ * selection. */
+int kernarium_runtime_loader_set_audio_cushion(uint32_t milliseconds);
+/* Tells the output what became of the media its cushion holds (a
+ * KERNARIUM_RUNTIME_AUDIO_CUSHION_ value; see
+ * kernarium_runtime_audio_cushion_command_function). Returns 0, or a negated
+ * errno: -ENODEV when no runtime is loaded, -EINVAL for a value the runtime
+ * refuses. */
+int kernarium_runtime_loader_audio_cushion_command(int command);
 /* Sets the value that every later boot of the run carries as the guest's
  * display edges argument (runtime API 53; see
  * kernarium_runtime_set_android_display_edges_function for the grammar); null or

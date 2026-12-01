@@ -37,6 +37,15 @@ target_include_directories(uml_audio_output_rest_tests PRIVATE
 uml_add_unit_test(NAME audio-output-rest COMMAND uml_audio_output_rest_tests
     LABELS audio)
 
+# So is the media cushion's account: which completions the device owes the
+# guest before the output has consumed a period, the hold-back and the drain.
+add_executable(uml_audio_media_cushion_tests media_cushion_tests.cpp)
+target_include_directories(uml_audio_media_cushion_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/darwin/device/audio
+    ${CMAKE_CURRENT_SOURCE_DIR})
+uml_add_unit_test(NAME audio-media-cushion
+    COMMAND uml_audio_media_cushion_tests LABELS audio)
+
 # So is when the Apple output replaces its engine and how long it waits for a
 # route that is not there.
 add_executable(uml_audio_output_recovery_tests output_recovery_tests.cpp)
@@ -71,6 +80,34 @@ if(TARGET uml_audio_device)
     target_link_libraries(uml_virtio_sound_tests PRIVATE UML::AudioDevice)
     uml_add_unit_test(NAME virtio-sound-protocol COMMAND uml_virtio_sound_tests
         LABELS audio)
+
+    # The media cushion in the device: the completions it owes, the sound it
+    # reports, the hold-back, the drain, the pause, the flush and the play-out,
+    # over a player model on a test clock.
+    add_executable(uml_audio_media_cushion_device_tests
+        media_cushion_device_tests.cpp)
+    target_include_directories(uml_audio_media_cushion_device_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(uml_audio_media_cushion_device_tests PRIVATE
+        UML::AudioDevice)
+    uml_add_unit_test(NAME audio-media-cushion-device
+        COMMAND uml_audio_media_cushion_device_tests LABELS audio)
+
+    # The periods a stream that continues behind the held sound offers before
+    # its START, behind the real transport: the START and an abandoning
+    # RELEASE wake it to ask for them.
+    add_executable(uml_audio_media_cushion_transport_tests
+        media_cushion_transport_tests.cpp)
+    target_include_directories(uml_audio_media_cushion_transport_tests BEFORE
+        PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${PROJECT_SOURCE_DIR}/tests/unit/gpu
+        ${PROJECT_SOURCE_DIR}/tests/unit/vhost_user
+        ${PROJECT_SOURCE_DIR}/darwin/device/gpu)
+    target_link_libraries(uml_audio_media_cushion_transport_tests PRIVATE
+        UML::AudioDevice)
+    uml_add_unit_test(NAME audio-media-cushion-transport
+        COMMAND uml_audio_media_cushion_transport_tests LABELS audio)
 
     # The thread that serves the guest's sound runs above the default quality
     # of service: the production factory over the null output.

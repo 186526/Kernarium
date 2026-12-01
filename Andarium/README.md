@@ -901,7 +901,32 @@ channel reads at most once
   says it does not play, in the Keep media playing mode (never in a Picture in
   Picture window, and not for a run that ends), the output is told so
   (`set_audio_media_paused`, from the machine after the guest's own answer) and
-  rests its engine for the guest's silence. A Toggle follows the Play or Pause
+  rests its engine for the guest's silence. While the output keeps a media
+  cushion (`MediaCushionPlan`, carried by the machine), what the machine asked
+  of the guest (a person's command, a Toggle or a queued command: one decision)
+  and the guest's own session decide what it does. A Pause holds it at once, a
+  Play resumes it, and a session that pauses, at any point of a track, holds it
+  and one that plays again resumes it. A skip, a seek, a fast forward or a
+  rewind the host sends flushes it at once, once: what the guest reports of it
+  later flushes nothing more. Another application's session, a change of
+  names over a reading that had paused while the output is held (another
+  track picked) and a session that is gone before its track ended flush it; a
+  new length of the track, a change of names over a reading that played (the
+  track's own advance however late its notice, or a skip made in the Android
+  app, which plays up to the depth of the old sound first) and a session that
+  is gone within the depth and 2 s of its track's end (by the host's clock)
+  flush nothing. A position the
+  guest reports never flushes it: the guest counts sound it could not give the
+  held output, and sound a flush dropped, as written, so no position tells a
+  seek from that, and a seek made inside the Android app plays up to the depth
+  of the sound the cushion held first.
+  A stop of a playing session plays its sound out, through the session's
+  stopped reading and its removal (the stop is for that session, and another
+  one ends it), and sound held for a pause is dropped, as it
+  is when the session stops or is gone, the mode stops passing media through,
+  or the run ends. A Pause the
+  guest does not answer within three seconds of its running time ends the
+  hold (a guest the host suspended has refused nothing). A Toggle follows the Play or Pause
   the host last sent, or kept waiting for a wake, until the guest answers with
   another session or contradicts it, or 2 s pass, so two taps in a row ask for
   the opposite things. A card looks again when it may change with
@@ -2256,6 +2281,11 @@ launch that states only it is still the person's own, and the Preview takes
 `ANDARIUM_BACKGROUND_QOS` (`user-initiated`, the default, or `default`) states
 whether the vCPUs run at the user-initiated quality of service while a sound is
 lifted behind the screen; `default` leaves them as the system has them.
+`ANDARIUM_AUDIO_CUSHION_MS` (a number of milliseconds, 3000 by default, at most
+6000) states how much sound the output may hold ahead for the guest's media
+behind the screen; `0` leaves the output as it is without the cushion, and the
+policy tells it nothing. It keeps nothing, and a launch that states only it is
+still the person's own.
 `ANDARIUM_HAPTICS=0` plays none of the guest's haptics on the device for that
 launch, as with the Haptics switch off, and leaves the stored switch alone; any
 other value states nothing. A launch that states only it is still the person's

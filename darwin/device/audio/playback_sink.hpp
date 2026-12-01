@@ -4,6 +4,7 @@
 #include "audio_background.hpp"
 #include "period_clock.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -86,6 +87,39 @@ public:
     }
     [[nodiscard]] virtual bool takeCompletion(
         PlaybackCompletion& completion) = 0;
+    /* The media cushion (media_cushion.hpp). The device completes some
+     * periods before the output has consumed them, so that the output has to
+     * hold more periods than the guest's buffer does. A sink that holds
+     * nothing needs none of it.
+     *
+     * Makes room for `periods` more periods than the guest's buffer holds;
+     * false when it cannot, and the device then builds no cushion. Asked
+     * again after every configure(). */
+    [[nodiscard]] virtual bool reserve(std::size_t periods)
+    {
+        (void)periods;
+        return true;
+    }
+    /* The period of that request was completed early: its sound is the
+     * cushion, and a sink that stops its output (for a host that holds the
+     * guest) keeps it for when the output plays again. */
+    virtual void markAhead(std::uint64_t requestId) noexcept
+    {
+        (void)requestId;
+    }
+    /* The person paused the guest's media from the host: the player pauses and
+     * keeps what it holds, or plays on. */
+    virtual void hold(bool held) noexcept { (void)held; }
+    /* Drops all the sound the sink holds (a seek, a skip, a track change).
+     * Every period it held is back, discarded, through takeCompletion() before
+     * this returns, whether or not the device had completed it. */
+    virtual void flushQueued() noexcept {}
+    /* How long the sound the output consumes still takes to be heard, in
+     * bytes of the stream (what a played completion reports). */
+    [[nodiscard]] virtual std::uint32_t outputLatencyBytes() const noexcept
+    {
+        return 0;
+    }
 };
 
 /* Which of the guest's two playback streams an output plays. */

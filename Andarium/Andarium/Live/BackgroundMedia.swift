@@ -187,6 +187,12 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     /// that states `default` (`BackgroundQoSLaunch`) leaves the vCPUs as they
     /// were before it.
     private let raisesQoS: Bool
+    /// The depth of the output's media cushion in milliseconds, 0 for none
+    /// (`AudioCushionLaunch`).
+    let cushionMilliseconds: Int
+    /// The runtime's depth of the cushion, and its commands to it.
+    private let settingCushion: @Sendable (UInt32) -> Int32
+    private let commandingCushion: @Sendable (Int32) -> Int32
     /// How long after a refusal the trim is asked again, and how often.
     private let retryDelay: DispatchTimeInterval
     private let attempts: Int
@@ -214,6 +220,9 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         trimming: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_page_cache_trimming($0 ? 1 : 0) },
         raising: @escaping @Sendable (Bool) -> Int32 = { kernarium_runtime_loader_set_background_qos($0 ? 1 : 0) },
         raisesQoS: Bool = BackgroundQoSLaunch.raises(in: ProcessInfo.processInfo.environment),
+        cushionMilliseconds: Int = AudioCushionLaunch.milliseconds(in: ProcessInfo.processInfo.environment),
+        settingCushion: @escaping @Sendable (UInt32) -> Int32 = { kernarium_runtime_loader_set_audio_cushion($0) },
+        commandingCushion: @escaping @Sendable (Int32) -> Int32 = { kernarium_runtime_loader_audio_cushion_command($0) },
         gpuHoldWhenIdle: @escaping @Sendable (UInt32, UInt32) -> GuestGPUIdleHold = {
             GuestGPUIdleHold.hold(quietMilliseconds: $0, limitMilliseconds: $1)
         },
@@ -229,6 +238,9 @@ final class LiveMediaEffects: MediaBackgroundEffects {
         self.trimming = trimming
         self.raising = raising
         self.raisesQoS = raisesQoS
+        self.cushionMilliseconds = cushionMilliseconds
+        self.settingCushion = settingCushion
+        self.commandingCushion = commandingCushion
         self.retryDelay = retryDelay
         self.attempts = attempts
         self.microphone = microphone
@@ -332,8 +344,20 @@ final class LiveMediaEffects: MediaBackgroundEffects {
     }
 
     func setAudioBackground(_ mode: AudioBackground) {
+        // The cushion's depth goes with the mode, so that a runtime that was
+        // selected since the last call has it; with none, the output is told
+        // nothing of it.
+        if cushionMilliseconds > 0 {
+            let depth = settingCushion(UInt32(cushionMilliseconds))
+            if depth != 0 { print("Andarium: guest sound cushion of \(cushionMilliseconds) ms refused (\(depth))") }
+        }
         let result = kernarium_runtime_loader_set_audio_background(Int32(mode.rawValue))
         print("Andarium: guest sound \(mode) (\(result))")
+    }
+
+    func sendCushionCommand(_ command: CushionCommand) {
+        let result = commandingCushion(Int32(command.rawValue))
+        print("Andarium: guest sound cushion \(command) (\(result))")
     }
 
     func setMediaSessionPaused(_ paused: Bool) {

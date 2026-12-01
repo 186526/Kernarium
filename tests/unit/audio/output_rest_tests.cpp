@@ -668,6 +668,29 @@ void theOutputsLatencyIsAddedToTheBound()
         "the 47th period begins the rest");
 }
 
+/* The sink holds sound the guest was told is played (the media cushion): the
+ * rest waits for the silence to outlast all of it, so that no audible period
+ * is still queued when the engine pauses. */
+void theBoundCoversTheSoundTheSinkHolds()
+{
+    Sink sink;
+    const std::size_t cushion = 70;
+    for (std::size_t index = 0; index < cushion; ++index)
+        require(sink.rest.arrived(true, silence, true, sink.now, sink,
+                    cushion) == Verdict::play,
+            "the silence has not outlasted the sound the sink holds");
+    require(sink.rest.arrived(true, silence, true, sink.now, sink, cushion) ==
+            Verdict::held,
+        "once it has, the rest begins");
+    // Without the sound held, the bound is the usual one.
+    Sink plain;
+    for (int index = 0; index < 7; ++index)
+        require(plain.rest.arrived(true, silence, true, plain.now, plain, 0) ==
+                Verdict::play);
+    require(plain.rest.arrived(true, silence, true, plain.now, plain, 0) ==
+            Verdict::held, "as before");
+}
+
 /* The restart is reported once, with the time to the engine running and to
  * the first period the output consumed; a stop of the stream during the
  * restart retires it, so that the recovery that follows an interruption is
@@ -806,6 +829,7 @@ int main()
     theClockPassesToTheSinkWhereItStands();
     aClickEveryTwoHundredMillisecondsRestsOnce();
     theOutputsLatencyIsAddedToTheBound();
+    theBoundCoversTheSoundTheSinkHolds();
     aRestartIsReportedOnceAndEndsWithTheStream();
     aRestInForceThatEndsWithoutItsRestartIsToldOnce();
     aRestartFromTheRestDoesNotArmTheFlapSuppression();

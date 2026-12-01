@@ -3655,6 +3655,31 @@ int runtimeSetAudioMediaPaused(int paused)
     return 0;
 }
 
+int runtimeSetAudioCushion(uint32_t milliseconds)
+{
+    if (milliseconds > KERNARIUM_RUNTIME_AUDIO_CUSHION_MAXIMUM_MS)
+        return -EINVAL;
+    audioBackground()->setCushion(milliseconds);
+    return 0;
+}
+
+int runtimeAudioCushionCommand(int command)
+{
+    switch (command) {
+    case KERNARIUM_RUNTIME_AUDIO_CUSHION_HOLD:
+        audioBackground()->setPlaybackHeld(true);
+        return 0;
+    case KERNARIUM_RUNTIME_AUDIO_CUSHION_RESUME:
+        audioBackground()->setPlaybackHeld(false);
+        return 0;
+    case KERNARIUM_RUNTIME_AUDIO_CUSHION_FLUSH:
+        audioBackground()->flushCushion();
+        return 0;
+    default:
+        return -EINVAL;
+    }
+}
+
 int runtimeSetAndroidDisplayEdges(const char* value)
 {
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
@@ -3881,6 +3906,8 @@ const kernarium_runtime_api runtimeApi {
     .set_background_qos = runtimeSetBackgroundQos,
     .set_audio_media_paused = runtimeSetAudioMediaPaused,
     .read_gpu_waiters = runtimeReadGpuWaiters,
+    .set_audio_cushion = runtimeSetAudioCushion,
+    .audio_cushion_command = runtimeAudioCushionCommand,
 };
 
 } // namespace
