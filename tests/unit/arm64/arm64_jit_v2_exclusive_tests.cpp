@@ -1381,6 +1381,212 @@ void a_warm_retry_loop_completes_at_the_attempt_legacy_does()
 		}
 }
 
+/* What a drive of a program under a held reservation leaves: the registers,
+ * the data pages, and the event and the retired count over the whole drive. */
+struct Drive final {
+	Event event{};
+	std::size_t executed{};
+	arm64::CpuState cpu{};
+	std::vector<std::byte> data;
+};
+
+/* The program from `cpu`, the dispatches one after another, as the engine's
+ * loop runs them, with another vCPU's reservation held. */
+[[nodiscard]] Drive drive_held(JitBackend backend, Machine &machine,
+			       arm64::CpuState cpu, std::size_t blocks = 64)
+{
+	Drive drive;
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	auto executor = make_executor(backend);
+	StaticGuestMemory memory;
+	require(executor.begin_execution(machine.generation(), cpu.pc));
+	for (std::size_t block = 0; block < blocks; ++block) {
+		std::size_t executed = 0;
+		drive.event =
+			executor.run_block(cpu, memory, machine.generation(), executed);
+		drive.executed += executed;
+		if (drive.event != Event::continued)
+			break;
+	}
+	executor.end_execution();
+	arm64::end_jit_reservation(holder);
+	drive.cpu = cpu;
+	drive.data = machine.data();
+	return drive;
+}
+
+/* A unit with a store between the load-exclusive and the store-exclusive of
+ * a retry loop, in a call of units with none, as a lock's critical path may
+ * hold one. The store goes to a granule other than the pair's, so the
+ * reservation survives it. The legacy backend refuses the link to the store's
+ * block, the dispatch ends there and the block runs tracked; the units of v2
+ * chain up to the store unit the same way, and the loop takes the attempts
+ * and retires the instructions the legacy backend does, cold and from the
+ * cache, with the reservation of another vCPU held and without. */
+void a_store_unit_inside_the_window_takes_the_attempts_legacy_takes()
+{
+	constexpr std::uint32_t add_x12_one = 0x9100'058cU;
+	constexpr std::uint32_t add_x11_one = 0x9100'056bU;
+	constexpr std::uint32_t nop_word = 0xd503'201fU;
+	/* str x3, [x1, #0x400]. */
+	constexpr std::uint32_t store_elsewhere = str_x3_x1_word | (0x400U / 8U << 10U);
+	const auto stxr = store_exclusive(3, false, 8, 0, 1);
+	struct Shape final {
+		unsigned units;
+		unsigned store_unit;
+	};
+	for (const auto shape : {Shape{2, 0}, Shape{3, 1}, Shape{6, 0}, Shape{6, 3},
+				 Shape{6, 5}, Shape{20, 10}, Shape{40, 20}}) {
+		std::vector<std::uint32_t> words{add_x12_one, load_exclusive(3, false, 0, 1),
+						 0x9400'0008U, add_x0_one, stxr,
+						 0x3500'0000U |
+							 ((static_cast<std::uint32_t>(-5) & 0x7ffffU) << 5) | 8U,
+						 svc};
+		words.resize(10, nop_word);
+		for (unsigned unit = 0; unit < shape.units; ++unit) {
+			words.push_back(unit == shape.store_unit ? store_elsewhere
+								 : add_x11_one);
+			words.push_back(branch_between(0, 4));
+		}
+		words.push_back(ret_word);
+		for (const bool held : {false, true}) {
+			arm64::CpuState holder{};
+			if (held)
+				require(arm64::begin_jit_reservation(holder));
+			std::array<std::array<std::uint64_t, 3>, 2> attempts{};
+			std::array<std::array<std::size_t, 3>, 2> retired{};
+			std::array<std::vector<std::byte>, 2> data;
+			for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+				Machine machine{next_generation++, words};
+				auto executor = make_executor(backend);
+				const auto which = backend == JitBackend::v2 ? 1U : 0U;
+				for (std::size_t index = 0; index < 3; ++index) {
+					auto cpu = initial_state();
+					cpu.registers[0] = 0;
+					cpu.registers[12] = 0;
+					const auto result = run(executor, machine, cpu, 4000);
+					require(result.event == Event::system_call);
+					attempts[which][index] = cpu.registers[12];
+					retired[which][index] = result.executed;
+					data[which] = result.data;
+				}
+			}
+			if (held)
+				arm64::end_jit_reservation(holder);
+			for (std::size_t index = 0; index < 3; ++index) {
+				if (attempts[0][index] != attempts[1][index] ||
+				    retired[0][index] != retired[1][index])
+					std::fprintf(stderr,
+						     "units %u store %u held %d run %zu: legacy "
+						     "%llu attempts %zu retired, v2 %llu %zu\n",
+						     shape.units, shape.store_unit, held, index,
+						     static_cast<unsigned long long>(attempts[0][index]),
+						     retired[0][index],
+						     static_cast<unsigned long long>(attempts[1][index]),
+						     retired[1][index]);
+				require(attempts[0][index] == attempts[1][index],
+					"the attempts of the window differ from legacy's");
+				require(retired[0][index] == retired[1][index],
+					"the retired count of the window differs from legacy's");
+			}
+			require(data[0] == data[1]);
+		}
+	}
+}
+
+/* Every word that may write memory is a unit with a store, whatever the
+ * path its write takes: a unit with such a word that a link or an indirect
+ * hit enters while a reservation is held leaves at its entry before it ran
+ * anything, so that nothing it does is outside the tracking. The stores of
+ * every size and form, the pair, the ordered, the SIMD and the structure
+ * store, DC ZVA, the atomics, and a store that crosses a page and so takes
+ * the semantic helper rather than a direct write. After the stop the word
+ * runs as the legacy backend's tracked variant, and the whole run leaves the
+ * registers and the memory the legacy backend leaves. */
+void every_word_that_may_write_stops_a_tracked_chain_at_its_entry()
+{
+	struct Kind final {
+		const char *name;
+		std::uint32_t word;
+		std::uint64_t address;
+	};
+	const std::uint64_t inside = data_base + 0x100;
+	const std::uint64_t crossing = data_base + page - 4U;
+	const std::array kinds{
+		Kind{"str x", str_x3_x1_word, inside},
+		Kind{"strb", 0x3900'0023U, inside},
+		Kind{"stp", 0xa900'1023U, inside},
+		Kind{"stlr", 0xc89f'fc23U, inside},
+		Kind{"str q", 0x3d80'0020U, inside},
+		Kind{"st1", 0x4c00'7020U, inside},
+		Kind{"dc zva", 0xd50b'7421U, inside},
+		Kind{"ldadd", 0xf823'0024U, inside},
+		Kind{"swp", 0xf823'8024U, inside},
+		Kind{"str x across a page", str_x3_x1_word, crossing},
+		Kind{"stp across a page", 0xa900'1023U, crossing},
+	};
+	for (const auto &kind : kinds) {
+		auto words = store_free_then_store();
+		words[page / 4U] = kind.word;
+		const auto start = [&] {
+			auto cpu = initial_state();
+			cpu.registers[0] = 0;
+			cpu.registers[1] = kind.address;
+			return cpu;
+		};
+		Machine machine{next_generation++, words, data_pages, true, 2};
+		auto executor = make_executor(JitBackend::v2);
+		/* Two runs make the links. */
+		for (int warm = 0; warm < 2; ++warm) {
+			auto cpu = start();
+			const auto first = run(executor, machine, cpu);
+			require(first.event == Event::system_call);
+		}
+		/* What the word writes, which the warm runs made as the word does,
+		 * is a pattern that nothing writes back: a write shows. */
+		for (std::size_t offset = 0xc0; offset < 0x180; offset += 8U)
+			machine.put_data64(offset, 0x5a5a'5a5a'5a5a'5a5aULL);
+		machine.put_data64(page - 8U, 0x5a5a'5a5a'5a5a'5a5aULL);
+		machine.put_data64(page, 0x5a5a'5a5a'5a5a'5a5aULL);
+		const auto untouched = machine.data();
+		arm64::CpuState holder{};
+		require(arm64::begin_jit_reservation(holder));
+		StaticGuestMemory memory;
+		auto cpu = start();
+		require(executor.begin_execution(machine.generation(), cpu.pc));
+		std::size_t executed = 0;
+		auto event = executor.run_block(cpu, memory, machine.generation(), executed);
+		if (executed != 4U || cpu.pc != code_base + page ||
+		    machine.data() != untouched)
+			std::fprintf(stderr, "%s: retired %zu pc %llx, memory %s\n", kind.name,
+				     executed, static_cast<unsigned long long>(cpu.pc),
+				     machine.data() == untouched ? "untouched" : "written");
+		/* U and V ran, and the word at the page's start did not. */
+		require(event == Event::continued && executed == 4U);
+		require(cpu.pc == code_base + page);
+		require(machine.data() == untouched);
+		executor.end_execution();
+		arm64::end_jit_reservation(holder);
+		/* The same program under the same reservation on each backend. */
+		std::vector<std::byte> initial_data;
+		const auto legacy = [&] {
+			Machine other{next_generation++, words, data_pages, true, 2};
+			initial_data = other.data();
+			return drive_held(JitBackend::legacy, other, start());
+		}();
+		const auto v2_drive = [&] {
+			Machine other{next_generation++, words, data_pages, true, 2};
+			return drive_held(JitBackend::v2, other, start());
+		}();
+		require(v2_drive.event == legacy.event && v2_drive.executed == legacy.executed);
+		require(v2_drive.cpu.registers == legacy.cpu.registers);
+		require(v2_drive.data == legacy.data);
+		/* The word did write, in the run both leave. */
+		require(legacy.data != initial_data);
+	}
+}
+
 struct Observation final {
 	unsigned refills{};
 	unsigned published{};
@@ -1552,6 +1758,8 @@ int main(int argc, char **argv)
 	ROW(a_warm_retry_loop_completes_at_the_attempt_legacy_does);
 	ROW(a_store_free_dispatch_holds_the_publication_across_a_linked_store);
 	ROW(a_store_free_chain_under_a_held_reservation_holds_no_publication);
+	ROW(a_store_unit_inside_the_window_takes_the_attempts_legacy_takes);
+	ROW(every_word_that_may_write_stops_a_tracked_chain_at_its_entry);
 	ROW(a_tracked_variant_that_stops_at_the_load_is_one_instruction);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
