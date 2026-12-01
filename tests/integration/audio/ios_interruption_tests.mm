@@ -259,6 +259,9 @@ void installPlayerHooks()
                         format:@"the player could not play"];
             return;
         case PlayFault::fail:
+            // The call that reports nothing leaves the player not playing
+            // (`isPlaying` is what it answers with).
+            [static_cast<AVAudioPlayerNode*>(player) pause];
             return;
         case PlayFault::none:
             break;
@@ -280,6 +283,7 @@ void installPlayerHooks()
                               format:@"the player could not play"];
                   return NO;
               case PlayFault::fail:
+                  [static_cast<AVAudioPlayerNode*>(player) pause];
                   if (error != nullptr) {
                       *error = [NSError errorWithDomain:NSOSStatusErrorDomain
                                                    code:-10851
