@@ -37,29 +37,19 @@ public enum CushionCommand: Int, Equatable, Sendable {
 ///   (the guest's own controls, a call, an interruption the policy answered),
 ///   also within the last seconds of a track, and one that plays again
 ///   resumes.
-/// - A skip, a seek and a fast forward that go out flush at once; a session
-///   that reports a seek (its position is not where the last reading put it,
-///   the readings of the media bridge being anchored at the host's clock), a
-///   track change in the middle of a track or another session flushes again,
-///   because the guest wrote more of the old sound while the command was on its
-///   way. A track that ended and went on to the next flushes nothing: its last
-///   seconds are heard, and so does a track that repeats (a jump back to its
-///   start from inside its tail). A new length of the same track is a
+/// - A skip, a seek, a fast forward and a rewind that go out flush at once,
+///   once: what the guest reports of them later flushes nothing more. A track
+///   change in the middle of a track or another application's session flushes
+///   too, because the guest wrote more of the old sound while the command was
+///   on its way. A track that ended and went on to the next flushes nothing:
+///   its last seconds are heard. A new length of the same track is a
 ///   correction, no seek.
-/// - The first reading after a Play is the playback head, which counts the
-///   sound the cushion held, and a flush drops sound the guest counted as
-///   written: the next reading jumps by as much. So a reading is judged by
-///   where the reading before it was going with the slack, and with the depth
-///   more from the Play (ahead only, when the reading before it was seen
-///   before the Play: a rewind is a seek) and from a flush a reading decided
-///   (either way), for twice the depth and the tail margin by the time that
-///   reading was first seen. A cached reread of a frame changes no time.
-///   A paused reading while the output holds is judged against the playing
-///   reading carried on only up to the hold, and one that waits (buffering,
-///   connecting) stands still. A skip the host sent, a track change in the
-///   middle of a track, another session, the session gone, a discard, a Stop,
-///   the end of the run and the mode that switches the media off flush as
-///   ever and forget the Play and the flush.
+/// - A position the guest reports never flushes: a seek made inside the
+///   guest's own controls plays up to the depth of the sound it held first. The
+///   guest counts sound it could not give the held output, and sound a flush
+///   dropped, as written, so its account of where it is runs ahead of the
+///   sound around a Pause, a Play and a flush, and no position tells that from
+///   a seek.
 /// - A Stop that goes out while the media plays plays out quietly. Held sound
 ///   is dropped (and the hold ends) by a stop, a session that is gone, another
 ///   application's session, the end of the run and the mode that switches the
@@ -69,9 +59,6 @@ struct CushionPlan: Equatable, Sendable {
     /// How long the guest has to answer the person's Pause with a paused
     /// state, in seconds.
     static let pauseAnswerBound = 3.0
-    /// How far a session's position may be from where the last reading put it
-    /// before it counts as a seek, in milliseconds.
-    static let seekSlackMilliseconds: Int64 = 1500
     /// A pause or a track change within the cushion's depth plus this much of
     /// the track's end plays the sound out, in milliseconds.
     static let tailMarginMilliseconds: Int64 = 2000
@@ -92,13 +79,6 @@ struct CushionPlan: Equatable, Sendable {
     /// session's removal that follow are the end of that sound, which plays
     /// out.
     private var stoppedAt: Double?
-    /// The host's time at which the last hold ended by a Play or a playing
-    /// reading: the guest's first reading after it is the playback head.
-    private var resumedAt: Double?
-    /// The host's time at which a reading last decided a flush: the sound it
-    /// dropped makes the guest's next reading jump by as much. Only such a
-    /// flush moves it.
-    private var readingFlushedAt: Double?
 
     /// How long the host's Stop is remembered for the session's answer and
     /// removal, in seconds.
@@ -112,14 +92,11 @@ struct CushionPlan: Equatable, Sendable {
         case .pause:
             return hold(byPerson: true, at: now)
         case .play:
-            return release(at: now)
+            return release()
         case .stop:
             // The sound plays out quietly; sound held for a pause is dropped.
-            if held { return discard() }
-            forgetEvents()
-            return []
+            return held ? discard() : []
         case .next, .previous, .fastForward, .rewind, .seek:
-            forgetEvents()
             return [.flush]
         }
     }
@@ -138,7 +115,6 @@ struct CushionPlan: Equatable, Sendable {
             // session; one that played to its end, or that the host stopped,
             // has its last seconds heard.
             stoppedAt = nil
-            forgetEvents()
             if held { return discard() }
             guard let old, !stopped, old.isPlaying || old.state == AndroidPlayback.paused,
                 !Self.nearEnd(old, at: carried(old, at: now), within: tail)
@@ -151,7 +127,6 @@ struct CushionPlan: Equatable, Sendable {
             // the first one is read): its sound is not played on, and a Stop
             // was for the session it was sent to.
             stoppedAt = nil
-            forgetEvents()
             if old != nil { commands.append(.flush) }
             commands += release()
             return commands
@@ -159,44 +134,18 @@ struct CushionPlan: Equatable, Sendable {
         // The session that answered the Stop with its stopped reading has
         // done with it.
         if new.state == AndroidPlayback.stopped { stoppedAt = nil }
-        var position = carried(old, to: new, at: now)
-        if held, new.state == AndroidPlayback.paused, old.isPlaying, old.updatedMs <= 0, heldAt > seenAt,
-            old.positionMs >= 0
-        {
-            // The sound stopped when the hold began, whenever the guest says
-            // so.
-            position = old.positionMs + Int64(((heldAt - seenAt) * 1000 * old.playbackRate).rounded())
-        }
+        let position = carried(old, to: new, at: now)
         let ended = Self.nearEnd(old, at: position, within: tail)
         // What was stopped has no sound to cut: a Play after it starts afresh,
         // and a reading that stops (at its end or at 0) goes on to nothing.
         let continuing = old.isPlaying || old.state == AndroidPlayback.paused
         let goesOn = new.isPlaying || new.state == AndroidPlayback.paused
-        if continuing, goesOn {
-            if Self.trackChanged(old, new) {
-                // A track that ended and went on to the next is no cut.
-                if !ended {
-                    forgetEvents()
-                    commands.append(.flush)
-                }
-            } else if Self.startsNewTrack(old, new) {
-                // A track of no known length has no end to tell a skip from
-                // an advance by; a title that begins at the start is the next
-                // track, not a seek of this one. A skip the host sent flushed
-                // through `sent`.
-            } else if Self.seeked(old, new, expected: position, bounds: seekBounds(depthMilliseconds: depth, at: now)) {
-                // The end of a track excuses its transition only: a jump
-                // within the same track is a seek wherever it starts, but the
-                // jump back to its start from inside its tail is a track that
-                // repeats, and its last seconds play out.
-                if !(ended && new.positionMs <= Self.seekSlackMilliseconds) {
-                    readingFlushedAt = now
-                    commands.append(.flush)
-                }
-            }
+        if continuing, goesOn, Self.trackChanged(old, new) {
+            // A track that ended and went on to the next is no cut.
+            if !ended { commands.append(.flush) }
         }
         if new.isPlaying {
-            if held, !awaitingGuest { commands += release(at: now) }
+            if held, !awaitingGuest { commands += release() }
         } else {
             awaitingGuest = false
             if new.state == AndroidPlayback.paused {
@@ -216,7 +165,7 @@ struct CushionPlan: Equatable, Sendable {
         guard held, awaitingGuest, now >= heldAt + Self.pauseAnswerBound else { return [] }
         awaitingGuest = false
         guard session?.isPlaying == true else { return [] }
-        return release(at: now)
+        return release()
     }
 
     /// The guest's run began, ended or restarted: nothing of what was held
@@ -230,14 +179,8 @@ struct CushionPlan: Equatable, Sendable {
     /// off, a stop, a session that is gone): what it holds is dropped, and
     /// the hold ends, so that no Play finds sound that is no one's.
     mutating func discard() -> [CushionCommand] {
-        forgetEvents()
         guard held else { return [] }
         return [.flush] + release()
-    }
-
-    private mutating func forgetEvents() {
-        resumedAt = nil
-        readingFlushedAt = nil
     }
 
     private mutating func hold(byPerson: Bool, at now: Double) -> [CushionCommand] {
@@ -248,37 +191,11 @@ struct CushionPlan: Equatable, Sendable {
         return [.hold]
     }
 
-    private mutating func release(at now: Double? = nil) -> [CushionCommand] {
+    private mutating func release() -> [CushionCommand] {
         awaitingGuest = false
         guard held else { return [] }
         held = false
-        if let now { resumedAt = now }
         return [.resume]
-    }
-
-    /// How long after a Play or a flush the guest's account may be off by the
-    /// depth: what the cushion held (or dropped) is heard within the depth,
-    /// and a player that keeps its position from going back holds it that
-    /// long again.
-    private static func settleSeconds(_ depth: Int) -> Double {
-        2 * Double(Int64(depth) + tailMarginMilliseconds) / 1000
-    }
-
-    /// How far a reading may be behind and ahead of where the reading before
-    /// it was going, in milliseconds, before it is a seek. The slack, and the
-    /// depth more after a Play or a flush: after a Play ahead only when the
-    /// reading before was seen before it (the first reading after the Play is
-    /// the head, which leads), else both ways.
-    private func seekBounds(depthMilliseconds depth: Int, at now: Double) -> (behind: Int64, ahead: Int64) {
-        var behind = Self.seekSlackMilliseconds
-        var ahead = behind
-        let wider = Int64(depth) + Self.seekSlackMilliseconds
-        for event in [resumedAt, readingFlushedAt] {
-            guard let event, now >= event, seenAt <= event + Self.settleSeconds(depth) else { continue }
-            ahead = wider
-            if seenAt >= event { behind = wider }
-        }
-        return (behind, ahead)
     }
 
     // MARK: What a reading says
@@ -338,23 +255,5 @@ struct CushionPlan: Equatable, Sendable {
 
     private static func renamed(_ old: MediaSession, _ new: MediaSession) -> Bool {
         old.title != new.title || old.artist != new.artist || old.album != new.album
-    }
-
-    /// A reading whose names changed and whose position is at the start (the
-    /// seek's own tolerance) is a new track, never a seek of the old one.
-    private static func startsNewTrack(_ old: MediaSession, _ new: MediaSession) -> Bool {
-        renamed(old, new) && new.positionMs >= 0 && new.positionMs <= seekSlackMilliseconds
-    }
-
-    /// Whether the new reading's position is not where the old one's was going.
-    private static func seeked(
-        _ old: MediaSession, _ new: MediaSession, expected: Int64?, bounds: (behind: Int64, ahead: Int64)
-    ) -> Bool {
-        // A reading of the frame the plan holds says nothing new.
-        if new.frame != nil, new.frame == old.frame { return false }
-        guard let expected, new.positionMs >= 0 else { return false }
-        if old.updatedMs > 0, new.updatedMs > 0, new.updatedMs < old.updatedMs { return false }
-        let ahead = new.positionMs - expected
-        return ahead < -bounds.behind || ahead > bounds.ahead
     }
 }

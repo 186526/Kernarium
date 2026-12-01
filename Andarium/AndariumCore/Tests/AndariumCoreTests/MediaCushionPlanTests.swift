@@ -149,18 +149,37 @@ struct MediaCushionPlanTests {
         #expect(read(&replaced, track(), track(package: "com.example.other"), at: 2) == [.flush])
     }
 
-    @Test func aSeekTheSessionReportsFlushesOnce() {
+    @Test func aStoppedReadingThatLostItsNamesFlushesNothing() {
+        // A session that stops and clears its names: what it plays goes on to
+        // nothing, no track changed.
+        var plan = CushionPlan()
+        let playing = track("One", position: 100_000)
+        let stopped = track("", state: AndroidPlayback.stopped, position: 0, updated: 105_000)
+        #expect(read(&plan, playing, stopped) == [])
+    }
+
+    @Test func aFreshPlayOfAnotherTrackAfterAStopFlushesNothing() {
+        // What was stopped has no sound to cut: a Play after it starts afresh.
+        var plan = CushionPlan()
+        let stopped = track("One", state: AndroidPlayback.stopped, position: 0, updated: 105_000)
+        let fresh = track("Two", position: 0, updated: 110_000, duration: 200_000)
+        #expect(read(&plan, stopped, fresh) == [])
+    }
+
+    @Test func aSeekTheSessionReportsFlushesNothing() {
         var plan = CushionPlan()
         let before = track(position: 60_000, updated: 100_000)
         // Ten seconds on in real time: where it should be is 70 s; it says 150 s.
+        // A position the guest reports never drops held or playing sound.
         let sought = track(position: 150_000, updated: 110_000)
-        #expect(read(&plan, before, sought) == [.flush])
-        // The same position later says nothing.
+        #expect(read(&plan, before, sought) == [])
         let later = track(position: 160_000, updated: 120_000)
         #expect(read(&plan, sought, later) == [])
-        // A reading a little off is not a seek.
         let drift = track(position: 171_000, updated: 130_000)
         #expect(read(&plan, later, drift) == [])
+        // Nor does a jump back.
+        let back = track(position: 20_000, updated: 140_000)
+        #expect(read(&plan, drift, back) == [])
     }
 
     /// A reading of the media bridge: no Android clock, a frame token.
@@ -173,21 +192,22 @@ struct MediaCushionPlanTests {
             frame: token)
     }
 
-    @Test func aSeekOnTheMediaBridgeFlushesAndANewLengthOfTheTrackDoesNot() {
+    @Test func aSeekOnTheMediaBridgeFlushesNothingAndNeitherDoesANewLengthOfTheTrack() {
         var plan = CushionPlan()
         let one = frame(1, position: 60_000)
         #expect(read(&plan, nil, one, at: 1) == [])
-        // Two seconds on in the host's time the guest says 150 s: a seek.
+        // Two seconds on in the host's time the guest says 150 s: no reading
+        // decides a flush.
         let sought = frame(2, position: 150_000)
-        #expect(read(&plan, one, sought, at: 3) == [.flush])
+        #expect(read(&plan, one, sought, at: 3) == [])
         // The track's length corrected, its position where it was going.
         let corrected = frame(3, position: 152_500, duration: 241_000)
-        #expect(read(&plan, sought, corrected, at: 5) == [], "a new length alone is no seek")
+        #expect(read(&plan, sought, corrected, at: 5) == [])
         // A reading of the frame the plan holds says nothing new.
         #expect(read(&plan, corrected, corrected, at: 9) == [])
-        // A second seek, well after the first.
+        // From 167 s to 238 s in 15 s.
         let ending = frame(4, position: 238_000)
-        #expect(read(&plan, corrected, ending, at: 20) == [.flush], "from 167 s to 238 s in 15 s is a seek")
+        #expect(read(&plan, corrected, ending, at: 20) == [])
         // A track that ended and went on to the next flushes nothing.
         let following = frame(5, position: 0, title: "Next", duration: 180_000)
         #expect(read(&plan, ending, following, at: 22) == [], "the last seconds of a track are heard")
@@ -208,59 +228,58 @@ struct MediaCushionPlanTests {
         #expect(read(&known, first, frame(2, position: 101_000, title: "Song B"), at: 2) == [.flush])
     }
 
-    @Test func anAdvanceOfATrackOfNoKnownLengthStartsTheNextTrackAndFlushesNothing() {
+    @Test func aTrackOfNoKnownLengthThatAdvancesOrJumpsFlushesNothing() {
         // Title A at 116 s, then title B at its start: the next track.
         var plan = CushionPlan()
         let one = frame(1, position: 116_000, title: "Song A", duration: 0)
         #expect(read(&plan, nil, one, at: 1) == [])
         let two = frame(2, position: 0, title: "Song B", duration: 0)
         #expect(read(&plan, one, two, at: 5) == [], "the next track is no seek of the last")
-        // The same title jumping back is a seek, as is a new title that
-        // starts somewhere in the middle.
+        // The same title jumping back, and a new title that starts somewhere
+        // in the middle, are readings of a track of no known length: nothing
+        // to decide a flush.
         var same = CushionPlan()
         #expect(read(&same, nil, one, at: 1) == [])
-        #expect(read(&same, one, frame(2, position: 0, title: "Song A", duration: 0), at: 5) == [.flush])
+        #expect(read(&same, one, frame(2, position: 0, title: "Song A", duration: 0), at: 5) == [])
         var middle = CushionPlan()
         #expect(read(&middle, nil, one, at: 1) == [])
-        #expect(read(&middle, one, frame(2, position: 30_000, title: "Song B", duration: 0), at: 5) == [.flush])
+        #expect(read(&middle, one, frame(2, position: 30_000, title: "Song B", duration: 0), at: 5) == [])
     }
 
-    @Test func aJumpWithinTheSameTrackIsASeekAlsoInItsLastSeconds() {
+    @Test func aJumpWithinTheSameTrackFlushesNothingAlsoInItsLastSeconds() {
         var plan = CushionPlan()
         let one = frame(1, position: 116_000, duration: 120_000)
         #expect(read(&plan, nil, one, at: 1) == [])
-        // Two seconds on it is at 118 s of 120 s, inside the depth and its
-        // margin: the track's end excuses a transition to the next track, not
-        // a jump back to 30 s.
+        // A jump back to 30 s of the same track is a reading: it decides
+        // nothing.
         let jumped = frame(2, position: 30_000, duration: 120_000)
-        #expect(read(&plan, one, jumped, at: 3) == [.flush])
+        #expect(read(&plan, one, jumped, at: 3) == [])
     }
 
-    @Test func aTrackThatRepeatsPlaysOutItsTailAndOtherJumpsToItsStartAreSeeks() {
-        // Repeat one at a depth of 3 s: inside the last depth + 2 s, a jump
-        // back to the start is the loop, and the old sound plays out.
+    @Test func aTrackThatRepeatsFlushesNothingAndNeitherDoesAnyJumpToItsStart() {
+        // Repeat one at a depth of 3 s: a jump back to the start is the loop,
+        // and the old sound plays out.
         var loop = CushionPlan()
         let tail = frame(1, position: 236_000)
         #expect(read(&loop, nil, tail, at: 1) == [])
         let again = frame(2, position: 0)
         #expect(read(&loop, tail, again, at: 3) == [], "the loop flushes nothing")
-        // The same jump from the middle of the track is a seek.
+        // The same jump from the middle of the track is a reading too.
         var middle = CushionPlan()
         let half = frame(1, position: 100_000)
         #expect(read(&middle, nil, half, at: 1) == [])
-        #expect(read(&middle, half, frame(2, position: 0), at: 3) == [.flush])
+        #expect(read(&middle, half, frame(2, position: 0), at: 3) == [])
         // A Previous the host sent from the tail flushes at once, the
         // operations' way; the reading that follows adds nothing.
         var previous = CushionPlan()
         #expect(read(&previous, nil, tail, at: 1) == [])
         #expect(previous.sent(.previous, at: 2) == [.flush])
         #expect(read(&previous, tail, again, at: 3) == [])
-        // A track of no known length has no tail: its jump to the start is a
-        // seek.
+        // A track of no known length has no tail: its jump to the start too.
         var unknown = CushionPlan()
         let radio = frame(1, position: 236_000, duration: 0)
         #expect(read(&unknown, nil, radio, at: 1) == [])
-        #expect(read(&unknown, radio, frame(2, position: 0, duration: 0), at: 3) == [.flush])
+        #expect(read(&unknown, radio, frame(2, position: 0, duration: 0), at: 3) == [])
     }
 
     /// A run on a phone (media on, a cushion of 6 s): the player moved its
@@ -289,12 +308,12 @@ struct MediaCushionPlanTests {
         #expect(skipped.session(from: old, to: next, depthMilliseconds: depth, at: 231.9) == [.flush])
     }
 
-    @Test func aSeekWhilePausedFlushesAndKeepsTheHold() {
+    @Test func aSeekWhilePausedFlushesNothingAndKeepsTheHold() {
         var plan = CushionPlan()
         let paused = track(state: AndroidPlayback.paused, position: 70_000, updated: 110_000)
         _ = read(&plan, track(), paused)
         let moved = track(state: AndroidPlayback.paused, position: 20_000, updated: 115_000)
-        #expect(read(&plan, paused, moved) == [.flush])
+        #expect(read(&plan, paused, moved) == [])
         #expect(plan.held)
     }
 
@@ -390,7 +409,7 @@ struct MediaCushionPlanTests {
         }
     }
 
-    // The head after a Play, and what a flush dropped
+    // The head after a Play, and what a flush dropped (no reading decides a flush)
 
     /// The pause cycles recorded on the image that counts only the frames it
     /// wrote (the cushion on at 3 s, then off): the Pause at 0, the readings
@@ -535,27 +554,27 @@ struct MediaCushionPlanTests {
         #expect(poll.flushes == [])
     }
 
-    /// The cushion flushed by a guest seek drops sound the guest counted as
-    /// written: the next reading is that far ahead of where the old one was
-    /// going, once, and then steady.
-    @Test func aFlushTheReadingsDecidedIsNotFollowedByTheJumpItCaused() {
+    /// The guest counts sound it could not give the held output, and sound a
+    /// flush dropped, as written: its next reading is ahead of where the old
+    /// one was going, once, and then steady. A jump of its position and what
+    /// follows it flush nothing.
+    @Test func aJumpOfTheGuestsPositionAndWhatFollowsItFlushNothing() {
         var r = Replay()
         for k in 0..<4 { r.read(5.0 * Double(k), 10_000 + 5_000 * Int64(k)) }
         r.read(20, 90_000)
-        r.read(25, 98_000)  // 5 s on, and the 3 s the flush dropped
+        r.read(25, 98_000)  // 5 s on, and 3 s more
         for k in 1..<6 { r.read(25 + 5.0 * Double(k), 98_000 + 5_000 * Int64(k)) }
-        #expect(r.flushes == [20])
         r.read(60, 200_000)
-        #expect(r.flushes == [20, 60], "a seek after it flushes")
-        // The same with a poll that reads the frame of the seek again, and
-        // the jump arriving at 31 s.
+        #expect(r.flushes == [])
+        // The same with a poll that reads the frame of the jump again, and
+        // the correction arriving at 31 s.
         var poll = Replay()
         poll.steady(0, 20, 30_000, step: 10)
         poll.read(20, 90_000)
         poll.reread(30)
         poll.read(31, 104_000)
         poll.steady(36, 60, 109_000, step: 5)
-        #expect(poll.flushes == [20])
+        #expect(poll.flushes == [])
     }
 
     @Test func aPausedFrameThatComesLateIsJudgedAtTheMomentOfThePause() {
@@ -596,7 +615,7 @@ struct MediaCushionPlanTests {
         #expect(r.flushes == [])
     }
 
-    @Test func aRewindWhileHeldFlushesAndSoDoesASeekAtThePlay() {
+    @Test func aRewindWhileHeldAndASeekAtThePlayFlushNothing() {
         var r = Replay()
         r.steady(0, 10, 50_000)
         r.sent(.pause, at: 10)
@@ -606,12 +625,11 @@ struct MediaCushionPlanTests {
         r.sent(.play, at: 41)
         r.read(41.2, 84_000)  // 30 s on at the Play
         r.steady(42.2, 60, 85_000)
-        #expect(r.flushes == [12, 41.2])
+        #expect(r.flushes == [])
     }
 
-    @Test func aRewindAtThePlayReadingIsASeekBeyondTheSlack() {
-        let cases: [(Int64, [Double])] = [(5_000, [18.2]), (2_000, [18.2]), (1_500, []), (1_000, [])]
-        for (back, flushes) in cases {
+    @Test func aRewindAtThePlayReadingFlushesNothingWhateverItsSize() {
+        for back: Int64 in [5_000, 2_000, 1_500, 1_000] {
             var r = Replay()
             r.steady(0, 10, 50_000, step: 5)
             r.sent(.pause, at: 10)
@@ -619,11 +637,11 @@ struct MediaCushionPlanTests {
             r.sent(.play, at: 18)
             r.read(18.2, 60_000 - back)
             r.steady(23.2, 40, 60_000 - back + 5_000, step: 5)
-            #expect(r.flushes == flushes, "\(back) ms back at the Play reading")
+            #expect(r.flushes == [], "\(back) ms back at the Play reading")
         }
     }
 
-    @Test func aRewindWhileHeldIsASeek() {
+    @Test func aRewindWhileHeldFlushesNothing() {
         for back: Int64 in [5_000, 2_000] {
             var r = Replay()
             r.steady(0, 10, 50_000, step: 5)
@@ -633,26 +651,40 @@ struct MediaCushionPlanTests {
             r.sent(.play, at: 18)
             r.read(18.2, 60_000 - back + 3_200)
             r.steady(23.2, 40, 60_000 - back + 5_000, step: 5)
-            #expect(r.flushes == [12], "\(back) ms back while held")
+            #expect(r.flushes == [], "\(back) ms back while held")
         }
     }
 
-    @Test func aGuestSeekAfterAPlayFlushesWhenItIsBeyondWhatTheHeadLeadsBy() {
+    @Test func aGuestSeekAfterAPlayFlushesNothingWhateverItsSize() {
         // A forward seek of the guest's, 3 s and 15 s after a Play: the head
-        // reading leads by the depth, so the first seconds miss one of 3 and
-        // 5 s (the old sound plays up to the depth first, nothing is lost).
-        let cases: [(Int64, Double, [Double])] = [
-            (3_000, 3, []), (5_000, 3, []), (60_000, 3, [21]),
-            (3_000, 15, [33]), (5_000, 15, [33]), (60_000, 15, [33]),
-        ]
-        for (ahead, after, flushes) in cases {
+        // reading leads by the depth, so the first seconds play the old sound
+        // up to the depth and nothing is lost.
+        for (ahead, after) in [(Int64(3_000), 3.0), (5_000, 3), (60_000, 3), (3_000, 15), (5_000, 15), (60_000, 15)] {
             var r = Replay()
             r.steady(0, 10, 50_000, step: 5)
             hold(&r, pause: 10, position: 60_000, play: 18, after: after - 0.5)
             r.read(18 + after, 60_000 + Int64(after * 1000) + ahead)
             r.steady(23 + after, 45 + after, 65_000 + Int64(after * 1000) + ahead, step: 5)
-            #expect(r.flushes == flushes, "\(ahead) ms ahead, \(after) s after a Play")
+            #expect(r.flushes == [], "\(ahead) ms ahead, \(after) s after a Play")
         }
+    }
+
+    @Test func aGuestSeekFarAfterAPlayOrALongHoldFlushesNothing() {
+        // The first frame of an event-only player 30 s after its Play.
+        var late = Replay()
+        late.steady(0, 1, 10_000)
+        late.sent(.pause, at: 10)
+        late.paused(10.2, 19_000)
+        late.sent(.play, at: 18)
+        late.read(48, 19_000 + 30_000 + 3_500)
+        #expect(late.flushes == [])
+        // A seek long after a Play on a player that reads every second.
+        var played = Replay()
+        played.steady(0, 10, 50_000)
+        hold(&played, pause: 10, position: 60_000, play: 18, after: 0)
+        played.steady(19.2, 60, 61_200)
+        played.read(60.2, 104_700)
+        #expect(played.flushes == [])
     }
 
     @Test func aDoublePressAndAPauseRightAfterAPlayAreNoSeek() {
@@ -735,22 +767,34 @@ struct MediaCushionPlanTests {
         }
     }
 
-    @Test func anABLoopThatReturnsPastTheSlackFlushesAtEveryLoopAsBefore() {
-        // A 5 s cue that loops to 2 s: the cost the widened bound does not
-        // change, up to the depth of correct sound lost per loop.
+    @Test func anABLoopFlushesNothingAtAnyLoopNorDoesAScrubAmongThem() {
+        // A 5 s cue that loops to 2 s: the cost is up to the depth of the old
+        // sound that plays before each loop.
         var r = Replay()
         r.read(0, 2_000, duration: 5_000)
         for k in 1...120 { r.read(5.0 * Double(k), 2_000, duration: 5_000) }
-        #expect(r.flushes == (1...120).map { 5.0 * Double($0) })
+        r.read(600.5, 4_950, duration: 5_000)
+        #expect(r.flushes == [])
     }
 
-    @Test func aSeekIsASeekWhateverTheSpacingOfTheReadings() {
+    @Test func aGuestSeekFlushesNothingWhateverTheSpacingOfTheReadings() {
         for step in [0.5, 1, 2, 5, 10] {
             var r = Replay()
             r.steady(0, 60, 10_000, step: step)
             r.read(60 + step, 10_000 + 60_000 + Int64(step * 1_000) + 2_500)
             r.steady(60 + 2 * step, 90, 10_000 + 60_000 + Int64(2 * step * 1_000) + 2_500, step: step)
-            #expect(r.flushes == [60 + step], "readings \(step) s apart")
+            #expect(r.flushes == [], "readings \(step) s apart")
+        }
+    }
+
+    @Test func aGuestSeekBehindTheScreenFlushesNothingForwardOrBack() {
+        // 60 s on and 40 s back in a track of ten minutes, read every 5 s.
+        for jump: Int64 in [60_000, -40_000] {
+            var r = Replay()
+            r.steady(0, 60, 100_000, step: 5, duration: 600_000)
+            r.read(60, 160_000 + jump, duration: 600_000)
+            r.steady(65, 100, 165_000 + jump, step: 5, duration: 600_000)
+            #expect(r.flushes == [], "\(jump) ms")
         }
     }
 
@@ -763,153 +807,94 @@ struct MediaCushionPlanTests {
         #expect(r.flushes == [])
     }
 
-    // The bounds
+    // What flushes at once, and what a jump of the position leaves alone
 
-    @Test func theBoundsAreTheDepthAndTheSlackFromAPlayAndFromAFlush() {
-        // The head reading may lead the paused one by up to 4.5 s.
-        for (head, flushes) in [(Int64(4_200), [Double]()), (4_400, [18.2])] {
-            var r = Replay()
-            r.steady(0, 10, 50_000)
-            hold(&r, pause: 10, position: 60_000, play: 18, head: head, after: 0)
-            #expect(r.flushes == flushes, "a head \(head + 200) ms ahead")
-        }
-        // The reading after the head may be behind by up to 4.5 s.
-        for (back, flushes) in [(Int64(4_400), [Double]()), (4_600, [23.2])] {
-            var r = Replay()
-            r.steady(0, 10, 50_000)
-            hold(&r, pause: 10, position: 60_000, play: 18, after: 0)
-            r.read(23.2, 63_200 + 5_000 - back)
-            #expect(r.flushes == flushes, "\(back) ms behind the head")
-        }
-        // And, after a flush a reading decided, either way.
-        for off: Int64 in [4_400, -4_400, 4_600, -4_600] {
-            var r = Replay()
-            r.steady(0, 10, 50_000)
-            r.read(10, 90_000)
-            r.read(15, 95_000 + off)
-            #expect(r.flushes == (abs(off) > 4_500 ? [10, 15] : [10]), "\(off) ms off after a flush")
-        }
-    }
-
-    @Test func aRewindIsASeekFromThePlayOnEvenInsideTheWidenedBound() {
-        // Behind the paused reading by 2 s at the head: the bound behind is
-        // the slack, ahead it is the depth and the slack.
-        var r = Replay()
-        r.steady(0, 10, 50_000)
-        r.sent(.pause, at: 10)
-        r.paused(10.2, 60_000)
-        r.sent(.play, at: 18)
-        r.read(18.2, 58_000)
-        #expect(r.flushes == [18.2])
-    }
-
-    @Test func theWidenedBoundEndsTwiceTheDepthAndTheMarginAfterThePlay() {
-        // The Play at 18; the bound is wide for a reading whose predecessor
-        // was first seen by 28.
-        var inside = Replay()
-        inside.steady(0, 10, 50_000)
-        hold(&inside, pause: 10, position: 60_000, play: 18, after: 0)
-        inside.read(27.5, 72_500)
-        inside.read(28.5, 76_500)  // 3 s ahead of 73.5 s
-        #expect(inside.flushes == [])
-        var outside = Replay()
-        outside.steady(0, 10, 50_000)
-        hold(&outside, pause: 10, position: 60_000, play: 18, after: 0)
-        outside.read(28.5, 73_500)
-        outside.read(29.5, 77_500)  // 3 s ahead of 74.5 s
-        #expect(outside.flushes == [29.5])
-    }
-
-    @Test func aSeekLongAfterAFlushOrAPlayIsStillASeek() {
-        var flushed = Replay()
-        flushed.steady(0, 10, 50_000)
-        flushed.read(10, 90_000)
-        flushed.steady(11, 60, 91_000)
-        flushed.read(60, 142_500)  // 2.5 s ahead of 140 s
-        #expect(flushed.flushes == [10, 60])
-        var played = Replay()
-        played.steady(0, 10, 50_000)
-        hold(&played, pause: 10, position: 60_000, play: 18, after: 0)
-        played.steady(19.2, 60, 61_200)
-        played.read(60.2, 104_700)  // 2.5 s ahead of 102.2 s
-        #expect(played.flushes == [60.2])
-    }
-
-    // What flushes at once, and what forgets the Play and the flush (M4)
-
-    /// A flush a reading decided, and a reading 3 s ahead of where the next
-    /// one goes: the ordinary slack says seek, the widened bound does not.
-    private func afterAFlush(duration: Int64 = 0) -> Replay {
+    /// A jump of the guest's position: no reading turns it into a flush.
+    private func afterAJump(duration: Int64 = 0) -> Replay {
         var r = Replay()
         r.steady(0, 10, 50_000, duration: duration)
         r.read(10, 90_000, duration: duration)
         return r
     }
 
-    @Test func aSkipOrSeekTheHostSendsFlushesAtOnceAndForgets() {
+    @Test func aSkipOrSeekTheHostSendsFlushesAtOnceEachTime() {
         for op: AndroidMediaOp in [.next, .previous, .fastForward, .rewind, .seek(positionMs: 120_000)] {
-            var flushed = afterAFlush()
-            flushed.sent(op, at: 12)
-            flushed.read(13, 96_000)
-            #expect(flushed.flushes == [10, 12, 13], "\(op) after a flush")
+            var jumped = afterAJump()
+            jumped.sent(op, at: 12)
+            jumped.read(13, 96_000)
+            #expect(jumped.flushes == [12], "\(op) after a jump")
             var played = Replay()
             played.steady(0, 10, 50_000)
             hold(&played, pause: 10, position: 60_000, play: 18, after: 0)
             played.sent(op, at: 20)
             played.read(21, 69_000)
-            #expect(played.flushes == [20, 21], "\(op) after a Play")
+            #expect(played.flushes == [20], "\(op) after a Play")
+            var twice = Replay()
+            twice.sent(op, at: 1)
+            twice.sent(op, at: 2)
+            #expect(twice.flushes == [1, 2], "\(op) twice")
         }
     }
 
-    @Test func aTrackChangeInTheMiddleOfATrackFlushesAtOnceAndForgets() {
-        var r = afterAFlush(duration: 200_000)
+    @Test func aTrackChangeInTheMiddleOfATrackFlushesAtOnce() {
+        var r = afterAJump(duration: 200_000)
         r.read(12, 30_000, title: "B", duration: 200_000)
         r.read(13, 34_000, title: "B", duration: 200_000)
-        #expect(r.flushes == [10, 12, 13])
+        #expect(r.flushes == [12])
     }
 
-    @Test func anotherApplicationsSessionFlushesAtOnceAndForgets() {
-        var r = afterAFlush()
+    @Test func anotherApplicationsSessionFlushesAtOnce() {
+        var r = afterAJump()
         r.read(12, 10_000, package: "com.example.other")
         r.read(13, 14_000, package: "com.example.other")
-        #expect(r.flushes == [10, 12, 13])
+        #expect(r.flushes == [12])
     }
 
-    @Test func aSessionThatIsGoneForgets() {
-        var r = afterAFlush()
+    @Test func aSessionThatIsGoneInTheMiddleOfATrackFlushesAtOnce() {
+        var r = afterAJump(duration: 200_000)
         r.gone(at: 12, keeping: true)
-        r.read(13, 96_000)
-        #expect(r.flushes == [10, 12, 13])
+        r.read(13, 96_000, duration: 200_000)
+        #expect(r.flushes == [12])
     }
 
-    @Test func aDiscardForgetsHeldOrNot() {
-        var unheld = afterAFlush()
+    @Test func aDiscardFlushesWhatIsHeldAndOnlyThat() {
+        var unheld = afterAJump()
         unheld.discard(at: 12)
         unheld.read(13, 96_000)
-        #expect(unheld.flushes == [10, 13])
-        var held = afterAFlush()
+        #expect(unheld.flushes == [])
+        var held = afterAJump()
         held.sent(.pause, at: 11)
         held.paused(11.2, 91_000)
         held.discard(at: 12)
         held.read(13, 94_000)
-        #expect(held.flushes == [10, 12, 13])
+        #expect(held.flushes == [12])
     }
 
-    @Test func aStopThatPlaysOutForgets() {
-        var r = afterAFlush()
-        r.sent(.stop, at: 12)
-        r.read(13, 96_000)
-        #expect(r.flushes == [10, 13])
+    @Test func aStopFlushesWhatIsHeldAndPlaysOutWhatIsNot() {
+        var playing = afterAJump()
+        playing.sent(.stop, at: 12)
+        playing.read(13, 96_000)
+        #expect(playing.flushes == [])
+        var held = afterAJump()
+        held.sent(.pause, at: 11)
+        held.paused(11.2, 91_000)
+        held.sent(.stop, at: 12)
+        #expect(held.flushes == [12])
     }
 
-    @Test func theEndOfTheRunForgets() {
-        var r = afterAFlush()
-        r.runEnded(at: 12)
-        r.read(13, 96_000)
-        #expect(r.flushes == [10, 13])
+    @Test func theEndOfTheRunFlushesWhatIsHeldAndOnlyThat() {
+        var unheld = afterAJump()
+        unheld.runEnded(at: 12)
+        unheld.read(13, 96_000)
+        #expect(unheld.flushes == [])
+        var held = afterAJump()
+        held.sent(.pause, at: 11)
+        held.paused(11.2, 91_000)
+        held.runEnded(at: 12)
+        #expect(held.flushes == [12])
     }
 
-    // The shapes of the image before it (a paused reading that creeps, a head that stays) and the rows of the earlier design
+    // The shapes the guest's readings take around a hold
 
     /// The paused session creeps toward the paused head while the output
     /// holds, the Play reads that head (3 s ahead of the sound), and the
@@ -1023,18 +1008,111 @@ struct MediaCushionPlanTests {
         #expect(r.flushes == [])
     }
 
-    @Test func aSeekTheHostSentAfterAPlayFlushesAndItsConfirmationToo() {
+    // The readings that stand around a hold the plan has no clock for
+
+    @Test func aSessionThatPausedItselfAndPlaysAgainResumesWithNoFlush() {
+        // An unattended call or route interruption: the session pauses at 60 s
+        // and its first playing reading is the head, 3 s on, with no Play sent.
+        var r = Replay()
+        r.steady(0, 10, 50_000)
+        r.paused(10.2, 60_000)
+        #expect(r.plan.held)
+        r.read(18.2, 63_200)
+        #expect(!r.plan.held)
+        r.steady(23.2, 40, 65_200, step: 5)
+        #expect(r.flushes == [])
+        // The same where the first playing reading is far from the paused one.
+        var far = Replay()
+        far.steady(0, 10, 50_000)
+        far.paused(10.2, 60_000)
+        far.read(18.2, 120_000)
+        #expect(!far.plan.held)
+        #expect(far.flushes == [])
+    }
+
+    @Test func aStillPlayingFrameBetweenThePauseAndItsAnswerFlushesNothing() {
+        // The Pause at 60 s at t=1, a fresh metadata frame that still plays at
+        // 1.25 s reading 60 s, and the paused acknowledgement at 3.5 s saying
+        // 60 s as well.
+        var r = Replay()
+        r.steady(0, 1, 59_000)
+        r.sent(.pause, at: 1)
+        r.read(1.25, 60_000)
+        r.paused(3.5, 60_000)
+        r.sent(.play, at: 8)
+        r.read(8.2, 63_200)
+        r.steady(13.2, 30, 65_200, step: 5)
+        #expect(r.flushes == [])
+    }
+
+    @Test func aSecondHoldBeforeAnyPausedFrameLeavesTheEarlierHeadAlone() {
+        // The Play at 10, the head at 63.2 s, then a Pause and a Play half a
+        // second apart with no paused frame, and the same head again.
+        var r = Replay()
+        r.steady(0, 5, 55_000)
+        r.sent(.pause, at: 5)
+        r.paused(5.2, 60_000)
+        r.sent(.play, at: 10)
+        r.read(10.25, 63_200)
+        r.sent(.pause, at: 12)
+        r.sent(.play, at: 12.5)
+        r.read(12.75, 63_200)
+        r.steady(17.75, 40, 66_200, step: 5)
+        #expect(r.flushes == [])
+        // A second hold acknowledged at 66 s, and a guest rewind of 3 s 44 s
+        // later.
+        var again = Replay()
+        again.steady(0, 5, 55_000)
+        again.sent(.pause, at: 5)
+        again.paused(5.2, 60_000)
+        again.sent(.play, at: 10)
+        again.read(10.25, 63_200)
+        again.sent(.pause, at: 12)
+        again.paused(12.2, 66_000)
+        again.sent(.play, at: 14)
+        again.read(14.2, 66_000)
+        again.steady(19.2, 58, 70_000, step: 5)
+        again.read(58.2, 107_000)
+        #expect(again.flushes == [])
+    }
+
+    @Test func twoPlayingFramesDeliveredAsOneNoticeFlushNothing() {
+        // The Play from 60 s, the head frame (63.2 s) and the honest progress
+        // that follows it coalesced into the one reading the plan sees, 5.25 s
+        // after the Play at 1x and 2.85 s after it at 2x.
+        for (speed, after, position) in [(1.0, 5.25, Int64(64_840)), (2.0, 2.85, 64_880)] {
+            var r = Replay()
+            r.steady(0, 5, 55_000)
+            r.sent(.pause, at: 5)
+            r.paused(5.2, 60_000)
+            r.sent(.play, at: 10)
+            r.read(10 + after, position, speed: speed)
+            r.steady(10 + after + 5, 40, position + Int64(5_000 * speed), step: 5, speed: speed)
+            #expect(r.flushes == [], "\(speed)x")
+        }
+    }
+
+    @Test func aSeekTheHostSentFlushesOnceAndItsConfirmationNothing() {
         var r = Replay()
         hold(&r, pause: 10, position: 60_200, play: 18, head: 0, after: 0)
         r.sent(.seek(positionMs: 120_000), at: 20)
         r.read(21, 120_000)
         r.steady(22, 40, 121_000)
-        #expect(r.flushes == [20, 21])
+        #expect(r.flushes == [20])
+        // A cached paused frame between a seek of a held cushion and its
+        // confirmation.
+        var held = Replay()
+        held.steady(0, 10, 50_000)
+        held.sent(.pause, at: 10)
+        held.paused(10.2, 60_000)
+        held.sent(.seek(positionMs: 120_000), at: 12)
+        held.reread(13)
+        held.paused(14, 120_000)
+        #expect(held.flushes == [12])
     }
 
-    @Test func aUnheldDiscardThenAGuestSeekFlushesTwice() {
-        // A flush a reading decided, the mode that passes no media through,
-        // and a guest seek.
+    @Test func aDiscardOfWhatIsNotHeldThenAGuestSeekFlushNothing() {
+        // The mode that passes no media through, and a guest seek.
         var r = Replay()
         r.steady(0, 1, 10_000)
         r.read(1, 40_000)
@@ -1043,10 +1121,10 @@ struct MediaCushionPlanTests {
         r.steady(4, 7, 43_000)
         r.read(7, 90_000)
         r.steady(8, 12, 91_000)
-        #expect(r.flushes == [1, 7])
+        #expect(r.flushes == [])
     }
 
-    @Test func aSkipTheHostSendsAndItsConfirmationInsideTheJumpOfAFlushFlushThreeTimes() {
+    @Test func aSkipTheHostSendsAndItsMidTrackConfirmationFlushTwice() {
         var r = Replay()
         r.steady(0, 1, 10_000)
         r.read(1, 40_000, duration: 200_000)
@@ -1054,7 +1132,7 @@ struct MediaCushionPlanTests {
         r.sent(.next, at: 4)
         r.read(5, 30_000, title: "B", duration: 200_000)
         r.steady(6, 10, 31_000, title: "B", duration: 200_000)
-        #expect(r.flushes == [1, 4, 5])
+        #expect(r.flushes == [4, 5])
     }
 
     @Test func aTrackChangeInTheMiddleFlushesButANaturalOneDoesNot() {
@@ -1202,13 +1280,13 @@ struct MediaCushionMachineTests {
         #expect(cushions(effects) == [.resume])
     }
 
-    @Test func aSkipFromTheLockScreenAndASeekTheSessionReportsFlushTwice() {
+    @Test func aSkipFromTheLockScreenFlushesAndASeekTheSessionReportsFlushesNothing() {
         var (machine, env) = machine(depth: 3_000)
         let run = machine.runGeneration
         _ = machine.handle(.mediaSession(session(), uptimeMs: 100_000, guestRun: run), env: env, at: 1)
         #expect(cushions(machine.handle(.remote(.nextTrack), env: env, at: 2)) == [.flush])
         let sought = session(position: 150_000, updated: 102_000)
-        #expect(cushions(machine.handle(.mediaSession(sought, uptimeMs: 102_000, guestRun: run), env: env, at: 2.2)) == [.flush])
+        #expect(cushions(machine.handle(.mediaSession(sought, uptimeMs: 102_000, guestRun: run), env: env, at: 2.2)).isEmpty)
     }
 
     @Test func aCommandTheSessionDoesNotOfferFlushesNothing() {
@@ -1252,20 +1330,20 @@ struct MediaCushionMachineTests {
         #expect(!machine.cushion.held)
     }
 
-    @Test func switchingTheMediaOffForgetsTheFlushOfSoundThatIsNotHeld() {
+    @Test func switchingTheMediaOffAndOnAroundASeekFlushesNothing() {
         var (machine, env) = machine(depth: 3_000)
         let run = machine.runGeneration
         _ = machine.handle(.mediaSession(session(), uptimeMs: 100_000, guestRun: run), env: env, at: 1)
         let sought = session(position: 150_000, updated: 102_000)
-        #expect(cushions(machine.handle(.mediaSession(sought, uptimeMs: 102_000, guestRun: run), env: env, at: 2.2)) == [.flush])
+        #expect(cushions(machine.handle(.mediaSession(sought, uptimeMs: 102_000, guestRun: run), env: env, at: 2.2)).isEmpty)
         // The mode that passes no media through, and back: nothing is held,
-        // and a reading 3 s ahead of where the last one went is a seek again.
+        // and another jump of the position is still no flush.
         env.mode = .pause
         #expect(cushions(machine.handle(.modeChanged, env: env, at: 3)).isEmpty)
         env.mode = .media
         _ = machine.handle(.modeChanged, env: env, at: 4)
-        let ahead = session(position: 156_000, updated: 105_000)
-        #expect(cushions(machine.handle(.mediaSession(ahead, uptimeMs: 105_000, guestRun: run), env: env, at: 5)) == [.flush])
+        let ahead = session(position: 200_000, updated: 105_000)
+        #expect(cushions(machine.handle(.mediaSession(ahead, uptimeMs: 105_000, guestRun: run), env: env, at: 5)).isEmpty)
     }
 
     /// The frames of the media bridge as the host applies them (no Android
@@ -1284,7 +1362,7 @@ struct MediaCushionMachineTests {
 
     private enum BridgeProbeError: Error { case unreadable }
 
-    @Test func aSeekOnTheShippingBridgeFlushesAndANewLengthDoesNot() throws {
+    @Test func aSeekOnTheShippingBridgeAndANewLengthFlushNothing() throws {
         var (machine, env) = machine(depth: 3_000)
         let run = machine.runGeneration
         var bridge = MediaBridgeModel()
@@ -1292,10 +1370,9 @@ struct MediaCushionMachineTests {
         _ = machine.handle(.mediaSession(first, uptimeMs: nil, guestRun: run), env: env, at: 1)
         let sought = try bridgeSession(&bridge, 2, position: 150_000, at: 3)
         #expect(sought.updatedMs == 0, "the bridge states no Android clock")
-        #expect(cushions(machine.handle(.mediaSession(sought, uptimeMs: nil, guestRun: run), env: env, at: 3)) == [.flush])
+        #expect(cushions(machine.handle(.mediaSession(sought, uptimeMs: nil, guestRun: run), env: env, at: 3)).isEmpty)
         let longer = try bridgeSession(&bridge, 3, position: 152_000, duration: 241_000, at: 5)
-        #expect(cushions(machine.handle(.mediaSession(longer, uptimeMs: nil, guestRun: run), env: env, at: 5)).isEmpty,
-            "a new length is no seek")
+        #expect(cushions(machine.handle(.mediaSession(longer, uptimeMs: nil, guestRun: run), env: env, at: 5)).isEmpty)
     }
 
     @Test func twoQuickTogglesAskTheGuestAndTheCushionTheSameThings() throws {

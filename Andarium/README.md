@@ -902,31 +902,17 @@ channel reads at most once
   of the guest (a person's command, a Toggle or a queued command: one decision)
   and the guest's own session decide what it does. A Pause holds it at once, a
   Play resumes it, and a session that pauses, at any point of a track, holds it
-  and one that plays again resumes it. A skip, a seek (the guest's own too, read
-  by the host's clock where the media bridge states none of Android's),
-  another application's session, a track change and a session that is gone
-  before its track ended flush it; a new length of the track, a track that
-  played to its end (reported within the depth and 2 s of its end by the host's
-  clock) and a change of names of a track of no known length (also when its
-  position starts over) flush nothing, and
-  the end of a track excuses a transition to the next one, not a jump within
-  it, except the jump back to its start from inside its tail (a track that
-  repeats). The first reading after a Play is the playback head, which counts
-  the sound the cushion held, and a flush a reading decides drops sound the
-  guest counted as written, so the next reading jumps by as much; the rule
-  relies on the guest's audio counting only the frames it wrote, which keeps
-  a paused position still. A reading is a seek when it is more than 1.5 s from
-  where the reading before it was going, and more than the depth and 1.5 s from
-  it when that reading was first seen within 2 x (depth + 2 s) of the last Play
-  (ahead only if it was seen before the Play: a rewind is a seek) or of the
-  last flush a reading decided (either way); a cached reread of a frame moves
-  no time. A paused reading while the output holds is judged against the
-  playing reading carried on only up to the hold, and a session that is
-  buffering or connecting stands still. A skip, a seek or a fast forward the
-  host sent, a track change in the middle of a track and another session flush
-  whatever the times; those, a stop, a session that is gone, a discard (held
-  or not), the end of the run and the mode that stops passing media through
-  forget the Play and the flush.
+  and one that plays again resumes it. A skip, a seek, a fast forward or a
+  rewind the host sends flushes it at once, once: what the guest reports of it
+  later flushes nothing more. Another application's session, a track change in
+  the middle of a track and a session that is gone before its track ended
+  flush it; a new length of the track, a track that played to its end
+  (reported within the depth and 2 s of its end by the host's clock) and a
+  change of names of a track of no known length flush nothing. A position the
+  guest reports never flushes it: the guest counts sound it could not give the
+  held output, and sound a flush dropped, as written, so no position tells a
+  seek from that, and a seek made inside the Android app plays up to the depth
+  of the sound the cushion held first.
   A stop of a playing session plays its sound out, through the session's
   stopped reading and its removal (the stop is for that session, and another
   one ends it), and sound held for a pause is dropped, as it
