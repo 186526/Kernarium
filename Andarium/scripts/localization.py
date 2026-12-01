@@ -24,7 +24,8 @@ text is the key. The strings live in:
 `check` fails on anything a person would see as a defect in a translation: a
 key with no value, or a value that is not marked translated, in a language; a
 stale key; a format specifier or plural category that does not fit the source
-or the language; an unescaped `%`; a Google name, but for the notice that
+or the language; an unescaped `%` (in the What's New table, whose notes are
+shown as written, an escaped one instead); a Google name, but for the notice that
 Android has no Google apps, which names Google and Google Play services (below);
 a leaf (a plural form and an Info.plist value included) left as one of the
 English forms of its key, or
@@ -105,6 +106,9 @@ ENGLISH_ONLY = "Andarium/Localization/english-only.json"
 # The release notes the What's New table holds.
 WHATS_NEW = "Andarium/Andarium/Shared/WhatsNew.json"
 PROJECT = "Andarium/Andarium.xcodeproj/project.xcproj"
+# The tables whose texts are looked up by their text and shown as written, never formatted: a `%` in
+# them is a percent sign, `%%` would be shown as two, and nothing in them is a format specifier.
+UNFORMATTED_TABLES = ("WhatsNew",)
 # The target of the application: its settings name the permission texts.
 APPLICATION_TARGET = "Andarium"
 
@@ -279,15 +283,18 @@ def has_words(text: str) -> bool:
 
 def check_value(tag: str, language: str, key: str, source: str, forms: list[str], category: str | None,
                 value: str, allowed_identical: set[str], used_identical: set[str], problems: Problems,
-                notice: bool = False) -> None:
+                notice: bool = False, unformatted: bool = False) -> None:
     if category is not None and category not in PLURAL_CATEGORIES[language]:
         problems.add(tag, f"uses the plural category {category!r}, which {language} does not have")
     if names_google(value, notice):
         problems.add(tag, "names a Google product; no string of Andarium does")
-    problem = format_problem(source, value)
+    problem = None if unformatted else format_problem(source, value)
     if problem:
         problems.add(tag, problem)
-    if lone_percent(value):
+    if unformatted:
+        if "%%" in value:
+            problems.add(tag, "has `%%` in a table that is shown as written; write `%`")
+    elif lone_percent(value):
         problems.add(tag, "has a `%` that is not a format specifier; write `%%`")
     for term in RETIRED_TERMS[language]:
         if term in value:
@@ -322,12 +329,16 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
     allowed_identical = {entry["key"] for entry in english_only.get("identical", []) if entry.get("catalog") == name}
     used_identical: set[str] = set()
     keys = set(catalog.get("strings", {}))
+    unformatted = name in UNFORMATTED_TABLES
     for key, entry in catalog.get("strings", {}).items():
         label = f"{where}: {key!r}"
         notice = key in GOOGLE_NOTICE_KEYS.get(name, ())
         if names_google(key, notice):
             problems.add(label, "names a Google product; no string of Andarium does")
-        if lone_percent(key):
+        if unformatted:
+            if "%%" in key:
+                problems.add(label, "has `%%` in a table that is shown as written; write `%`")
+        elif lone_percent(key):
             problems.add(label, "has a `%` that is not a format specifier; write `%%`")
         if entry.get("extractionState") == "stale":
             problems.add(label, "is stale: no code uses it")
@@ -345,7 +356,7 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
                 if category is not None and category not in PLURAL_CATEGORIES[SOURCE_LANGUAGE]:
                     problems.add(label, f"English has the plural category {category!r}, which English does not use")
                 problem = format_problem(key, unit.get("value", ""))
-                if problem and SPECIFIER.search(key):
+                if problem and SPECIFIER.search(key) and not unformatted:
                     problems.add(f"{label} (en{place})", problem)
         source = source_text(key, english)
         forms = english_forms(key, english)
@@ -366,7 +377,7 @@ def check_catalog(name: str, path: pathlib.Path, english_only: dict, problems: P
                     problems.add(tag, "is empty")
                     continue
                 check_value(tag, language, key, source, forms, category, value, allowed_identical, used_identical, problems,
-                            notice)
+                            notice, unformatted)
             cases = plural_cases(localization)
             if cases and "other" not in cases:
                 problems.add(f"{label} ({language})", "has plural variations without 'other'")

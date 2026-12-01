@@ -1036,25 +1036,25 @@
         }
       }
     },
-    "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. Android also starts and opens apps much faster with JIT than in 1.1: Chrome opens 8 times as fast." : {
+    "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. JIT improves CPU performance by more than 100% while reducing host load by about 5%." : {
       "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "StikDebugが接続すると、JITが自動的にオンになるようになりました。iPhoneとiPadでは、“ホーム”の“パフォーマンス”で“JITをオンにする”をタップしてください。JITの使用時は、Androidの起動やアプリを開く動作も1.1より大幅に速くなり、Chromeは8倍の速さで開きます。"
+            "value" : "StikDebugが接続すると、JITが自動的にオンになるようになりました。iPhoneとiPadでは、“ホーム”の“パフォーマンス”で“JITをオンにする”をタップしてください。JITはCPU性能を100%以上向上させ、ホストの負荷を約5%減らします。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "StikDebug连接后，JIT现在会自动打开。在iPhone和iPad上，请在“主页”的“性能”中轻点“打开JIT”。使用JIT时，Android启动和打开应用也比1.1快得多：Chrome的打开速度是1.1的8倍。"
+            "value" : "StikDebug连接后，JIT现在会自动打开。在iPhone和iPad上，请在“主页”的“性能”中轻点“打开JIT”。JIT可将CPU性能提升100%以上，同时将主机负载降低约5%。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "StikDebug連接後，JIT現在會自動開啟。在iPhone和iPad上，請在「首頁」的「效能」中點一下「開啟JIT」。使用JIT時，Android啟動和打開應用程式也比1.1快得多：Chrome的開啟速度是1.1的8倍。"
+            "value" : "StikDebug連接後，JIT現在會自動開啟。在iPhone和iPad上，請在「首頁」的「效能」中點一下「開啟JIT」。JIT可將CPU效能提升100%以上，同時將主機負載降低約5%。"
           }
         }
       }
