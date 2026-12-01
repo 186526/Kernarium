@@ -82,7 +82,7 @@ struct HomePerformanceTests {
     private var refreshLabel: String { "\(footnote), 120 Hz" }
 
     /// The sentence under JIT's status, as the owner worded it.
-    private let jitNote = "JIT is experimental and currently slower than running without it."
+    private let jitNote = "JIT is experimental: faster at heavy work, but apps may start more slowly."
     /// Whether a label belongs to a group the translated libraries once had.
     private func isAot(_ label: String) -> Bool {
         label.hasPrefix("AOT") || label.contains("Translated system libraries")

@@ -1134,7 +1134,7 @@ channel reads at most once
   Hz mode, and never on a Mac or Vision Pro; Settings has no row of it,
   because Home, which shows only while no guest runs, is where the guest's
   configuration is. The section is one heading over a group for each setting
-  that has an explanation (120 Hz, AOT, then JIT's status), each a panel with
+  that has an explanation (120 Hz, then JIT's status), each a panel with
   its note beneath it where it has one, closer together than two sections are;
   JIT's note, that it is experimental, is there in every state of the status.
   The
