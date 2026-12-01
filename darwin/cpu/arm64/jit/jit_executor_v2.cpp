@@ -484,7 +484,8 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 
 [[nodiscard]] Event JitExecutor::Implementation::enter_v2_unit(
     CpuState &cpu, CompiledBlock &block, unsigned long generation,
-    std::uint64_t code_changes, bool one_block, std::size_t &executed) {
+    std::uint64_t code_changes, bool one_block, bool tracked,
+    std::size_t &executed) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   count_dispatch();
   ++cache_validation_diagnostics_.v2_dispatches;
@@ -530,7 +531,7 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
 #endif
   /* The AOT step never chains and runs only what the unit holds. */
   const auto result = v2::enter(cpu, tlb_, *v2_context_, code,
-                                block.instruction_count, one_block);
+                                block.instruction_count, one_block, tracked);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   counting = nullptr;
   refill_observer = nullptr;
@@ -671,22 +672,27 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   v2_prepare_entry(cpu, generation, code_changes, block_key, block);
   Event event{};
   bool tracked_unavailable = false;
-  /* Every dispatch holds the publication, so a unit with no store of its own
-   * may be linked to one with stores, and the stores of a chain are always
-   * inside it. */
+  bool store_free_tracked = false;
+#if UML_JIT_MEASUREMENT
+  bool held_store = false;
+#endif
+  /* Every dispatch that may run a store holds the publication, so a unit
+   * with no store of its own may be linked to one with stores, and the stores
+   * of a chain are always inside it. */
   {
     JitBlockPublication publication{store_participant_,
                                     *cells.store_participant};
     if (!publication.needs_tracking()) {
       event = enter_v2_unit(cpu, block, generation, code_changes, one_block,
-                            executed);
+                            false, executed);
     } else if (block.direct_memory_write_mask == 0) {
-      /* A reservation is held: the stores of what this unit would link to
-       * must be tracked, so the unit runs alone and the next dispatch
-       * decides, as the AOT step does. */
-      event = enter_v2_unit(cpu, block, generation, code_changes, true,
-                            executed);
+      /* A reservation is held: the stores of the units this one links to
+       * would have to be tracked. It runs below. */
+      store_free_tracked = true;
     } else {
+#if UML_JIT_MEASUREMENT
+      held_store = true;
+#endif
       const auto tracked = tracked_store_function_v2(block, memory);
       if (tracked == nullptr)
         tracked_unavailable = true;
@@ -694,6 +700,23 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
         event = enter_v2_tracked(cpu, block, tracked, executed);
     }
   }
+  /* The unit has no store, and the tracked budget fails the charge of every
+   * unit with one that a link or an indirect hit would enter, which leaves
+   * before it ran anything, for the next dispatch to run tracked. Nothing
+   * this dispatch runs stores, so it holds no publication, as a legacy block
+   * with no store holds none, and chains as such a block does. */
+  if (store_free_tracked)
+    event = enter_v2_unit(cpu, block, generation, code_changes, one_block,
+                          !one_block, executed);
+#if UML_JIT_MEASUREMENT
+  if (store_free_tracked) {
+    ++measurement_.v2_held_free_dispatches;
+    measurement_.v2_held_free_retired += executed;
+  } else if (held_store && !tracked_unavailable) {
+    ++measurement_.v2_held_store_dispatches;
+    measurement_.v2_held_store_retired += executed;
+  }
+#endif
   if (!tracked_unavailable) {
     /* An atomic whose fast path declined runs here, once the publication
      * has ended: the helper takes the reservation gate. */

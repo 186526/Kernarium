@@ -722,32 +722,26 @@ extension View {
 
 /// Performance: what the guest runs with, in one section under one heading,
 /// as groups top to bottom, each a panel with its note beneath: "120 Hz" where
-/// the screen can show it (`AppModel.highRefreshOffered`), then AOT
-/// (`TranslatedLibrariesRow`) in a build that carries the translated-code
-/// framework (`AppModel.translatedLibrariesAvailable`), then JIT's status where
-/// a build can have it (`AppModel.jitAvailable`). The heading is drawn once,
-/// above the first group that is drawn, and a group that is not offered leaves
-/// out its note with it; none offered draws nothing. The groups are closer
-/// together than two sections are. JIT is a status, not a switch: it turns on
-/// by itself when a debugger the person attached prepares it
+/// the screen can show it (`AppModel.highRefreshOffered`), then JIT's status
+/// where a build can have it (`AppModel.jitAvailable`). The heading is drawn
+/// once, above the first group that is drawn, and a group that is not offered
+/// leaves out its note with it; none offered draws nothing. The groups are
+/// closer together than two sections are. JIT is a status, not a switch: it
+/// turns on by itself when a debugger the person attached prepares it
 /// (`JitStatusGroup`), and where StikDebug can be opened its panel has the
 /// control that asks StikDebug to attach (`AppModel.jitTurnOnOffered`); its note
-/// says that JIT is experimental, in every state.
+/// says that JIT is experimental, in every state. AOT has no group: the
+/// translated libraries are always on.
 struct HomePerformanceSection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if model.guest != nil,
-            model.highRefreshOffered || model.translatedLibrariesAvailable || model.jitAvailable
-        {
+        if model.guest != nil, model.highRefreshOffered || model.jitAvailable {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Performance").homeSectionHeading()
                 VStack(alignment: .leading, spacing: Self.groupSpacing) {
                     if model.highRefreshOffered {
                         HomeGroup { HighRefreshRow() } footer: { HighRefreshNote() }
-                    }
-                    if model.translatedLibrariesAvailable {
-                        HomeGroup { TranslatedLibrariesRow() } footer: { TranslatedLibrariesNote() }
                     }
                     if model.jitAvailable {
                         JitStatusGroup(

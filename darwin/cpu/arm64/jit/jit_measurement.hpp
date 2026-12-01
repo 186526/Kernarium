@@ -56,6 +56,14 @@ namespace uml::cpu::arm64 {
   X(v2_link_refusals_other)                                                    \
   X(v2_indirect_misses)                                                        \
   X(v2_guard_exits)                                                            \
+  /* v2 under a held reservation (the dispatch's publication tracks stores):  \
+   * the dispatches that began at a unit without stores, which chain or run   \
+   * alone, and at a unit with stores, which runs as the legacy tracked       \
+   * variant, and the guest instructions each retired. */                     \
+  X(v2_held_free_dispatches)                                                   \
+  X(v2_held_free_retired)                                                      \
+  X(v2_held_store_dispatches)                                                  \
+  X(v2_held_store_retired)                                                     \
   /* Recycled caches, by the table that was full: every clear_cache, the      \
    * code arena, the legacy link tables, v2's table of units and of links. */ \
   X(cache_clears)                                                              \

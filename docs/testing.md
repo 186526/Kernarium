@@ -709,17 +709,18 @@ radio).
 `HomeMenuTests` (Home's toolbar menu) exist with Send feedback, and
 `HomePlainInfoTests` (the plain Info button) only without it
 ([Home toolbar menu](../Andarium/README.md#home-toolbar-menu)).
-`TranslatedLibrariesRowTests` and `TranslatedLibrariesUITests` (of
-`AndariumPreviewUITests`) check Home's AOT row: there only in a build that
-carries the translated-code framework, above JIT in the same section, on by
-default and the person's choice, working the same while the next start runs on
-JIT, and what a start states to the runtime; `TranslatedLibrariesTests`
-(`AndariumCoreTests`) the preference, the start decision and the start record
-the bug report carries, with its engine line and the earlier layout it still
-reads. `HomePerformanceTests` pin the order of Home's Performance section
-(120 Hz, AOT, JIT) and JIT's note beneath the status in each of its states.
-`LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that
-states the row for a run.
+`TranslatedLibrariesStartTests` check that Home has no control for the
+translated libraries in a build that carries them, and what a start states to
+the runtime (the libraries on for every start, kept out only by an automation
+launch); `PerformanceUITests` (of `AndariumPreviewUITests`) check Home's
+Performance section in the preview (120 Hz above JIT's status and its note, one
+heading, no AOT control); `TranslatedLibrariesTests` (`AndariumCoreTests`) the
+start decision and the start record the bug report carries, with its engine
+line and the earlier layout it still reads. `HomePerformanceTests` pin the
+order of Home's Performance section (120 Hz, JIT) and JIT's note beneath the
+status in each of its states, with or without the libraries in the build.
+`LaunchEnvironmentTests` holds `ANDARIUM_AOT`, the harness setting that keeps
+the libraries out of a run (`0`).
 The two background modes are offered unless `ANDARIUM_BACKGROUND_MODES=off`
 (`BackgroundModeAvailability`) turns them off: the rows of the modes run with
 the default, and the rows of the modes off give the setting (the Preview takes

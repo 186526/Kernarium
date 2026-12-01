@@ -1134,7 +1134,7 @@ channel reads at most once
   Hz mode, and never on a Mac or Vision Pro; Settings has no row of it,
   because Home, which shows only while no guest runs, is where the guest's
   configuration is. The section is one heading over a group for each setting
-  that has an explanation (120 Hz, AOT, then JIT's status), each a panel with
+  that has an explanation (120 Hz, then JIT's status), each a panel with
   its note beneath it where it has one, closer together than two sections are;
   JIT's note, that it is experimental, is there in every state of the status.
   The
@@ -1603,8 +1603,8 @@ channel reads at most once
   `home-background-mac-picture`, `settings-background-pause`,
   `settings-background-media` and `settings-background-picture` show it.
 - **JIT.** A build on an iPhone or an iPad has a JIT status as the last group
-  of Home's Performance section, below AOT, drawn only once a virtual machine
-  exists and never on the Simulator, a Mac or a Vision Pro; there is no switch
+  of Home's Performance section, below 120 Hz where that is offered, drawn only
+  once a virtual machine exists and never on the Simulator, a Mac or a Vision Pro; there is no switch
   (`JitStatus`, one value, with the row in `Shared/JitStatusRow.swift`). An iOS
   device gives the JIT its executable memory only through a debugger attached to
   the process ([`docs/architecture.md`](../docs/architecture.md#executable-code)):
@@ -1670,20 +1670,19 @@ channel reads at most once
 - **AOT.** Android's system libraries and boot image run from machine code
   translated ahead of time
   ([`docs/architecture.md`](../docs/architecture.md#ahead-of-time-code)). A
-  build that embeds `UmlArm64Aot.framework` (what Acknowledgements reads) has an
-  AOT group in Home's Performance section, below the 120 Hz group and above
-  JIT's: a
-  switch, on by default and kept for the install
-  (`TranslatedLibrariesPreference`), with the note beneath its panel; a fresh
-  install and an update start on, and a harness launch starts on and keeps
-  nothing. The choice is read at each start. Off, the boot request keeps the
-  release out of the launch (`android_aot_disabled`,
-  [Kernarium](../Kernarium/README.md#automation-runs)) and Android runs on
-  the engine alone, as in a build without the framework; a running Android is
-  not changed. The row works the same on the JIT and on gadgets: both engines
-  run the translated code, and the AOT switch turns it off in both. A harness
-  launch starts on, and `ANDARIUM_AOT` (`1` or `0`) states the row for the
-  run, which keeps nothing. Each start writes what it chose, and the engine it
+  build that embeds `UmlArm64Aot.framework` (what Acknowledgements reads) starts
+  every Android with it, on the JIT and on gadgets alike, and Home has no
+  control for it. The boot request states the release to the emulator, which
+  enters the component for the release it was made from
+  (`TranslatedLibrariesStart`); the notices of the translated libraries are the
+  page "Translated system libraries" under the Android Open Source Project in
+  Acknowledgements. Only a harness launch keeps it out of a run:
+  `ANDARIUM_AOT=0` makes the boot request keep the release out of the launch
+  (`android_aot_disabled`,
+  [Kernarium](../Kernarium/README.md#automation-runs)), and Android runs on the
+  engine alone, as in a build without the framework. The value an earlier
+  version stored for its switch (`andarium.translatedLibraries`) is not read
+  and stays where it is. Each start writes what it chose, and the engine it
   ran on, beside the session record (`start.txt`, `StartRecord`), kept with
   it at the next launch, and a bug report carries both as
   `andarium/start-current.txt` and `andarium/start-previous.txt`:
@@ -2231,8 +2230,9 @@ for iOS's thermal state in the Simulator and in automation; only `critical`
 reaches the guest as heat. `ANDARIUM_HEAT_LIMIT` (`1` or `0`) states
 Settings' "When hot" for the run: `0` tells the guest nothing of the heat.
 `ANDARIUM_HIGH_REFRESH` (`1` or `0`) states Home's "120 Hz" for the run.
-`ANDARIUM_AOT` (`1` or `0`) states Home's AOT row for the run, which keeps
-nothing; `run_ios_device_android.py` fails a run that states `1` when the
+`ANDARIUM_AOT=0` keeps the translated libraries (AOT) out of the run, whose
+start record then says `off`; `1` changes no start, and
+`run_ios_device_android.py` fails a run that states it when the
 console's `Darwin AOT:` line says the blob was not entered, at the guest's
 boot and again for the whole run, where every start needs a line of its own and
 a console that was truncated or replaced after the boot check fails the run. A UI test's probe session (`ANDARIUM_INPUT_PROBE`) that states the thermal state

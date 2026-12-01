@@ -2058,17 +2058,12 @@ void a_pair_over_half_a_slice_completes_in_two_attempts(
  * a two-carrier case that every backend needs the renewal for, `first` being
  * the budget of the slice the task entered the pair in: without the renewal
  * the retry starts in a depleted slice, and the tail after its end is charged
- * as rewritten code charges it. `control` is false for a case that only the
- * legacy backend fails without the renewal: the default backend runs the
- * store-free units of an open reservation one dispatch at a time, so that
- * slice order reaches its store-exclusive at the third attempt either way.
- * The case keeps the renewal's assertions; the next one carries the control. */
+ * as rewritten code charges it. */
 struct CallCase final {
 	const char *name;
 	unsigned iterations;
 	std::size_t first;
 	bool alternate;
-	bool control{true};
 };
 
 void a_call_pair_completes_at_the_production_slice(const CallCase &c,
@@ -2098,7 +2093,7 @@ void a_call_pair_completes_at_the_production_slice(const CallCase &c,
 		    after.slices, after.renewals);
 	require(old.done && old.attempts == 1 && old.slices == 1,
 		"the control (a marked site) did not complete at once");
-	require(!c.control || !before.done || before.attempts > after.attempts,
+	require(!before.done || before.attempts > after.attempts,
 		"the case needs no renewal: it is no case");
 	const unsigned expected = c.alternate ? 3U : 2U;
 	require(after.done && after.attempts == expected &&
@@ -2437,8 +2432,7 @@ void production_slice_tests(unsigned long &generation, unsigned which)
 		     CallCase{"N=9200, a fresh slice", 9200, production_slice, false},
 		     CallCase{"N=14000, a fresh slice", 14000, production_slice, false},
 		     CallCase{"N=15000, a fresh slice", 15000, production_slice, false},
-		     CallCase{"N=9200, two carriers", 9200, production_slice, true,
-			      false},
+		     CallCase{"N=9200, two carriers", 9200, production_slice, true},
 		     CallCase{"N=14000, two carriers", 14000, production_slice, true},
 		     CallCase{"N=2800, first slice 12500", 2800, 12500, false},
 		     CallCase{"N=2800, first slice 14000", 2800, 14000, false},

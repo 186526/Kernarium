@@ -15,7 +15,7 @@
       {
         "id": "jit",
         "title": "JIT",
-        "text": "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. Android also starts and opens apps much faster with JIT than before.",
+        "text": "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. Android also starts and opens apps much faster with JIT than in 1.1: Chrome opens 8 times as fast.",
         "symbol": "bolt.fill"
       },
       {
@@ -70,7 +70,7 @@
       {
         "id": "aot",
         "title": "AOT",
-        "text": "Android’s system libraries now run from code translated ahead of time, so Android runs faster. It is on by default, in Performance on Home.",
+        "text": "Android’s system libraries now run from code translated ahead of time, so Android runs faster.",
         "symbol": "books.vertical.fill"
       },
       {

@@ -271,7 +271,9 @@ inline constexpr std::uint16_t no_word = 0xffff;
  * A unit under construction: the words of one translation of up to 64 guest
  * instructions and the fixups of its branches, with the shapes every unit
  * shares. A unit begins with its charge (`sub budget, budget, #length`, then
- * a test of the sign that leaves for the budget exit, and, in a unit that holds
+ * a test of the sign that leaves for the budget exit, which in a unit with a
+ * store also fails in a dispatch that must track stores (budget_sign_bit,
+ * v2_abi.hpp), and, in a unit that holds
  * SIMD&FP words, the test of what the dispatch set up), holds the lowering of
  * its guest instructions, and ends by leaving through ExitKind exits, each of
  * which adds back its refund, puts the guest PC to resume at in scratch0 and

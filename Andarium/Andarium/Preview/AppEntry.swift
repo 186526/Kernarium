@@ -176,8 +176,6 @@ struct AppEntry {
         "home-background-picture": "background",
         "home-background-mac": "background", "home-background-mac-picture": "background",
         "home-background-no-bridge": "background",
-        "home-aot": "performance", "home-aot-off": "performance", "home-aot-jit": "performance",
-        "home-aot-60hz": "performance",
     ]
 
     /// Where Settings scrolls to for a screen that shows a lower section.
@@ -258,10 +256,6 @@ struct AppEntry {
         model.fileBrowser = browser
         let freeze = !play
         model.jitAvailable = true
-        // The preview carries no translated-code framework, so Home has no AOT
-        // row unless a screen plays a build that does (`home-aot`,
-        // `home-aot-off`, `home-aot-jit`).
-        model.translatedLibrariesAvailable = screen.hasPrefix("home-aot")
         // The preview's image passes Android's media through only on the
         // screens of the Background section that say so: an image without the
         // media reader tool offers no Keep media playing
@@ -375,20 +369,12 @@ struct AppEntry {
         case "home-options", "home-display", "home-capabilities", "home-backup", "system-edit",
              "home-location-ask", "home-camera-ask", "home-performance", "home-performance-on":
             break
-        case "home-aot", "home-aot-60hz":
-            break
         case "home-background", "home-background-no-bridge", "home-background-mac", "home-background-mac-picture":
             break
         case "home-background-pause":
             model.guest?.background = .pause
         case "home-background-picture":
             model.guest?.background = .pictureInPicture
-        case "home-aot-off":
-            model.translatedLibrariesOn = false
-        case "home-aot-jit":
-            // JIT is active, so the next start runs on it; the AOT row is the
-            // same as with JIT off.
-            model.playJit(.active)
         case "home-jit-off":
             model.playJit(.off)
         case "home-jit-preparing":
