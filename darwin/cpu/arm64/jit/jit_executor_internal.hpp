@@ -561,6 +561,8 @@ private:
   /* diagnostics.before_v2_history_read and its argument. */
   void (*v2_before_history_read_)(void *){};
   void *v2_before_history_read_context_{};
+  void (*v2_on_refill_)(void *){};
+  void *v2_on_refill_context_{};
 #endif
   PendingIndirect pending_indirect_{};
   bool preempted_{};
@@ -577,6 +579,11 @@ private:
 #if UML_JIT_MEASUREMENT
   /* The counters of a phone measurement build (jit_measurement.hpp). */
   JitMeasurement measurement_{};
+  /* Where the last v2 run left with no link site and no indirect miss, and
+   * the flags it ran with: the next dispatch at that PC of a unit that needs
+   * more than those flags counts as a guard exit. */
+  std::uint64_t measured_exit_pc_{~std::uint64_t{0}};
+  std::uint64_t measured_exit_flags_{};
 #endif
 };
 

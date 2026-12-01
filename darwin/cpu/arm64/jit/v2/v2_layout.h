@@ -46,8 +46,11 @@
 #define UML_V2_CTX_TAG 32
 #define UML_V2_CTX_SITE 40
 #define UML_V2_CTX_INDIRECT 48
-/* The context's flags: the unit holds the guest's vector file in q0-q31. */
+/* The context's flags: the unit holds the guest's vector file in q0-q31, and
+ * (only with the vectors) the guest's FP environment is live in the host's
+ * FPCR. A unit that holds SIMD&FP words tests them at its entry. */
 #define UML_V2_FLAG_VECTORS 1
+#define UML_V2_FLAG_NATIVE_FP 2
 #define UML_V2_SITE_PC 0
 #define UML_V2_SITE_REFUND 8
 

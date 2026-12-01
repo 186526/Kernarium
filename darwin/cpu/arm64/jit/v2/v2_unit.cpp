@@ -24,6 +24,7 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
 	superblock_ = false;
 	fp_environment_ = false;
 	restores_entry_state_ = false;
+	entry_test_ = false;
 	pc_ = pc;
 	length_ = length;
 	tbi_ = tbi;
@@ -36,6 +37,19 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
 				   static_cast<unsigned>(length)));
 	/* The sign test leaves for the budget exit finish() places. */
 	emit(encode::test_bit_nonzero(host_budget, 63));
+}
+
+void UnitBuilder::reserve_entry_test() noexcept
+{
+	/* The test follows the charge, before any other word: a back-edge to
+	 * the first instruction lands after it, and the AOT step enters at it. */
+	if (failed_ || entry_test_ || count_ != charge_words) {
+		failed_ = true;
+		return;
+	}
+	entry_test_ = true;
+	for (unsigned word = 0; word < entry_test_words; ++word)
+		emit(encode::nop);
 }
 
 void UnitBuilder::emit(std::uint32_t word) noexcept
@@ -253,12 +267,36 @@ void UnitBuilder::finish() noexcept
 {
 	if (failed_)
 		return;
+	/* A unit that holds the vectors was given the words of its test. */
+	if (vectors_ && !entry_test_) {
+		failed_ = true;
+		return;
+	}
 	/* The charge's sign test (word 1) leaves for the exit that follows. */
 	const auto stub = count_;
 	if (!fixups_.add({.word = 1, .kind = FixupKind::test14, .external = false,
 			  .target = static_cast<std::uint32_t>(stub)})) {
 		failed_ = true;
 		return;
+	}
+	/* The entry test: a unit that computes in floating point needs the
+	 * native flag, which only a dispatch that set up the vectors sets, and
+	 * any other that holds vector words needs the vectors'. A dispatch that
+	 * set up less leaves as the charge does, before anything ran, and
+	 * the dispatcher enters the unit again with what it needs. The words a
+	 * unit that holds none keeps are the nops they were. */
+	if (entry_test_ && vectors_) {
+		const auto bit = fp_environment_ ? native_fp_flag_bit
+						 : vectors_flag_bit;
+		words_[charge_words] =
+			encode::load_w(scratch1, 31, UML_V2_SLOT_FLAGS);
+		words_[charge_words + 1] = encode::test_bit_zero_w(scratch1, bit);
+		if (!fixups_.add({.word = charge_words + 1,
+				  .kind = FixupKind::test14, .external = false,
+				  .target = static_cast<std::uint32_t>(stub)})) {
+			failed_ = true;
+			return;
+		}
 	}
 	exit(ExitKind::budget, 0);
 	/* The taken side of each conditional branch that is not the unit's last. */

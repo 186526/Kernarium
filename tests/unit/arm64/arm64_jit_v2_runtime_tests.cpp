@@ -488,8 +488,7 @@ void link_site(Fixture &fixture, const UnitAt &source, std::size_t word,
 		const auto id = table.add_unit({.key = unit.pc,
 						.entry = unit.code,
 						.code_bytes = unit.bytes,
-						.span_bytes = 4,
-						.needs = 0});
+						.span_bytes = 4});
 		require(id != v2::no_unit);
 		ids[is_source ? 0 : 1] = id;
 		table.activate(id, 0, 1);

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The executor with the v2 backend: which words it compiles and which it hands
- * to the legacy backend, and what a v2 block does in the cache and in the
- * arena. The executor with the legacy backend, the default, is the same
- * program run beside it: it compiles nothing with v2.
+ * The executor with the v2 backend, the default: which words it compiles and
+ * which it hands to the legacy backend, and what a v2 block does in the cache
+ * and in the arena. The executor with the legacy backend, a diagnostics
+ * switch, is the same program run beside it: it compiles nothing with v2.
  */
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
@@ -134,8 +134,8 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 
 /* Which backend an executor translates with is what it runs: the legacy
  * block is the three words, whose SVC ends the run, and a v2 unit is the two
- * adds. The default is the legacy backend and compiles nothing with v2; the
- * variable selects v2 only for an executor made while it is set. */
+ * adds. The default is v2; the variable selects the legacy backend, which
+ * compiles nothing with v2, for an executor made while it is set. */
 [[nodiscard]] JitBackend backend_that_ran(JitExecutor &executor,
 					  unsigned long generation,
 					  std::uint64_t base)
@@ -160,7 +160,7 @@ void a_word_v2_does_not_lower_is_handed_to_the_legacy_backend()
 	return JitBackend::v2;
 }
 
-void the_default_backend_is_the_legacy_backend()
+void the_default_backend_is_v2()
 {
 	constexpr const char *variable = "DARWIN_UML_A64_JIT_BACKEND";
 	require(::unsetenv(variable) == 0);
@@ -168,7 +168,7 @@ void the_default_backend_is_the_legacy_backend()
 		JitExecutor executor{JitExecutorOptions{},
 				     JitExecutorDiagnosticsOptions{}};
 		require(backend_that_ran(executor, 7102, 0xa1'0000) ==
-			JitBackend::legacy);
+			JitBackend::v2);
 	}
 	{
 		JitExecutor executor{JitExecutorOptions{.jit_backend = JitBackend::v2},
@@ -183,12 +183,21 @@ void the_default_backend_is_the_legacy_backend()
 		require(backend_that_ran(executor, 7108, 0xa7'0000) ==
 			JitBackend::legacy);
 	}
-	/* A configuration made under the variable carries it into the executor. */
+	/* A configuration made under the variable carries it into the executor:
+	 * the diagnostics switch runs the legacy backend, and so does any word
+	 * that is not `v2`. */
+	for (const char *word : {"legacy", "bogus"}) {
+		require(::setenv(variable, word, 1) == 0);
+		JitExecutor executor{JitExecutorOptions{},
+				     JitExecutorDiagnosticsOptions{}};
+		require(backend_that_ran(executor, 7109, 0xa8'0000) ==
+			JitBackend::legacy);
+	}
 	require(::setenv(variable, "v2", 1) == 0);
 	{
 		JitExecutor executor{JitExecutorOptions{},
 				     JitExecutorDiagnosticsOptions{}};
-		require(backend_that_ran(executor, 7109, 0xa8'0000) ==
+		require(backend_that_ran(executor, 7110, 0xa9'0000) ==
 			JitBackend::v2);
 	}
 	require(::unsetenv(variable) == 0);
@@ -491,7 +500,7 @@ int main()
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
 	a_word_v2_does_not_lower_is_handed_to_the_legacy_backend();
-	the_default_backend_is_the_legacy_backend();
+	the_default_backend_is_v2();
 	an_unlinked_unit_returns_to_the_dispatcher_at_each_branch();
 	a_unit_of_64_instructions_runs_whole();
 	a_changed_word_compiles_the_unit_again();

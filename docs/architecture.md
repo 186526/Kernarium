@@ -486,8 +486,9 @@ fatal internal error. Each engine's internals are in its README
 ([gadgets](../darwin/cpu/arm64/gadgets/README.md),
 [JIT](../darwin/cpu/arm64/jit/README.md)); FP trap-enable semantics are decided
 for both by `darwin/cpu/arm64/detail/floating_exception.hpp`.
-The JIT also has a second A64 backend, `darwin/cpu/arm64/jit/v2/`, behind the
-internal `DARWIN_UML_A64_JIT_BACKEND` switch; `legacy` is the default.
+The JIT's default A64 backend is `darwin/cpu/arm64/jit/v2/`; the legacy backend
+runs every word it does not lower, and the internal diagnostics switch
+`DARWIN_UML_A64_JIT_BACKEND=legacy` selects it alone.
 
 The arm64 gadget code is one region in `darwin/cpu/arm64/gadgets/engine.S`: the
 bank, the sections its gadgets push variants and cold paths into, an island of
