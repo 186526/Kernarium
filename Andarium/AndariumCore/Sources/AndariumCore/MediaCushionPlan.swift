@@ -42,8 +42,9 @@ public enum CushionCommand: Int, Equatable, Sendable {
 ///   change in the middle of a track or another application's session flushes
 ///   too, because the guest wrote more of the old sound while the command was
 ///   on its way. A track that ended and went on to the next flushes nothing:
-///   its last seconds are heard. A new length of the same track is a
-///   correction, no seek.
+///   its last seconds are heard, counted to where the sound stopped when the
+///   output was held, however late the guest says so. A new length of the same
+///   track is a correction, no seek.
 /// - A position the guest reports never flushes: a seek made inside the
 ///   guest's own controls plays up to the depth of the sound it held first. The
 ///   guest counts sound it could not give the held output, and sound a flush
@@ -134,7 +135,15 @@ struct CushionPlan: Equatable, Sendable {
         // The session that answered the Stop with its stopped reading has
         // done with it.
         if new.state == AndroidPlayback.stopped { stoppedAt = nil }
-        let position = carried(old, to: new, at: now)
+        var position = carried(old, to: new, at: now)
+        if held, new.state == AndroidPlayback.paused, old.isPlaying, old.updatedMs <= 0, heldAt > seenAt,
+            old.positionMs >= 0
+        {
+            // The sound stopped when the hold began, whenever the guest says
+            // so: a track that was skipped near its end has not ended for a
+            // paused reading that arrives late.
+            position = old.positionMs + Int64(((heldAt - seenAt) * 1000 * old.playbackRate).rounded())
+        }
         let ended = Self.nearEnd(old, at: position, within: tail)
         // What was stopped has no sound to cut: a Play after it starts afresh,
         // and a reading that stops (at its end or at 0) goes on to nothing.

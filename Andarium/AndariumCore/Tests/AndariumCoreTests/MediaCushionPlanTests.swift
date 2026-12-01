@@ -1135,6 +1135,62 @@ struct MediaCushionPlanTests {
         #expect(r.flushes == [4, 5])
     }
 
+    /// A track of 120 s read at 113 s, the host's `op` at 1 s, the Pause at
+    /// `pause`, and the reading of the next track, already paused, reaching
+    /// the plan at `notice` (the notice of the guest coalesces what it said).
+    private func skipThenPause(_ op: AndroidMediaOp, pause: Double, notice: Double, depth: Int = 3_000) -> [Double] {
+        var r = Replay()
+        r.read(1, 113_000, title: "A", duration: 120_000)
+        r.sent(op, at: 1)
+        r.sent(.pause, at: pause)
+        r.read(notice, 0, state: AndroidPlayback.paused, title: "B", duration: 200_000)
+        return r.flushes
+    }
+
+    @Test func aSkipThenAPauseThenALateNoticeOfTheNextTrackFlushesItsConfirmation() {
+        // The sound of the old track stopped at the Pause, with 6 s of it
+        // left, outside the end's margin: the notice is no natural end however
+        // late it comes.
+        for op: AndroidMediaOp in [.next, .previous] {
+            #expect(skipThenPause(op, pause: 2, notice: 4) == [1, 4], "\(op), the notice 2 s after the Pause")
+            #expect(skipThenPause(op, pause: 2.9, notice: 3.2) == [1, 3.2], "\(op), the Pause 5.1 s from the end")
+            #expect(skipThenPause(op, pause: 2, notice: 60) == [1, 60], "\(op), the notice a minute later")
+        }
+        // The same by the guest's own controls, with no command of the host:
+        // one millisecond more than the end's margin (the depth and 2 s) is
+        // a skip, and the margin itself is not.
+        var beyond = Replay()
+        beyond.read(0, 113_999, title: "A", duration: 120_000)
+        beyond.sent(.pause, at: 1)
+        beyond.read(5, 0, state: AndroidPlayback.paused, title: "B", duration: 180_000)
+        #expect(beyond.flushes == [5])
+    }
+
+    @Test func aTrackThatEndedBeforeTheHoldAndALateNoticeOfTheNextOneFlushNothing() {
+        // No skip: the Pause 2 s before the end of the track, then the next
+        // track's paused notice, late. Its last seconds were the sound held.
+        var r = Replay()
+        r.read(0, 117_000, title: "A", duration: 120_000)
+        r.sent(.pause, at: 1)
+        r.read(5, 0, state: AndroidPlayback.paused, title: "B", duration: 180_000)
+        #expect(r.flushes == [])
+        // At the edge of the end's margin (the depth and 2 s): the Pause with
+        // 5 s left.
+        var edge = Replay()
+        edge.read(0, 114_000, title: "A", duration: 120_000)
+        edge.sent(.pause, at: 1)
+        edge.read(5, 0, state: AndroidPlayback.paused, title: "B", duration: 180_000)
+        #expect(edge.flushes == [])
+        // A hold that ended before the track did: the sound played on to its
+        // end, and the notice of the next track is no skip.
+        var resumed = Replay()
+        resumed.read(0, 110_000, title: "A", duration: 120_000)
+        resumed.sent(.pause, at: 1)
+        resumed.sent(.play, at: 2)
+        resumed.read(10, 0, state: AndroidPlayback.paused, title: "B", duration: 180_000)
+        #expect(resumed.flushes == [])
+    }
+
     @Test func aTrackChangeInTheMiddleFlushesButANaturalOneDoesNot() {
         // The person skipped in the guest's own controls.
         var skipped = CushionPlan()

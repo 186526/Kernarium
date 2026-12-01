@@ -907,8 +907,9 @@ channel reads at most once
   later flushes nothing more. Another application's session, a track change in
   the middle of a track and a session that is gone before its track ended
   flush it; a new length of the track, a track that played to its end
-  (reported within the depth and 2 s of its end by the host's clock) and a
-  change of names of a track of no known length flush nothing. A position the
+  (reported within the depth and 2 s of its end by the host's clock, counted
+  to where its sound stopped when the output was held) and a change of names
+  of a track of no known length flush nothing. A position the
   guest reports never flushes it: the guest counts sound it could not give the
   held output, and sound a flush dropped, as written, so no position tells a
   seek from that, and a seek made inside the Android app plays up to the depth
