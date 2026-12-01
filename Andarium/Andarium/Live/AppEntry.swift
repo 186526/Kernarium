@@ -198,13 +198,11 @@ struct AppEntry {
             stated: HighRefreshLaunch.stated(in: environment))
         model.highRefreshOn = refresh.isOn
         model.highRefreshDecidedByLaunch = !refresh.keepsChanges
-        // Home's AOT row exists where the build carries the translated-code
-        // framework (what Acknowledgements reads), and is the person's last
-        // choice unless the launch is a harness's, whichever way it is told.
+        // The translated libraries run wherever the build carries the
+        // translated-code framework (what Acknowledgements reads); only a
+        // harness launch keeps them out of its run (`ANDARIUM_AOT=0`).
         model.translatedLibrariesAvailable = Acknowledgements.carries(Acknowledgements.aotFramework)
-        let translated = Self.translatedLibrariesLaunch(overrides: launch, environment: environment)
-        model.translatedLibrariesOn = translated.isOn
-        model.translatedLibrariesDecidedByLaunch = !translated.keepsChanges
+        model.translatedLibrariesKeptOut = TranslatedLibrariesLaunch.keptOut(in: environment)
         model.printsStatistics = launch.statistics == true
         // The JIT turns on by itself when a debugger the person attached
         // prepares it; a harness launch states its engine
@@ -333,7 +331,6 @@ struct AppEntry {
         model.highRefreshOn = HighRefreshPreference().launch(
             automated: true, stated: HighRefreshLaunch.stated(in: environment)).isOn
         model.highRefreshDecidedByLaunch = true
-        model.translatedLibrariesDecidedByLaunch = true
         model.sideKeysIdleOpacity = SideKeysPreference().launch(automated: true).idleOpacity
         model.sideKeysIdleOpacityDecidedByLaunch = true
         // The side keys play their feedback here too: a launch that keeps the

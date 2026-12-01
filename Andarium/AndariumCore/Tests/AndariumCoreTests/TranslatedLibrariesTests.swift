@@ -5,89 +5,33 @@ import Testing
 
 @testable import AndariumCore
 
-/// Home's "Translated system libraries": the default, how the choice is kept,
-/// what a start states to the emulator and what the session record says of it.
+/// What a start states to the emulator about the translated libraries, and
+/// what the session record says of it.
 struct TranslatedLibrariesTests {
-    private func withDefaults<Result>(_ body: (UserDefaults) -> Result) -> Result {
-        let name = "andarium-translated-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        defer { defaults.removePersistentDomain(forName: name) }
-        return body(defaults)
-    }
-
-    // MARK: The option
-
-    @Test func aFreshInstallAndAnUpdateStartWithTheLibrariesOn() {
-        withDefaults { defaults in
-            // Neither has a value stored: the key is new in this version.
-            #expect(defaults.object(forKey: TranslatedLibrariesPreference.key) == nil)
-            let preference = TranslatedLibrariesPreference(defaults: defaults)
-            #expect(preference.isOn)
-            let start = preference.launch(automated: false)
-            #expect(start.isOn && start.keepsChanges)
-        }
-    }
-
-    @Test func theChoiceSurvivesANewProcessUntilTurnedBackOn() {
-        withDefaults { defaults in
-            TranslatedLibrariesPreference(defaults: defaults).keep(false)
-            let again = TranslatedLibrariesPreference(defaults: defaults)
-            #expect(!again.isOn)
-            let person = again.launch(automated: false)
-            #expect(!person.isOn && person.keepsChanges)
-            again.keep(true)
-            #expect(TranslatedLibrariesPreference(defaults: defaults).isOn)
-        }
-    }
-
-    @Test func aHarnessLaunchStartsOnAndLeavesWhatThePersonChoseAlone() {
-        withDefaults { defaults in
-            let preference = TranslatedLibrariesPreference(defaults: defaults)
-            preference.keep(false)
-            let harness = preference.launch(automated: true)
-            #expect(harness.isOn && !harness.keepsChanges)
-            #expect(!preference.isOn, "a launch changed what the person chose")
-        }
-    }
-
-    @Test func aHarnessLaunchThatStatesTheChoiceStartsAsStatedAndKeepsNothing() {
-        withDefaults { defaults in
-            let preference = TranslatedLibrariesPreference(defaults: defaults)
-            preference.keep(true)
-            let off = preference.launch(automated: true, stated: false)
-            #expect(!off.isOn && !off.keepsChanges)
-            let on = preference.launch(automated: true, stated: true)
-            #expect(on.isOn && !on.keepsChanges)
-            #expect(preference.isOn, "a launch changed what the person chose")
-            // A stated value decides whether or not the launch calls itself automated.
-            #expect(!preference.launch(automated: false, stated: false).isOn)
-        }
-    }
-
     // MARK: What a start states
 
-    @Test func aStartStatesTheReleaseOnlyWhileTheOptionIsOnInABuildThatHasIt() {
-        // The option is on: the release is stated, and the emulator decides
+    @Test func aStartStatesTheReleaseUnlessAnAutomationLaunchKeepsTheLibrariesOut() {
+        // Not kept out: the release is stated, and the emulator decides
         // whether the build's artifact fits it. Both engines use it, so the
         // engine a start runs on is no part of the answer.
-        #expect(TranslatedLibrariesStart(buildCarries: true, optionOn: true).statesRelease)
-        // Off, the launch leaves it out.
-        #expect(!TranslatedLibrariesStart(buildCarries: true, optionOn: false).statesRelease)
+        #expect(TranslatedLibrariesStart(buildCarries: true, keptOut: false).statesRelease)
+        // Kept out, the launch leaves it out.
+        #expect(!TranslatedLibrariesStart(buildCarries: true, keptOut: true).statesRelease)
         // A build without the framework launches as it always did, whatever
-        // value an earlier build left stored.
-        #expect(TranslatedLibrariesStart(buildCarries: false, optionOn: true).statesRelease)
-        #expect(TranslatedLibrariesStart(buildCarries: false, optionOn: false).statesRelease)
+        // an automation launch states.
+        #expect(TranslatedLibrariesStart(buildCarries: false, keptOut: false).statesRelease)
+        #expect(TranslatedLibrariesStart(buildCarries: false, keptOut: true).statesRelease)
     }
 
     @Test func theRecordSaysWhatTheStartDid() {
-        #expect(TranslatedLibrariesStart(buildCarries: true, optionOn: true).word == .on)
-        #expect(TranslatedLibrariesStart(buildCarries: true, optionOn: false).word == .off)
-        #expect(TranslatedLibrariesStart(buildCarries: false, optionOn: true).word == .unavailable)
-        #expect(TranslatedLibrariesStart(buildCarries: false, optionOn: false).word == .unavailable)
+        #expect(TranslatedLibrariesStart(buildCarries: true, keptOut: false).word == .on)
+        #expect(TranslatedLibrariesStart(buildCarries: true, keptOut: true).word == .off)
+        #expect(TranslatedLibrariesStart(buildCarries: false, keptOut: false).word == .unavailable)
+        #expect(TranslatedLibrariesStart(buildCarries: false, keptOut: true).word == .unavailable)
         // No start says the retired word the first layout used for the JIT.
         for carries in [false, true] {
-            for option in [false, true] {
-                #expect(TranslatedLibrariesStart(buildCarries: carries, optionOn: option).word != .notUsedWithJit)
+            for keptOut in [false, true] {
+                #expect(TranslatedLibrariesStart(buildCarries: carries, keptOut: keptOut).word != .notUsedWithJit)
             }
         }
         #expect(Set(TranslatedLibrariesStart.Word.allCases.map(\.rawValue))

@@ -61,6 +61,10 @@ void register_sites(v2::SiteTable &table, const v2::UnitBuilder &unit,
  * entries are replaced by these, which count in the executor that is running
  * a unit on this thread and then do what the originals do. */
 thread_local JitCacheValidationDiagnostics *counting = nullptr;
+/* The test's observer of a refill (JitExecutorDiagnosticsOptions), set while
+ * a dispatch runs a unit. */
+thread_local void (*refill_observer)(void *) = nullptr;
+thread_local void *refill_observer_context = nullptr;
 
 const v2::ContextEntries &original_entries() noexcept {
   static const v2::ContextEntries entries = v2::RuntimeContext{}.entries;
@@ -73,6 +77,8 @@ v2::RefillResult counting_refill(v2::RuntimeContext *context,
                                  std::uint64_t guest_sp) noexcept {
   if (counting != nullptr)
     ++counting->v2_refills;
+  if (refill_observer != nullptr)
+    refill_observer(refill_observer_context);
   return original_entries().refill(context, tlb, stub, address, guest_sp);
 }
 
@@ -144,18 +150,11 @@ std::uint64_t counting_terminal(CpuState *cpu, ::uml::memory::Tlb *tlb,
     return nullptr;
   }
   register_sites(v2_context_->sites, unit, installed.code);
-  /* What a dispatch sets up that the unit needs, which a link to it checks
-   * against the source's. */
-  auto needs = link_state_requirements(unit.uses_vectors(),
-                                       unit.uses_fp_environment());
-  if (unit.store_mask() != 0)
-    needs |= link_capability(JitLinkCapability::store_publication);
   const auto id = links.patches.add_unit(
       {.key = key,
        .entry = installed.code,
        .code_bytes = static_cast<std::uint32_t>(unit.words().size_bytes()),
        .span_bytes = static_cast<std::uint16_t>(4U * length),
-       .needs = needs,
        .dispatch_only = unit.restores_entry_state()});
   if (id == v2::no_unit) {
     /* An arena that was reset without the cache (it never is): start over. */
@@ -353,7 +352,6 @@ void JitExecutor::Implementation::v2_prepare_entry(
   auto &context = links.patches.context(index);
   const auto unit = static_cast<v2::UnitId>(block.internal_entry);
   const bool listed = links.patches.activate(unit, index, context.epoch);
-  const auto needs = links.patches.needs_of(unit);
   const auto pending = links.pending;
   links.pending = {};
   /* The exit is the one this run is for: the same vCPU, address space and
@@ -386,9 +384,9 @@ void JitExecutor::Implementation::v2_prepare_entry(
          * dispatch, before any unit is entered. */
         links.reset_pending = true;
         break;
-      case v2::LinkOutcome::requirements:
+      case v2::LinkOutcome::other_mode:
 #if UML_JIT_MEASUREMENT
-        ++measurement_.v2_link_refusals_requirements;
+        ++measurement_.v2_link_refusals_mode;
 #endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
         ++cache_validation_diagnostics_.v2_link_refusals;
@@ -414,8 +412,9 @@ void JitExecutor::Implementation::v2_prepare_entry(
 #if UML_JIT_RUNTIME_DIAGNOSTICS
       ++cache_validation_diagnostics_.v2_indirect_misses;
 #endif
-      /* The entry is for a dispatch that sets up what the unit needs. */
-      if (!links.patches.dispatch_only(unit) && (needs & ~pending.setup) == 0U &&
+      /* Any unit but one that only a dispatch may enter: the unit tests
+       * what it needs of the dispatch at its own entry. */
+      if (!links.patches.dispatch_only(unit) &&
           links.indirect.train(translation_key_pc(block_key),
                                pending.tag_bits,
                                links.patches.entry_of(unit), unit)) {
@@ -425,9 +424,8 @@ void JitExecutor::Implementation::v2_prepare_entry(
       }
     }
   }
-  links.setup = needs;
-  links.tag_bits = v2::indirect_tag_bits(
-      links.indirect.tag_for(context, needs), translation_key_mode(block.key));
+  links.tag_bits = v2::indirect_tag_bits(links.indirect.tag_for(context),
+                                         translation_key_mode(block.key));
   v2_context_->itab = links.indirect.entries();
   v2_context_->tag = links.tag_bits;
 }
@@ -455,7 +453,6 @@ void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
       .code_changes = code_changes,
       .epoch = links.patches.context(index).epoch,
       .context = index,
-      .setup = links.setup,
       .tag_bits = links.tag_bits,
   };
   /* A site no unit holds is nothing to link. */
@@ -468,7 +465,10 @@ void JitExecutor::Implementation::v2_note_exit(CpuState &cpu,
  * q0-q31, which the trampoline loads from CpuState: the lazily loaded image
  * is made current first, and the guest's FP environment is live in the
  * host's registers where the unit computes in floating point, as a legacy
- * block's is (the dispatch's restore commits it at the end of the run). */
+ * block's is (the dispatch's restore commits it at the end of the run). The
+ * flags say which of the two the dispatch set up: a unit entered by a link or
+ * an indirect hit tests them at its entry, and leaves before it ran anything
+ * when they are not what it needs. */
 void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
                                                       const CompiledBlock &block) {
   v2_context_->flags = 0;
@@ -476,19 +476,32 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
     return;
   cpu.access_fp_state();
   v2_context_->flags = UML_V2_FLAG_VECTORS;
-  if (block.native_fp)
+  if (block.native_fp) {
     activate_native_fp_environment(cpu);
+    v2_context_->flags |= UML_V2_FLAG_NATIVE_FP;
+  }
 }
 
 [[nodiscard]] Event JitExecutor::Implementation::enter_v2_unit(
     CpuState &cpu, CompiledBlock &block, unsigned long generation,
-    std::uint64_t code_changes, bool one_block, std::size_t &executed) {
+    std::uint64_t code_changes, bool one_block, bool tracked,
+    std::size_t &executed) {
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   count_dispatch();
   ++cache_validation_diagnostics_.v2_dispatches;
 #endif
 #if UML_JIT_MEASUREMENT
   ++measurement_.v2_dispatches;
+  /* The run before left at this PC with nothing to link, and the unit needs
+   * more than that run set up: a unit it entered left at its entry. */
+  {
+    const std::uint64_t needs =
+        (block.accesses_fp_state ? std::uint64_t{UML_V2_FLAG_VECTORS} : 0U) |
+        (block.native_fp ? std::uint64_t{UML_V2_FLAG_NATIVE_FP} : 0U);
+    if (measured_exit_pc_ == cpu.pc && (needs & ~measured_exit_flags_) != 0U)
+      ++measurement_.v2_guard_exits;
+    measured_exit_pc_ = ~std::uint64_t{0};
+  }
 #endif
   const auto *code = reinterpret_cast<const void *>(callable_address(
       reinterpret_cast<const void *>(block.function)));
@@ -513,16 +526,29 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
     entered_superblock = (kinds & v2_unit_superblock) != 0U;
   }
   counting = &cache_validation_diagnostics_;
+  refill_observer = v2_on_refill_;
+  refill_observer_context = v2_on_refill_context_;
 #endif
   /* The AOT step never chains and runs only what the unit holds. */
   const auto result = v2::enter(cpu, tlb_, *v2_context_, code,
-                                block.instruction_count, one_block);
+                                block.instruction_count, one_block, tracked);
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   counting = nullptr;
+  refill_observer = nullptr;
 #endif
   debug_check_host_streaming_state(host_capabilities_);
   const auto [event, retired] = unpack_jit_result(result);
   executed = retired;
+#if UML_JIT_MEASUREMENT
+  /* An exit that is no link site, indirect miss or charge that failed (a
+   * run whose budget is spent retired nearly all of it). */
+  if (event == Event::continued && v2_context_->site == nullptr &&
+      v2_context_->indirect_miss == 0U &&
+      retired + v2::maximum_unit_instructions <= maximum_chain_instructions) {
+    measured_exit_pc_ = cpu.pc;
+    measured_exit_flags_ = v2_context_->flags;
+  }
+#endif
 #if UML_JIT_RUNTIME_DIAGNOSTICS
   cache_validation_diagnostics_.v2_retired += retired;
   if (entered_superblock)
@@ -644,18 +670,29 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   sample_dispatch();
 #endif
   v2_prepare_entry(cpu, generation, code_changes, block_key, block);
-  if (block.direct_memory_write_mask == 0)
-    return enter_v2_unit(cpu, block, generation, code_changes, one_block,
-                         executed);
   Event event{};
   bool tracked_unavailable = false;
+  bool store_free_tracked = false;
+#if UML_JIT_MEASUREMENT
+  bool held_store = false;
+#endif
+  /* Every dispatch that may run a store holds the publication, so a unit
+   * with no store of its own may be linked to one with stores, and the stores
+   * of a chain are always inside it. */
   {
     JitBlockPublication publication{store_participant_,
                                     *cells.store_participant};
     if (!publication.needs_tracking()) {
       event = enter_v2_unit(cpu, block, generation, code_changes, one_block,
-                            executed);
+                            false, executed);
+    } else if (block.direct_memory_write_mask == 0) {
+      /* A reservation is held: the stores of the units this one links to
+       * would have to be tracked. It runs below. */
+      store_free_tracked = true;
     } else {
+#if UML_JIT_MEASUREMENT
+      held_store = true;
+#endif
       const auto tracked = tracked_store_function_v2(block, memory);
       if (tracked == nullptr)
         tracked_unavailable = true;
@@ -663,6 +700,23 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
         event = enter_v2_tracked(cpu, block, tracked, executed);
     }
   }
+  /* The unit has no store, and the tracked budget fails the charge of every
+   * unit with one that a link or an indirect hit would enter, which leaves
+   * before it ran anything, for the next dispatch to run tracked. Nothing
+   * this dispatch runs stores, so it holds no publication, as a legacy block
+   * with no store holds none, and chains as such a block does. */
+  if (store_free_tracked)
+    event = enter_v2_unit(cpu, block, generation, code_changes, one_block,
+                          !one_block, executed);
+#if UML_JIT_MEASUREMENT
+  if (store_free_tracked) {
+    ++measurement_.v2_held_free_dispatches;
+    measurement_.v2_held_free_retired += executed;
+  } else if (held_store && !tracked_unavailable) {
+    ++measurement_.v2_held_store_dispatches;
+    measurement_.v2_held_store_retired += executed;
+  }
+#endif
   if (!tracked_unavailable) {
     /* An atomic whose fast path declined runs here, once the publication
      * has ended: the helper takes the reservation gate. */

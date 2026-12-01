@@ -60,7 +60,6 @@ UnitId PatchTable::add_unit(const UnitInfo &info) noexcept
 		.next_active = 0,
 		.code_bytes = info.code_bytes,
 		.span_bytes = info.span_bytes,
-		.needs = info.needs,
 		.context = 0,
 		.dead = false,
 		.dispatch_only = info.dispatch_only,
@@ -95,11 +94,6 @@ UnitId PatchTable::unit_containing(const void *address) const noexcept
 const void *PatchTable::entry_of(UnitId unit) const noexcept
 {
 	return base_ + unit_at(unit).entry;
-}
-
-std::uint8_t PatchTable::needs_of(UnitId unit) const noexcept
-{
-	return unit_at(unit).needs;
 }
 
 bool PatchTable::dispatch_only(UnitId unit) const noexcept
@@ -185,10 +179,11 @@ LinkOutcome PatchTable::link(const WordWriter &writer, UnitId source,
 		return LinkOutcome::not_linkable;
 	if (to.dispatch_only)
 		return LinkOutcome::dispatch_only;
-	/* A target's mode is its source's, and everything it needs is set up. */
-	if (translation_key_mode(from.key) != translation_key_mode(to.key) ||
-	    (to.needs & ~from.needs) != 0U)
-		return LinkOutcome::requirements;
+	/* A target's mode is its source's. What a unit needs of its dispatch (the
+	 * vectors, the FP environment) is not a condition of a link: the target
+	 * tests it at its own entry. */
+	if (translation_key_mode(from.key) != translation_key_mode(to.key))
+		return LinkOutcome::other_mode;
 	const auto distance = static_cast<std::int64_t>(to.entry) -
 			      static_cast<std::int64_t>(offset);
 	if (distance <= -branch_reach || distance >= branch_reach ||

@@ -200,6 +200,13 @@ namespace encode {
 	return 0xaa00'03e0U | (rm << 16U) | rd;
 }
 
+/* TBZ w[rt], #bit (a bit below 32), with the displacement left to a fixup. */
+[[nodiscard]] constexpr std::uint32_t test_bit_zero_w(unsigned rt,
+						      unsigned bit) noexcept
+{
+	return 0x3600'0000U | (bit << 19U) | rt;
+}
+
 /* TBNZ x[rt], #bit, with the displacement left to a fixup. */
 [[nodiscard]] constexpr std::uint32_t test_bit_nonzero(unsigned rt,
 						       unsigned bit) noexcept
@@ -264,7 +271,10 @@ inline constexpr std::uint16_t no_word = 0xffff;
  * A unit under construction: the words of one translation of up to 64 guest
  * instructions and the fixups of its branches, with the shapes every unit
  * shares. A unit begins with its charge (`sub budget, budget, #length`, then
- * a test of the sign that leaves for the budget exit), holds the lowering of
+ * a test of the sign that leaves for the budget exit, which in a unit with a
+ * store also fails in a dispatch that must track stores (budget_sign_bit,
+ * v2_abi.hpp), and, in a unit that holds
+ * SIMD&FP words, the test of what the dispatch set up), holds the lowering of
  * its guest instructions, and ends by leaving through ExitKind exits, each of
  * which adds back its refund, puts the guest PC to resume at in scratch0 and
  * branches to the exit of its slab's thunk copy. Nothing in the unit knows
@@ -288,6 +298,13 @@ public:
 	/* Begins a new unit as the constructor does, dropping the last one. */
 	void reset(std::uint64_t pc, std::size_t length,
 		   bool tbi = false) noexcept;
+
+	/* Keeps the words after the charge for the unit's entry test of the
+	 * dispatch's flags (entry_test_words, v2_abi.hpp): a lowering that may
+	 * hold SIMD&FP words calls it once, before any word of the guest's is
+	 * lowered, and finish() writes the test when the unit does hold them. A
+	 * unit that holds them without it is not placed (it fails). */
+	void reserve_entry_test() noexcept;
 
 	/* False once a lowering overflowed the words or the fixups: the unit is
 	 * then not to be installed. */
@@ -313,7 +330,9 @@ public:
 	 * context's flags) and the dispatcher makes CpuState's vectors current
 	 * first. Whether it needs the guest's FP environment live in the host's
 	 * registers as well, which every word that computes in floating point
-	 * or saturates does. */
+	 * or saturates does. The unit tests that its dispatch set them up at
+	 * its entry, so that a link or an indirect hit may enter it from a unit
+	 * that did not. */
 	[[nodiscard]] bool uses_vectors() const noexcept { return vectors_; }
 	[[nodiscard]] bool uses_fp_environment() const noexcept
 	{
@@ -476,6 +495,8 @@ private:
 	bool superblock_{};
 	bool fp_environment_{};
 	bool restores_entry_state_{};
+	/* The words after the charge are kept for the entry's test. */
+	bool entry_test_{};
 	bool failed_{true};
 };
 

@@ -67,15 +67,14 @@ constexpr std::uint64_t pc_b = 0x4000'1100;
  * nop (the words the table patches are the ones the test names). */
 [[nodiscard]] UnitId add(v2::PatchTable &table, Memory &memory,
 			 std::size_t first, std::size_t words, std::uint64_t key,
-			 std::uint16_t span = 64, std::uint8_t needs = 0)
+			 std::uint16_t span = 64)
 {
 	for (std::size_t index = 0; index < words; ++index)
 		memory.words[first + index] = v2::site_nop;
 	const auto unit = table.add_unit({.key = key,
 					  .entry = memory.at(first),
 					  .code_bytes = static_cast<std::uint32_t>(4 * words),
-					  .span_bytes = span,
-					  .needs = needs});
+					  .span_bytes = span});
 	require(unit != v2::no_unit);
 	return unit;
 }
@@ -146,7 +145,6 @@ void a_unit_only_a_dispatch_may_enter_is_not_linked_to()
 				       .entry = memory.at(32),
 				       .code_bytes = 64,
 				       .span_bytes = 64,
-				       .needs = 0,
 				       .dispatch_only = true});
 	require(b != v2::no_unit && table.dispatch_only(b) && !table.dispatch_only(a));
 	activate(table, a);
@@ -291,19 +289,20 @@ void a_change_on_either_page_of_a_unit_retires_it()
 					 std::array<v2::CodeRange, 1>{{{0, ~std::uint64_t{0}}}}) == 1);
 }
 
-/* What a link needs: both ends active in the epoch, the target's requirements
- * set up by the source, one mode, and a target within the reach of `b`. */
+/* What a link needs: both ends active in the epoch, one mode, and a target
+ * within the reach of `b`. What the target needs of the dispatch that ran its
+ * source (the vectors, the FP environment) is no condition: the target tests
+ * it at its own entry. */
 void a_link_is_made_only_between_units_that_may_chain()
 {
 	Memory memory;
 	v2::PatchTable table{16, 16, memory.words.data()};
-	const auto a = add(table, memory, 0, 16, pc_a, 64, 0);
-	const auto b = add(table, memory, 32, 16, pc_b, 64, 1);
-	const auto c = add(table, memory, 64, 16, pc_b + 0x40, 64, 1);
+	const auto a = add(table, memory, 0, 16, pc_a);
+	const auto b = add(table, memory, 32, 16, pc_b);
+	const auto c = add(table, memory, 64, 16, pc_b + 0x40);
 	const auto tbi = add(table, memory, 96, 16,
 			     uml::cpu::arm64::translation_key(pc_b + 0x80,
-							      uml::cpu::arm64::translation_mode_tbi),
-			     64, 0);
+							      uml::cpu::arm64::translation_mode_tbi));
 	activate(table, a);
 	activate(table, b);
 	activate(table, c);
@@ -311,17 +310,16 @@ void a_link_is_made_only_between_units_that_may_chain()
 	/* Not active at another epoch. */
 	require(table.link(memory.writer(), a, memory.at(7), b, epoch + 1) ==
 		LinkOutcome::not_linkable);
-	/* The target needs store publication the source does not set up. */
+	/* Units link to each other whichever of them holds vector words. */
 	require(table.link(memory.writer(), a, memory.at(7), b, epoch) ==
-		LinkOutcome::requirements);
-	/* A source that sets up more links to a target that needs less. */
+		LinkOutcome::linked);
 	require(table.link(memory.writer(), b, memory.at(40), a, epoch) == LinkOutcome::linked);
 	require(table.link(memory.writer(), b, memory.at(41), c, epoch) == LinkOutcome::linked);
 	/* Another mode never links, either way. */
 	require(table.link(memory.writer(), a, memory.at(8), tbi, epoch) ==
-		LinkOutcome::requirements);
+		LinkOutcome::other_mode);
 	require(table.link(memory.writer(), tbi, memory.at(104), a, epoch) ==
-		LinkOutcome::requirements);
+		LinkOutcome::other_mode);
 	/* A site outside the source, or not word-aligned, is no site of it. */
 	require(table.link(memory.writer(), a, memory.at(40), a, epoch) ==
 		LinkOutcome::not_linkable);
@@ -503,20 +501,23 @@ void a_list_that_overflowed_is_cleared_from_every_entry()
 	require(table.entries()[v2::IndirectTable::index_of(4)].key == 0);
 }
 
-/* A context draws one tag for each set of requirements, and a tag is never
- * zero. A wipe takes them: the next dispatch has tags no key of the old ones
+/* A context draws one tag, whatever its dispatches set up, and a tag is never
+ * zero. A wipe takes it: the next dispatch has a tag no key of the old entries
  * carries. */
-void a_wipe_gives_the_context_tags_no_old_entry_carries()
+void a_wipe_gives_the_context_a_tag_no_old_entry_carries()
 {
 	v2::IndirectTable table;
 	v2::PatchTable::Context context;
-	const auto first = table.tag_for(context, 0);
-	const auto other = table.tag_for(context, 3);
-	require(first != 0 && other != 0 && first != other);
-	require(table.tag_for(context, 0) == first);
+	const auto first = table.tag_for(context);
+	require(first != 0);
+	require(table.tag_for(context) == first);
 	v2::IndirectTable::drop_tags(context);
-	const auto second = table.tag_for(context, 0);
-	require(second != first && second != other);
+	const auto second = table.tag_for(context);
+	require(second != 0 && second != first);
+	/* Another context has its own. */
+	v2::PatchTable::Context other;
+	const auto third = table.tag_for(other);
+	require(third != 0 && third != first && third != second);
 }
 
 /* When the 13-bit counter has run out the table is cleared whole and every
@@ -524,31 +525,29 @@ void a_wipe_gives_the_context_tags_no_old_entry_carries()
 void the_tags_running_out_clears_the_table_and_starts_a_round()
 {
 	v2::IndirectTable table;
-	std::vector<v2::PatchTable::Context> contexts(1100);
+	std::vector<v2::PatchTable::Context> contexts(v2::indirect_tag_limit + 2U);
 	const char host = 0;
 	require(table.train(0x2000, v2::indirect_tag_bits(1, 0), &host, 1));
 	const auto round = Indirect::round(table);
 	std::size_t drawn = 0;
-	/* Each context draws up to eight tags; stop short of the last. */
+	/* Each context draws one tag; stop short of the last. */
 	for (auto &context : contexts) {
-		for (unsigned needs = 0; needs < 8; ++needs) {
-			if (drawn == v2::indirect_tag_limit)
-				break;
-			require(table.tag_for(context, needs) != 0);
-			++drawn;
-		}
+		if (drawn == v2::indirect_tag_limit)
+			break;
+		require(table.tag_for(context) != 0);
+		++drawn;
 	}
 	require(drawn == v2::indirect_tag_limit && Indirect::round(table) == round);
 	require(table.entries()[v2::IndirectTable::index_of(0x2000)].key != 0);
-	const auto before = contexts[0].tags[0];
+	const auto before = contexts[0].tag;
 	/* The next draw has none to give. */
 	v2::PatchTable::Context late;
-	const auto tag = table.tag_for(late, 0);
+	const auto tag = table.tag_for(late);
 	require(tag == 1 && Indirect::round(table) == round + 1);
 	require(table.entries()[v2::IndirectTable::index_of(0x2000)].key == 0);
 	/* A context of the earlier round draws again, and gets another value than
 	 * it had. */
-	const auto again = table.tag_for(contexts[0], 0);
+	const auto again = table.tag_for(contexts[0]);
 	require(contexts[0].round == Indirect::round(table) && again != before &&
 		again != tag);
 }
@@ -600,7 +599,7 @@ int main(int argc, char **argv)
 	ROW(an_indirect_entry_names_its_target_under_the_tag_of_its_dispatch);
 	ROW(a_retirement_clears_the_entries_the_retired_unit_owned);
 	ROW(a_list_that_overflowed_is_cleared_from_every_entry);
-	ROW(a_wipe_gives_the_context_tags_no_old_entry_carries);
+	ROW(a_wipe_gives_the_context_a_tag_no_old_entry_carries);
 	ROW(the_tags_running_out_clears_the_table_and_starts_a_round);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);

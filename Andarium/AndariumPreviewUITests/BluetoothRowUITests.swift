@@ -30,7 +30,7 @@ final class BluetoothRowUITests: XCTestCase {
         return app
     }
 
-    /// Scrolls Home until `element` is on screen and still, clear of Start's bar (see `TranslatedLibrariesUITests`).
+    /// Scrolls Home until `element` is on screen and still, clear of Start's bar (see `PerformanceUITests`).
     @MainActor
     private func reveal(_ element: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Start")).firstMatch
@@ -77,7 +77,7 @@ final class BluetoothRowUITests: XCTestCase {
         (element.value as? String) ?? "none"
     }
 
-    /// Taps where the row's control is, at its trailing end (see `TranslatedLibrariesUITests`).
+    /// Taps where the row's control is, at its trailing end (see `PerformanceUITests`).
     private func tapControl(of row: XCUIElement) {
         let width = max(row.frame.width, 1)
         row.coordinate(withNormalizedOffset: CGVector(dx: max(0.88, 1 - 42 / width), dy: 0.5)).tap()

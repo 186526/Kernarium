@@ -8,6 +8,7 @@
 #include "cpu/arm64/jit/v2/v2_system.hpp"
 #include "cpu/host_capabilities.hpp"
 
+#include <algorithm>
 #include <array>
 #include <optional>
 
@@ -45,6 +46,8 @@ enum class Kind : std::uint8_t {
 	/* A system word, and one that ends its unit (MSR FPCR). */
 	system,
 	system_end,
+	/* A HINT: a word that does nothing the guest can see. */
+	hint,
 };
 
 struct Decoded final {
@@ -207,6 +210,23 @@ struct Decoded final {
 		return Decoded{Kind::branch_register, {.rn = z}};
 	if ((word & 0xffff'fc1fU) == 0xd63f'0000U)
 		return Decoded{Kind::branch_register_link, {.rn = z}};
+	/* HINT #imm7: NOP, YIELD, WFE, WFI, SEV, SEVL, the pointer-authentication
+	 * and branch-target hints (PACIASP, AUTIASP, BTI) and every other
+	 * immediate. The guest profile has none of the extensions they belong
+	 * to, so each does nothing, as the legacy backend lowers them
+	 * (emit_primary_hint). */
+	if ((word & 0xffff'f01fU) == 0xd503'201fU)
+		return Decoded{Kind::hint, {}};
+	/* PRFM (literal, unsigned offset, register offset with a valid extend)
+	 * and PRFUM: prefetches never fault and write no register, so they do
+	 * nothing here, in the forms the legacy backend lowers the same way
+	 * (the pre- and post-index forms are not among them). The prefetch
+	 * operation in Rt is any value. */
+	if ((word & 0xff00'0000U) == 0xd800'0000U ||
+	    (word & 0xffc0'0000U) == 0xf980'0000U ||
+	    (word & 0xffe0'0c00U) == 0xf880'0000U ||
+	    ((word & 0xffe0'0c00U) == 0xf8a0'0800U && (word & 0x4000U) != 0U))
+		return Decoded{Kind::hint, {}};
 	/* Barriers and the system registers v2 lowers. */
 	if (const auto form = decode_system(word))
 		return Decoded{form->ends_unit() ? Kind::system_end : Kind::system,
@@ -224,7 +244,7 @@ struct Decoded final {
 {
 	return kind != Kind::data_processing && kind != Kind::pc_relative &&
 	       kind != Kind::memory && kind != Kind::fp_data &&
-	       kind != Kind::system;
+	       kind != Kind::system && kind != Kind::hint;
 }
 
 /* B.cond, CBZ, CBNZ, TBZ and TBNZ: a unit goes on past them. */
@@ -345,6 +365,19 @@ void lower_data_processing(UnitBuilder &unit, std::uint32_t word,
 	registers.store(shape.rd, rd, host_rd);
 }
 
+/* A hint is a NOP, but for the four the legacy backend leaves to the host as
+ * they are (YIELD, DGH, CSDB and CLRBHB), so the two backends run the same
+ * host words for it. A prefetch (decode) is a NOP, whatever bits 11:5 of its
+ * word are: only a word of the HINT space has an immediate. */
+void lower_hint(UnitBuilder &unit, std::uint32_t word) noexcept
+{
+	const unsigned immediate = (word >> 5) & 0x7fU;
+	const bool native = (word & 0xffff'f01fU) == 0xd503'201fU &&
+			    (immediate == 1U || immediate == 6U ||
+			     immediate == 20U || immediate == 22U);
+	unit.emit(native ? word : encode::nop);
+}
+
 void lower_pc_relative(UnitBuilder &unit, std::uint32_t word,
 		       std::uint64_t pc) noexcept
 {
@@ -429,6 +462,7 @@ void lower_branch(UnitBuilder &unit, std::uint32_t word, const Decoded &decoded,
 	case Kind::memory:
 	case Kind::fp_data:
 	case Kind::system:
+	case Kind::hint:
 	case Kind::system_end:
 		break;
 	}
@@ -534,6 +568,19 @@ void lower_conditional(UnitBuilder &unit, std::uint32_t word,
 	return targets;
 }
 
+/* Whether `word` may be one whose lowering holds the guest's vectors or its
+ * FP environment (UnitBuilder::note_vectors, note_fp_environment): Advanced
+ * SIMD and floating-point data processing, SIMD&FP loads and stores, and the
+ * moves of FPCR and FPSR. A unit with such a word keeps the words of the
+ * entry's test; a unit whose lowering finds one that this missed is not
+ * placed (UnitBuilder::finish). */
+[[nodiscard]] constexpr bool may_need_fp(std::uint32_t word) noexcept
+{
+	return ((word >> 25) & 7U) == 7U ||
+	       (((word >> 25) & 5U) == 4U && (word & (1U << 26)) != 0U) ||
+	       (word & 0xffdf'ffc0U) == 0xd51b'4400U;
+}
+
 } // namespace
 
 bool lowers(std::uint32_t word) noexcept
@@ -583,6 +630,10 @@ void lower_unit(UnitBuilder &unit,
 		unit.fail();
 		return;
 	}
+	/* The test of the dispatch's FP setup follows the charge, in a unit
+	 * that may need it. */
+	if (std::any_of(words.begin(), words.end(), may_need_fp))
+		unit.reserve_entry_test();
 	if (const auto run = decode_exclusive_run(words);
 	    run && run->length == words.size()) {
 		lower_exclusive_run(unit, words, *run);
@@ -647,6 +698,9 @@ void lower_unit(UnitBuilder &unit,
 		case Kind::system_end:
 			lower_system(unit, words[index], decoded->system, index);
 			ended = true;
+			break;
+		case Kind::hint:
+			lower_hint(unit, words[index]);
 			break;
 		case Kind::branch_conditional:
 		case Kind::compare_branch:

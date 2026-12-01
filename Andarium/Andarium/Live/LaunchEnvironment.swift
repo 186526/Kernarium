@@ -81,12 +81,13 @@ nonisolated enum HighRefreshLaunch {
     }
 }
 
-/// The state of Home's AOT row a harness launch states for its run
-/// (`ANDARIUM_AOT`): "1" starts Android with the translated libraries and "0"
-/// without them, whatever the person chose; anything else is no setting. It
-/// is how a device run measures an engine with and without them, since the
-/// runner passes only `KERNARIUM_` and `ANDARIUM_` names. The stored choice
-/// stays as it is (`TranslatedLibrariesPreference.launch`).
+/// Whether a harness launch keeps the translated libraries (AOT) out of its
+/// run (`ANDARIUM_AOT=0`). AOT is always on otherwise, with no switch in the
+/// application: `1`, which the device runners also use to ask a run to prove
+/// the libraries were entered, is what every start does already, and anything
+/// else is no setting. It is how a device run measures an engine with and
+/// without them, since the runner passes only `KERNARIUM_` and `ANDARIUM_`
+/// names. Either value marks the launch as a harness's.
 nonisolated enum TranslatedLibrariesLaunch {
     static let environmentName = "ANDARIUM_AOT"
 
@@ -96,6 +97,11 @@ nonisolated enum TranslatedLibrariesLaunch {
         case "0"?: false
         default: nil
         }
+    }
+
+    /// Whether the launch keeps the libraries out of its starts.
+    static func keptOut(in environment: [String: String]) -> Bool {
+        stated(in: environment) == false
     }
 }
 
@@ -303,21 +309,6 @@ extension AppEntry {
         ]
         return isPersonsLaunch(overrides: overrides, environment: environment)
             && harnessSettings.allSatisfy { environment[$0] == nil }
-    }
-
-    /// How Home's AOT row begins for a launch: the person's last choice for
-    /// their own launch, as stated for a launch that states it
-    /// (`ANDARIUM_AOT`), and on, keeping nothing, for every other launch
-    /// `isPersonsLaunch` refuses, so that a harness whose only mark is an
-    /// environment value (the JIT's, the thermal state's) never inherits the
-    /// person's choice or stores a change.
-    static func translatedLibrariesLaunch(
-        overrides: LaunchOverrides, environment: [String: String],
-        preference: TranslatedLibrariesPreference = TranslatedLibrariesPreference()
-    ) -> TranslatedLibrariesPreference.Launch {
-        preference.launch(
-            automated: !isPersonsLaunch(overrides: overrides, environment: environment),
-            stated: TranslatedLibrariesLaunch.stated(in: environment))
     }
 
     /// How the closed side keys begin for a launch: what the person kept for

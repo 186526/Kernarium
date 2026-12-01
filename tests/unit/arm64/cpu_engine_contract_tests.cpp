@@ -679,7 +679,10 @@ void test_production_translated_exception_contract()
 		const auto long_target = test_case.long_target;
 		if (!uml::cpu::cpu_engine_available(kind))
 			continue;
-		auto engine = uml::cpu::make_cpu_engine(kind);
+		/* The subject is the legacy backend's compile arena and its heap
+		 * fallback; the default backend builds its units elsewhere. */
+		auto engine = uml::cpu::make_cpu_engine(
+			kind, uml::emulator::tests::legacy_jit_backend());
 		JitBacking first{1};
 		JitBacking second{1};
 		first.put32(0, 0x1e22'2820U); // fadd s0, s1, s2

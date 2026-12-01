@@ -43,8 +43,9 @@ THERMAL_STATE = re.compile(
     r"state=(nominal|fair|serious|critical) uptime=([0-9]+(?:\.[0-9]+)?)"
 )
 ADB_AUTH_OFF_LINE = "Kernarium: ADB authorization is off for this launch"
-# Home's AOT row for a launch (Andarium/Andarium/Live/LaunchEnvironment.swift):
-# "1" asks for the translated libraries and "0" for none; the launch states the
+# The translated libraries for a launch (Andarium/Andarium/Live/LaunchEnvironment.swift):
+# they are always on, "0" keeps them out of the run and "1" changes no start but
+# makes the runner insist that the run entered them; the launch states the
 # release it boots and the emulator's selection stays `automatic`, which falls
 # back to the engine, with the line aot_start reads, when the blob does not fit it.
 AOT_SETTING = "ANDARIUM_AOT"

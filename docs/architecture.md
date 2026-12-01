@@ -486,8 +486,9 @@ fatal internal error. Each engine's internals are in its README
 ([gadgets](../darwin/cpu/arm64/gadgets/README.md),
 [JIT](../darwin/cpu/arm64/jit/README.md)); FP trap-enable semantics are decided
 for both by `darwin/cpu/arm64/detail/floating_exception.hpp`.
-The JIT also has a second A64 backend, `darwin/cpu/arm64/jit/v2/`, behind the
-internal `DARWIN_UML_A64_JIT_BACKEND` switch; `legacy` is the default.
+The JIT's default A64 backend is `darwin/cpu/arm64/jit/v2/`; the legacy backend
+runs every word it does not lower, and the internal diagnostics switch
+`DARWIN_UML_A64_JIT_BACKEND=legacy` selects it alone.
 
 The arm64 gadget code is one region in `darwin/cpu/arm64/gadgets/engine.S`: the
 bank, the sections its gadgets push variants and cold paths into, an island of
@@ -763,8 +764,9 @@ TLB and `StaticGuestMemory::fetch`.
   release of its guest after Android's clean power-off ends the session, and
   the next boot in the process decides again, for the release it states. An
   application's own word is the boot request's `android_aot_disabled`, which
-  keeps the release out of the launch (Release, below): Andarium's Home switch
-  sets it at each start, on by default. An
+  keeps the release out of the launch (Release, below): Andarium has no switch
+  for it and sets it only for an automation launch that states
+  `ANDARIUM_AOT=0`. An
   archive of Andarium's Release configuration carries the component only when
   `accepted-aot.env` sets `LINEAGE24_ACCEPTED_AOT_ARCHIVES` to `yes`: the iOS
   device runtimes take the accepted artifact only then.

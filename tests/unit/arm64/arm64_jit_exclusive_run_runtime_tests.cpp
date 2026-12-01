@@ -133,8 +133,8 @@ private:
   std::uint64_t entry_offset_;
   std::uint64_t data_offset_;
   bool hold_;
-  arm64::JitExecutor executor_;
-  arm64::JitExecutor holder_;
+  arm64::JitExecutor executor_{legacy_jit_backend()};
+  arm64::JitExecutor holder_{legacy_jit_backend()};
   uml::memory::StaticGuestMemory memory_;
   arm64::CpuState holder_cpu_{};
 };

@@ -112,6 +112,38 @@ static_assert(static_cast<int>(Event::continued) == 0);
 inline constexpr unsigned charge_words = 2;
 inline constexpr std::uint64_t charge_bytes = 4U * charge_words;
 
+/* The bit of the budget a test reads: every back-edge and the charge of a
+ * unit with no store test bit 61, the sign of what is left of the dispatch's
+ * budget; the charge of a unit with a store tests bit 63. A dispatch that must
+ * not enter a unit with a store (a reservation is held, so the unit's stores
+ * would have to be tracked) is entered with 2^62 less (tracked_budget_offset):
+ * bit 61 is still the sign of what is left, and bit 63 is set until the
+ * dispatch ends, so a unit with a store that a link or an indirect hit enters
+ * leaves through its budget exit before it ran anything. A budget a dispatch
+ * holds otherwise never reaches 2^61 either way, so there both bits are the
+ * sign. */
+inline constexpr unsigned budget_sign_bit = 61;
+inline constexpr unsigned store_charge_bit = 63;
+inline constexpr std::int64_t tracked_budget_offset = std::int64_t{1} << 62;
+
+[[nodiscard]] constexpr bool budget_bit(std::int64_t budget,
+					unsigned bit) noexcept
+{
+	return ((static_cast<std::uint64_t>(budget) >> bit) & 1U) != 0U;
+}
+
+/* A unit that holds SIMD&FP words (UnitBuilder::reserve_entry_test) follows
+ * its charge with `ldr w27, [sp, #UML_V2_SLOT_FLAGS]` and a `tbz` of the bit
+ * of the flag it needs, which leaves for the budget exit when the dispatch did
+ * not set it up. A unit that computes in floating point tests the native
+ * flag, which is set only with the vectors', and the others test the
+ * vectors'. A link or an indirect hit to the unit tests nothing. */
+inline constexpr unsigned entry_test_words = 2;
+inline constexpr unsigned vectors_flag_bit = 0;
+inline constexpr unsigned native_fp_flag_bit = 1;
+static_assert((1U << vectors_flag_bit) == UML_V2_FLAG_VECTORS);
+static_assert((1U << native_fp_flag_bit) == UML_V2_FLAG_NATIVE_FP);
+
 /* The budget of a dispatch, and the instructions a dispatch may retire in all
  * (jit_runtime_contract.hpp). A unit is at most 64 instructions, so the first
  * unit's charge can never fail and every dispatch makes progress. */
@@ -127,6 +159,30 @@ inline constexpr std::int64_t step_budget = -(std::int64_t{1} << 40);
 {
 	return static_cast<std::int64_t>(instructions) + step_budget;
 }
+
+/* The budget of a dispatch that runs no unit with a store (above). */
+inline constexpr std::int64_t tracked_dispatch_budget =
+	dispatch_budget - tracked_budget_offset;
+/* What is left runs from the budget down to a charge or a back-edge past the
+ * end (at most 64 below zero). In a tracked dispatch bit 63 stays set while
+ * bit 61 is the sign of what is left; the step fails every test. */
+static_assert(!budget_bit(tracked_dispatch_budget, budget_sign_bit) &&
+	      budget_bit(tracked_dispatch_budget, store_charge_bit));
+static_assert(!budget_bit(tracked_dispatch_budget - dispatch_budget,
+			  budget_sign_bit) &&
+	      budget_bit(tracked_dispatch_budget - dispatch_budget,
+			 store_charge_bit));
+static_assert(budget_bit(tracked_dispatch_budget - dispatch_budget - 1,
+			 budget_sign_bit) &&
+	      budget_bit(tracked_dispatch_budget - dispatch_budget - 64,
+			 budget_sign_bit) &&
+	      budget_bit(tracked_dispatch_budget - dispatch_budget - 64,
+			 store_charge_bit));
+static_assert(!budget_bit(dispatch_budget, budget_sign_bit) &&
+	      !budget_bit(dispatch_budget, store_charge_bit) &&
+	      budget_bit(-1, budget_sign_bit) && budget_bit(-64, budget_sign_bit));
+static_assert(budget_bit(step_budget - 4096, budget_sign_bit) &&
+	      budget_bit(step_budget - 4096, store_charge_bit));
 
 /* Every way a unit leaves. `retired = b0 - (budget + refund)`: the unit's
  * charge took its whole length off the budget, so each exit adds back what it
