@@ -164,6 +164,11 @@ struct MediaCushionPlanTests {
         let stopped = track("One", state: AndroidPlayback.stopped, position: 0, updated: 105_000)
         let fresh = track("Two", position: 0, updated: 110_000, duration: 200_000)
         #expect(read(&plan, stopped, fresh) == [])
+        // Also with the output held for a Pause that went out meanwhile: a
+        // reading that stopped is no reading that paused.
+        var held = CushionPlan()
+        _ = held.sent(.pause, at: 1)
+        #expect(read(&held, stopped, fresh) == [])
     }
 
     @Test func aSeekTheSessionReportsFlushesNothing() {
@@ -221,11 +226,26 @@ struct MediaCushionPlanTests {
         #expect(read(&plan, nil, one, at: 1) == [])
         let two = frame(2, position: 610_000, title: "Song B", duration: 0)
         #expect(read(&plan, one, two, at: 11) == [], "a new title alone is no skip")
-        // The same track with a length that is known does flush at a skip.
+        // Held, over a reading that still played, a change of names flushes
+        // nothing: the track's own end, or a skip made while it played.
+        var held = CushionPlan()
+        #expect(read(&held, nil, one, at: 1) == [])
+        _ = held.sent(.pause, at: 2)
+        #expect(read(&held, one, two, at: 3) == [])
+        // Over a reading that had said paused it flushes, whether or not the
+        // track has a length: another track was picked.
+        var picked = CushionPlan()
+        let paused = frame(1, position: 600_000, state: AndroidPlayback.paused, title: "Song A", duration: 0)
+        #expect(read(&picked, nil, one, at: 1) == [])
+        _ = picked.sent(.pause, at: 2)
+        #expect(read(&picked, one, paused, at: 2.2) == [])
+        #expect(read(&picked, paused, frame(2, position: 0, state: AndroidPlayback.paused, title: "Song B", duration: 0), at: 5) == [.flush])
         var known = CushionPlan()
-        let first = frame(1, position: 100_000, title: "Song A")
-        #expect(read(&known, nil, first, at: 1) == [])
-        #expect(read(&known, first, frame(2, position: 101_000, title: "Song B"), at: 2) == [.flush])
+        let first = frame(1, position: 100_000, state: AndroidPlayback.paused, title: "Song A")
+        #expect(read(&known, nil, frame(1, position: 99_000, title: "Song A"), at: 1) == [])
+        _ = known.sent(.pause, at: 2)
+        #expect(read(&known, frame(1, position: 99_000, title: "Song A"), first, at: 2.2) == [])
+        #expect(read(&known, first, frame(2, position: 1_000, title: "Song B"), at: 3) == [.flush, .resume])
     }
 
     @Test func aTrackOfNoKnownLengthThatAdvancesOrJumpsFlushesNothing() {
@@ -301,11 +321,17 @@ struct MediaCushionPlanTests {
         #expect(
             plan.session(from: old, to: next, depthMilliseconds: depth, at: 233.7) == [],
             "6.3 s of the old track are left by the host's clock, within the depth and its margin")
-        // The bound: a switch reported more than the depth plus 2 s before the
-        // end of the track by the host's clock is a skip.
-        var skipped = CushionPlan()
-        #expect(skipped.session(from: nil, to: old, depthMilliseconds: depth, at: 0) == [])
-        #expect(skipped.session(from: old, to: next, depthMilliseconds: depth, at: 231.9) == [.flush])
+        // A switch over a reading that played flushes nothing, wherever it is
+        // and held or not: no position is asked.
+        var playing = CushionPlan()
+        #expect(playing.session(from: nil, to: old, depthMilliseconds: depth, at: 0) == [])
+        #expect(playing.session(from: old, to: next, depthMilliseconds: depth, at: 231.9) == [])
+        for pause in [231.0, 232.1] {
+            var held = CushionPlan()
+            #expect(held.session(from: nil, to: old, depthMilliseconds: depth, at: 0) == [])
+            _ = held.sent(.pause, at: pause)
+            #expect(held.session(from: old, to: next, depthMilliseconds: depth, at: 233) == [], "a Pause at \(pause) s")
+        }
     }
 
     @Test func aSeekWhilePausedFlushesNothingAndKeepsTheHold() {
@@ -836,11 +862,152 @@ struct MediaCushionPlanTests {
         }
     }
 
-    @Test func aTrackChangeInTheMiddleOfATrackFlushesAtOnce() {
+    @Test func aTrackPickedAfterThePauseWasAnsweredFlushesAtOnce() {
         var r = afterAJump(duration: 200_000)
+        r.sent(.pause, at: 11)
+        r.paused(11.2, 91_000, duration: 200_000)
         r.read(12, 30_000, title: "B", duration: 200_000)
         r.read(13, 34_000, title: "B", duration: 200_000)
         #expect(r.flushes == [12])
+    }
+
+    @Test func aChangeOfNamesWhilePlayingFlushesNothingWhateverTheTrackAndItsPosition() {
+        // A chapter of a long file: the next chapter's title, minutes in.
+        var chapter = CushionPlan()
+        let one = track("Chapter 1", position: 1_800_000, duration: 7_200_000)
+        let two = track("Chapter 2", position: 1_801_000, updated: 101_000, duration: 7_200_000)
+        #expect(read(&chapter, one, two) == [])
+        // A crossfade that starts 10 s before the end of the track.
+        var crossfade = CushionPlan()
+        let ending = track("Song A", position: 230_000, duration: 240_000)
+        let fading = track("Song B", position: 0, updated: 100_500, duration: 200_000)
+        #expect(read(&crossfade, ending, fading) == [])
+        // An ad break in the middle of a track, and the track again after it.
+        var ad = CushionPlan()
+        let song = track("Song A", position: 60_000)
+        let spot = track("Ad", position: 0, updated: 101_000, duration: 30_000)
+        #expect(read(&ad, song, spot) == [])
+        #expect(read(&ad, spot, track("Song A", position: 60_000, updated: 131_000)) == [])
+        // The same on the media bridge, which states no Android clock.
+        var r = afterAJump(duration: 200_000)
+        r.read(12, 30_000, title: "B", duration: 200_000)
+        r.read(13, 34_000, title: "B", duration: 200_000)
+        #expect(r.flushes == [])
+    }
+
+    @Test func aSkipInTheGuestsOwnControlsWhilePlayingFlushesNothingTheAcceptedCost() {
+        // Soon after a Play, with the cushion still draining: the old sound
+        // plays first, up to the depth, and the plan sends nothing.
+        var r = Replay()
+        r.steady(0, 10, 50_000, duration: 200_000)
+        hold(&r, pause: 10, position: 60_000, play: 18, after: 0, duration: 200_000)
+        r.read(21, 3_000, title: "B", duration: 180_000)
+        r.read(22, 4_000, title: "B", duration: 180_000)
+        #expect(r.flushes == [])
+    }
+
+    @Test func aTrackPickedOverAPausedReadingFlushesOnceAndThePlayResumesWithNothingOld() {
+        // The Pause was answered: the guest's reading says paused. Another
+        // track, paused or playing, was picked; the Play follows.
+        for state in [AndroidPlayback.paused, AndroidPlayback.playing] {
+            var plan = CushionPlan()
+            let old = track("One", position: 100_000)
+            #expect(read(&plan, nil, old) == [])
+            #expect(plan.sent(.pause, at: 1) == [.hold])
+            let answered = track("One", state: AndroidPlayback.paused, position: 100_000, updated: 101_000)
+            #expect(read(&plan, old, answered) == [])
+            let picked = track("Two", state: state, position: 0, updated: 105_000, duration: 200_000)
+            if state == AndroidPlayback.paused {
+                #expect(read(&plan, answered, picked) == [.flush], "a paused reading")
+                #expect(plan.sent(.play, at: 20) == [.resume], "the Play flushes nothing more")
+            } else {
+                #expect(read(&plan, answered, picked) == [.flush, .resume], "a reading that plays")
+                #expect(plan.sent(.play, at: 20) == [])
+            }
+            #expect(read(&plan, picked, track("Two", position: 3_000, updated: 108_000, duration: 200_000)) == [])
+        }
+        // Held by the guest's own pause: the track it picks plays at once.
+        var own = CushionPlan()
+        let old = track("One", position: 100_000)
+        let paused = track("One", state: AndroidPlayback.paused, position: 100_000, updated: 101_000)
+        #expect(read(&own, old, paused) == [.hold])
+        let picked = track("Two", position: 0, updated: 110_000, duration: 200_000)
+        #expect(read(&own, paused, picked) == [.flush, .resume])
+        // The reading that stops after a paused one: the held sound goes once.
+        var stopped = CushionPlan()
+        #expect(read(&stopped, old, paused) == [.hold])
+        #expect(read(&stopped, paused, track("", state: AndroidPlayback.stopped, position: 0, updated: 110_000)) == [.flush, .resume])
+        // The host's Next while held flushes in `sent`, as before.
+        var next = CushionPlan()
+        #expect(next.sent(.pause, at: 1) == [.hold])
+        #expect(next.sent(.next, at: 2) == [.flush])
+    }
+
+    @Test func aTrackPickedOverAPausedReadingAfterThePlayFlushesNothing() {
+        // The Play went out and the output plays: nothing old is held, and
+        // the paused reading the guest has not yet replaced is stale.
+        var plan = CushionPlan()
+        let old = track("One", position: 100_000)
+        #expect(read(&plan, nil, old) == [])
+        #expect(plan.sent(.pause, at: 1) == [.hold])
+        let answered = track("One", state: AndroidPlayback.paused, position: 100_000, updated: 101_000)
+        #expect(read(&plan, old, answered) == [])
+        #expect(plan.sent(.play, at: 2) == [.resume])
+        let picked = track("Two", position: 0, updated: 105_000, duration: 200_000)
+        #expect(read(&plan, answered, picked) == [])
+        // A paused reading of another track picked after the Play, too.
+        var paused = CushionPlan()
+        _ = paused.sent(.pause, at: 1)
+        _ = paused.sent(.play, at: 2)
+        #expect(read(&paused, answered, track("Two", state: AndroidPlayback.paused, position: 0, updated: 105_000)) == [])
+    }
+
+    @Test func anyNameThatChangesOverAPausedReadingIsAPickAndANewLengthIsNot() {
+        func reading(
+            _ title: String = "One", artist: String = "Probe", album: String = "Album", duration: Int64 = 240_000
+        ) -> MediaSession {
+            musicSession(
+                state: AndroidPlayback.paused, title: title, artist: artist, album: album, positionMs: 100_000,
+                updatedMs: 101_000, durationMs: duration, source: .bridge)
+        }
+        let cases: [(String, MediaSession, [CushionCommand])] = [
+            ("the title", reading("Two"), [.flush]),
+            ("the artist", reading(artist: "Other"), [.flush]),
+            ("the album", reading(album: "Other"), [.flush]),
+            ("the length alone", reading(duration: 241_000), []),
+            ("nothing", reading(), []),
+        ]
+        for (what, next, expected) in cases {
+            var plan = CushionPlan()
+            _ = plan.sent(.pause, at: 1)
+            #expect(read(&plan, track(), reading()) == [])
+            #expect(read(&plan, reading(), next) == expected, "\(what) changes")
+        }
+    }
+
+    @Test func aNaturalAdvanceThatRacesThePauseFlushesNothingInEitherOrder() {
+        // Track A of 240 s advances to B at 233.70 s; the cushion is 6 s; A's
+        // last frame (231.88 s into it, its length corrected late) reaches the
+        // plan at 233.68 s. The Pause goes out just after the advance (233.75
+        // s) or just before it (233.6 s); B's notice is paused or playing.
+        let depth = 6_000
+        for pauseFirst in [false, true] {
+            for state in [AndroidPlayback.paused, AndroidPlayback.playing] {
+                var plan = CushionPlan()
+                let label = "the Pause \(pauseFirst ? "before" : "after") the frame, B \(state)"
+                #expect(plan.session(from: nil, to: frame(1, position: 0, title: "A", duration: 0), depthMilliseconds: depth, at: 0) == [])
+                if pauseFirst { #expect(plan.sent(.pause, at: 233.6) == [.hold], "\(label)") }
+                let last = frame(2, position: 231_880, title: "A")
+                #expect(plan.session(from: frame(1, position: 0, title: "A", duration: 0), to: last, depthMilliseconds: depth, at: 233.68) == [], "\(label)")
+                if !pauseFirst { #expect(plan.sent(.pause, at: 233.75) == [.hold], "\(label)") }
+                let next = frame(3, position: 0, state: state, title: "B", duration: 200_000)
+                #expect(plan.session(from: last, to: next, depthMilliseconds: depth, at: 233.9) == [], "B's notice, \(label)")
+                // What follows says paused, and the Play resumes the held tail.
+                let held = frame(4, position: 0, state: AndroidPlayback.paused, title: "B", duration: 200_000)
+                #expect(plan.session(from: next, to: held, depthMilliseconds: depth, at: 234.2) == [], "\(label)")
+                #expect(plan.sent(.play, at: 260) == [.resume], "\(label)")
+            }
+        }
     }
 
     @Test func anotherApplicationsSessionFlushesAtOnce() {
@@ -1124,7 +1291,7 @@ struct MediaCushionPlanTests {
         #expect(r.flushes == [])
     }
 
-    @Test func aSkipTheHostSendsAndItsMidTrackConfirmationFlushTwice() {
+    @Test func aSkipTheHostSendsFlushesOnceAndItsMidTrackConfirmationFlushesNothing() {
         var r = Replay()
         r.steady(0, 1, 10_000)
         r.read(1, 40_000, duration: 200_000)
@@ -1132,7 +1299,7 @@ struct MediaCushionPlanTests {
         r.sent(.next, at: 4)
         r.read(5, 30_000, title: "B", duration: 200_000)
         r.steady(6, 10, 31_000, title: "B", duration: 200_000)
-        #expect(r.flushes == [4, 5])
+        #expect(r.flushes == [4])
     }
 
     /// A track of 120 s read at 113 s, the host's `op` at 1 s, the Pause at
@@ -1154,38 +1321,37 @@ struct MediaCushionPlanTests {
         return r.flushes
     }
 
-    @Test func aSkipThenAPauseThenALateNoticeOfTheNextTrackFlushesItsConfirmation() {
-        // The sound of the old track stopped at the Pause, with 6 s of it
-        // left, outside the end's margin: the notice is no natural end however
-        // late it comes.
+    @Test func aSkipThenAPauseThenALateNoticeOfTheNextTrackFlushesNothingMore() {
+        // The host's skip flushed at once (the 1). The notice of the next
+        // track is a reading over one that played, however late it comes, and
+        // flushes nothing more.
         for op: AndroidMediaOp in [.next, .previous] {
-            #expect(skipThenPause(op, pause: 2, notice: 4) == [1, 4], "\(op), the notice 2 s after the Pause")
-            #expect(skipThenPause(op, pause: 2.9, notice: 3.2) == [1, 3.2], "\(op), the Pause 5.1 s from the end")
-            #expect(skipThenPause(op, pause: 2, notice: 60) == [1, 60], "\(op), the notice a minute later")
+            #expect(skipThenPause(op, pause: 2, notice: 4) == [1], "\(op), the notice 2 s after the Pause")
+            #expect(skipThenPause(op, pause: 2.9, notice: 3.2) == [1], "\(op), the Pause 5.1 s from the end")
+            #expect(skipThenPause(op, pause: 2, notice: 60) == [1], "\(op), the notice a minute later")
             // The notice still playing, while the Pause awaits its answer.
             #expect(
-                skipThenPause(op, pause: 2, notice: 4, state: AndroidPlayback.playing) == [1, 4],
+                skipThenPause(op, pause: 2, notice: 4, state: AndroidPlayback.playing) == [1],
                 "\(op), a playing notice")
             #expect(
-                skipThenPause(op, pause: 2.9, notice: 3.2, state: AndroidPlayback.playing) == [1, 3.2],
+                skipThenPause(op, pause: 2.9, notice: 3.2, state: AndroidPlayback.playing) == [1],
                 "\(op), a playing notice 5.1 s from the end")
-            // A frame of the old track read after the Pause is ahead of the
-            // sound that was heard, by the time since the Pause.
+            // A frame of the old track read after the Pause comes first.
             #expect(
-                skipThenPause(op, pause: 2, notice: 4, frame: (2.25, 114_500)) == [1, 4],
+                skipThenPause(op, pause: 2, notice: 4, frame: (2.25, 114_500)) == [1],
                 "\(op), a frame of the old track after the Pause")
             #expect(
-                skipThenPause(op, pause: 2.9, notice: 3.4, frame: (3.05, 115_050)) == [1, 3.4],
+                skipThenPause(op, pause: 2.9, notice: 3.4, frame: (3.05, 115_050)) == [1],
                 "\(op), a frame read 150 ms after a Pause 5.1 s from the end")
         }
-        // The same by the guest's own controls, with no command of the host:
-        // one millisecond more than the end's margin (the depth and 2 s) is
-        // a skip, and the margin itself is not.
-        var beyond = Replay()
-        beyond.read(0, 113_999, title: "A", duration: 120_000)
-        beyond.sent(.pause, at: 1)
-        beyond.read(5, 0, state: AndroidPlayback.paused, title: "B", duration: 180_000)
-        #expect(beyond.flushes == [5])
+        // A skip made in the guest's own controls with no command of the host,
+        // and a Pause: the notice of the next track flushes nothing, whatever
+        // the position of the old one (the accepted cost of the rule).
+        var guest = Replay()
+        guest.read(0, 113_999, title: "A", duration: 120_000)
+        guest.sent(.pause, at: 1)
+        guest.read(5, 0, state: AndroidPlayback.paused, title: "B", duration: 180_000)
+        #expect(guest.flushes == [])
     }
 
     @Test func aTrackThatEndedBeforeTheHoldAndALateNoticeOfTheNextOneFlushNothing() {
@@ -1227,17 +1393,26 @@ struct MediaCushionPlanTests {
         #expect(resumed.flushes == [])
     }
 
-    @Test func aTrackChangeInTheMiddleFlushesButANaturalOneDoesNot() {
-        // The person skipped in the guest's own controls.
-        var skipped = CushionPlan()
-        let first = track("One", position: 100_000)
+    @Test func aTrackPickedOverAPausedReadingFlushesButTheTracksOwnEndDoesNot() {
+        // The person paused, the guest said so, then picked another track in
+        // its own controls.
+        var picked = CushionPlan()
+        _ = picked.sent(.pause, at: 1)
+        let first = track("One", state: AndroidPlayback.paused, position: 100_000)
         let next = track("Two", position: 0, updated: 105_000, duration: 200_000)
-        #expect(read(&skipped, first, next) == [.flush])
-        // The track ended and the next began: its last seconds are heard.
+        #expect(read(&picked, track("One", position: 100_000), first) == [])
+        #expect(read(&picked, first, next) == [.flush, .resume])
+        // The track ended and the next began: its last seconds are heard,
+        // whatever the position of the reading that played.
         var natural = CushionPlan()
+        _ = natural.sent(.pause, at: 1)
         let ending = track("Two", position: 198_000, updated: 100_000, duration: 200_000)
         let following = track("Three", position: 0, updated: 102_500, duration: 180_000)
         #expect(read(&natural, ending, following) == [])
+        var cut = CushionPlan()
+        _ = cut.sent(.pause, at: 1)
+        let middle = track("Two", position: 40_000, updated: 100_000, duration: 200_000)
+        #expect(read(&cut, middle, following) == [], "a reading that played is no pick, held or not")
     }
 
     @Test func anotherApplicationsSessionFlushesAndEndsTheHold() {
@@ -1265,6 +1440,25 @@ struct MediaCushionPlanTests {
         #expect(read(&ended, track(position: 239_000), nil) == [])
         // Another session that arrives after the gap flushes nothing more.
         #expect(read(&cut, nil, track(package: "com.example.other")) == [])
+    }
+
+    @Test func aSessionThatIsGoneIsAtTheEndOfItsTrackWithinTheDepthAndTwoSeconds() {
+        // The depth is 3 s: 5 s of the track left is its end, 5.001 s is not.
+        var edge = CushionPlan()
+        #expect(read(&edge, track(position: 235_000), nil) == [])
+        var short = CushionPlan()
+        #expect(read(&short, track(position: 234_999), nil) == [.flush])
+        // A reading of the media bridge counts on by the host's clock from
+        // the time it was read: 3 s of the track are left at the 97th second,
+        // and 10 s at the 90th.
+        var near = Replay()
+        near.read(0, 100_000, duration: 200_000)
+        near.gone(at: 97, keeping: true)
+        #expect(near.flushes == [])
+        var far = Replay()
+        far.read(0, 100_000, duration: 200_000)
+        far.gone(at: 90, keeping: true)
+        #expect(far.flushes == [90])
     }
 
     // MARK: A Pause the guest does not answer

@@ -38,13 +38,14 @@ public enum CushionCommand: Int, Equatable, Sendable {
 ///   also within the last seconds of a track, and one that plays again
 ///   resumes.
 /// - A skip, a seek, a fast forward and a rewind that go out flush at once,
-///   once: what the guest reports of them later flushes nothing more. A track
-///   change in the middle of a track or another application's session flushes
-///   too, because the guest wrote more of the old sound while the command was
-///   on its way. A track that ended and went on to the next flushes nothing:
-///   its last seconds are heard, counted to where the sound stopped when the
-///   output was held, however late the guest says so. A new length of the same
-///   track is a correction, no seek.
+///   once: what the guest reports of them later flushes nothing more. Another
+///   application's session flushes too, and so does a change of names over a
+///   reading that had said paused while the output is held: another track was
+///   picked, and the sound held is the old one's. Over a reading that played
+///   it flushes nothing, held or not: the track went on to the next, whichever
+///   the Pause or the advance came first, or a skip was made inside the
+///   guest's own controls, which plays up to the depth of the old sound first.
+///   A new length of the same track is a correction, no seek.
 /// - A position the guest reports never flushes: a seek made inside the
 ///   guest's own controls plays up to the depth of the sound it held first. The
 ///   guest counts sound it could not give the held output, and sound a flush
@@ -60,8 +61,8 @@ struct CushionPlan: Equatable, Sendable {
     /// How long the guest has to answer the person's Pause with a paused
     /// state, in seconds.
     static let pauseAnswerBound = 3.0
-    /// A pause or a track change within the cushion's depth plus this much of
-    /// the track's end plays the sound out, in milliseconds.
+    /// A session that is gone within the cushion's depth plus this much of the
+    /// track's end plays the sound out, in milliseconds.
     static let tailMarginMilliseconds: Int64 = 2000
 
     /// The output is held: the media was paused and its sound is kept.
@@ -135,23 +136,17 @@ struct CushionPlan: Equatable, Sendable {
         // The session that answered the Stop with its stopped reading has
         // done with it.
         if new.state == AndroidPlayback.stopped { stoppedAt = nil }
-        var position = carried(old, to: new, at: now)
-        if held, old.isPlaying, old.updatedMs <= 0, old.positionMs >= 0 {
-            // The sound stopped when the hold began, whenever the guest says
-            // so and whichever came later, the reading or the hold: a track
-            // that was skipped near its end has not ended for a notice that
-            // arrives late. A reading from after the hold is ahead of the
-            // sound that was heard by that much.
-            position = old.positionMs + Int64(((heldAt - seenAt) * 1000 * old.playbackRate).rounded())
-        }
-        let ended = Self.nearEnd(old, at: position, within: tail)
-        // What was stopped has no sound to cut: a Play after it starts afresh,
-        // and a reading that stops (at its end or at 0) goes on to nothing.
-        let continuing = old.isPlaying || old.state == AndroidPlayback.paused
-        let goesOn = new.isPlaying || new.state == AndroidPlayback.paused
-        if continuing, goesOn, Self.trackChanged(old, new) {
-            // A track that ended and went on to the next is no cut.
-            if !ended { commands.append(.flush) }
+        // Names that change over a reading that had said paused, with the
+        // output held, are another track picked: the sound held is the old
+        // one's. Over a reading that played they are the track's own end or a
+        // skip made in the guest's controls, however late the notice came and
+        // whichever the Pause or the advance came first: no position is
+        // asked. A reading that stops goes on to nothing, and a Play after it
+        // starts afresh.
+        if held, old.state == AndroidPlayback.paused, Self.renamed(old, new),
+            new.isPlaying || new.state == AndroidPlayback.paused
+        {
+            commands.append(.flush)
         }
         if new.isPlaying {
             if held, !awaitingGuest { commands += release() }
@@ -209,23 +204,6 @@ struct CushionPlan: Equatable, Sendable {
 
     // MARK: What a reading says
 
-    /// The position of `session` when `ms` of Android's clock struck: its
-    /// reading carried on at the rate it plays, or nil when it states none.
-    private static func position(_ session: MediaSession, at ms: Int64) -> Int64? {
-        guard session.positionMs >= 0 else { return nil }
-        guard session.isPlaying, session.updatedMs > 0, ms > session.updatedMs else { return session.positionMs }
-        let elapsed = Double(ms - session.updatedMs)
-        return session.positionMs + Int64((elapsed * session.playbackRate).rounded())
-    }
-
-    /// Where `old` was going when `new` was read: by Android's clock when both
-    /// carry it, else (the media bridge states none) by the host's clock from
-    /// the time `old` was first seen.
-    private func carried(_ old: MediaSession, to new: MediaSession, at now: Double) -> Int64? {
-        if old.updatedMs > 0, new.updatedMs > 0 { return Self.position(old, at: new.updatedMs) }
-        return carried(old, at: now)
-    }
-
     /// The position of `old` at the host's time `now`.
     private func carried(_ old: MediaSession, at now: Double) -> Int64? {
         guard old.positionMs >= 0 else { return nil }
@@ -254,14 +232,7 @@ struct CushionPlan: Equatable, Sendable {
         return session.durationMs - position <= tail
     }
 
-    /// The track changed when what names it did: a new length alone is its
-    /// metadata arriving late. A track of no known length has no end to tell
-    /// a transition from a skip, and a radio changes its title with the sound
-    /// going on: its names alone change nothing.
-    private static func trackChanged(_ old: MediaSession, _ new: MediaSession) -> Bool {
-        old.durationMs > 0 && renamed(old, new)
-    }
-
+    /// What names the track changed: a new length alone is its metadata arriving late.
     private static func renamed(_ old: MediaSession, _ new: MediaSession) -> Bool {
         old.title != new.title || old.artist != new.artist || old.album != new.album
     }

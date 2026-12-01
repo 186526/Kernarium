@@ -904,12 +904,14 @@ channel reads at most once
   Play resumes it, and a session that pauses, at any point of a track, holds it
   and one that plays again resumes it. A skip, a seek, a fast forward or a
   rewind the host sends flushes it at once, once: what the guest reports of it
-  later flushes nothing more. Another application's session, a track change in
-  the middle of a track and a session that is gone before its track ended
-  flush it; a new length of the track, a track that played to its end
-  (reported within the depth and 2 s of its end by the host's clock, counted
-  to where its sound stopped when the output was held) and a change of names
-  of a track of no known length flush nothing. A position the
+  later flushes nothing more. Another application's session, a change of
+  names over a reading that had paused while the output is held (another
+  track picked) and a session that is gone before its track ended flush it; a
+  new length of the track, a change of names over a reading that played (the
+  track's own advance however late its notice, or a skip made in the Android
+  app, which plays up to the depth of the old sound first) and a session that
+  is gone within the depth and 2 s of its track's end (by the host's clock)
+  flush nothing. A position the
   guest reports never flushes it: the guest counts sound it could not give the
   held output, and sound a flush dropped, as written, so no position tells a
   seek from that, and a seek made inside the Android app plays up to the depth
