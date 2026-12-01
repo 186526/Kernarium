@@ -235,6 +235,7 @@ def main() -> int:
             sink / "apple_playback_sink.mm",
             sink / "period_clock.cpp",
             sink / "virtio_sound_device.cpp",
+            sink / "null_playback_sink.cpp",
             sink / "silent_capture_source.cpp",
         ],
         "microphone_tests": [
