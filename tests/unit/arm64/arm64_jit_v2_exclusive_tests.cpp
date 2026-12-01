@@ -1197,72 +1197,188 @@ void a_run_under_a_held_reservation_is_tracked()
 
 constexpr std::uint32_t str_x3_x1_word = 0xf900'0023U;
 
-/* U (a unit with no store) branches to T (one with a store), on another page. */
+constexpr std::uint32_t blr_x9_word = 0xd63f'0120U;
+constexpr std::uint32_t ret_word = 0xd65f'03c0U;
+constexpr std::uint32_t add_x0_four = 0x9100'1000U;
+
+/* U and V (units with no store) branch to each other and then to T (one with
+ * a store), on another page. */
 [[nodiscard]] std::vector<std::uint32_t> store_free_then_store()
 {
 	std::vector<std::uint32_t> words(page / 4U + 4U);
 	words[0] = add_x0_one;
-	words[1] = branch_between(code_base + 4U, code_base + page);
+	words[1] = branch_between(code_base + 4U, code_base + 8U);
+	words[2] = add_x0_one;
+	words[3] = branch_between(code_base + 12U, code_base + page);
 	words[page / 4U] = str_x3_x1_word;
-	words[page / 4U + 1U] = 0x9100'1000U;  // add x0, x0, #4
+	words[page / 4U + 1U] = add_x0_four;
 	words[page / 4U + 2U] = svc;
 	return words;
 }
 
-/* While a reservation is held, the stores of a chain must be tracked, so a
- * unit with no store of its own that is linked to one with a store runs alone:
- * the dispatch returns at the target with the unit's own count, the target's
- * store not done, and the target's dispatch runs it as the legacy backend's
- * tracked variant. */
-void a_store_free_unit_runs_alone_while_a_reservation_is_held()
+/* U calls T (a unit with a store, on another page) through BLR x9, and T
+ * returns to the system call after the BLR. */
+[[nodiscard]] std::vector<std::uint32_t> store_free_calls_store()
 {
-	const auto words = store_free_then_store();
+	std::vector<std::uint32_t> words(page / 4U + 4U);
+	words[0] = add_x0_one;
+	words[1] = blr_x9_word;
+	words[2] = svc;
+	words[page / 4U] = str_x3_x1_word;
+	words[page / 4U + 1U] = add_x0_four;
+	words[page / 4U + 2U] = ret_word;
+	return words;
+}
+
+[[nodiscard]] std::uint64_t data_at(const Machine &machine, std::size_t offset)
+{
+	const auto data = machine.data();
+	std::uint64_t word = 0;
+	std::memcpy(&word, data.data() + offset, sizeof(word));
+	return word;
+}
+
+/* While a reservation is held, the stores of a chain must be tracked. Units
+ * with no store chain as they do without one (here U to V, by a link), and
+ * the unit with a store that a link (`call` false) or an indirect hit (`call`
+ * true) enters leaves at its entry before it ran anything: the dispatch
+ * returns at T with what came before it, T's store not done, and the next
+ * dispatch runs T as the legacy backend's tracked variant. */
+void a_store_free_chain_stops_at_a_store_while_a_reservation_is_held(bool call)
+{
+	const auto words = call ? store_free_calls_store() : store_free_then_store();
+	const std::size_t before_t = call ? 2U : 4U;
+	const std::uint64_t x0_at_t = call ? 1U : 2U;
 	constexpr std::uint64_t sentinel = 0x5a5a'5a5a'5a5a'5a5aULL;
 	Machine machine{next_generation++, words, data_pages, true, 2};
 	auto executor = make_executor(JitBackend::v2);
-	/* The first run makes the link from U to T. */
-	{
+	const auto start = [] {
 		auto cpu = initial_state();
 		cpu.registers[0] = 0;
+		cpu.registers[9] = code_base + page;
+		return cpu;
+	};
+	/* Two runs make the links and train the indirect targets. */
+	for (int warm = 0; warm < 2; ++warm) {
+		auto cpu = start();
 		const auto first = run(executor, machine, cpu);
-		require(first.event == Event::system_call && cpu.registers[0] == 5);
+		require(first.event == Event::system_call &&
+			cpu.registers[0] == before_t / 2U + 4U);
 	}
 	machine.put_data64(0x100, sentinel);
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
 	StaticGuestMemory memory;
-	auto cpu = initial_state();
-	cpu.registers[0] = 0;
+	auto cpu = start();
 	require(executor.begin_execution(machine.generation(), cpu.pc));
 	const auto before = counts_of(executor);
 	std::size_t executed = 0;
 	auto event = executor.run_block(cpu, memory, machine.generation(), executed);
-	/* U alone: its add and its branch, ending at T, whose store is not done. */
-	require(event == Event::continued && executed == 2);
-	require(cpu.pc == code_base + page && cpu.registers[0] == 1);
-	{
-		const auto data = machine.data();
-		std::uint64_t word = 0;
-		std::memcpy(&word, data.data() + 0x100, sizeof(word));
-		require(word == sentinel);
-	}
+	/* Everything before T in one dispatch, ending at T, whose store is not
+	 * done. */
+	require(event == Event::continued && executed == before_t);
+	require(cpu.pc == code_base + page && cpu.registers[0] == x0_at_t);
+	require(data_at(machine, 0x100) == sentinel);
 	/* T then runs tracked, and stores. */
 	executed = 0;
 	event = executor.run_block(cpu, memory, machine.generation(), executed);
-	require(event == Event::continued && executed == 2);
-	{
-		const auto data = machine.data();
-		std::uint64_t word = 0;
-		std::memcpy(&word, data.data() + 0x100, sizeof(word));
-		require(word == initial_state().registers[3]);
-	}
+	require(event == Event::continued && executed == (call ? 3U : 2U));
+	require(data_at(machine, 0x100) == initial_state().registers[3]);
 	const auto counts = counts_of(executor) - before;
 	require(counts.tracked == 1 && counts.dispatches == 1);
-	executed = 0;
-	event = executor.run_block(cpu, memory, machine.generation(), executed);
-	require(event == Event::system_call && cpu.registers[0] == 5);
+	for (std::size_t block = 0; block < 4 && event == Event::continued;
+	     ++block) {
+		executed = 0;
+		event = executor.run_block(cpu, memory, machine.generation(),
+					   executed);
+	}
+	require(event == Event::system_call &&
+		cpu.registers[0] == before_t / 2U + 4U);
 	executor.end_execution();
 	arm64::end_jit_reservation(holder);
+}
+
+void a_store_free_chain_stops_at_a_linked_store_while_a_reservation_is_held()
+{
+	a_store_free_chain_stops_at_a_store_while_a_reservation_is_held(false);
+}
+
+void a_store_free_chain_stops_at_an_indirect_store_while_a_reservation_is_held()
+{
+	a_store_free_chain_stops_at_a_store_while_a_reservation_is_held(true);
+}
+
+/* The reviewers' retry loops, warm: a call into K units with no store between
+ * an unfused LDXR and its STXR, and six taken branches between them. Each run
+ * starts from a new CpuState (a vCPU's first run of the site, which has
+ * learned nothing), and x12 counts the attempts. Once both backends' caches
+ * are warm, v2 completes at the attempt the legacy backend does, with its
+ * own reservation alone and with another vCPU's held too: the units of the
+ * window chain in one dispatch, as the legacy blocks do, so the bound does
+ * not cut it. */
+void a_warm_retry_loop_completes_at_the_attempt_legacy_does()
+{
+	constexpr std::uint32_t add_x12_one = 0x9100'058cU;
+	constexpr std::uint32_t add_x11_one = 0x9100'056bU;
+	constexpr std::uint32_t nop_word = 0xd503'201fU;
+	const std::vector<std::uint32_t> head{add_x12_one, load_exclusive(3, false, 0, 1)};
+	const auto stxr = store_exclusive(3, false, 8, 0, 1);
+	std::vector<std::vector<std::uint32_t>> programs;
+	for (const unsigned units : {2U, 6U}) {
+		auto words = head;
+		/* bl to the word after the loop's eight. */
+		words.push_back(0x9400'0008U);
+		words.push_back(add_x0_one);
+		words.push_back(stxr);
+		words.push_back(0x3500'0000U | ((static_cast<std::uint32_t>(-5) & 0x7ffffU) << 5) | 8U);
+		words.push_back(svc);
+		words.resize(10, nop_word);
+		for (unsigned unit = 0; unit < units; ++unit) {
+			words.push_back(add_x11_one);
+			words.push_back(branch_between(0, 4));
+		}
+		words.push_back(ret_word);
+		programs.push_back(std::move(words));
+	}
+	{
+		auto words = head;
+		for (unsigned taken = 0; taken < 6; ++taken) {
+			words.push_back(compare_branch_nonzero(1, 0, 8));
+			words.push_back(nop_word);
+		}
+		words.push_back(add_x0_one);
+		words.push_back(stxr);
+		const auto back = -static_cast<int>(words.size());
+		words.push_back(0x3500'0000U | ((static_cast<std::uint32_t>(back) & 0x7ffffU) << 5) | 8U);
+		words.push_back(svc);
+		programs.push_back(std::move(words));
+	}
+	for (const auto &words : programs)
+		for (const bool held : {false, true}) {
+			arm64::CpuState holder{};
+			if (held)
+				require(arm64::begin_jit_reservation(holder));
+			std::array<std::array<std::uint64_t, 3>, 2> attempts{};
+			for (const auto backend : {JitBackend::legacy, JitBackend::v2}) {
+				Machine machine{next_generation++, words};
+				auto executor = make_executor(backend);
+				for (std::size_t index = 0; index < 3; ++index) {
+					auto cpu = initial_state();
+					cpu.registers[0] = 0;
+					cpu.registers[12] = 0;
+					const auto result = run(executor, machine, cpu, 4000);
+					require(result.event == Event::system_call);
+					attempts[backend == JitBackend::v2 ? 1 : 0][index] =
+						cpu.registers[12];
+				}
+			}
+			if (held)
+				arm64::end_jit_reservation(holder);
+			for (std::size_t index = 1; index < 3; ++index)
+				require(attempts[0][index] == 1U &&
+					attempts[1][index] == 1U,
+					"a warm retry loop took more attempts on v2");
+		}
 }
 
 struct Observation final {
@@ -1322,6 +1438,59 @@ void a_store_free_dispatch_holds_the_publication_across_a_linked_store()
 	}
 }
 
+/* At a refill: whether the dispatch holds the store publication in any
+ * state. */
+void observe_any_publication(void *context)
+{
+	auto &seen = *static_cast<Observation *>(context);
+	++seen.refills;
+	const auto *participant = arm64::current_jit_store_participant;
+	if (participant != nullptr &&
+	    participant->state().load() != arm64::JitStoreState::idle)
+		++seen.published;
+}
+
+/* While a reservation is held, a chain of units with no store runs no store,
+ * so it holds no publication, as a legacy chain of blocks with no store holds
+ * none, and another vCPU's exclusive helper does not wait for it. A loop of
+ * two such units walks a page further on each pass, in one dispatch. */
+void a_store_free_chain_under_a_held_reservation_holds_no_publication()
+{
+	constexpr std::uint32_t sub_x2_one = 0xd100'0442U;
+	constexpr std::uint32_t add_x1_page = 0x9140'0421U;  // add x1, x1, #1, lsl 12
+	constexpr std::uint32_t ldr_x5_x1 = 0xf940'0025U;
+	std::vector<std::uint32_t> words(page / 4U + 4U);
+	/* U: add x1, ldr, sub x2, b V.  V: cbnz x2 U, then the system call. */
+	words[0] = add_x1_page;
+	words[1] = ldr_x5_x1;
+	words[2] = sub_x2_one;
+	words[3] = branch_between(code_base + 12U, code_base + page);
+	words[page / 4U] = compare_branch_nonzero(2, code_base + page, code_base);
+	words[page / 4U + 1U] = svc;
+	Machine machine{next_generation++, words, 12, true, 2};
+	Observation seen;
+	JitExecutor executor{
+		JitExecutorOptions{.jit_backend = JitBackend::v2},
+		JitExecutorDiagnosticsOptions{.on_v2_refill = &observe_any_publication,
+					      .on_v2_refill_context = &seen}};
+	arm64::CpuState holder{};
+	require(arm64::begin_jit_reservation(holder));
+	for (const std::uint64_t first_page : {0U, 5U}) {
+		auto cpu = initial_state();
+		cpu.registers[1] = data_base + first_page * page;
+		cpu.registers[2] = 3;
+		const auto before = seen;
+		const auto result = run(executor, machine, cpu);
+		require(result.event == Event::system_call);
+		const auto refills = seen.refills - before.refills;
+		require(refills >= 3 && seen.published == before.published);
+		if (first_page != 0U)
+			require(result.v2_counts.dispatches == 1 &&
+				result.v2_counts.tracked == 0);
+	}
+	arm64::end_jit_reservation(holder);
+}
+
 /* While a reservation is held, a unit whose legacy tracked variant ends
  * before it at a word that is not a conditional branch has no tracked
  * variant: the variant is the load-exclusive alone here (the legacy block
@@ -1378,8 +1547,11 @@ int main(int argc, char **argv)
 	ROW(pair_faults_are_the_semantic_paths);
 	ROW(every_size_of_the_access_fuses);
 	ROW(a_run_under_a_held_reservation_is_tracked);
-	ROW(a_store_free_unit_runs_alone_while_a_reservation_is_held);
+	ROW(a_store_free_chain_stops_at_a_linked_store_while_a_reservation_is_held);
+	ROW(a_store_free_chain_stops_at_an_indirect_store_while_a_reservation_is_held);
+	ROW(a_warm_retry_loop_completes_at_the_attempt_legacy_does);
 	ROW(a_store_free_dispatch_holds_the_publication_across_a_linked_store);
+	ROW(a_store_free_chain_under_a_held_reservation_holds_no_publication);
 	ROW(a_tracked_variant_that_stops_at_the_load_is_one_instruction);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);

@@ -35,8 +35,9 @@ void UnitBuilder::reset(std::uint64_t pc, std::size_t length,
 	}
 	emit(encode::sub_immediate(host_budget, host_budget,
 				   static_cast<unsigned>(length)));
-	/* The sign test leaves for the budget exit finish() places. */
-	emit(encode::test_bit_nonzero(host_budget, 63));
+	/* The sign test leaves for the budget exit finish() places; finish()
+	 * makes it the store's test in a unit with a store. */
+	emit(encode::test_bit_nonzero(host_budget, budget_sign_bit));
 }
 
 void UnitBuilder::reserve_entry_test() noexcept
@@ -249,8 +250,9 @@ void UnitBuilder::back_edge(std::uint32_t inverse, FixupKind kind,
 	emit(encode::sub_immediate(host_budget, host_budget,
 				   index - target_index + 1U));
 	/* The sign test leaves for the target's exit, which finish() places. */
-	const auto test = emit_forward(encode::test_bit_nonzero(host_budget, 63),
-				       FixupKind::test14);
+	const auto test = emit_forward(
+		encode::test_bit_nonzero(host_budget, budget_sign_bit),
+		FixupKind::test14);
 	back_edge_tests_[back_edge_test_count_++] = {
 		static_cast<std::uint16_t>(test),
 		static_cast<std::uint8_t>(target_index)};
@@ -272,6 +274,12 @@ void UnitBuilder::finish() noexcept
 		failed_ = true;
 		return;
 	}
+	/* A unit with a store is not entered in a dispatch that must track
+	 * stores: its charge tests the bit such a dispatch's budget holds set
+	 * (store_charge_bit, v2_abi.hpp). */
+	if (store_mask_ != 0U)
+		words_[1] = encode::test_bit_nonzero(host_budget,
+						     store_charge_bit);
 	/* The charge's sign test (word 1) leaves for the exit that follows. */
 	const auto stub = count_;
 	if (!fixups_.add({.word = 1, .kind = FixupKind::test14, .external = false,

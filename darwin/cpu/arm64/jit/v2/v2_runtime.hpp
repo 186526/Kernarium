@@ -212,12 +212,15 @@ struct Installed final {
 /* Runs the unit of `length` instructions at `code`: a dispatch enters at its
  * charge with the dispatch's budget, and the AOT step (`step`) past it with a
  * budget no charge can empty, so that it retires exactly the unit's own
- * instructions and never chains. `context` holds the sites of the arena the
- * unit is in. Returns pack_jit_result(event, retired). */
+ * instructions and never chains. A dispatch that must enter no unit with a
+ * store (`tracked`, the unit at `code` has none) takes the tracked dispatch
+ * budget (v2_abi.hpp). `context` holds the sites of the arena the unit is in.
+ * Returns pack_jit_result(event, retired). */
 [[nodiscard]] std::uint64_t enter(::uml::cpu::arm64::CpuState &cpu,
 				  ::uml::memory::Tlb &tlb,
 				  RuntimeContext &context, const void *code,
-				  std::size_t length, bool step) noexcept;
+				  std::size_t length, bool step,
+				  bool tracked = false) noexcept;
 
 } // namespace uml::cpu::arm64::jit::v2
 
