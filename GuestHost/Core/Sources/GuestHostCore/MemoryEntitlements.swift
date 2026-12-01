@@ -7,7 +7,9 @@
 /// `unknown` wherever the readings leave doubt.
 public enum EntitlementStatus: Equatable, Sendable {
     /// Not an iOS application on a device (the Simulator, a Mac, an iPad app on
-    /// a Mac), or a device the capability does not change.
+    /// a Mac), or a capability that changes nothing here: Increased Memory
+    /// Limit on a device of 4 GiB or less, Extended Virtual Addressing where
+    /// the limited address space still holds a virtual machine.
     case notApplicable
     case present
     case missing
@@ -38,9 +40,11 @@ public enum EntitlementStatus: Equatable, Sendable {
 
 /// A capability of the application's signing that its memory depends on.
 public enum MemoryCapability: CaseIterable, Equatable, Sendable {
-    /// The system's higher memory limit for the application.
+    /// The system's higher memory limit for the application, which also gives
+    /// it the larger address space on a device where it takes effect.
     case increasedMemoryLimit
-    /// The larger address space a virtual machine's memory is mapped in.
+    /// The larger address space a virtual machine's memory is mapped in:
+    /// optional, as the smaller one holds a virtual machine of its own.
     case extendedVirtualAddressing
 
     /// Apple's name for it. It is the same words in every language, never

@@ -80,15 +80,16 @@ enum PreviewData {
     }
 
     /// What a launch's `-entitlements` says this installation was signed
-    /// without: "iml" (Increased Memory Limit), "eva" (Extended Virtual
-    /// Addressing) or "both"; the Simulator's own answer (nothing to lack)
-    /// otherwise. The Simulator has no signing to read, so the preview states
-    /// it, as it states the device.
+    /// without: "iml" (Increased Memory Limit; the loader reads Extended
+    /// Virtual Addressing as not applicable on such a device, whose address
+    /// space still holds a guest) or "eva" (Extended Virtual Addressing, whose
+    /// address space holds no guest); the Simulator's own answer (nothing to
+    /// lack) otherwise. The Simulator has no signing to read, so the preview
+    /// states it, as it states the device.
     static func memoryEntitlements(named name: String?) -> MemoryEntitlements {
         switch name {
-        case "iml": MemoryEntitlements(increasedMemoryLimit: .missing, extendedVirtualAddressing: .present)
+        case "iml": MemoryEntitlements(increasedMemoryLimit: .missing, extendedVirtualAddressing: .notApplicable)
         case "eva": MemoryEntitlements(increasedMemoryLimit: .present, extendedVirtualAddressing: .missing)
-        case "both": MemoryEntitlements(increasedMemoryLimit: .missing, extendedVirtualAddressing: .missing)
         default: .notApplicable
         }
     }

@@ -26,21 +26,18 @@ private enum Say {
         return switch notice {
         case .increasedMemoryLimit: resource("Installed without \(iml)", in: language)
         case .extendedVirtualAddressing: resource("Installed without \(eva)", in: language)
-        case .both: resource("Installed without two memory capabilities", in: language)
         }
     }
 
     static func text(_ notice: EntitlementNotice, in language: String) -> String {
         switch notice {
         case .increasedMemoryLimit:
-            resource("Android gets less memory, and iOS may close Andarium more often.", in: language)
+            resource(
+                "Android gets less memory, and iOS may close Andarium more often. A free Apple Account can keep this capability.",
+                in: language)
         case .extendedVirtualAddressing:
             resource(
-                "The virtual machine gets little memory and may not start. Enabling it needs a paid Apple Developer account or certificate.",
-                in: language)
-        case .both:
-            resource(
-                "The virtual machine gets little memory, and iOS may close Andarium more often.",
+                "This device has no room for the virtual machine without it. Enabling it needs a paid Apple Developer account.",
                 in: language)
         }
     }
@@ -52,18 +49,36 @@ private enum Say {
 struct EntitlementNoticeTests {
     private static let statuses: [EntitlementStatus] = [.notApplicable, .present, .missing, .unknown]
 
+    /// Increased Memory Limit also brings the address space where it takes effect, so its card covers
+    /// both; the card of Extended Virtual Addressing is the one of a space that holds no virtual machine.
     @Test func everyPairOfStatusesShowsTheNoticeOfWhatIsMissingAndNothingElse() {
         for memory in Self.statuses {
             for space in Self.statuses {
                 let shown = EntitlementNotice.showing(
                     MemoryEntitlements(increasedMemoryLimit: memory, extendedVirtualAddressing: space))
                 switch (memory == .missing, space == .missing) {
-                case (true, true): #expect(shown == .both)
-                case (true, false): #expect(shown == .increasedMemoryLimit)
-                case (false, true): #expect(shown == .extendedVirtualAddressing)
+                case (true, _): #expect(shown == .increasedMemoryLimit, "\(memory) and \(space)")
+                case (false, true): #expect(shown == .extendedVirtualAddressing, "\(memory) and \(space)")
                 case (false, false): #expect(shown == nil, "\(memory) and \(space) show a notice")
                 }
             }
+        }
+    }
+
+    /// The two measured devices without either key, as the loader judges them
+    /// (`platform-process-entitlements`): the iPad mini 6 has no use of Increased Memory Limit and its
+    /// small address space holds a guest; the iPhone 15 Pro Max misses Increased Memory Limit alone.
+    @Test func theMeasuredDevicesWithoutEitherKeyShowWhatTheyLack() {
+        let ipad = MemoryEntitlements(increasedMemoryLimit: .notApplicable, extendedVirtualAddressing: .notApplicable)
+        #expect(EntitlementNotice.showing(ipad) == nil)
+        let phone = MemoryEntitlements(increasedMemoryLimit: .missing, extendedVirtualAddressing: .notApplicable)
+        #expect(EntitlementNotice.showing(phone) == .increasedMemoryLimit)
+    }
+
+    @Test func aSpaceThatHoldsNoVirtualMachineShowsTheExtendedVirtualAddressingCard() {
+        for memory in [EntitlementStatus.notApplicable, .present, .unknown] {
+            let none = MemoryEntitlements(increasedMemoryLimit: memory, extendedVirtualAddressing: .missing)
+            #expect(EntitlementNotice.showing(none) == .extendedVirtualAddressing)
         }
     }
 
@@ -86,25 +101,32 @@ struct EntitlementNoticeTests {
 
     @Test(arguments: Say.languages)
     func theTextNamesNoFigureOfMemory(language: String) {
-        for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing, .both] {
+        for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing] {
             let text = Say.text(notice, in: language)
             #expect(!text.contains("GiB") && !text.contains("MiB"), "\(notice) names a size in \(language)")
         }
     }
 
     @Test func theEnglishWordsAreTheCodesOwn() {
-        #expect(Say.title(.both, in: "en") == EntitlementNotice.both.title)
+        #expect(Say.title(.increasedMemoryLimit, in: "en") == EntitlementNotice.increasedMemoryLimit.title)
+        #expect(Say.title(.extendedVirtualAddressing, in: "en") == EntitlementNotice.extendedVirtualAddressing.title)
         #expect(Say.title(.increasedMemoryLimit, in: "en") == "Installed without Increased Memory Limit")
         #expect(Say.title(.extendedVirtualAddressing, in: "en") == "Installed without Extended Virtual Addressing")
-        for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing, .both] {
+        for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing] {
             #expect(Say.text(notice, in: "en") == notice.text)
         }
+        #expect(
+            EntitlementNotice.increasedMemoryLimit.text
+                == "Android gets less memory, and iOS may close Andarium more often. A free Apple Account can keep this capability.")
+        #expect(
+            EntitlementNotice.extendedVirtualAddressing.text
+                == "This device has no room for the virtual machine without it. Enabling it needs a paid Apple Developer account.")
         #expect(Say.label(in: "en") == EntitlementNotice.buttonLabel)
         #expect(Say.hint(in: "en") == EntitlementNotice.buttonHint)
     }
 
     @Test func theWordsSayVirtualMachineNeverGuestOrVM() {
-        for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing, .both] {
+        for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing] {
             let text = notice.text
             #expect(!text.localizedCaseInsensitiveContains("guest"))
             #expect(!text.contains("VM"))
@@ -113,7 +135,7 @@ struct EntitlementNoticeTests {
 
     @Test(arguments: ["ja", "zh-Hans", "zh-Hant"])
     func everyWordIsTranslated(language: String) {
-        for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing, .both] {
+        for notice in [EntitlementNotice.increasedMemoryLimit, .extendedVirtualAddressing] {
             #expect(Say.title(notice, in: language) != Say.title(notice, in: "en"), "\(notice) title in \(language)")
             #expect(
                 Say.text(notice, in: language) != Say.text(notice, in: "en"),
