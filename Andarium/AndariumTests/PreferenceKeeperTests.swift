@@ -371,42 +371,31 @@ struct PreferenceKeeperTests {
         }
     }
 
-    @Test func theTranslatedLibrariesChoiceIsWrittenWhenMadeAndASecondSessionReadsIt() async throws {
-        try await withDefaults { defaults in
-            let model = model()
-            #expect(model.translatedLibrariesOn && model.translatedLibrariesToKeep == true)
-            let keeper = PreferenceKeeper(model: model, defaults: defaults)
-            keeper.start()
-
-            model.setTranslatedLibraries(false)
-            try await written(by: keeper)
-            #expect(!TranslatedLibrariesPreference(defaults: defaults).isOn)
-            // A new session starts as the person left it.
-            let next = TranslatedLibrariesPreference(defaults: defaults).launch(automated: false)
-            #expect(!next.isOn && next.keepsChanges)
-            model.setTranslatedLibraries(true)
-            try await written(by: keeper)
-            #expect(TranslatedLibrariesPreference(defaults: defaults).isOn)
-        }
-    }
-
-    @Test func aLaunchThatDecidedTheTranslatedLibrariesLeavesTheStoredChoice() async {
+    /// The translated libraries have no choice to keep: what an earlier version
+    /// stored under its switch's key is left as it is, and nothing is written
+    /// there.
+    @Test func theKeeperLeavesWhatTheRetiredAotSwitchStoredAlone() async {
+        let key = "andarium.translatedLibraries"
         await withDefaults { defaults in
-            TranslatedLibrariesPreference(defaults: defaults).keep(false)
+            defaults.set(false, forKey: key)
             let model = model()
-            model.translatedLibrariesOn = true
-            model.translatedLibrariesDecidedByLaunch = true
-            #expect(model.translatedLibrariesToKeep == nil)
             let keeper = PreferenceKeeper(model: model, defaults: defaults)
             keeper.start()
 
-            model.setTranslatedLibraries(false)
-            model.setTranslatedLibraries(true)
             model.session.showStats = true
             await keeper.pending?.value
             keeper.keep()
-            #expect(
-                !TranslatedLibrariesPreference(defaults: defaults).isOn, "a harness launch replaced the person's choice")
+            #expect(defaults.object(forKey: key) as? Bool == false)
+        }
+        await withDefaults { defaults in
+            let model = model()
+            let keeper = PreferenceKeeper(model: model, defaults: defaults)
+            keeper.start()
+
+            model.session.showStats = true
+            await keeper.pending?.value
+            keeper.keep()
+            #expect(defaults.object(forKey: key) == nil, "the keeper wrote a value for the retired switch")
         }
     }
 }

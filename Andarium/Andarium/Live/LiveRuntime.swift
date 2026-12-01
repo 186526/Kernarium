@@ -699,8 +699,8 @@ final class LiveRuntime: RuntimeDriver {
         model?.preparingDisk = false
         let jit = await prepareJit(for: run)
         if launchWasStopped(generation) { return }
-        // The row as it stands at this start: the runtime states the release for
-        // the translated libraries or leaves it out.
+        // The runtime states the release for the translated libraries, or an
+        // automation launch leaves it out.
         let extras = StartExtras(jit: jit, translatedLibraries: Self.translatedLibrariesStart(of: model))
         guard let view, let geometry else {
             end(startFailure: "the display is not ready")
@@ -775,15 +775,16 @@ final class LiveRuntime: RuntimeDriver {
         var translatedLibraries: TranslatedLibrariesStart
     }
 
-    /// What a start does about the translated libraries, from the row as it
-    /// stands; a start with no model (none runs) has no framework to use.
+    /// What a start does about the translated libraries; a start with no model
+    /// (none runs) has no framework to use.
     static func translatedLibrariesStart(of model: AppModel?) -> TranslatedLibrariesStart {
-        model?.translatedLibrariesStart() ?? TranslatedLibrariesStart(buildCarries: false, optionOn: true)
+        model?.translatedLibrariesStart() ?? TranslatedLibrariesStart(buildCarries: false, keptOut: false)
     }
 
     /// What the boot request says of the translated libraries
     /// (`android_aot_disabled`): 1 keeps the release out of the launch, where a
-    /// build with the framework has the switch off, and 0 states it.
+    /// build with the framework has an automation launch that keeps them out,
+    /// and 0 states it.
     nonisolated static func aotDisabled(for start: TranslatedLibrariesStart) -> UInt32 {
         start.statesRelease ? 0 : 1
     }
@@ -1019,7 +1020,7 @@ final class LiveRuntime: RuntimeDriver {
                                 request.android_camera_mode = cameraMode
                                 request.android_camera_calibration_path = calibration
                                 // The translated libraries need the release stated to the
-                                // emulator; a person who turned them off keeps it out.
+                                // emulator; an automation launch can keep it out.
                                 request.android_aot_disabled = aotDisabled(for: extras.translatedLibraries)
                                 // The engine this start runs on, stated either way: the JIT
                                 // once its memory is prepared, the gadgets otherwise.

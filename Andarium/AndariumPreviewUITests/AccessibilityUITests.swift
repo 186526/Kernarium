@@ -114,7 +114,7 @@ final class AccessibilityUITests: XCTestCase {
     private static let screens: [(name: String, ready: String)] = [
         ("welcome", ""), ("welcome-entitlements", ""), ("home-entitlements", ""), ("home", ""), ("home-new", ""), ("home-update", ""), ("home-update-failed", ""),
         ("home-blocked", ""), ("home-ended", ""), ("home-memory-warning", ""), ("home-mic-denied", ""),
-        ("home-aot", ""), ("home-aot-off", ""), ("home-aot-jit", ""),
+        ("home-performance", ""), ("home-jit-active", ""),
         ("home-bluetooth-on", ""), ("home-bluetooth-denied", ""), ("home-bluetooth-restricted", ""),
         ("home-bluetooth-unavailable", ""), ("home-bluetooth-alert", ""), ("home-bluetooth-restricted-alert", ""),
         ("home-bluetooth-not-offered", ""),

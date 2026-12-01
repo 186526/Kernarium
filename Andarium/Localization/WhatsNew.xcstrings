@@ -231,25 +231,25 @@
         }
       }
     },
-    "Android’s system libraries now run from code translated ahead of time, so Android runs faster. It is on by default, in Performance on Home." : {
+    "Android’s system libraries now run from code translated ahead of time, so Android runs faster." : {
       "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidのシステムライブラリが事前に変換されたコードで動作するようになり、Androidが速くなりました。初期状態でオンになっていて、“ホーム”の“パフォーマンス”にあります。"
+            "value" : "Androidのシステムライブラリが事前に変換されたコードで動作するようになり、Androidが速くなりました。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的系统库现在使用预先转译的代码运行，因此Android运行更快。默认开启，位于“主页”的“性能”中。"
+            "value" : "Android的系统库现在使用预先转译的代码运行，因此Android运行更快。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android的系統程式庫現在使用預先轉譯的程式碼執行，因此Android執行更快。預設為開啟，位於「首頁」的「效能」中。"
+            "value" : "Android的系統程式庫現在使用預先轉譯的程式碼執行，因此Android執行更快。"
           }
         }
       }
