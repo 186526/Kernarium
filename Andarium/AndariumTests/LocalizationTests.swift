@@ -63,9 +63,9 @@ struct LocalizationTests {
     /// in the language, not in English, and keeps the name JIT.
     @Test(arguments: LocalizationTests.languages)
     func theJitNoteIsTranslatedAndKeepsTheName(language: String) {
-        let key: String.LocalizationValue = "JIT is experimental and currently slower than running without it."
+        let key: String.LocalizationValue = "JIT is experimental: faster at heavy work, but apps may start more slowly."
         let english = text(key, table: "JIT", in: "en")
-        #expect(english == "JIT is experimental and currently slower than running without it.")
+        #expect(english == "JIT is experimental: faster at heavy work, but apps may start more slowly.")
         let translated = text(key, table: "JIT", in: language)
         #expect(translated != english, "\(language) says it in English")
         #expect(translated.contains("JIT"), "\(language) lost the name JIT: \(translated)")

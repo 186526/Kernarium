@@ -6,7 +6,7 @@ import XCTest
 /// JIT is in. The translated libraries are always on.
 final class PerformanceUITests: XCTestCase {
     private static let title = "AOT"
-    private static let jitNote = "JIT is experimental and currently slower than running without it."
+    private static let jitNote = "JIT is experimental: faster at heavy work, but apps may start more slowly."
 
     override func setUp() {
         continueAfterFailure = false
