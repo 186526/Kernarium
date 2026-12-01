@@ -864,6 +864,37 @@ void aStopPlaysTheCushionOutAndTheSinkStopsWhenItHas()
     require(rig.sink->stops == 1, "stopped once the sound has played");
     require(rig.sink->flushes == 0 && rig.sink->consumed > 20,
         "and the sound played, not dropped");
+    require(rig.sink->queue.empty(),
+        "with the guest's own periods played too, not cut off");
+}
+
+/* The output's wait ended while the guest was stopped: everything the sink
+ * held went back discarded. The periods the guest still owes are the device's
+ * to pace, and a stopped stream never completes them, so the stop is made when
+ * only they remain, and they stay owed for the guest's start, which starts the
+ * sink again. */
+void aSinkThatGaveUpDuringTheGuestsStopIsStoppedAndStartedAgain()
+{
+    Rig rig;
+    startMedia(rig);
+    (void)rig.serve();
+    require(build(rig, 20, 2.0) < 100000);
+    const auto owed = rig.outstanding();
+    require(owed > 0, "the guest owes periods");
+    rig.command(protocol::Request::pcmStop);
+    (void)rig.serve();
+    require(rig.sink->stops == 0, "the output plays on after the guest's stop");
+    rig.sink->dropAll();
+    for (int index = 0; index < 100 && rig.sink->stops == 0; ++index)
+        (void)rig.advance(period);
+    require(rig.sink->stops == 1, "the sink is stopped once only paced periods remain");
+    require(rig.outstanding() == owed, "and what the guest owes stays owed");
+    const auto starts = rig.sink->starts;
+    rig.command(protocol::Request::pcmStart);
+    require(rig.sink->starts == starts + 1, "the guest's start starts the sink");
+    for (int index = 0; index < 100 && rig.outstanding() != 0; ++index)
+        (void)rig.advance(period);
+    require(rig.outstanding() <= 1, "and the periods it owed are completed by the stream");
 }
 
 void aReleasePlaysOutAndANewSetupEndsIt()
@@ -1877,6 +1908,7 @@ int main()
     thePersonsPauseHoldsThePlayerAndKeepsTheCushion();
     aFlushDropsTheCushionAndEveryPeriodCompletesOnce();
     aStopPlaysTheCushionOutAndTheSinkStopsWhenItHas();
+    aSinkThatGaveUpDuringTheGuestsStopIsStoppedAndStartedAgain();
     aReleasePlaysOutAndANewSetupEndsIt();
     aResetDropsTheCushion();
     theStreamsOwnPeriodDecidesWhetherItIsMedia();

@@ -1356,6 +1356,23 @@ std::size_t VirtioSoundDevice::aheadInSink(
     return ahead > paced ? ahead - paced : 0;
 }
 
+/* The periods the guest owes that the sink holds: the ones the device paces
+ * itself (a sink that gave up discarded them) are not, and a stopped stream
+ * never completes them. */
+std::size_t VirtioSoundDevice::outstandingInSink(
+    const PlaybackStream& stream) noexcept
+{
+    std::size_t paced = 0;
+    for (const auto& transfer : stream.paced) {
+        if (!stream.cushion.isAhead(transfer.requestId) &&
+            stream.cushion.knows(transfer.requestId)) {
+            ++paced;
+        }
+    }
+    const auto outstanding = stream.cushion.outstanding();
+    return outstanding > paced ? outstanding - paced : 0;
+}
+
 /* The completions the cushion owes, and the end of a play-out that has played
  * out. */
 void VirtioSoundDevice::settleCushion(PlaybackStream& stream, ClockTime now)
@@ -1369,7 +1386,7 @@ void VirtioSoundDevice::settleCushion(PlaybackStream& stream, ClockTime now)
     stream.cushion.settle(stream.state == StreamState::running, now, due);
     queueEarlyCompletions(stream, due);
     if ((stream.stopDeferred || stream.releaseDeferred) &&
-        aheadInSink(stream) == 0 && stream.cushion.outstanding() == 0) {
+        aheadInSink(stream) == 0 && outstandingInSink(stream) == 0) {
         finishPlayout(stream);
     }
 }

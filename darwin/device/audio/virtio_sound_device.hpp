@@ -295,6 +295,8 @@ private:
     [[nodiscard]] static bool retainsSound(const PlaybackStream& stream) noexcept;
     [[nodiscard]] static std::size_t aheadInSink(
         const PlaybackStream& stream) noexcept;
+    [[nodiscard]] static std::size_t outstandingInSink(
+        const PlaybackStream& stream) noexcept;
     // A release of a stream the cushion counts: the periods the device times
     // itself end, the rest complete at once and play out.
     void releaseCushion(PlaybackStream& stream);

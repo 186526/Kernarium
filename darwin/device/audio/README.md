@@ -305,7 +305,9 @@ sink holds the sound.
   played; the periods the guest still owes are timed on the device's clock and
   complete one period of real time apart.
 - A stop of the guest's stream plays the cushion out and stops the sink when it
-  has; a start before that needs no start of the sink. A release does the same
+  has (when only periods the device times itself remain, as after a sink that
+  gave up discarded the rest); a start before that needs no start of the sink.
+  A release does the same
   with its release; new parameters of another geometry and a reset end the
   play-out and drop what is left.
 - The sound held for the person's pause stays when the guest ends its stream
