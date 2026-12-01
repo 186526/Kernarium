@@ -118,6 +118,19 @@ std::atomic<std::uint64_t> startsWithoutRoute {};
 std::atomic<std::uint64_t> enginesMade {};
 // How many of the next engine starts fail though the route is there.
 std::atomic<int> startsToFail {};
+// What the next plays of a player do: the first `playsToPass` reach the player,
+// then `playsToRaise` raise (as `play` does on iOS 26 when the engine stopped
+// under it), then `playsToFail` return with the player not playing.
+std::atomic<int> playsToPass {};
+std::atomic<int> playsToRaise {};
+std::atomic<int> playsToFail {};
+std::atomic<std::uint64_t> playsMade {};
+// The most periods any player held, scheduled since its last play or stop,
+// at the moment it was played: sound that renders before a pause that
+// follows the play at once.
+std::atomic<std::uint64_t> mostQueuedAtPlay {};
+std::mutex queuedLock;
+const char queuedKey = 0;
 // Run once, right after an engine started: the route goes with the start.
 std::atomic<void (*)(AVAudioEngine*)> afterStart {};
 std::mutex enginesLock;
@@ -159,6 +172,127 @@ void postEngineChanges()
         [[NSNotificationCenter defaultCenter]
             postNotificationName:AVAudioEngineConfigurationChangeNotification
                           object:engine];
+    }
+}
+
+// Whether any engine of the process runs its I/O.
+[[nodiscard]] bool anEngineRuns()
+{
+    NSArray<AVAudioEngine*>* all;
+    {
+        const std::lock_guard guard(enginesLock);
+        all = engines.allObjects;
+    }
+    for (AVAudioEngine* engine in all) {
+        if (engine.isRunning)
+            return true;
+    }
+    return false;
+}
+
+[[nodiscard]] std::uint64_t queuedOn(id player)
+{
+    return [(NSNumber*)objc_getAssociatedObject(player, &queuedKey)
+        unsignedLongLongValue];
+}
+
+void setQueued(id player, std::uint64_t count)
+{
+    objc_setAssociatedObject(
+        player, &queuedKey, @(count), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+enum class PlayFault { none, raise, fail };
+
+// What the next play does, and whether it reaches the player at all.
+[[nodiscard]] PlayFault nextPlayFault()
+{
+    if (playsToPass.load() > 0) {
+        --playsToPass;
+        return PlayFault::none;
+    }
+    if (playsToRaise.load() > 0) {
+        --playsToRaise;
+        return PlayFault::raise;
+    }
+    if (playsToFail.load() > 0) {
+        --playsToFail;
+        return PlayFault::fail;
+    }
+    return PlayFault::none;
+}
+
+void notePlay(id player)
+{
+    ++playsMade;
+    const std::lock_guard guard(queuedLock);
+    const auto queued = queuedOn(player);
+    if (queued > mostQueuedAtPlay.load())
+        mostQueuedAtPlay = queued;
+    setQueued(player, 0);
+}
+
+void installPlayerHooks()
+{
+    Method stop = class_getInstanceMethod([AVAudioPlayerNode class], @selector(stop));
+    using Stop = void (*)(id, SEL);
+    static const auto stopOriginal =
+        reinterpret_cast<Stop>(method_getImplementation(stop));
+    method_setImplementation(stop, imp_implementationWithBlock(^(id player) {
+        {
+            const std::lock_guard guard(queuedLock);
+            setQueued(player, 0);
+        }
+        stopOriginal(player, @selector(stop));
+    }));
+
+    // Both plays: the one that reports its failure (iOS 27) and the one that
+    // raises it.
+    Method play = class_getInstanceMethod([AVAudioPlayerNode class], @selector(play));
+    using Play = void (*)(id, SEL);
+    static const auto playOriginal =
+        reinterpret_cast<Play>(method_getImplementation(play));
+    method_setImplementation(play, imp_implementationWithBlock(^(id player) {
+        switch (nextPlayFault()) {
+        case PlayFault::raise:
+            [NSException raise:NSInternalInconsistencyException
+                        format:@"the player could not play"];
+            return;
+        case PlayFault::fail:
+            return;
+        case PlayFault::none:
+            break;
+        }
+        notePlay(player);
+        playOriginal(player, @selector(play));
+    }));
+    Method reporting = class_getInstanceMethod(
+        [AVAudioPlayerNode class], @selector(playAndReturnError:));
+    if (reporting != nullptr) {
+        using Reporting = BOOL (*)(id, SEL, NSError* __autoreleasing*);
+        static const auto reportingOriginal =
+            reinterpret_cast<Reporting>(method_getImplementation(reporting));
+        method_setImplementation(reporting, imp_implementationWithBlock(
+            ^BOOL(id player, NSError* __autoreleasing* error) {
+              switch (nextPlayFault()) {
+              case PlayFault::raise:
+                  [NSException raise:NSInternalInconsistencyException
+                              format:@"the player could not play"];
+                  return NO;
+              case PlayFault::fail:
+                  if (error != nullptr) {
+                      *error = [NSError errorWithDomain:NSOSStatusErrorDomain
+                                                   code:-10851
+                                               userInfo:nil];
+                  }
+                  return NO;
+              case PlayFault::none:
+                  break;
+              }
+              notePlay(player);
+              return reportingOriginal(
+                  player, @selector(playAndReturnError:), error);
+            }));
     }
 }
 
@@ -329,6 +463,7 @@ void installHooks()
 {
     installRouteHooks();
     installObserverHooks();
+    installPlayerHooks();
     Method hint = class_getInstanceMethod([AVAudioSession class],
         @selector(secondaryAudioShouldBeSilencedHint));
     method_setImplementation(hint, imp_implementationWithBlock(^BOOL(id) {
@@ -425,6 +560,10 @@ void installHooks()
             AVAudioPlayerNodeCompletionCallbackType type,
             AVAudioNodeCompletionHandler handler) {
           ++scheduledPeriods;
+          {
+              const std::lock_guard guard(queuedLock);
+              setQueued(player, queuedOn(player) + 1);
+          }
           scheduleOriginal(player,
               @selector(scheduleBuffer:completionCallbackType:completionHandler:),
               buffer, type, handler);
@@ -692,23 +831,28 @@ public:
     Stream(const Stream&) = delete;
     Stream& operator=(const Stream&) = delete;
 
-    [[nodiscard]] bool open()
+    // `cushion` more periods than the guest's buffer holds are reserved, as
+    // the device does for a stream of the media cushion.
+    [[nodiscard]] bool open(std::size_t cushion = 0)
     {
-        return openUnstarted() && sink_.start();
+        return openUnstarted(cushion) && sink_.start();
     }
 
     // The stream is set up and holds its first periods; the guest has not
     // started it.
-    [[nodiscard]] bool openUnstarted()
+    [[nodiscard]] bool openUnstarted(std::size_t cushion = 0)
     {
         if (!sink_.configure({.bufferBytes = periodBytes * 4,
                 .periodBytes = periodBytes, .sampleRate = 48000,
                 .channels = channels, .bytesPerSample = 2}) ||
-            !sink_.prepare())
+            (cushion != 0 && !sink_.reserve(cushion)) || !sink_.prepare())
             return false;
         fill();
         return true;
     }
+
+    // The host holds the guest's media, or lets it go.
+    void hold(bool held) { sink_.hold(held); }
 
     [[nodiscard]] bool startOpened() { return sink_.start(); }
 
@@ -3543,6 +3687,208 @@ void anEndReadAtTheEndOfTheHoldDoesNotLoseTheIdleMediaClaim()
 
 /* With no argument every test runs; with names, only those (after the first
  * output's), so that one case can be run alone as often as a flaky one needs. */
+// The periods a stream of the media cushion reserves beyond the guest's.
+constexpr std::size_t cushionPeriods = 4;
+
+// Pumps `stream` until the lines written so far say `line` `times` times, or
+// `limit` has passed.
+[[nodiscard]] bool untilSaid(Stream& stream, StderrCapture& lines,
+    const char* line, std::size_t times, std::chrono::milliseconds limit)
+{
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    while (StderrCapture::count(lines.peek(), line) < times &&
+        std::chrono::steady_clock::now() < deadline)
+        stream.pump(10ms);
+    return StderrCapture::count(lines.peek(), line) >= times;
+}
+
+constexpr const char* waitForRestart = "the output would not restart";
+
+/* A stream of the media cushion that plays, the interruption of another app
+ * that begins and ends, and a thread that takes the session back and whose
+ * engine fails twice (the engine that will not start is replaced once): the
+ * stream is left waiting for the output in the mute that held its sound, with
+ * `held` for the host's hold on the media. */
+bool leaveACushionStreamWaiting(
+    Stream& stream, StderrCapture& lines, bool held, const char* name)
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    check(stream.open(cushionPeriods), name);
+    const auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "the cushion's stream plays", seen.text());
+    if (held) {
+        stream.hold(true);
+        stream.pump(100ms);
+    }
+    postInterruptionBegan();
+    stream.pump(300ms);
+    startsToFail = 2;
+    postInterruptionEnded(true);
+    const bool waiting = untilSaid(stream, lines, waitForRestart, 1, 3s);
+    startsToFail = 0;
+    check(waiting, "a recovery whose engine will not start is a wait");
+    return waiting;
+}
+
+/* F1 A hand-back to the device thread, under the host's hold, whose player
+ * does not play: the hold keeps the mute going, and the mute would not stop
+ * the engine the thread started, which would run through the wait. */
+void aHeldHandbackWhosePlayerWillNotPlayStopsTheEngine()
+{
+    StderrCapture lines;
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream;
+    check(stream.open(cushionPeriods), "the cushion's stream opens");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "the cushion's stream plays", seen.text());
+    stream.hold(true);
+    stream.pump(100ms);
+    postInterruptionBegan();
+    stream.pump(300ms);
+    // The thread that takes the session back plays its player; the device
+    // thread's own play at the hand-back does not play.
+    playsToPass = 1;
+    playsToFail = 1;
+    postInterruptionEnded(true);
+    check(untilSaid(stream, lines, waitForRestart, 1, 3s),
+        "a hand-back whose player will not play is a wait");
+    check(!anEngineRuns(),
+        "and the engine the thread started is stopped, not left to run in the "
+        "mute");
+    playsToPass = 0;
+    playsToFail = 0;
+    stream.hold(false);
+    stream.close();
+    (void)lines.finish();
+}
+
+/* F2 A start that ends a wait and raises: the player stops before the sound it
+ * held goes back, and the wait ends with the mute that timed it, so that a
+ * start that fails again begins a wait of its own, with its own line. */
+void aStartThatRaisesAfterAWaitEndsTheWaitAndStopsTheOutput()
+{
+    StderrCapture lines;
+    Stream stream;
+    if (!leaveACushionStreamWaiting(stream, lines, false,
+            "the cushion's stream opens before a start that raises")) {
+        stream.close();
+        (void)lines.finish();
+        return;
+    }
+    playsToRaise = 1;
+    check(stream.resume(), "the start that finds the wait ends it");
+    playsToRaise = 0;
+    check(!anEngineRuns(),
+        "an output that raised is stopped, not left to run under the sound "
+        "it retired");
+    stream.forgetFailures();
+    startsToFail = 2;
+    check(stream.resume(), "a start that follows is made");
+    startsToFail = 0;
+    check(StderrCapture::count(lines.peek(), waitForRestart) == 2,
+        "and fails into a wait of its own, with the wait that raised ended",
+        lines.peek());
+    stream.close();
+    (void)lines.finish();
+}
+
+/* F3 An interruption that begins while the thread takes the session back
+ * leaves the thread's output no owner: it stops at the hand-back, whatever
+ * the thread found, and does not run through the interruption. */
+void anInterruptionThatBeganDuringTheHandbackStopsTheOutputTheThreadStarted()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream;
+    check(stream.open(), "the stream opens");
+    auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "the stream plays", seen.text());
+    postInterruptionBegan();
+    stream.pump(300ms);
+    // The next activation is the thread's, and the system lets another app
+    // take the session while it is at work.
+    beginInsideNextActivation = true;
+    const auto taken = activations.load();
+    postInterruptionEnded(true);
+    const auto begun = std::chrono::steady_clock::now();
+    while (activations.load() == taken &&
+        std::chrono::steady_clock::now() - begun < 3s)
+        stream.pump(10ms);
+    check(activations.load() == taken + 1, "the thread takes the session");
+    otherAudioPlaying = true;
+    stream.pump(800ms);
+    check(!anEngineRuns(),
+        "the output the thread started stops at the hand-back that an "
+        "interruption overtook");
+    otherAudioPlaying = false;
+    postInterruptionEnded(true);
+    stream.pump(200ms);
+    stream.close();
+}
+
+/* F4 A start that ends a wait under the host's hold hands the sound the mute
+ * held to the player only once the player runs and is paused: no period is on
+ * a player when it plays, and the host's hold ends with that sound still
+ * there to be heard. */
+void aStartThatEndsAWaitUnderTheHoldHandsBackToAPausedPlayer()
+{
+    StderrCapture lines;
+    Stream stream;
+    if (!leaveACushionStreamWaiting(stream, lines, true,
+            "the cushion's stream opens before a start under the hold")) {
+        stream.hold(false);
+        stream.close();
+        (void)lines.finish();
+        return;
+    }
+    mostQueuedAtPlay = 0;
+    const auto played = playsMade.load();
+    check(stream.resume(), "the start finds the wait and ends it");
+    check(playsMade.load() > played, "its player plays");
+    check(mostQueuedAtPlay.load() == 0,
+        "no period is on the player when it plays under the hold",
+        std::to_string(mostQueuedAtPlay.load()) + " periods");
+    check(StderrCapture::count(lines.peek(), "Audio resumed after") == 1,
+        "the wait ends once, with its line", lines.peek());
+    stream.hold(false);
+    const auto seen = stream.window(300ms, 800ms);
+    check(seen.playing(), "the sound plays when the hold ends", seen.text());
+    stream.close();
+    (void)lines.finish();
+}
+
+/* F4 A start that ends a wait and finds its player will not play keeps the
+ * wait with its mute (nothing of the sound goes to the player), and stops the
+ * engine that runs: the mute that goes on would not. The poll then takes the
+ * output back. */
+void aStartThatEndsAWaitAndFailsKeepsTheWaitAndStopsTheEngine()
+{
+    StderrCapture lines;
+    Stream stream;
+    if (!leaveACushionStreamWaiting(stream, lines, false,
+            "the cushion's stream opens before a start whose player fails")) {
+        stream.close();
+        (void)lines.finish();
+        return;
+    }
+    playsToFail = 1;
+    check(stream.resume(), "the start finds the wait and ends it");
+    playsToFail = 0;
+    check(!anEngineRuns(),
+        "the engine under a player that would not play is stopped");
+    check(StderrCapture::count(lines.peek(), waitForRestart) == 1,
+        "and the wait goes on as the one it was", lines.peek());
+    const auto polled = stream.untilPlayed(recoveryLimit);
+    check(polled < recoveryLimit, "the poll takes the output back",
+        std::to_string(polled.count()) + " ms");
+    const auto seen = stream.window(300ms, 800ms);
+    check(seen.playing(), "and the stream plays", seen.text());
+    stream.close();
+    (void)lines.finish();
+}
+
 int main(int argc, char** argv)
 {
     struct Test {
@@ -3600,6 +3946,11 @@ int main(int argc, char** argv)
         {"aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack", aRecoveryThePauseCancelledPlaysNothingWhenItIsHandedBack},
         {"aFinalReleaseGivesBackAMediaClaimThatWentStale", aFinalReleaseGivesBackAMediaClaimThatWentStale},
         {"anEndReadAtTheEndOfTheHoldDoesNotLoseTheIdleMediaClaim", anEndReadAtTheEndOfTheHoldDoesNotLoseTheIdleMediaClaim},
+        {"aHeldHandbackWhosePlayerWillNotPlayStopsTheEngine", aHeldHandbackWhosePlayerWillNotPlayStopsTheEngine},
+        {"aStartThatRaisesAfterAWaitEndsTheWaitAndStopsTheOutput", aStartThatRaisesAfterAWaitEndsTheWaitAndStopsTheOutput},
+        {"anInterruptionThatBeganDuringTheHandbackStopsTheOutputTheThreadStarted", anInterruptionThatBeganDuringTheHandbackStopsTheOutputTheThreadStarted},
+        {"aStartThatEndsAWaitUnderTheHoldHandsBackToAPausedPlayer", aStartThatEndsAWaitUnderTheHoldHandsBackToAPausedPlayer},
+        {"aStartThatEndsAWaitAndFailsKeepsTheWaitAndStopsTheEngine", aStartThatEndsAWaitAndFailsKeepsTheWaitAndStopsTheEngine},
     };
     @autoreleasepool {
         installHooks();

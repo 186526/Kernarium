@@ -846,20 +846,22 @@ public:
 #endif
 #if TARGET_OS_IPHONE
         // A wait that this start found under way (a recovery that failed
-        // while the start settled it) ends here: this start is the attempt,
-        // and the sound the mute held goes to the player, once. If it fails
-        // too, the wait goes on with its first deadline.
-        const RouteWait carriedWait = routeWait_;
+        // while the start settled it) is this start's attempt, and its mute
+        // goes on through the bring-up: the sound it holds is handed to the
+        // player once the player runs and, for media the host holds, is
+        // paused (a player that is given periods first renders them between
+        // its play and its pause). If the bring-up fails, the wait goes on
+        // with its first deadline.
         const bool waited =
             cushionStream() && muted_ && routeWait_.waiting();
-        if (waited)
-            leaveMute();
 #endif
         const auto brought = bringUpOutput();
         switch (brought) {
         case OutputStart::running:
             faulted_ = false;
 #if TARGET_OS_IPHONE
+            if (waited)
+                leaveMute();
             if (mutedLogged && !muted_)
                 sayResumed(Clock::now());
 #endif
@@ -867,23 +869,39 @@ public:
         case OutputStart::noRoute:
 #if TARGET_OS_IPHONE
             if (waited)
-                routeWait_ = carriedWait;
+                enterMute(nullptr);
 #endif
             if (waitForOutput(WaitCause::route))
                 return true;
             break;
         case OutputStart::failed:
-        case OutputStart::raised:
+        case OutputStart::raised: {
+            const bool raised = brought == OutputStart::raised;
+            // An exception ends the output: its player stops and the
+            // callbacks of what it holds stand down before the periods go
+            // back and the session with them. A wait that goes on keeps the
+            // mute that it is in, which no longer stops an engine that runs
+            // under a player that would not play.
+#if TARGET_OS_IPHONE
+            if (raised || waited)
+                haltOutput();
+            if (waited && !raised)
+                enterMute(nullptr);
+#else
+            if (raised)
+                haltOutput();
+#endif
             // A stream with the cushion's slots waits for the output, with
             // the session it took (see waitOnFailure); an exception is not
             // waited for.
+            if (waitOnFailure(raised))
+                return true;
 #if TARGET_OS_IPHONE
             if (waited)
-                routeWait_ = carriedWait;
+                endMute();
 #endif
-            if (waitOnFailure(brought == OutputStart::raised))
-                return true;
             break;
+        }
         }
         claim_.release();
         failToStart();
@@ -1908,6 +1926,9 @@ private:
         // A player that will not play takes the periods back into the mute,
         // and the stream stays in its wait; an exception stays terminal.
         if (cushionStream()) {
+            // The engine the thread started stops here: a hand-back under the
+            // host's hold went on in the mute, which would not stop it.
+            haltOutput();
             routeWait_ = carriedWait;
             if (waitOnFailure(raised)) {
                 nextHintPoll_ = Clock::now() + hintPollInterval;
@@ -2040,15 +2061,14 @@ private:
                     // Another app still holds the session, or an interruption
                     // began meanwhile: stay muted and ask again after the next
                     // poll interval.
-                    if (otherAudio) {
-                        // The thread took the session just before that app
-                        // began to play: the output it started stops, and the
-                        // session goes back to the app, unless an interruption
-                        // owns it now.
+                    // The thread took the session and started the output
+                    // before the interruption began or that app began to
+                    // play: the output it started stops, and the session
+                    // goes back to the app, unless an interruption owns it.
+                    if (outcome == Resumption::Outcome::ready)
                         haltOutput();
-                        if (!interruptedSince)
-                            claim_.release();
-                    }
+                    if (otherAudio && !interruptedSince)
+                        claim_.release();
                     nextHintPoll_ = now + hintPollInterval;
                     break;
                 }

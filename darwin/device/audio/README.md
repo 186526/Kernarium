@@ -163,10 +163,12 @@ does not start or restart (after a route change, at a start, or when the engine
 or player will not run once the session came back), keeping the sound it holds
 and the session it took: it asks again once a second, never while another app
 plays, and gives up once after 15 s of time the app ran, a suspension counting
-for nothing and one attempt made at the wake first. The end gives every period
-and the session back and leaves the stream running, so that the next route
-change or start asks the output again; macOS and a stream with no cushion fail
-as before.
+for nothing and one attempt made at the wake first. The sound goes to the
+player only once the player runs (and, for media the host holds, is paused);
+an engine under a player that would not play, or that raised, stops. The end
+gives every period and the session back and leaves the stream running, so that
+the next route change or start asks the output again; macOS and a stream with
+no cushion fail as before.
 
 ## Background
 
