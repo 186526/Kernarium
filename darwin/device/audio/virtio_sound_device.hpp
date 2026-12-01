@@ -226,10 +226,6 @@ private:
         // `heldAt` until the hold ends.
         bool holdApplied {};
         ClockTime heldAt {};
-        // The hold reached `MediaCushion::heldReleaseBound` with the hub's
-        // level still on: the stream is let go until the level falls, and the
-        // next hold is a new one.
-        bool holdExpired {};
         // The guest stopped, or released, a stream whose sink still plays
         // the cushion out: the sink is stopped, or released, once it has.
         bool stopDeferred {};

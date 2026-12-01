@@ -1269,63 +1269,6 @@ void aPauseNobodyAnswersDoesNotHoldTheSoundForEver()
     require(rig.sink->queue.empty());
 }
 
-/* The guest's stream runs on while the host holds (an image whose output
- * never reaches standby): the hold is bounded from its own start, the sound
- * it kept goes, and the guest's sound is the output's again until the hub's
- * level falls. */
-void aPauseNobodyAnswersDoesNotHoldARunningStreamForEver()
-{
-    Rig rig;
-    startMedia(rig);
-    (void)rig.serve();
-    require(build(rig, threeSeconds, 2.0) < 100000);
-    rig.background->setPlaybackHeld(true);
-    (void)rig.serve();
-    require(rig.sink->held && rig.sink->flushes == 0);
-    const auto bound = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        uml::audio::MediaCushion::heldReleaseBound);
-    // Whatever else wakes the device comes and goes; the bound is the last
-    // wake that stands.
-    const auto start = rig.clock->time;
-    for (int index = 0; index < 100 && rig.clock->armed.has_value() &&
-         *rig.clock->armed < start + bound - std::chrono::seconds(1);
-         ++index) {
-        rig.clock->time = *rig.clock->armed;
-        (void)rig.serve();
-    }
-    require(rig.clock->armed.has_value() &&
-            *rig.clock->armed >= start + bound - std::chrono::seconds(1) &&
-            *rig.clock->armed <= start + bound + std::chrono::seconds(1),
-        "the bound wakes the device");
-    require(rig.sink->held && rig.sink->flushes == 0);
-    // Just inside the bound the output is still held, the sound kept.
-    const auto inside = start + bound - std::chrono::seconds(30);
-    if (rig.clock->time < inside)
-        (void)rig.advance(inside - rig.clock->time);
-    require(rig.sink->held && rig.sink->flushes == 0 &&
-        rig.sink->queue.size() >= threeSeconds,
-        "the hold stands inside the bound");
-    // Past it the sound goes and the player takes the guest's again.
-    (void)rig.advance(start + bound + std::chrono::seconds(30) - rig.clock->time);
-    require(!rig.sink->held && rig.sink->flushes == 1,
-        "past the bound the sound goes and the hold ends");
-    const auto consumed = rig.sink->consumed;
-    for (int index = 0; index < 60; ++index)
-        rig.tick(true);
-    require(!rig.sink->held && rig.sink->consumed > consumed + 50,
-        "the hub's level still stands and the guest's sound plays");
-    // The level falls and rises: a new hold, bound from its own start.
-    rig.background->setPlaybackHeld(false);
-    (void)rig.serve();
-    rig.background->setPlaybackHeld(true);
-    (void)rig.serve();
-    require(rig.sink->held, "the next pause holds again");
-    (void)rig.advance(bound - std::chrono::seconds(30));
-    require(rig.sink->held, "and is bound from its own start");
-    (void)rig.advance(std::chrono::seconds(60));
-    require(!rig.sink->held, "and ends at it");
-}
-
 void thePlayWithNoNewStreamPlaysTheHeldSoundOutAndReleasesTheSink()
 {
     Rig rig;
@@ -1886,7 +1829,6 @@ int main()
     aFlushEndsTheSoundAStreamThatEndedWasKeeping();
     aNewSetupOfAnotherFormatDropsTheHeldSound();
     aPauseNobodyAnswersDoesNotHoldTheSoundForEver();
-    aPauseNobodyAnswersDoesNotHoldARunningStreamForEver();
     thePlayWithNoNewStreamPlaysTheHeldSoundOutAndReleasesTheSink();
     aStreamThatSetsUpWhileTheHeldSoundPlaysOutContinuesBehindIt();
     aHeldSoundSurvivesTheReturnToTheFrontAndDrainsAfterThePlay();

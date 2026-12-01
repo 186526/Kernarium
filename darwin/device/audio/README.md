@@ -306,11 +306,7 @@ sink holds the sound.
   a track change, the end of the session), new parameters of another geometry
   and a reset end it, as does a hold nobody resumes after ten minutes
   (`MediaCushion::heldReleaseBound`, which the guest's start does not cancel
-  while the hold lasts). The same bound ends a hold whose guest stream runs on
-  (an output that never reaches standby while the host holds it), counted from
-  the hold's own start: the sound it kept goes and the guest's sound is the
-  player's again until the hub's level falls, so the next pause is a new hold.
-  A flush also reaches sound that plays out after a
+  while the hold lasts). A flush also reaches sound that plays out after a
   release, and one that arrives with the replacement of a held session is
   applied before the sound plays. The adopted stream's new periods wait for its
   start, on the guest's ring, and the start wakes the transport to ask for
