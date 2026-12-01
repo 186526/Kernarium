@@ -1269,6 +1269,63 @@ void aPauseNobodyAnswersDoesNotHoldTheSoundForEver()
     require(rig.sink->queue.empty());
 }
 
+/* The ordinary flow: media plays behind the screen, the person pauses from
+ * the lock screen, the guest is quiesced about ten seconds on (the host's
+ * hold; its stream still runs), a long time passes, and the person presses
+ * Play: the guest wakes and the hub's level falls, in either order, with the
+ * device syncing in between or not. The hold stands until the Play: the held
+ * periods all play and nothing is flushed. */
+void aLongPauseWithTheGuestQuiescedLosesNothingAtThePlay()
+{
+    for (const auto pause : {std::chrono::minutes(15), std::chrono::minutes(120)}) {
+        for (const bool syncsInBetween : {false, true}) {
+            for (const bool wakeFirst : {false, true}) {
+                Rig rig;
+                startMedia(rig);
+                (void)rig.serve();
+                require(build(rig, threeSeconds, 2.0) < 100000);
+                rig.background->setPlaybackHeld(true);
+                (void)rig.serve();
+                const std::vector<std::uint64_t> held(
+                    rig.sink->queue.begin(), rig.sink->queue.end());
+                const auto playedAtHold = rig.sink->playedOrder.size();
+                require(held.size() >= threeSeconds, "a cushion is held");
+                (void)rig.advance(std::chrono::seconds(10));
+                require(rig.background->beginHold(), "the guest is quiesced");
+                (void)rig.serve();
+                if (syncsInBetween) {
+                    for (int minute = 0; minute < pause.count(); ++minute)
+                        (void)rig.advance(std::chrono::minutes(1));
+                } else {
+                    rig.clock->time += pause;
+                    rig.sync();
+                }
+                require(rig.sink->flushes == 0 && rig.sink->held,
+                    "the hold stands through the pause");
+                if (wakeFirst) {
+                    rig.background->endHold();
+                    (void)rig.serve();
+                    rig.background->setPlaybackHeld(false);
+                    (void)rig.serve();
+                } else {
+                    rig.background->setPlaybackHeld(false);
+                    rig.background->endHold();
+                    (void)rig.serve();
+                }
+                for (int index = 0; index < 4 * 80; ++index)
+                    rig.tick(true);
+                require(rig.sink->flushes == 0, "a long pause flushes nothing");
+                const auto& played = rig.sink->playedOrder;
+                require(played.size() >= playedAtHold + held.size(),
+                    "the held periods play");
+                for (std::size_t index = 0; index < held.size(); ++index)
+                    require(played[playedAtHold + index] == held[index],
+                        "the held periods play in order");
+            }
+        }
+    }
+}
+
 void thePlayWithNoNewStreamPlaysTheHeldSoundOutAndReleasesTheSink()
 {
     Rig rig;
@@ -1829,6 +1886,7 @@ int main()
     aFlushEndsTheSoundAStreamThatEndedWasKeeping();
     aNewSetupOfAnotherFormatDropsTheHeldSound();
     aPauseNobodyAnswersDoesNotHoldTheSoundForEver();
+    aLongPauseWithTheGuestQuiescedLosesNothingAtThePlay();
     thePlayWithNoNewStreamPlaysTheHeldSoundOutAndReleasesTheSink();
     aStreamThatSetsUpWhileTheHeldSoundPlaysOutContinuesBehindIt();
     aHeldSoundSurvivesTheReturnToTheFrontAndDrainsAfterThePlay();
