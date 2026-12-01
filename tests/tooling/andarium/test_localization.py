@@ -328,6 +328,20 @@ class CheckTests(unittest.TestCase):
         self.tree.files["AndariumCore"]["strings"]["Up to 100%"] = entry(ja="最大100%%", zh_Hans="最多100%%", zh_Hant="最多100%%")
         self.assertFinds("write `%%`")
 
+    def put_percent_note(self, **values: str) -> None:
+        note = "Up to 100% faster."
+        self.tree.files["WhatsNew"]["strings"][note] = {"extractionState": "manual", **entry(**values)}
+        self.tree.whats_new[0]["entries"].append({"title": NOTE, "text": note})
+
+    def test_a_percent_sign_in_a_whats_new_note_is_fine(self) -> None:
+        """The What's New table is shown as written, so its percent sign is not escaped."""
+        self.put_percent_note(ja="最大100%高速です。", zh_Hans="最多快100%。", zh_Hant="最多快100%。")
+        self.assertEqual(self.problems(), [])
+
+    def test_an_escaped_percent_in_a_whats_new_note(self) -> None:
+        self.put_percent_note(ja="最大100%%高速です。", zh_Hans="最多快100%。", zh_Hant="最多快100%。")
+        self.assertFinds("write `%`")
+
     def test_a_retired_word_for_the_virtual_machine(self) -> None:
         for language, word in (("zh-Hans", "客户机"), ("zh-Hant", "客體"), ("ja", "ゲスト")):
             with self.subTest(language=language):
