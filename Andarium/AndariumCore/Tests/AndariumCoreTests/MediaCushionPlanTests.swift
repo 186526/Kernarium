@@ -1289,6 +1289,41 @@ struct MediaCushionMachineTests {
         #expect(cushions(machine.handle(.mediaSession(sought, uptimeMs: 102_000, guestRun: run), env: env, at: 2.2)).isEmpty)
     }
 
+    /// The person pauses from the lock screen behind the edge and never plays
+    /// again, and the guest's output stream goes on running (an image whose
+    /// output does not reach standby while the host holds): the media's own
+    /// state ends the guest's background life ten seconds after the session
+    /// says paused, whatever the stream does, and the machine has nothing that
+    /// ends the hold: it ends with a Play, a stop, another session, the run or
+    /// the mode, and the output bounds it.
+    @Test func aPauseNobodyEndsPausesTheGuestAtTheGraceWhateverTheStreamDoesAndKeepsTheHold() throws {
+        var (machine, env) = machine(depth: 3_000)
+        let run = machine.runGeneration
+        _ = machine.handle(.mediaSession(session(), uptimeMs: 100_000, guestRun: run), env: env, at: 1)
+        _ = machine.handle(.audio(.outputStarted), env: env, at: 1.1)
+        _ = machine.handle(.didEnterBackground, env: env, at: 2)
+        guard case .backgroundMedia = machine.run else {
+            Issue.record("the guest should run behind the edge, not \(machine.run)")
+            return
+        }
+        #expect(cushions(machine.handle(.remote(.pause), env: env, at: 5)) == [.hold])
+        // The guest answers; its stream never reports stopped.
+        let paused = session(AndroidPlayback.paused, position: 62_000, updated: 105_500)
+        _ = machine.handle(.mediaSession(paused, uptimeMs: 105_500, guestRun: run), env: env, at: 5.5)
+        #expect(machine.cushion.held && machine.armedTimers[.cushionCheck] == nil)
+        let token = try #require(machine.armedTimers[.grace], "the grace of a session that no longer plays")
+        let effects = machine.handle(
+            .timer(.grace, token: token), env: env, at: 5.5 + MediaRule.plainGrace)
+        #expect(effects.contains { if case .quiesce = $0 { true } else { false } }, "the guest is paused")
+        guard case .backgroundPaused = machine.run else {
+            Issue.record("the guest should be paused, not \(machine.run)")
+            return
+        }
+        // Ten minutes on, still no word: the machine holds the cushion still.
+        #expect(machine.cushion.held)
+        #expect(machine.armedTimers[.cushionCheck] == nil && machine.armedTimers[.grace] == nil)
+    }
+
     @Test func aCommandTheSessionDoesNotOfferFlushesNothing() {
         var (machine, env) = machine(depth: 3_000)
         let run = machine.runGeneration

@@ -1204,8 +1204,21 @@ void VirtioSoundDevice::syncCushion(PlaybackStream& stream, ClockTime now)
         stream.cushion.ahead() != 0 || stream.releaseDeferred ||
         stream.stopDeferred;
     const bool behindTheScreen = background_->mode() == BackgroundMode::media;
+    // A pause nobody answers does not hold the output for ever, whatever the
+    // guest's stream does: with it still running (an image whose output never
+    // reaches standby while the host holds), the hold ends at the same bound,
+    // from its own start, the sound it kept goes, and the stream is the
+    // guest's own again until the hub's level falls.
+    if (!background_->playbackHeld()) {
+        stream.holdExpired = false;
+    } else if (stream.holdApplied && !stream.heldRelease &&
+        now >= stream.heldAt + MediaCushion::heldReleaseBound) {
+        stream.holdExpired = true;
+        if (stream.cushion.ahead() != 0)
+            flushCushion(stream, now);
+    }
     const bool held = media && background_->playbackHeld() &&
-        (owns || behindTheScreen);
+        !stream.holdExpired && (owns || behindTheScreen);
     // The cushion builds only while the application keeps media going behind
     // its edge, and the host neither holds the guest nor its media.
     const bool allowed = media && !held &&
@@ -1602,9 +1615,12 @@ void VirtioSoundDevice::rearmClock()
         // The bound of a period held back.
         if (const auto bound = stream.cushion.deadline())
             earlier(*bound);
-        // The bound of the sound held for a pause the guest's stream outlived.
+        // The bound of the sound held for a pause the guest's stream outlived,
+        // and of a hold whose stream runs on.
         if (stream.heldRelease && stream.holdApplied)
             earlier(stream.heldReleaseAt + MediaCushion::heldReleaseBound);
+        else if (stream.holdApplied)
+            earlier(stream.heldAt + MediaCushion::heldReleaseBound);
     }
     if (captureState_ == StreamState::running)
         earlier(captureNextTick_);

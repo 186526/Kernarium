@@ -56,7 +56,8 @@ public:
     /* Sound the host holds for the person's pause is kept after the guest's
      * stream has ended, for the Play, at most this long (the memory is the
      * cushion's, already charged; the bound keeps a pause that is never
-     * answered from holding the output for ever). */
+     * answered from holding the output for ever). A hold itself, whatever the
+     * guest's stream does, is let go this long after it began. */
     static constexpr std::chrono::minutes heldReleaseBound {10};
     /* While the cushion drains, one period completes early for this many the
      * output consumes: the guest runs at half of real time, and the cushion
