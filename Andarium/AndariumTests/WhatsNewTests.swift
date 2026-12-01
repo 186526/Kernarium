@@ -135,14 +135,14 @@ struct WhatsNewTests {
             "wrench.and.screwdriver.fill",
         ])
         // The two background modes are named by their own two entries and by no earlier build's notes.
-        let modeWords = ["Keep media playing", "Picture in Picture", "Lock Screen", "Control Center"]
+        let modeWords = ["Keep media playing", "Picture in Picture", "Lock Screen", "Dynamic Island"]
         let earlier = releases.filter { $0.build < 19 }
             .flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
         for word in modeWords {
             #expect(!earlier.contains { $0.localizedCaseInsensitiveContains(word) }, Comment(rawValue: word))
         }
         let media = try #require(nineteen.first { $0.id == "keep-media-playing" })
-        #expect(media.text?.contains("Lock Screen") == true && media.text?.contains("Control Center") == true)
+        #expect(media.text?.contains("Lock Screen") == true && media.text?.contains("Dynamic Island") == true)
         #expect(nineteen.first { $0.id == "picture-in-picture" }?.text?.contains("small window") == true)
         // Nothing in the notes shipped through build 19 names Bluetooth LE; a
         // later build that offers it says so in its own notes.

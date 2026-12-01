@@ -944,25 +944,25 @@
         }
       }
     },
-    "Home now warns when Andarium was installed without the memory capabilities it needs" : {
+    "Home now warns when Andarium was installed without the Increased Memory Limit capability" : {
       "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "メモリに関する必要な機能なしでAndariumがインストールされた場合、“ホーム”に警告が表示されるようになりました"
+            "value" : "Increased Memory Limit機能なしでAndariumがインストールされた場合、“ホーム”に警告が表示されるようになりました"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "如果安装Andarium时缺少所需的内存功能，“主页”现在会提示你"
+            "value" : "如果安装Andarium时缺少Increased Memory Limit功能，“主页”现在会提示你"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "如果安裝Andarium時缺少所需的記憶體功能，「首頁」現在會提示你"
+            "value" : "如果安裝Andarium時缺少Increased Memory Limit功能，「首頁」現在會提示你"
           }
         }
       }
@@ -1174,25 +1174,25 @@
         }
       }
     },
-    "Music and podcasts now keep playing after you leave Andarium, with controls on the Lock Screen and in Control Center. It is the default choice under Background on Home." : {
+    "Music and podcasts now keep playing after you leave Andarium, with controls on the Lock Screen and in the Dynamic Island. It is the default choice under Background on Home." : {
       "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Andariumから離れたあとも音楽とポッドキャストの再生が続き、ロック画面とコントロールセンターで操作できるようになりました。初期状態では、“ホーム”の“バックグラウンド”でこの設定が選ばれています。"
+            "value" : "Andariumから離れたあとも音楽とポッドキャストの再生が続き、ロック画面とDynamic Islandで操作できるようになりました。初期状態では、“ホーム”の“バックグラウンド”でこの設定が選ばれています。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "离开Andarium后，音乐和播客现在会继续播放，并可在锁定屏幕和控制中心操作。这是“主页”的“后台”中的默认选项。"
+            "value" : "离开Andarium后，音乐和播客现在会继续播放，并可在锁定屏幕和灵动岛操作。这是“主页”的“后台”中的默认选项。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "離開Andarium後，音樂和Podcast現在會繼續播放，並可在鎖定畫面和控制中心操作。這是「首頁」的「背景」中的預設選項。"
+            "value" : "離開Andarium後，音樂和Podcast現在會繼續播放，並可在鎖定畫面和動態島操作。這是「首頁」的「背景」中的預設選項。"
           }
         }
       }
