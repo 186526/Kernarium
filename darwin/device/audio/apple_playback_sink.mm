@@ -783,6 +783,8 @@ public:
         }
         running_ = true;
 #if TARGET_OS_IPHONE
+        // A mute that said so, and that this start ends, says that it ended.
+        const bool mutedLogged = muted_ && muteLogged_;
         // Another app holds the session: the stream starts muted and the
         // sink takes the session when that app lets go, not before.
         bool sessionReady = false;
@@ -842,12 +844,31 @@ public:
             return true;
         }
 #endif
+#if TARGET_OS_IPHONE
+        // A wait that this start found under way (a recovery that failed
+        // while the start settled it) ends here: this start is the attempt,
+        // and the sound the mute held goes to the player, once. If it fails
+        // too, the wait goes on with its first deadline.
+        const RouteWait carriedWait = routeWait_;
+        const bool waited =
+            cushionStream() && muted_ && routeWait_.waiting();
+        if (waited)
+            leaveMute();
+#endif
         const auto brought = bringUpOutput();
         switch (brought) {
         case OutputStart::running:
             faulted_ = false;
+#if TARGET_OS_IPHONE
+            if (mutedLogged && !muted_)
+                sayResumed(Clock::now());
+#endif
             return true;
         case OutputStart::noRoute:
+#if TARGET_OS_IPHONE
+            if (waited)
+                routeWait_ = carriedWait;
+#endif
             if (waitForOutput(WaitCause::route))
                 return true;
             break;
@@ -856,6 +877,10 @@ public:
             // A stream with the cushion's slots waits for the output, with
             // the session it took (see waitOnFailure); an exception is not
             // waited for.
+#if TARGET_OS_IPHONE
+            if (waited)
+                routeWait_ = carriedWait;
+#endif
             if (waitOnFailure(brought == OutputStart::raised))
                 return true;
             break;
@@ -1544,7 +1569,7 @@ private:
         // A command that is tearing the stream down does not start a thread
         // for it: nothing would collect that thread once the stream stopped.
         if (running_ && mayResume)
-            beginResume();
+            beginResume(cushionStream() && !resumeRecommended);
         else
             leaveMute();
     }
@@ -1589,11 +1614,11 @@ private:
 
     /* What the thread that takes the session back asks the session layer
      * before each of its calls: the claim's own conditions, and for an attempt
-     * `fromWait` that no other app plays (mayActivate), as late as the layer
-     * lets it ask. */
+     * the system did not advise (`unadvised`) that no other app plays
+     * (mayActivate), as late as the layer lets it ask. */
     struct ActivationGuard final {
         const Claim::Decision& decision;
-        bool fromWait;
+        bool unadvised;
 
         [[nodiscard]] session::Guard guard() const noexcept
         {
@@ -1605,16 +1630,17 @@ private:
         {
             const auto& self = *static_cast<const ActivationGuard*>(context);
             return self.decision.guard()() &&
-                mayActivate(self.fromWait,
-                    self.fromWait && session::otherAudioPlaying());
+                mayActivate(self.unadvised,
+                    self.unadvised && session::otherAudioPlaying());
         }
     };
 
     // Starts taking the session back, unless that is already under way. An
-    // attempt `fromWait` is the poll's, in a wait with the cushion's sound
-    // that the system did not advise to end: it looks again whether another
-    // app plays, immediately before the session is taken (mayActivate).
-    void beginResume(bool fromWait = false)
+    // attempt the system did not advise (`unadvised`: the poll's, or the end
+    // of an interruption with no advice to resume) of a stream with the
+    // cushion's sound looks again whether another app plays, immediately
+    // before the session is taken (mayActivate).
+    void beginResume(bool unadvised = false)
     {
         if (resumption_ != nullptr)
             return;
@@ -1662,10 +1688,10 @@ private:
                   const Claim::Decision decision {conditions, decided};
                   // An attempt from a wait looks for another app first, which
                   // spares the category change, and again in the guard.
-                  const ActivationGuard activation {decision, fromWait};
+                  const ActivationGuard activation {decision, unadvised};
                   const auto taken =
-                      mayActivate(fromWait,
-                          fromWait && session::otherAudioPlaying())
+                      mayActivate(unadvised,
+                          unadvised && session::otherAudioPlaying())
                       ? session::acquire(client, activation.guard())
                       : session::Acquired::refused;
                   if (taken == session::Acquired::superseded) {
@@ -1808,6 +1834,16 @@ private:
         adoptOutput(std::move(resumption->output), resumption->replaced);
     }
 
+    // The mute that said so ends: how long it lasted.
+    void sayResumed(Clock::time_point resumed) noexcept
+    {
+        const auto milliseconds =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                resumed - muteStarted_);
+        sayf("Audio resumed after %lld ms\n",
+            static_cast<long long>(milliseconds.count()));
+    }
+
     /* Plays again with the session taken and the engine running: hands the
      * periods the mute clock still holds to the player and ends the mute. A
      * failure of the engine itself ends the mute too, as a fault. */
@@ -1840,34 +1876,39 @@ private:
             if (restartWatch_.active())
                 state_->watchFirstConsumed.store(
                     true, std::memory_order_release);
-            leaveMute();
-            playing = startPlayer(player_, &error);
-            if (playing && held_)
-                [player_ pause];
+            if (held_) {
+                // The host holds the guest's media: the player, which the
+                // thread that took the session back started, is checked and
+                // paused while it holds nothing, and is handed the periods
+                // after that, so that none of the held sound plays in between.
+                playing = startPlayer(player_, &error);
+                if (playing) {
+                    [player_ pause];
+                    leaveMute();
+                }
+            } else {
+                leaveMute();
+                playing = startPlayer(player_, &error);
+            }
         } @catch (NSException*) {
             raised = true;
         }
+        // An exception is terminal whatever came before it.
+        if (raised)
+            playing = false;
         if (playing) {
             faulted_ = false;
             const auto resumed = Clock::now();
             flap_.resumed(resumed, fromRest);
             restartWatch_.started(resumed);
-            if (muteLogged_) {
-                const auto milliseconds =
-                    std::chrono::duration_cast<std::chrono::milliseconds>(
-                        resumed - muteStarted_);
-                sayf("Audio resumed after %lld ms\n",
-                    static_cast<long long>(milliseconds.count()));
-            }
+            if (muteLogged_)
+                sayResumed(resumed);
             return;
         }
         // A player that will not play takes the periods back into the mute,
         // and the stream stays in its wait; an exception stays terminal.
         if (cushionStream()) {
-            // The wait goes on from the work that ended just now, which is
-            // not a gap in it.
             routeWait_ = carriedWait;
-            routeWait_.awake(Clock::now());
             if (waitOnFailure(raised)) {
                 nextHintPoll_ = Clock::now() + hintPollInterval;
                 armMute();
@@ -1879,6 +1920,20 @@ private:
         endMute();
     }
 
+    /* The wait of a stream with the cushion's slots counts the time the app
+     * ran. It is looked at wherever the device thread has been away from it
+     * for a while: at each turn, at the beginning of an interruption that
+     * ends it, and at a failure site after a call that blocked. A look that
+     * comes long after the last was a suspension, which the clock counts: the
+     * periods that fell due meanwhile were not played, so the mute's clock
+     * goes on from here instead of completing them at once, and the wait is
+     * owed an attempt before it may expire. */
+    void lookAtWait(Clock::time_point now)
+    {
+        if (cushionStream() && routeWait_.look(now) != Clock::duration::zero())
+            muteClock_.restart(now);
+    }
+
     // Completes the periods that are due, finishes a resumption that has
     // ended and asks whether to take the session back; runs on the device
     // thread, on every device event.
@@ -1888,13 +1943,7 @@ private:
             return;
         const auto now = Clock::now();
         const auto state = state_;
-        // The wait of a stream with the cushion's slots counts the time the
-        // app ran. A turn that comes long after the last was a suspension,
-        // which the clock counts: the periods that fell due meanwhile were not
-        // played, so the mute's clock goes on from here instead of completing
-        // them at once, and the wait is owed an attempt before it may expire.
-        if (cushionStream() && routeWait_.look(now) != Clock::duration::zero())
-            muteClock_.restart(now);
+        lookAtWait(now);
         if (held_) {
             // The media the host holds keeps its sound: the mute's clock
             // does not consume it, and runs on from the end of the hold.
@@ -2012,7 +2061,7 @@ private:
             // plays: either way it is no longer owed.
             routeWait_.attempted();
             if (action == PollAction::attempt)
-                beginResume(cushionStream() && routeWait_.waiting());
+                beginResume(cushionStream());
         }
         armMute();
     }
@@ -2445,8 +2494,11 @@ private:
     [[nodiscard]] bool waitOnFailure(bool raised = false)
     {
 #if TARGET_OS_IPHONE
-        const auto action = failureAction(cushionStream(), true, raised,
-            routeWait_.expired(Clock::now()));
+        // The call that failed may have blocked across a suspension.
+        const auto now = Clock::now();
+        lookAtWait(now);
+        const auto action = failureAction(
+            cushionStream(), true, raised, routeWait_.expired(now));
         if (action == FailureAction::expire) {
             expireWait();
             return true;
@@ -2533,9 +2585,7 @@ private:
                 // it takes the session back, if it needs it, when the mode
                 // changes. If the app was asleep, the mute's clock goes on
                 // from here (serviceMute does that for a wait that goes on).
-                if (muted_ && cushionStream() &&
-                    routeWait_.look(Clock::now()) != Clock::duration::zero())
-                    muteClock_.restart(Clock::now());
+                lookAtWait(Clock::now());
                 routeWait_.end();
                 if (running_ && !muted_ &&
                     effective_ != BackgroundMode::paused)

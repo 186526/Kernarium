@@ -127,8 +127,10 @@ public:
 
     [[nodiscard]] WaitCause cause() const noexcept { return cause_; }
 
-    /* The wait is looked at, on the device thread, at every turn. When more
-     * than `gap` passed since the last look the thread was not running: all
+    /* The wait is looked at, on the device thread, at every turn and wherever
+     * a call that may have blocked ended (a failure site, the beginning of an
+     * interruption). When more than `gap` passed since the last look the
+     * thread was not running: all
      * of that but the interval of an ordinary turn is not budget, and the
      * answer is how long the gap was (zero for an ordinary turn). One attempt
      * is owed before the wait may expire, unless its budget was spent before
@@ -147,15 +149,6 @@ public:
         if (!spent)
             owed_ = true;
         return passed;
-    }
-
-    /* The thread ran until `now` without looking, in work that a look found
-     * the end of (a player that took seconds to say it would not play): that
-     * is no gap. */
-    void awake(Clock::time_point now) noexcept
-    {
-        if (waiting_)
-            looked_ = now;
     }
 
     /* An attempt to start the output was made, or the poll that makes it
@@ -265,13 +258,15 @@ struct PollInputs final {
 }
 
 /* Whether the thread that takes the session back may activate it. An attempt
- * made from a wait checks that no other app plays immediately before, which is
- * the only place that keeps another app's session from being taken; one that
- * the system advised (the end of an interruption) is not asked again. */
+ * the system did not advise (the poll's, or the end of an interruption with no
+ * advice to resume) of a stream with the cushion's sound checks that no other
+ * app plays immediately before, inside the session's own guard, which is the
+ * only place that keeps another app's session from being taken; one that the
+ * system advised is not asked again. */
 [[nodiscard]] constexpr bool mayActivate(
-    bool fromWait, bool otherAudioPlaying) noexcept
+    bool unadvised, bool otherAudioPlaying) noexcept
 {
-    return !fromWait || !otherAudioPlaying;
+    return !unadvised || !otherAudioPlaying;
 }
 
 /* How an attempt to take the session and the engine back, made on another

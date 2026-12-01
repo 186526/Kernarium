@@ -362,10 +362,11 @@ void aSlowFailingStartIsNoSuspension()
         suspended = suspended ||
             wait.look(at) != RouteWait::Clock::duration::zero();
         wait.attempted();
-        // The hand-back: the player's start, which says no, and the sink
-        // takes the wait up again where the work ended.
+        // The hand-back: the player's start, which says no. The failure site
+        // looks at the wait before it tests the deadline.
         at += milliseconds(2050);
-        wait.awake(at);
+        suspended = suspended ||
+            wait.look(at) != RouteWait::Clock::duration::zero();
         ++turns;
     }
     require(!suspended, "two seconds of the thread's own work are no gap");
@@ -375,22 +376,24 @@ void aSlowFailingStartIsNoSuspension()
 
 // A thread that stalls again and again, a little beyond the gap, does not keep
 // the wait for ever: each stall costs the wait the stall, not the turn it
-// came in.
+// came in, whether it is starved of the processor or suspended.
 void stallsThatRecurDoNotKeepAWaitForEver()
 {
-    RouteWait wait;
-    wait.begin(origin, WaitCause::restart);
-    auto at = origin;
-    int turns = 0;
-    while (!wait.expired(at) && turns < 40) {
-        at += milliseconds(3100);
-        (void)wait.look(at);
-        // The poll asked, or found another app playing.
-        wait.attempted();
-        ++turns;
+    for (const auto stall : {milliseconds(3100), milliseconds(4000)}) {
+        RouteWait wait;
+        wait.begin(origin, WaitCause::restart);
+        auto at = origin;
+        int turns = 0;
+        while (!wait.expired(at) && turns < 40) {
+            at += stall;
+            (void)wait.look(at);
+            // The poll asked, or found another app playing.
+            wait.attempted();
+            ++turns;
+        }
+        require(wait.expired(at), "the wait ends");
+        require(turns <= 16, "after the awake time it was given, 15 turns");
     }
-    require(wait.expired(at), "the wait ends");
-    require(turns <= 16, "after the awake time it was given, 15 turns");
 
     // A gap that comes after the budget was spent owes nothing: an attempt
     // that was in flight hid the expiry, and the stall ends nothing.
@@ -405,6 +408,21 @@ void stallsThatRecurDoNotKeepAWaitForEver()
     require(spent.look(time) == seconds(5), "a stall");
     require(!spent.attemptOwed() && spent.expired(time),
         "the budget was spent before it: no attempt is owed, the wait ends");
+}
+
+// A call that blocked across a suspension and failed (a failure site looks
+// before it tests the deadline): the minute it slept is no budget, and an
+// attempt comes before the wait ends.
+void aFailureAfterABlockingCallDoesNotEndAWaitForTheTimeItSlept()
+{
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    (void)wait.look(origin + seconds(1));
+    const auto at = origin + seconds(61);
+    require(wait.look(at) == seconds(60), "the failure site finds the gap");
+    require(!wait.expired(at), "and the wait is not found expired by it");
+    wait.attempted();
+    require(!wait.expired(at), "which the minute is no part of");
 }
 
 // A wait that an interruption ends while the app was asleep reports its gap to
@@ -573,6 +591,7 @@ int main()
     aSlowFailingStartIsNoSuspension();
     stallsThatRecurDoNotKeepAWaitForEver();
     aWaitThatAnInterruptionEndsReportsItsGapBefore();
+    aFailureAfterABlockingCallDoesNotEndAWaitForTheTimeItSlept();
     aCatchUpOverAGapCompletesNothing();
     nothingActivatesAfterTheGuestsStop();
     thePollEndsAnExpiredWaitBeforeItAsksAgain();
