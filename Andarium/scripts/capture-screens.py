@@ -190,7 +190,7 @@ SHOTS: list[Shot] = [
     s("home-resolution-middle", "Home", "home-resolution", "The Resolution row with a choice between the ends: the pixels alone.", "-displayScale", "1.5"),
     s("home-resolution-one-choice", "Home", "home-resolution", "The Resolution row on a screen with one choice (native scale 1.0): the resolution without a name, and Change dimmed.", "-displayNative", "1"),
     s("home-capabilities", "Home", "home-capabilities", "Home scrolled to Capabilities: Location off, Microphone off, Camera off and, on an iPhone, Haptics on (their defaults); no Bluetooth LE row, as in every shipped build.", dark=True),
-    s("home-jit-off", "Home", "home-jit-off", "Home scrolled to Performance on a screen that shows 60 frames a second: JIT alone, off because no debugger prepared it, with the note under it that JIT is experimental: faster at heavy work, but apps may start more slowly.", dark=True),
+    s("home-jit-off", "Home", "home-jit-off", "Home scrolled to Performance on a screen that shows 60 frames a second: JIT alone, off because no debugger prepared it, with the note under it that JIT is experimental: faster at heavy work, but apps may start more slowly, and 32-bit apps run much slower with it.", dark=True),
     s("home-jit-preparing", "Home", "home-jit-preparing", "A debugger is preparing the JIT; the note stays under the status."),
     s("home-jit-active", "Home", "home-jit-active", "The JIT is prepared for the guest: the next start uses it; the note stays under the status."),
     s("home-jit-reopen", "Home", "home-jit-reopen", "The JIT was prepared for another CPU or memory setting: the next start runs on gadgets until Andarium is opened again; the note stays under the status."),
