@@ -48,8 +48,9 @@ carries the system image. The guest runs while Andarium is in the foreground
 and is paused when it leaves, except while Android's own media plays on an image
 that passes it through, and while a Picture in Picture window shows it
 ([Background](#runtime)). It runs one scene
-and one guest per process, and needs the increased memory limit and extended
-virtual addressing entitlements (`Config/Andarium.entitlements`). The model
+and one guest per process, and needs the increased memory limit entitlement,
+which also gives it the large address space; extended virtual addressing is
+optional (`Config/Andarium.entitlements` requests both). The model
 and the runtime belong to the process (`AndariumProcess`), so a scene that
 connects again shows the same ones.
 
@@ -518,7 +519,8 @@ choice is kept on the device (`andarium.feedbackInstallMethod`) until the
 neutral row is chosen again, and the information block names it on its second
 line, `Installed with: <tool>` or `Installed with: not stated`; a line
 `Memory capabilities: <name> <status>, ...` after the free space says whether the
-copy has Increased Memory Limit and Extended Virtual Addressing.
+copy has Increased Memory Limit and Extended Virtual Addressing (not applicable
+where the limited address space still holds a virtual machine).
 
 Send needs both a problem (the mail's subject) and details (its body); white
 space counts as empty, and a file or the start log is neither. Send stays
@@ -712,14 +714,16 @@ control out.
   a thousand positions: it labels only the round numbers of gibibytes that do
   not touch and draws the ticks that have room (`RulerThinning`), and
   VoiceOver's increment and decrement then move to the next labelled one.
-  A copy signed without Increased Memory Limit or Extended Virtual Addressing
-  gets a card on Home and Welcome naming what is missing, with a How to fix
-  button that opens the project's wiki page on sideloading
-  (`EntitlementNotice`); it has no close button, Start stays possible, a session
-  shows none, and an installation the loader cannot judge, the Simulator and a
-  Mac show nothing (`kernarium_runtime_loader_memory_entitlements`, read once at
-  launch; the mail's information block, the bug report's `andarium/entitlements.txt`
-  and the session record carry one line of the status).
+  A copy signed without Increased Memory Limit, which also brings the large
+  address space, gets a card on Home and Welcome, and one whose address space
+  holds no virtual machine at all gets the card of Extended Virtual Addressing,
+  which is otherwise optional and shows nothing; each has a How to fix button
+  that opens the project's wiki page on sideloading (`EntitlementNotice`). The
+  card has no close button, Start stays possible, a session shows none, and an
+  installation the loader cannot judge, the Simulator and a Mac show nothing
+  (`kernarium_runtime_loader_memory_entitlements`, read once at launch; the
+  mail's information block, the bug report's `andarium/entitlements.txt` and the
+  session record carry one line of the status).
 - **Storage.** A guest's files live in `Library/Guest/` of the application's
   container behind `GuestStorage`. The system disk is Android's, read-only, and
   stays in the release directory; the runtime creates the data disk `data.img`

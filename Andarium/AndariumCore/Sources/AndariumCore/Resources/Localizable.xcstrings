@@ -240,25 +240,25 @@
         }
       }
     },
-    "Android gets less memory, and iOS may close Andarium more often." : {
-      "comment" : "The text of Home's notice that this copy of Andarium was installed without Increased Memory Limit.",
+    "Android gets less memory, and iOS may close Andarium more often. A free Apple Account can keep this capability." : {
+      "comment" : "The text of Home's notice that this copy of Andarium was installed without Increased Memory Limit. \"this capability\" is the capability named in the title.",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Androidが使えるメモリが少なくなり、iOSがAndariumを終了することが増えます。"
+            "value" : "Androidが使えるメモリが少なくなり、iOSがAndariumを終了することが増えます。無料のAppleアカウントでも、この機能を維持できます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android可用的内存会变少，iOS也可能更常关闭Andarium。"
+            "value" : "Android可用的内存会变少，iOS也可能更常关闭Andarium。免费的Apple账户也能保留此功能。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android可用的記憶體會變少，iOS也可能更常關閉Andarium。"
+            "value" : "Android可用的記憶體會變少，iOS也可能更常關閉Andarium。免費的Apple帳號也能保留此功能。"
           }
         }
       }
@@ -742,29 +742,6 @@
         }
       }
     },
-    "Installed without two memory capabilities" : {
-      "comment" : "The title of Home's notice that this copy of Andarium was installed without both capabilities its memory needs.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "メモリに関する2つの機能なしでインストールされています"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安装时缺少两项内存功能"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安裝時缺少兩項記憶體功能"
-          }
-        }
-      }
-    },
     "iOS ended Andarium" : {
       "comment" : "Title of Home's card after iOS ended Andarium because the memory it used came near the limit.",
       "localizations" : {
@@ -1161,52 +1138,6 @@
         }
       }
     },
-    "The virtual machine gets little memory and may not start. Enabling it needs a paid Apple Developer account or certificate." : {
-      "comment" : "The text of Home's notice that this copy of Andarium was installed without Extended Virtual Addressing. \"it\" is the capability named in the title.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンが使えるメモリが少なく、起動できないことがあります。有効にするには、有料のApple Developerアカウントまたは証明書が必要です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机可用的内存很少，可能无法启动。启用它需要付费的Apple开发者账户或证书。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器可用的記憶體很少，可能無法啟動。啟用它需要付費的Apple開發者帳號或憑證。"
-          }
-        }
-      }
-    },
-    "The virtual machine gets little memory, and iOS may close Andarium more often." : {
-      "comment" : "The text of Home's notice that this copy of Andarium was installed without both capabilities its memory needs.",
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仮想マシンが使えるメモリが少なく、iOSがAndariumを終了することが増えます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虚拟机可用的内存很少，iOS也可能更常关闭Andarium。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "虛擬機器可用的記憶體很少，iOS也可能更常關閉Andarium。"
-          }
-        }
-      }
-    },
     "the virtual machine kept restarting" : {
       "comment" : "A clause of the line the end screen offers to copy, after \"Virtual machine ended:\".",
       "localizations" : {
@@ -1388,6 +1319,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此Andarium拷貝不含系統。"
+          }
+        }
+      }
+    },
+    "This device has no room for the virtual machine without it. Enabling it needs a paid Apple Developer account." : {
+      "comment" : "The text of Home's notice that this copy of Andarium was installed without Extended Virtual Addressing, shown only where the device's address space holds no virtual machine at all. \"it\" is the capability named in the title.",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "これがないと、このデバイスには仮想マシンを動かす余地がありません。有効にするには、有料のApple Developerアカウントが必要です。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有它，此设备没有足够的空间运行虚拟机。启用它需要付费的Apple开发者账户。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有它，此裝置沒有足夠的空間執行虛擬機器。啟用它需要付費的Apple開發者帳號。"
           }
         }
       }

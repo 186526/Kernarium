@@ -855,7 +855,9 @@ const uml::platform::ProcessEntitlementReading& processEntitlements()
     static const uml::platform::ProcessEntitlementReading reading = [] {
         const auto platform = entitlementPlatform();
         const auto read = uml::platform::os_read_process_entitlements(
-            platform, limitedAddressRun());
+            platform, limitedAddressRun(),
+            uml::runtime::guest_memory::measured_address_space_guest_memory_mib(
+                limitedAddressRun()));
         if (platform == uml::platform::EntitlementPlatform::ios_device)
             std::fprintf(stderr, "Kernarium: entitlements: %s\n",
                 uml::platform::describe_process_entitlements(read).c_str());

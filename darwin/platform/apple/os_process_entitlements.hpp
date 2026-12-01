@@ -27,13 +27,17 @@ namespace uml::platform {
 
 /* Whether an iOS application's signing gave it the two capabilities that let it
  * hold a virtual machine's memory: Increased Memory Limit (a higher jetsam
- * limit) and Extended Virtual Addressing (a larger address space). The
- * measurements the system makes of the process are the truth; the signed
- * entitlement is read to explain them. A capability is `missing` only where a
- * rule below says so, and `unknown` wherever the readings leave doubt. */
+ * limit, which also gives the process the large address space on a device
+ * where it takes effect) and Extended Virtual Addressing (a larger address
+ * space). The measurements the system makes of the process are the truth; the
+ * signed entitlement is read to explain them. A capability is `missing` only
+ * where a rule below says so, and `unknown` wherever the readings leave
+ * doubt. */
 enum class EntitlementStatus : std::uint8_t {
-	/* The process is not an iOS application on a device, or the capability has
-	 * no effect on this device. */
+	/* The process is not an iOS application on a device, or the capability
+	 * changes nothing here: Increased Memory Limit on a device of 4 GiB or
+	 * less, Extended Virtual Addressing where the address space is limited but
+	 * holds a guest. */
 	not_applicable = 0,
 	present = 1,
 	missing = 2,
@@ -69,12 +73,6 @@ inline constexpr std::uint64_t no_increase_physical_memory_bytes =
  * what the capability gives, whatever its signing says. */
 inline constexpr std::uint64_t ample_memory_limit_percent = 75;
 
-/* An application whose address space cannot read its key and whose widest free
- * run is below this has too little for even the largest guest's window and the
- * heap (a signed-without application has about 6 GiB, an entitled one 64). */
-inline constexpr std::uint64_t scarce_free_address_run_bytes =
-	std::uint64_t{10} << 30;
-
 struct EntitlementKeyReads final {
 	EntitlementKeyRead increased_memory_limit = EntitlementKeyRead::unreadable;
 	EntitlementKeyRead extended_virtual_addressing =
@@ -93,6 +91,11 @@ struct ProcessEntitlementInputs final {
 	/* The widest run of address space free above where a native window may
 	 * begin: measured only where the address space is limited. */
 	std::optional<std::uint64_t> largest_free_va_bytes{};
+	/* The largest guest RAM, in MiB, whose window that run holds
+	 * (runtime/guest_memory_budget.hpp: address_space_guest_memory_mib); zero
+	 * where it holds not even the smallest guest. Measured where
+	 * `largest_free_va_bytes` is. */
+	std::optional<std::uint32_t> address_space_guest_mib{};
 	EntitlementKeyReads keys{};
 };
 
@@ -110,9 +113,11 @@ struct ProcessEntitlementResult final {
 
 /* Extended Virtual Addressing. The address space is the truth: a process that
  * may map 512 GiB or more has it, whatever its signature. Below that the
- * signed key explains: absent says missing, present says the readings
- * disagree and nothing is claimed; where the key cannot be read, a free run
- * too small for a guest says missing. */
+ * address space is limited, and the capability is optional: it is `missing`
+ * only where the space holds no guest at all, and `not_applicable` where it
+ * holds one, whatever the signed key says. Where the key reads present the
+ * readings disagree and nothing is claimed. A limited space whose run was not
+ * measured is `unknown`. */
 [[nodiscard]] constexpr EntitlementStatus evaluate_extended_virtual_addressing(
 	const ProcessEntitlementInputs &in) noexcept
 {
@@ -120,18 +125,13 @@ struct ProcessEntitlementResult final {
 		return EntitlementStatus::unknown;
 	if (!address_space_is_limited(in.max_address))
 		return EntitlementStatus::present;
-	switch (in.keys.extended_virtual_addressing) {
-	case EntitlementKeyRead::present:
+	if (!in.address_space_guest_mib)
 		return EntitlementStatus::unknown;
-	case EntitlementKeyRead::absent:
-		return EntitlementStatus::missing;
-	case EntitlementKeyRead::unreadable:
-		break;
-	}
-	if (in.largest_free_va_bytes &&
-	    *in.largest_free_va_bytes < scarce_free_address_run_bytes)
-		return EntitlementStatus::missing;
-	return EntitlementStatus::unknown;
+	if (*in.address_space_guest_mib != 0)
+		return EntitlementStatus::not_applicable;
+	return in.keys.extended_virtual_addressing == EntitlementKeyRead::present
+		? EntitlementStatus::unknown
+		: EntitlementStatus::missing;
 }
 
 /* Increased Memory Limit. A device with 4 GiB of memory or less is not
@@ -376,12 +376,16 @@ struct ProcessEntitlementReading final {
  * `largest_free_va_bytes` is the widest free run of address space the caller
  * measured (os_limited_free_address_run, which answers only for a limited
  * process); it is read as given, so the caller shares one walk of the map.
+ * `address_space_guest_mib` is what that run holds a guest of, which the
+ * caller states because the figure is the runtime's (it is unmeasured where
+ * the run is).
  *
  * Header-only and free of the rest of the platform, so the application, which
  * does not link the runtime, reads what the runtime does. */
 [[nodiscard]] inline ProcessEntitlementReading os_read_process_entitlements(
 	EntitlementPlatform platform,
-	std::optional<std::uint64_t> largest_free_va_bytes) noexcept
+	std::optional<std::uint64_t> largest_free_va_bytes,
+	std::optional<std::uint32_t> address_space_guest_mib) noexcept
 {
 	ProcessEntitlementReading reading;
 	reading.inputs.platform = platform;
@@ -390,6 +394,7 @@ struct ProcessEntitlementReading final {
 		reading.inputs.memory_limit_bytes = os_memory_limit_bytes();
 		reading.inputs.max_address = os_max_address();
 		reading.inputs.largest_free_va_bytes = largest_free_va_bytes;
+		reading.inputs.address_space_guest_mib = address_space_guest_mib;
 		reading.inputs.keys = os_read_entitlement_keys();
 	}
 	reading.result = evaluate_process_entitlements(reading.inputs);
@@ -427,7 +432,8 @@ struct ProcessEntitlementReading final {
 }
 
 /* One line of the readings and the decision, for a log and the session record:
- * stable key=value words, no identifier of the device. */
+ * stable key=value words, no identifier of the device. `free_run_guest_mib` is
+ * the largest guest the free run holds, 0 for none. */
 [[nodiscard]] inline std::string describe_process_entitlements(
 	const ProcessEntitlementReading &reading)
 {
@@ -438,10 +444,14 @@ struct ProcessEntitlementReading final {
 		std::snprintf(free_run, sizeof free_run, "%llu",
 			static_cast<unsigned long long>(
 				*reading.inputs.largest_free_va_bytes / mib));
-	char line[256];
+	char guest[32] = "none";
+	if (reading.inputs.address_space_guest_mib)
+		std::snprintf(guest, sizeof guest, "%u",
+			static_cast<unsigned>(*reading.inputs.address_space_guest_mib));
+	char line[320];
 	std::snprintf(line, sizeof line,
 		"iml=%s eva=%s iml_key=%s eva_key=%s limit_mib=%llu memory_mib=%llu "
-		"max_address_gib=%llu free_run_mib=%s",
+		"max_address_gib=%llu free_run_mib=%s free_run_guest_mib=%s",
 		entitlement_status_name(reading.result.increased_memory_limit),
 		entitlement_status_name(reading.result.extended_virtual_addressing),
 		entitlement_key_read_name(reading.inputs.keys.increased_memory_limit),
@@ -451,7 +461,7 @@ struct ProcessEntitlementReading final {
 		static_cast<unsigned long long>(
 			reading.inputs.physical_memory_bytes / mib),
 		static_cast<unsigned long long>(reading.inputs.max_address / gib),
-		free_run);
+		free_run, guest);
 	return line;
 }
 

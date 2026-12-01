@@ -136,7 +136,7 @@ struct AppEntry {
     /// What the screens of the capability notice say the mock installation was
     /// signed without (`-entitlements` states another).
     private static let screenEntitlements: [String: String] = [
-        "home-entitlements": "both", "welcome-entitlements": "both",
+        "home-entitlements": "iml", "welcome-entitlements": "iml",
     ]
 
     /// The mock device a screen is about (`-device` states another): a Mac whose

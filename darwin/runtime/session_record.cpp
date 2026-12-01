@@ -2051,9 +2051,10 @@ void capture_process_entitlements() noexcept
 #else
 			constexpr auto where = platform::EntitlementPlatform::ios_device;
 #endif
+			const auto run = platform::os_limited_free_address_run(
+				guest_memory::native_window_floor_bytes);
 			const auto reading = platform::os_read_process_entitlements(where,
-				platform::os_limited_free_address_run(
-					guest_memory::native_window_floor_bytes));
+				run, guest_memory::measured_address_space_guest_memory_mib(run));
 			const std::string line =
 				"entitlements " + platform::describe_process_entitlements(reading);
 			const std::size_t size =

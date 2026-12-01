@@ -8,7 +8,9 @@ import UIKit
 @testable import Andarium
 
 /// The card for a capability this installation was signed without, on Home and
-/// Welcome: it shows for each state of what is missing, its button reaches the
+/// Welcome: it shows for each state of what is missing (Increased Memory Limit's
+/// whatever Extended Virtual Addressing says, Extended Virtual Addressing's where
+/// the other is not missing), its button reaches the
 /// project's page, it has no close button, Start stays possible, a session
 /// shows none, and the Simulator, which has nothing to lack, shows nothing.
 /// SwiftUI publishes its accessibility elements only while application
@@ -21,8 +23,17 @@ struct EntitlementNoticeScreenTests {
         increasedMemoryLimit: .missing, extendedVirtualAddressing: .present)
     private static let missingSpace = MemoryEntitlements(
         increasedMemoryLimit: .present, extendedVirtualAddressing: .missing)
+    /// What the card of Increased Memory Limit covers: it also brings the address space.
     private static let missingBoth = MemoryEntitlements(
         increasedMemoryLimit: .missing, extendedVirtualAddressing: .missing)
+    /// The iPad mini 6 without either key: Increased Memory Limit changes nothing at 4 GiB, and its
+    /// small address space holds a virtual machine of up to 1984 MiB.
+    private static let iPadMiniWithoutEitherKey = MemoryEntitlements(
+        increasedMemoryLimit: .notApplicable, extendedVirtualAddressing: .notApplicable)
+    /// The iPhone 15 Pro Max without either key: Increased Memory Limit is missing and brings the
+    /// address space; the small one still holds a virtual machine.
+    private static let iPhoneWithoutEitherKey = MemoryEntitlements(
+        increasedMemoryLimit: .missing, extendedVirtualAddressing: .notApplicable)
 
     private func model(_ entitlements: MemoryEntitlements, guest: Bool = true) -> AppModel {
         let host = HostDevice(
@@ -130,7 +141,9 @@ struct EntitlementNoticeScreenTests {
     @Test func theModelShowsTheNoticeOfWhatIsMissingAndNothingElse() {
         #expect(model(Self.missingMemory).entitlementNoticeShowing == .increasedMemoryLimit)
         #expect(model(Self.missingSpace).entitlementNoticeShowing == .extendedVirtualAddressing)
-        #expect(model(Self.missingBoth).entitlementNoticeShowing == .both)
+        #expect(model(Self.missingBoth).entitlementNoticeShowing == .increasedMemoryLimit)
+        #expect(model(Self.iPadMiniWithoutEitherKey).entitlementNoticeShowing == nil)
+        #expect(model(Self.iPhoneWithoutEitherKey).entitlementNoticeShowing == .increasedMemoryLimit)
         #expect(model(.notApplicable).entitlementNoticeShowing == nil)
         let unknown = MemoryEntitlements(increasedMemoryLimit: .unknown, extendedVirtualAddressing: .unknown)
         #expect(model(unknown).entitlementNoticeShowing == nil)
@@ -143,7 +156,7 @@ struct EntitlementNoticeScreenTests {
     }
 
     @Test func howToFixOpensTheGuideThroughTheModel() {
-        let model = model(Self.missingBoth)
+        let model = model(Self.missingMemory)
         var opened: [URL] = []
         model.openAddress = { opened.append($0) }
         model.openSideloadingGuide()
@@ -156,14 +169,12 @@ struct EntitlementNoticeScreenTests {
     @Test(arguments: [
         (EntitlementNotice.increasedMemoryLimit, "Installed without Increased Memory Limit"),
         (EntitlementNotice.extendedVirtualAddressing, "Installed without Extended Virtual Addressing"),
-        (EntitlementNotice.both, "Installed without two memory capabilities"),
     ])
     func homeShowsTheCardForEachStateWithStartAndTheButton(notice: EntitlementNotice, title: String) async throws {
         let entitlements: MemoryEntitlements =
             switch notice {
             case .increasedMemoryLimit: Self.missingMemory
             case .extendedVirtualAddressing: Self.missingSpace
-            case .both: Self.missingBoth
             }
         let model = model(entitlements)
         var opened: [URL] = []
@@ -193,14 +204,39 @@ struct EntitlementNoticeScreenTests {
         #expect(element(containing: "Installed without", in: controller.view) == nil)
     }
 
+    /// The iPad mini 6 installed without either key shows nothing: nothing is missing it could do without.
+    @Test func homeShowsNoCardOnTheIPadMiniWithoutEitherKey() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let controller = home(model(Self.iPadMiniWithoutEitherKey), in: lease)
+        let start = await eventually { button(labelled: "Start", in: controller.view) }
+        try #require(start != nil, "Home is up: is application accessibility on in this Simulator?")
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!offersHowToFix(in: controller.view))
+        #expect(element(containing: "Installed without", in: controller.view) == nil)
+    }
+
+    /// The iPhone 15 Pro Max installed without either key shows the card of Increased Memory Limit only.
+    @Test func homeShowsOnlyTheCardOfIncreasedMemoryLimitOnThePhoneWithoutEitherKey() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let controller = home(model(Self.iPhoneWithoutEitherKey), in: lease)
+        let shown = await eventually { card(titled: "Installed without Increased Memory Limit", in: controller.view) }
+        try #require(
+            shown != nil,
+            "Home shows the card with How to fix: is application accessibility on in this Simulator? Home showed \(showed(controller.view))")
+        #expect(element(containing: "Installed without Extended Virtual", in: controller.view) == nil)
+        #expect(element(containing: "Installed without", in: controller.view) != nil)
+    }
+
     @Test func welcomeShowsTheCardBesideSetUpWhichStaysPossible() async throws {
-        let model = model(Self.missingBoth, guest: false)
+        let model = model(Self.missingMemory, guest: false)
         var opened: [URL] = []
         model.openAddress = { opened.append($0) }
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let controller = home(model, in: lease)
-        let shown = await eventually { card(titled: "Installed without two memory capabilities", in: controller.view) }
+        let shown = await eventually { card(titled: "Installed without Increased Memory Limit", in: controller.view) }
         let found = try #require(
             shown,
             "Welcome shows the card with How to fix: is application accessibility on in this Simulator? Welcome showed \(showed(controller.view))")
@@ -229,14 +265,14 @@ struct EntitlementNoticeScreenTests {
         defer { lease.give() }
         func height(of place: CGFloat) async throws -> CGFloat {
             let card = NoticeCard(
-                symbol: "memorychip", color: .orange, title: EntitlementNotice.both.title,
-                text: EntitlementNotice.both.text
+                symbol: "memorychip", color: .orange, title: EntitlementNotice.extendedVirtualAddressing.title,
+                text: EntitlementNotice.extendedVirtualAddressing.text
             )
             .frame(width: 330, height: place, alignment: .top)
             let controller = UIHostingController(rootView: card)
             lease.window.rootViewController = controller
             controller.view.layoutIfNeeded()
-            let found = await eventually { element(containing: "Installed without two memory", in: controller.view) }
+            let found = await eventually { element(containing: "Installed without Extended Virtual", in: controller.view) }
             return try #require(found, "the card is up: is application accessibility on in this Simulator?").accessibilityFrame.height
         }
         let roomy = try await height(of: 600)
@@ -245,7 +281,7 @@ struct EntitlementNoticeScreenTests {
     }
 
     @Test func aSessionShowsNoCard() async throws {
-        let model = model(Self.missingBoth)
+        let model = model(Self.missingMemory)
         model.phase = .running(.normal)
         let lease = try await HostWindow.take()
         defer { lease.give() }
