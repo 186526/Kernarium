@@ -673,6 +673,9 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   Event event{};
   bool tracked_unavailable = false;
   bool store_free_tracked = false;
+#if UML_JIT_MEASUREMENT
+  bool held_store = false;
+#endif
   /* Every dispatch that may run a store holds the publication, so a unit
    * with no store of its own may be linked to one with stores, and the stores
    * of a chain are always inside it. */
@@ -687,6 +690,9 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
        * would have to be tracked. It runs below. */
       store_free_tracked = true;
     } else {
+#if UML_JIT_MEASUREMENT
+      held_store = true;
+#endif
       const auto tracked = tracked_store_function_v2(block, memory);
       if (tracked == nullptr)
         tracked_unavailable = true;
@@ -702,6 +708,15 @@ void JitExecutor::Implementation::prepare_v2_fp_state(CpuState &cpu,
   if (store_free_tracked)
     event = enter_v2_unit(cpu, block, generation, code_changes, one_block,
                           !one_block, executed);
+#if UML_JIT_MEASUREMENT
+  if (store_free_tracked) {
+    ++measurement_.v2_held_free_dispatches;
+    measurement_.v2_held_free_retired += executed;
+  } else if (held_store && !tracked_unavailable) {
+    ++measurement_.v2_held_store_dispatches;
+    measurement_.v2_held_store_retired += executed;
+  }
+#endif
   if (!tracked_unavailable) {
     /* An atomic whose fast path declined runs here, once the publication
      * has ended: the helper takes the reservation gate. */
