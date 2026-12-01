@@ -23,11 +23,17 @@ using platform::ProcessEntitlementInputs;
 constexpr std::uint64_t mib = std::uint64_t{1} << 20;
 constexpr std::uint64_t gib = std::uint64_t{1} << 30;
 
+constexpr auto present = EntitlementKeyRead::present;
+constexpr auto absent = EntitlementKeyRead::absent;
+constexpr auto unreadable = EntitlementKeyRead::unreadable;
+
 /* The readings of an iOS application on a device: the memory, limit and
- * address space stated, both keys as stated. */
+ * address space stated, both keys as stated, and the widest free run with the
+ * largest guest its window holds (unmeasured where not stated). */
 ProcessEntitlementInputs device(std::uint64_t physical, std::uint64_t limit,
 	std::uint64_t max_address, EntitlementKeyRead iml, EntitlementKeyRead eva,
-	std::optional<std::uint64_t> free_run = std::nullopt)
+	std::optional<std::uint64_t> free_run = std::nullopt,
+	std::optional<std::uint32_t> guest_mib = std::nullopt)
 {
 	ProcessEntitlementInputs in;
 	in.platform = EntitlementPlatform::ios_device;
@@ -35,20 +41,35 @@ ProcessEntitlementInputs device(std::uint64_t physical, std::uint64_t limit,
 	in.memory_limit_bytes = limit;
 	in.max_address = max_address;
 	in.largest_free_va_bytes = free_run;
+	in.address_space_guest_mib = guest_mib;
 	in.keys = {iml, eva};
 	return in;
 }
 
-constexpr auto present = EntitlementKeyRead::present;
-constexpr auto absent = EntitlementKeyRead::absent;
-constexpr auto unreadable = EntitlementKeyRead::unreadable;
+/* The two measured devices without Extended Virtual Addressing: the small
+ * address space is one run of 6144 MiB above 448 GiB, which holds a guest of
+ * up to 1984 MiB. The iPad mini 6 (limit 2867 MiB, memory under 4 GiB) has
+ * neither key; the iPhone 15 Pro Max (limit 3376 MiB, 7768 MiB of memory) has
+ * neither key either. */
+ProcessEntitlementInputs ipad_mini_without_either_key()
+{
+	return device(3 * gib + 600 * mib, 2867 * mib, 454 * gib, absent,
+		absent, 6144 * mib, 1984);
+}
+
+ProcessEntitlementInputs iphone_15_pro_max_without_either_key()
+{
+	return device(7 * gib + 600 * mib, 3376 * mib, 454 * gib, absent,
+		absent, 6144 * mib, 1984);
+}
+
 
 void aProcessThatIsNotAnApplicationOnADeviceHasNothingToLack()
 {
 	for (const auto where : {EntitlementPlatform::ios_simulator,
 		     EntitlementPlatform::macos, EntitlementPlatform::ios_app_on_mac}) {
 		/* Readings that would say "missing" on a device. */
-		auto in = device(8 * gib, 2 * gib, 454 * gib, absent, absent, 6 * gib);
+		auto in = device(8 * gib, 2 * gib, 454 * gib, absent, absent, 1 * mib, 0);
 		in.platform = where;
 		const auto result = platform::evaluate_process_entitlements(in);
 		require(result.increased_memory_limit ==
@@ -77,51 +98,98 @@ void aProcessThatMapsFiveHundredAndTwelveGibHasExtendedVirtualAddressing()
 			.extended_virtual_addressing == EntitlementStatus::present);
 }
 
-void anAddressSpaceBelowTheSpanWithTheKeyAbsentIsMissing()
+/* Extended Virtual Addressing is missing only where the limited space holds no
+ * guest at all, which no device measured has: its run is 6144 MiB, and the
+ * smallest guest's window needs about 3 GiB with the heap and the reserve. */
+void aLimitedAddressSpaceThatHoldsNoGuestIsMissing()
 {
-	const auto result = platform::evaluate_process_entitlements(
-		device(8 * gib, 6 * gib, 454 * gib, present, absent, 6 * gib));
-	require(result.extended_virtual_addressing == EntitlementStatus::missing);
-	/* The free run does not matter where the key was read. */
+	for (const auto key : {absent, unreadable}) {
+		for (const std::uint64_t run : {1 * mib, 2 * gib, 3 * gib}) {
+			const auto result = platform::evaluate_process_entitlements(
+				device(8 * gib, 6 * gib, 454 * gib, present, key, run, 0));
+			require(result.extended_virtual_addressing ==
+					EntitlementStatus::missing,
+				"no guest fits the limited space");
+			require(result.any_missing());
+		}
+	}
 	require(platform::evaluate_process_entitlements(
-			device(8 * gib, 6 * gib, 454 * gib, present, absent, 64 * gib))
+			device(8 * gib, 6 * gib, 511 * gib, present, absent, 1, 0))
 			.extended_virtual_addressing == EntitlementStatus::missing);
+}
+
+/* The key is no part of the answer where a guest fits: the space decides. */
+void aLimitedAddressSpaceThatHoldsAGuestIsNotApplicableWhateverTheKey()
+{
+	for (const auto key : {present, absent, unreadable}) {
+		for (const std::uint32_t guest : {512u, 1984u, 4096u, 9152u}) {
+			const auto result = platform::evaluate_process_entitlements(
+				device(8 * gib, 6 * gib, 454 * gib, present, key, 6 * gib,
+					guest));
+			require(result.extended_virtual_addressing ==
+					EntitlementStatus::not_applicable,
+				"a guest fits the limited space");
+			require(!result.any_missing());
+		}
+	}
+	/* The edges of the limited space. */
 	require(platform::evaluate_process_entitlements(
-			device(8 * gib, 6 * gib, 511 * gib, present, absent))
-			.extended_virtual_addressing == EntitlementStatus::missing);
+			device(8 * gib, 6 * gib, 511 * gib, present, absent, 6 * gib, 512))
+			.extended_virtual_addressing == EntitlementStatus::not_applicable);
+	require(platform::evaluate_process_entitlements(
+			device(8 * gib, 6 * gib, 512 * gib - 1, present, absent, 6 * gib, 512))
+			.extended_virtual_addressing == EntitlementStatus::not_applicable);
 }
 
 void aKeyThatIsPresentWithTheSmallSpanIsNeverClaimedMissing()
 {
 	const auto result = platform::evaluate_process_entitlements(
-		device(8 * gib, 6 * gib, 454 * gib, present, present, 6 * gib));
+		device(8 * gib, 6 * gib, 454 * gib, present, present, 1 * mib, 0));
 	require(result.extended_virtual_addressing == EntitlementStatus::unknown,
 		"readings that disagree claim nothing");
 	require(!result.any_missing());
 }
 
-void anUnreadableKeyIsMissingOnlyWhereTheFreeRunIsTooSmallForAGuest()
+void aLimitedAddressSpaceWhoseRunWasNotMeasuredIsUnknown()
 {
-	const auto status = [](std::optional<std::uint64_t> free_run) {
-		return platform::evaluate_process_entitlements(
-			device(8 * gib, 6 * gib, 454 * gib, present, unreadable, free_run))
-			.extended_virtual_addressing;
-	};
-	require(status(6 * gib) == EntitlementStatus::missing);
-	require(status(10 * gib - 1) == EntitlementStatus::missing);
-	require(status(10 * gib) == EntitlementStatus::unknown,
-		"a run that holds the largest guest's window says nothing");
-	require(status(64 * gib) == EntitlementStatus::unknown);
-	require(status(0) == EntitlementStatus::missing, "no run at all");
-	require(status(std::nullopt) == EntitlementStatus::unknown,
-		"an unmeasured run says nothing");
+	for (const auto key : {present, absent, unreadable}) {
+		const auto result = platform::evaluate_process_entitlements(
+			device(8 * gib, 6 * gib, 454 * gib, present, key));
+		require(result.extended_virtual_addressing == EntitlementStatus::unknown,
+			"an unmeasured run says nothing");
+		require(!result.any_missing());
+	}
+}
+
+/* The two measured devices, signed without either key. */
+void theMeasuredDevicesWithoutEitherKeyLackOnlyWhatTheyLack()
+{
+	/* The iPad mini 6 has 4 GiB or less, so Increased Memory Limit changes
+	 * nothing there, and its small space holds a guest of up to 1984 MiB. */
+	const auto ipad =
+		platform::evaluate_process_entitlements(ipad_mini_without_either_key());
+	require(ipad.increased_memory_limit == EntitlementStatus::not_applicable);
+	require(ipad.extended_virtual_addressing == EntitlementStatus::not_applicable);
+	require(!ipad.any_missing(), "the iPad mini asks for nothing");
+	/* The iPhone 15 Pro Max misses Increased Memory Limit, which also gives
+	 * the address space; its small space still holds a guest. */
+	const auto phone = platform::evaluate_process_entitlements(
+		iphone_15_pro_max_without_either_key());
+	require(phone.increased_memory_limit == EntitlementStatus::missing);
+	require(phone.extended_virtual_addressing == EntitlementStatus::not_applicable);
+	/* The phone signed with Increased Memory Limit alone has the large space. */
+	const auto kept = platform::evaluate_process_entitlements(
+		device(7 * gib + 600 * mib, 6 * gib, 512 * gib, present, absent));
+	require(kept.increased_memory_limit == EntitlementStatus::present);
+	require(kept.extended_virtual_addressing == EntitlementStatus::present);
+	require(!kept.any_missing());
 }
 
 void aProcessThatCannotSayItsAddressSpaceIsUnknown()
 {
 	for (const auto key : {present, absent, unreadable}) {
 		const auto result = platform::evaluate_process_entitlements(
-			device(8 * gib, 6 * gib, 0, present, key, 6 * gib));
+			device(8 * gib, 6 * gib, 0, present, key, 1 * mib, 0));
 		require(result.extended_virtual_addressing == EntitlementStatus::unknown);
 	}
 }
@@ -134,7 +202,7 @@ void aDeviceWithFourGibOrLessIsNotAffectedByIncreasedMemoryLimit()
 		for (const auto key : {present, absent, unreadable}) {
 			for (const std::uint64_t limit : {std::uint64_t{0}, 2867 * mib}) {
 				const auto result = platform::evaluate_process_entitlements(
-					device(memory, limit, 454 * gib, key, absent, 6 * gib));
+					device(memory, limit, 454 * gib, key, absent, 6 * gib, 1984));
 				require(result.increased_memory_limit ==
 						EntitlementStatus::not_applicable,
 					"4 GiB of memory or less has no use of the capability");
@@ -143,8 +211,11 @@ void aDeviceWithFourGibOrLessIsNotAffectedByIncreasedMemoryLimit()
 	}
 	/* Its address space is still judged. */
 	require(platform::evaluate_process_entitlements(
-			device(4 * gib, 2867 * mib, 454 * gib, absent, absent, 6 * gib))
+			device(4 * gib, 2867 * mib, 454 * gib, absent, absent, 1 * mib, 0))
 			.extended_virtual_addressing == EntitlementStatus::missing);
+	require(platform::evaluate_process_entitlements(
+			device(4 * gib, 2867 * mib, 454 * gib, absent, absent, 6 * gib, 1984))
+			.extended_virtual_addressing == EntitlementStatus::not_applicable);
 	/* Just above 4 GiB it is judged. */
 	require(platform::evaluate_process_entitlements(
 			device(4 * gib + 1, 2867 * mib, 512 * gib, absent, present))
@@ -212,8 +283,14 @@ void everyCombinationOfReadingsFollowsTheRules()
 	const std::array<std::uint64_t, 6> spans = {0, 454 * gib, 511 * gib,
 		512 * gib, 513 * gib, 128 * 1024 * gib};
 	const std::array<EntitlementKeyRead, 3> keys = {unreadable, absent, present};
-	const std::array<std::optional<std::uint64_t>, 5> runs = {std::nullopt, 0,
-		6 * gib, 10 * gib, 64 * gib};
+	/* The widest free run and the largest guest it holds: unmeasured, a run
+	 * of none, the iPad's 6144 MiB and a run of 9152 MiB's worth. */
+	struct Run {
+		std::optional<std::uint64_t> bytes;
+		std::optional<std::uint32_t> guest;
+	};
+	const std::array<Run, 5> runs = {Run{std::nullopt, std::nullopt},
+		Run{1, 0}, Run{6 * gib, 1984}, Run{2 * gib, 0}, Run{64 * gib, 9152}};
 	std::size_t checked = 0;
 	std::size_t claimed_missing = 0;
 	for (const auto memory : memories)
@@ -222,7 +299,7 @@ void everyCombinationOfReadingsFollowsTheRules()
 	for (const auto iml : keys)
 	for (const auto eva : keys)
 	for (const auto run : runs) {
-		const auto in = device(memory, limit, span, iml, eva, run);
+		const auto in = device(memory, limit, span, iml, eva, run.bytes, run.guest);
 		const auto result = platform::evaluate_process_entitlements(in);
 		++checked;
 		/* The address space. */
@@ -232,14 +309,28 @@ void everyCombinationOfReadingsFollowsTheRules()
 		if (span == 0)
 			require(result.extended_virtual_addressing ==
 				EntitlementStatus::unknown, "no space is unknown");
-		if (result.extended_virtual_addressing == EntitlementStatus::missing) {
-			require(span != 0 && span < 512 * gib && eva != present,
-				"missing needs a small space and no key that is present");
-			require(eva == absent || (run && *run < 10 * gib),
-				"missing needs the key absent or a free run too small");
+		if (span != 0 && span < 512 * gib) {
+			/* A limited space: the run decides, and a key that is present
+			 * is never claimed missing. */
+			if (!run.guest)
+				require(result.extended_virtual_addressing ==
+					EntitlementStatus::unknown, "unmeasured is unknown");
+			else if (*run.guest != 0)
+				require(result.extended_virtual_addressing ==
+					EntitlementStatus::not_applicable,
+					"a space that holds a guest asks for nothing");
+			else if (eva == present)
+				require(result.extended_virtual_addressing ==
+					EntitlementStatus::unknown, "the key disagrees");
+			else
+				require(result.extended_virtual_addressing ==
+					EntitlementStatus::missing, "no guest fits");
+		} else {
+			require(result.extended_virtual_addressing !=
+				EntitlementStatus::not_applicable);
+			require(result.extended_virtual_addressing !=
+				EntitlementStatus::missing);
 		}
-		require(result.extended_virtual_addressing !=
-			EntitlementStatus::not_applicable);
 		/* The limit. */
 		if (memory != 0 && memory <= 4 * gib) {
 			require(result.increased_memory_limit ==
@@ -438,17 +529,29 @@ void aFallbackFillsOnlyTheKeysThePrimaryCouldNotRead()
 void theLineNamesTheReadingsAndTheDecision()
 {
 	platform::ProcessEntitlementReading reading;
+	/* A phone without either key: the small space holds a guest of 1984 MiB. */
+	reading.inputs = iphone_15_pro_max_without_either_key();
+	reading.inputs.keys.extended_virtual_addressing = unreadable;
+	reading.result = platform::evaluate_process_entitlements(reading.inputs);
+	require(platform::describe_process_entitlements(reading) ==
+		"iml=missing eva=not-applicable iml_key=absent eva_key=unreadable "
+		"limit_mib=3376 memory_mib=7768 max_address_gib=454 free_run_mib=6144 "
+		"free_run_guest_mib=1984");
+	/* A space that holds none. */
 	reading.inputs = device(7 * gib + 600 * mib, 3 * gib, 454 * gib, absent,
-		unreadable, 6 * gib);
+		unreadable, 1 * mib, 0);
 	reading.result = platform::evaluate_process_entitlements(reading.inputs);
 	require(platform::describe_process_entitlements(reading) ==
 		"iml=missing eva=missing iml_key=absent eva_key=unreadable "
-		"limit_mib=3072 memory_mib=7768 max_address_gib=454 free_run_mib=6144");
+		"limit_mib=3072 memory_mib=7768 max_address_gib=454 free_run_mib=1 "
+		"free_run_guest_mib=0");
+	/* An unmeasured run. */
 	reading.inputs = device(4 * gib, 2867 * mib, 454 * gib, present, present);
 	reading.result = platform::evaluate_process_entitlements(reading.inputs);
 	require(platform::describe_process_entitlements(reading) ==
 		"iml=not-applicable eva=unknown iml_key=present eva_key=present "
-		"limit_mib=2867 memory_mib=4096 max_address_gib=454 free_run_mib=none");
+		"limit_mib=2867 memory_mib=4096 max_address_gib=454 free_run_mib=none "
+		"free_run_guest_mib=none");
 }
 
 /* The system's own answers, in a process that is a macOS test and no
@@ -457,9 +560,10 @@ void theRealQueriesAnswerWithoutHarm()
 {
 	/* A process that is not on a device is answered with no query at all. */
 	const auto mac = platform::os_read_process_entitlements(
-		EntitlementPlatform::macos, 6 * gib);
+		EntitlementPlatform::macos, 6 * gib, 1984);
 	require(mac.inputs.physical_memory_bytes == 0 &&
-		mac.inputs.max_address == 0 && !mac.inputs.largest_free_va_bytes,
+		mac.inputs.max_address == 0 && !mac.inputs.largest_free_va_bytes &&
+		!mac.inputs.address_space_guest_mib,
 		"nothing is read off a device");
 	require(!mac.result.any_missing());
 	require(mac.result.increased_memory_limit ==
@@ -467,10 +571,16 @@ void theRealQueriesAnswerWithoutHarm()
 	/* Read as if on a device, this process has the address space a Mac has,
 	 * and no limit to judge. */
 	const auto read = platform::os_read_process_entitlements(
-		EntitlementPlatform::ios_device, std::nullopt);
+		EntitlementPlatform::ios_device, std::nullopt, std::nullopt);
 	require(read.inputs.physical_memory_bytes > 4 * gib);
 	require(read.inputs.max_address > 512 * gib);
 	require(read.result.extended_virtual_addressing == EntitlementStatus::present);
+	/* The caller's two figures of the free run are the reading's. */
+	const auto stated = platform::os_read_process_entitlements(
+		EntitlementPlatform::ios_device, 6 * gib, 1984);
+	require(stated.inputs.largest_free_va_bytes == 6 * gib &&
+		stated.inputs.address_space_guest_mib == 1984u,
+		"the run and what it holds are carried into the reading");
 	/* A test binary holds neither key. */
 	require(read.inputs.keys.increased_memory_limit != present);
 	require(read.inputs.keys.extended_virtual_addressing != present);
@@ -493,12 +603,16 @@ int main()
 			aProcessThatIsNotAnApplicationOnADeviceHasNothingToLack},
 		{"a-process-that-maps-512-gib-has-extended-virtual-addressing",
 			aProcessThatMapsFiveHundredAndTwelveGibHasExtendedVirtualAddressing},
-		{"an-address-space-below-the-span-with-the-key-absent-is-missing",
-			anAddressSpaceBelowTheSpanWithTheKeyAbsentIsMissing},
+		{"a-limited-address-space-that-holds-no-guest-is-missing",
+			aLimitedAddressSpaceThatHoldsNoGuestIsMissing},
+		{"a-limited-address-space-that-holds-a-guest-is-not-applicable-whatever-the-key",
+			aLimitedAddressSpaceThatHoldsAGuestIsNotApplicableWhateverTheKey},
 		{"a-key-that-is-present-with-the-small-span-is-never-claimed-missing",
 			aKeyThatIsPresentWithTheSmallSpanIsNeverClaimedMissing},
-		{"an-unreadable-key-is-missing-only-where-the-free-run-is-too-small",
-			anUnreadableKeyIsMissingOnlyWhereTheFreeRunIsTooSmallForAGuest},
+		{"a-limited-address-space-whose-run-was-not-measured-is-unknown",
+			aLimitedAddressSpaceWhoseRunWasNotMeasuredIsUnknown},
+		{"the-measured-devices-without-either-key-lack-only-what-they-lack",
+			theMeasuredDevicesWithoutEitherKeyLackOnlyWhatTheyLack},
 		{"a-process-that-cannot-say-its-address-space-is-unknown",
 			aProcessThatCannotSayItsAddressSpaceIsUnknown},
 		{"a-device-with-4-gib-or-less-is-not-affected-by-increased-memory-limit",
