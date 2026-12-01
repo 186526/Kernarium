@@ -697,7 +697,9 @@ and the keys the build writes (`UPDATE_SOURCE_HOST=example.com` and
 preview, where a made-up version file is read by the real rules.
 `EntitlementNoticeScreenTests` check Home's and Welcome's card for a memory
 capability the signing lacks (each state, How to fix reaching the project's
-page, no close button, Start possible, none in a session or in the Simulator),
+page, no close button, Start possible, none in a session or in the Simulator,
+and the two measured devices without either key: no card on the iPad mini, the
+Increased Memory Limit card only on the iPhone 15 Pro Max),
 `platform-process-entitlements` the decision over every combination of the
 system's measurements and the signature's keys and the reader of the
 signature's blob.
