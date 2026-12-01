@@ -21,7 +21,7 @@ start of the buffer.
  1 file changed, 11 insertions(+), 3 deletions(-)
 
 diff --git a/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp b/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
-index 97d4d1bbf0fb57df0ce371abeeaca27da678906d..6f57004bf4182164a418a2144a34bcf966c84adb 100644
+index 5c63b7952190b1f42a8857cc169ffb3aff1987d6..9be95565c88b0b7f75ca9b2e12a929d63be9e484 100644
 --- a/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
 +++ b/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
 @@ -83,7 +83,11 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
@@ -37,7 +37,7 @@ index 97d4d1bbf0fb57df0ce371abeeaca27da678906d..6f57004bf4182164a418a2144a34bcf9
          if (sink != nullptr) {
              sinks.push_back(sink);
          } else {
-@@ -197,9 +201,13 @@ void StreamAlsaMonoPipe::inputIoThread(size_t idx) {
+@@ -198,9 +202,13 @@ void StreamAlsaMonoPipe::inputIoThread(size_t idx) {
              while (bufferFramesWritten < mBufferSizeFrames) {
                  if (!mIoThreadIsRunning) return;
                  ssize_t framesWrittenOrError =

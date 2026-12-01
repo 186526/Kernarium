@@ -34,10 +34,10 @@ The output's position and the latency of the input are untouched.
  3 files changed, 43 insertions(+), 3 deletions(-)
 
 diff --git a/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp b/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
-index 7ecb1ddbcff1dac1eca48cbe05cdb4e4c00b6d20..8d7576250ad0c3cb3fe7e858b6e16d5c8432f67b 100644
+index beaab92a60fff888f3f3f5b54b12cd8302cb2d26..aebae563da5e6d3a1864c94244f169a25025d5d4 100644
 --- a/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
 +++ b/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
-@@ -247,8 +247,8 @@ void StreamAlsaMonoPipe::restartInputClock() {
+@@ -248,8 +248,8 @@ void StreamAlsaMonoPipe::restartInputClock() {
  // for: a stall of any length is made up without a restart, as long as the reader comes back within
  // the slack. A reader that is later than that during a stall restarts the clock once, and the stall
  // leaves a gap of its own. The I/O thread wakes the wait each time it has written to the pipe, and
@@ -48,7 +48,7 @@ index 7ecb1ddbcff1dac1eca48cbe05cdb4e4c00b6d20..8d7576250ad0c3cb3fe7e858b6e16d5c
  void StreamAlsaMonoPipe::readInput(void* buffer, size_t frameCount) {
      constexpr int64_t kSlackNs = 100'000'000;
      constexpr int64_t kDropLogIntervalNs = 10'000'000'000;
-@@ -359,6 +359,38 @@ void StreamAlsaMonoPipe::readInput(void* buffer, size_t frameCount) {
+@@ -360,6 +360,38 @@ void StreamAlsaMonoPipe::readInput(void* buffer, size_t frameCount) {
      }
  }
  

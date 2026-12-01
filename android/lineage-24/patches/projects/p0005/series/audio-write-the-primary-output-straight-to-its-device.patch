@@ -21,10 +21,12 @@ stays full for the whole wait while the host holds the sound, or a
 stall of the host outlasts it, and the write then returns an error.
 The output used to report such a buffer as written all the same, so a
 hold made it count buffers that were dropped, and its position ran
-ahead of what the device took. It reports no frame instead, which
-AudioFlinger answers by offering the buffer again. A failed write lasts
-at least as long as its frames take to play, so that an error that
-returns at once cannot spin the writer.
+ahead of what the device took. It reports no frame instead. The mixer
+thread of an output without a fast mixer answers by offering the
+buffer again; the fast mixer of the primary output cannot, and drops
+the buffer as before. A failed write lasts at least as long as its
+frames take to play, so that an error that returns at once cannot spin
+the writer.
 
 The writer keeps the device fed only if it runs as soon as AudioFlinger
 hands it a buffer. AudioFlinger asks for the HAL thread of an output
@@ -33,14 +35,14 @@ an AIDL HAL, which raises only the workers of FAST streams. Let the
 primary output's writer raise itself to that priority on its first
 transfer, as the HAL raises a FAST worker, and log a refusal.
 ---
- .../aidl/default/alsa/StreamAlsaMonoPipe.cpp  | 35 ++++++++++++++++++-
+ .../aidl/default/alsa/StreamAlsaMonoPipe.cpp  | 36 ++++++++++++++++++-
  .../include/core-impl/StreamAlsaMonoPipe.h    |  6 ++++
  .../default/include/core-impl/StreamPrimary.h |  4 +++
  audio/aidl/default/primary/StreamPrimary.cpp  | 21 +++++++++++
- 4 files changed, 65 insertions(+), 1 deletion(-)
+ 4 files changed, 66 insertions(+), 1 deletion(-)
 
 diff --git a/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp b/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
-index 3738f3056f6ffb60a9de4899d8b2cd2cc265494b..97d4d1bbf0fb57df0ce371abeeaca27da678906d 100644
+index 3738f3056f6ffb60a9de4899d8b2cd2cc265494b..5c63b7952190b1f42a8857cc169ffb3aff1987d6 100644
 --- a/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
 +++ b/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
 @@ -78,6 +78,10 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
@@ -85,17 +87,18 @@ index 3738f3056f6ffb60a9de4899d8b2cd2cc265494b..97d4d1bbf0fb57df0ce371abeeaca27d
              LOG(VERBOSE) << __func__ << ": writing into sink " << i;
              ssize_t framesWritten = mSinks[i]->write(buffer, frameCount);
              LOG_IF(FATAL, framesWritten < 0) << "Error writing into the pipe: " << framesWritten;
-@@ -137,8 +157,21 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
+@@ -137,8 +157,22 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
              }
              maxLatency = std::max(maxLatency, proxy_get_latency(mAlsaDeviceProxies[i].get()));
          }
 +        if (!outputUsesPipe() && !deviceTookIt) {
 +            // The ring of the device stayed full for the whole wait, as it does while the host
-+            // holds the sound, so the frames were not written and are not counted: the client
-+            // (AudioFlinger keeps what is left of its buffer) offers them again, and the position
-+            // does not run ahead of what the device took. A wait that ended sooner than the
-+            // buffer lasts (an error that returns at once) is made as long, so that the offers
-+            // come in real time and never spin.
++            // holds the sound, so the frames were not written and are not counted: an output
++            // without a fast mixer is offered them again (AudioFlinger keeps what is left of its
++            // buffer), and the position does not run ahead of what the device took. The primary
++            // output's fast mixer cannot offer a buffer again and drops it, as before. A wait
++            // that ended sooner than the buffer lasts (an error that returns at once) is made as
++            // long, so that the writer never spins.
 +            framesTransferred = 0;
 +            std::this_thread::sleep_until(
 +                    startTime + std::chrono::nanoseconds(static_cast<int64_t>(frameCount) *

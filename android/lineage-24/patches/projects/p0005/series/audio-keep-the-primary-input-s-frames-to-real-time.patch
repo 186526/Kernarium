@@ -65,7 +65,7 @@ overran and lost frames) is back at that lateness within seconds.
  4 files changed, 219 insertions(+), 48 deletions(-)
 
 diff --git a/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp b/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
-index 6f57004bf4182164a418a2144a34bcf966c84adb..7ecb1ddbcff1dac1eca48cbe05cdb4e4c00b6d20 100644
+index 9be95565c88b0b7f75ca9b2e12a929d63be9e484..beaab92a60fff888f3f3f5b54b12cd8302cb2d26 100644
 --- a/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
 +++ b/audio/aidl/default/alsa/StreamAlsaMonoPipe.cpp
 @@ -17,6 +17,12 @@
@@ -150,7 +150,7 @@ index 6f57004bf4182164a418a2144a34bcf966c84adb..7ecb1ddbcff1dac1eca48cbe05cdb4e4
          maxLatency = proxy_get_latency(mAlsaDeviceProxies[i].get());
      } else {
          alsa::applyGain(buffer, mGain, bytesToTransfer, mConfig.value().format, mConfig->channels);
-@@ -181,6 +216,149 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
+@@ -182,6 +217,149 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
      return ::android::OK;
  }
  
@@ -300,7 +300,7 @@ index 6f57004bf4182164a418a2144a34bcf966c84adb..7ecb1ddbcff1dac1eca48cbe05cdb4e4
  void StreamAlsaMonoPipe::shutdown() {
      teardownIo();
  }
-@@ -205,6 +383,9 @@ void StreamAlsaMonoPipe::inputIoThread(size_t idx) {
+@@ -206,6 +384,9 @@ void StreamAlsaMonoPipe::inputIoThread(size_t idx) {
                                             mBufferSizeFrames - bufferFramesWritten);
                  if (framesWrittenOrError > 0) {
                      bufferFramesWritten += framesWrittenOrError;
@@ -310,7 +310,7 @@ index 6f57004bf4182164a418a2144a34bcf966c84adb..7ecb1ddbcff1dac1eca48cbe05cdb4e4
                  } else if (framesWrittenOrError == 0) {
                      // The pipe is full, as the client is behind: try again soon.
                      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-@@ -252,7 +433,13 @@ void StreamAlsaMonoPipe::outputIoThread(size_t idx) {
+@@ -253,7 +434,13 @@ void StreamAlsaMonoPipe::outputIoThread(size_t idx) {
  }
  
  void StreamAlsaMonoPipe::teardownIo() {

@@ -911,7 +911,8 @@ the driver's buffer limit to 320 ms (route `p0005`). Each output reports
 its position from its ALSA device, less the frames in the ring and the latency
 the host reports for its output (route `p0005`). An output counts the frames
 its ALSA write took: a write that fails, as the ring does while the host holds
-the sound, reports no frame, so AudioFlinger offers the buffer again and the
+the sound, reports no frame, so an output without a fast mixer is offered the
+buffer again (the primary output's fast mixer drops it, as before) and the
 position never runs ahead of the device (route `p0005`). The input's ALSA read
 alone paces its I/O thread, and the frames its client takes keep to real time: a
 read waits for its frames until a short slack after the last of them is due and
