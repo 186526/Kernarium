@@ -764,8 +764,9 @@ TLB and `StaticGuestMemory::fetch`.
   release of its guest after Android's clean power-off ends the session, and
   the next boot in the process decides again, for the release it states. An
   application's own word is the boot request's `android_aot_disabled`, which
-  keeps the release out of the launch (Release, below): Andarium's Home switch
-  sets it at each start, on by default. An
+  keeps the release out of the launch (Release, below): Andarium has no switch
+  for it and sets it only for an automation launch that states
+  `ANDARIUM_AOT=0`. An
   archive of Andarium's Release configuration carries the component only when
   `accepted-aot.env` sets `LINEAGE24_ACCEPTED_AOT_ARCHIVES` to `yes`: the iOS
   device runtimes take the accepted artifact only then.
