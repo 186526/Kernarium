@@ -253,62 +253,36 @@ struct LaunchEnvironmentTests {
         #expect(entry.makeModel(environment: ["ANDARIUM_HAPTICS": "0"]).inputProbe == nil)
     }
 
-    /// A harness whose only mark is an environment value has an empty
-    /// `LaunchOverrides`, yet it is not the person's launch: the AOT row
-    /// starts on for it and keeps nothing, so that the person's choice is
-    /// neither inherited nor overwritten.
-    @Test func everyHarnessLaunchStartsTheAotRowOnAndKeepsNothing() throws {
-        let name = "andarium-tests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let preference = TranslatedLibrariesPreference(defaults: defaults)
-        preference.keep(false)
+    /// The translated libraries are in every launch's starts but one that
+    /// states `ANDARIUM_AOT=0`: no other mark of a harness, and no value an
+    /// earlier version stored for its switch, keeps them out.
+    @MainActor
+    @Test func everyLaunchKeepsTheLibrariesInUnlessItStatesZero() {
+        let defaults = UserDefaults.standard
+        let kept = defaults.object(forKey: Self.retiredAotKey)
+        defer {
+            if let kept { defaults.set(kept, forKey: Self.retiredAotKey) }
+            else { defaults.removeObject(forKey: Self.retiredAotKey) }
+        }
+        // An earlier version's "off" is no longer read, and is left where it is.
+        defaults.set(false, forKey: Self.retiredAotKey)
+        let entry = AppEntry.fromArguments()
         let marks: [[String: String]] = [
-            ["ANDARIUM_JIT": "0"], ["ANDARIUM_JIT": "1"],
+            [:], ["ANDARIUM_JIT": "0"], ["ANDARIUM_JIT": "1"],
             ["ANDARIUM_THERMAL_STATE": "serious"], ["ANDARIUM_HEAT_LIMIT": "0"],
             ["ANDARIUM_INPUT_PROBE": "1"], ["ANDARIUM_OLD_APPS_PROBE": "1"],
             ["ANDARIUM_ANDROID_APPS_PROBE": "1"], ["XCTestConfigurationFilePath": "/tmp/x"],
+            ["KERNARIUM_ANDROID_BOOT_MODE": "recovery"], ["ANDARIUM_AOT": "1"],
         ]
         for environment in marks {
-            let overrides = LaunchOverrides(environment: environment, processorCount: 4)
-            let launch = AppEntry.translatedLibrariesLaunch(
-                overrides: overrides, environment: environment, preference: preference)
-            #expect(launch.isOn, "\(environment)")
-            #expect(!launch.keepsChanges, "\(environment)")
+            #expect(!TranslatedLibrariesLaunch.keptOut(in: environment), "\(environment)")
+            #expect(!entry.makeModel(environment: environment).translatedLibrariesKeptOut, "\(environment)")
         }
-        // The person's own launch restores what they chose and keeps changes.
-        let own = AppEntry.translatedLibrariesLaunch(
-            overrides: LaunchOverrides(environment: [:], processorCount: 4), environment: [:], preference: preference)
-        #expect(!own.isOn)
-        #expect(own.keepsChanges)
-        // A launch that states a setting through the overrides is a harness's too.
-        let stated = ["KERNARIUM_ANDROID_BOOT_MODE": "recovery"]
-        let recovery = AppEntry.translatedLibrariesLaunch(
-            overrides: LaunchOverrides(environment: stated, processorCount: 4), environment: stated, preference: preference)
-        #expect(recovery.isOn)
-        #expect(!recovery.keepsChanges)
+        #expect(defaults.object(forKey: Self.retiredAotKey) as? Bool == false, "the stored value was changed")
     }
 
-    /// The same through the model the application builds, with the person's
-    /// choice stored where the application reads it.
-    @MainActor
-    @Test func theModelOfAJitOnlyLaunchDoesNotInheritAnAotChoice() {
-        let defaults = UserDefaults.standard
-        let kept = defaults.object(forKey: TranslatedLibrariesPreference.key)
-        defer {
-            if let kept { defaults.set(kept, forKey: TranslatedLibrariesPreference.key) }
-            else { defaults.removeObject(forKey: TranslatedLibrariesPreference.key) }
-        }
-        TranslatedLibrariesPreference(defaults: defaults).keep(false)
-        let entry = AppEntry.fromArguments()
-        let harness = entry.makeModel(environment: ["ANDARIUM_JIT": "0"])
-        #expect(harness.translatedLibrariesOn)
-        #expect(harness.translatedLibrariesDecidedByLaunch)
-        #expect(harness.translatedLibrariesToKeep == nil)
-        let person = entry.makeModel(environment: [:])
-        #expect(!person.translatedLibrariesOn)
-        #expect(!person.translatedLibrariesDecidedByLaunch)
-    }
+    /// The key the earlier switch stored its choice under.
+    private static let retiredAotKey = "andarium.translatedLibraries"
 
     /// A person's launch removes the stored value of the JIT switch that earlier
     /// versions kept; a harness launch leaves everything stored as it is.
@@ -373,55 +347,47 @@ struct LaunchEnvironmentTests {
         #expect(AppEntry.isPersonsLaunch(overrides: overrides, environment: environment))
     }
 
-    /// A harness launch states Home's AOT row for its run (`ANDARIUM_AOT`), which
-    /// is how a device run measures an engine with and without the translated
-    /// libraries; it is not the person's launch and keeps nothing.
-    @Test func aHarnessLaunchThatStatesTheAotRowStartsAsStatedAndKeepsNothing() throws {
-        let name = "andarium-tests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let preference = TranslatedLibrariesPreference(defaults: defaults)
-        preference.keep(true)
-        for (value, expected) in [("0", false), ("1", true)] {
+    /// A harness launch keeps the translated libraries out of its run with
+    /// `ANDARIUM_AOT=0`, which is how a device run measures an engine with and
+    /// without them. `1`, which the runners also use to ask a run to prove the
+    /// libraries were entered, changes no start; either marks a harness launch.
+    @Test func aHarnessLaunchThatStatesZeroKeepsTheLibrariesOutAndOneChangesNothing() {
+        for (value, kept) in [("0", true), ("1", false)] {
             let environment = ["ANDARIUM_AOT": value]
             let overrides = LaunchOverrides(environment: environment, processorCount: 4)
-            #expect(TranslatedLibrariesLaunch.stated(in: environment) == expected)
+            #expect(TranslatedLibrariesLaunch.stated(in: environment) == !kept)
+            #expect(TranslatedLibrariesLaunch.keptOut(in: environment) == kept, "\(value)")
             #expect(!AppEntry.isPersonsLaunch(overrides: overrides, environment: environment), "\(value)")
-            let launch = AppEntry.translatedLibrariesLaunch(
-                overrides: overrides, environment: environment, preference: preference)
-            #expect(launch.isOn == expected, "\(value)")
-            #expect(!launch.keepsChanges, "\(value)")
         }
-        #expect(preference.isOn, "a launch changed what the person chose")
         // Anything else is no setting: the launch is the person's own.
         for value in ["", "yes", "2", "off"] {
             let environment = ["ANDARIUM_AOT": value]
             #expect(TranslatedLibrariesLaunch.stated(in: environment) == nil, "\(value)")
+            #expect(!TranslatedLibrariesLaunch.keptOut(in: environment), "\(value)")
             #expect(AppEntry.isPersonsLaunch(
                 overrides: LaunchOverrides(environment: environment, processorCount: 4), environment: environment), "\(value)")
         }
         #expect(TranslatedLibrariesLaunch.stated(in: [:]) == nil)
+        #expect(!TranslatedLibrariesLaunch.keptOut(in: [:]))
     }
 
-    /// The same through the model the application builds.
+    /// The same through the model the application builds, whatever an earlier
+    /// version stored.
     @MainActor
-    @Test func theModelOfALaunchThatStatesTheAotRowTakesItAndKeepsNothing() {
+    @Test func theModelOfALaunchThatStatesZeroKeepsTheLibrariesOutOfItsStarts() {
         let defaults = UserDefaults.standard
-        let kept = defaults.object(forKey: TranslatedLibrariesPreference.key)
+        let kept = defaults.object(forKey: Self.retiredAotKey)
         defer {
-            if let kept { defaults.set(kept, forKey: TranslatedLibrariesPreference.key) }
-            else { defaults.removeObject(forKey: TranslatedLibrariesPreference.key) }
+            if let kept { defaults.set(kept, forKey: Self.retiredAotKey) }
+            else { defaults.removeObject(forKey: Self.retiredAotKey) }
         }
-        TranslatedLibrariesPreference(defaults: defaults).keep(true)
+        defaults.set(true, forKey: Self.retiredAotKey)
         let entry = AppEntry.fromArguments()
         let off = entry.makeModel(environment: ["ANDARIUM_AOT": "0"])
-        #expect(!off.translatedLibrariesOn)
-        #expect(off.translatedLibrariesDecidedByLaunch)
-        #expect(off.translatedLibrariesToKeep == nil)
+        #expect(off.translatedLibrariesKeptOut)
         let on = entry.makeModel(environment: ["ANDARIUM_AOT": "1"])
-        #expect(on.translatedLibrariesOn)
-        #expect(on.translatedLibrariesDecidedByLaunch)
-        #expect(TranslatedLibrariesPreference(defaults: defaults).isOn, "the launch replaced the person's choice")
+        #expect(!on.translatedLibrariesKeptOut)
+        #expect(defaults.object(forKey: Self.retiredAotKey) as? Bool == true, "the launch changed the stored value")
     }
 
     /// The model the application builds: a harness launch (one that states any setting) starts the screen area

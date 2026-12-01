@@ -70,7 +70,7 @@
       {
         "id": "aot",
         "title": "AOT",
-        "text": "Android’s system libraries now run from code translated ahead of time, so Android runs faster. It is on by default, in Performance on Home.",
+        "text": "Android’s system libraries now run from code translated ahead of time, so Android runs faster.",
         "symbol": "books.vertical.fill"
       },
       {
