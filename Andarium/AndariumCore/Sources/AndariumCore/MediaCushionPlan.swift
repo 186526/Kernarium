@@ -136,12 +136,12 @@ struct CushionPlan: Equatable, Sendable {
         // done with it.
         if new.state == AndroidPlayback.stopped { stoppedAt = nil }
         var position = carried(old, to: new, at: now)
-        if held, new.state == AndroidPlayback.paused, old.isPlaying, old.updatedMs <= 0, heldAt > seenAt,
-            old.positionMs >= 0
-        {
+        if held, old.isPlaying, old.updatedMs <= 0, old.positionMs >= 0 {
             // The sound stopped when the hold began, whenever the guest says
-            // so: a track that was skipped near its end has not ended for a
-            // paused reading that arrives late.
+            // so and whichever came later, the reading or the hold: a track
+            // that was skipped near its end has not ended for a notice that
+            // arrives late. A reading from after the hold is ahead of the
+            // sound that was heard by that much.
             position = old.positionMs + Int64(((heldAt - seenAt) * 1000 * old.playbackRate).rounded())
         }
         let ended = Self.nearEnd(old, at: position, within: tail)

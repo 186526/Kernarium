@@ -1136,14 +1136,21 @@ struct MediaCushionPlanTests {
     }
 
     /// A track of 120 s read at 113 s, the host's `op` at 1 s, the Pause at
-    /// `pause`, and the reading of the next track, already paused, reaching
-    /// the plan at `notice` (the notice of the guest coalesces what it said).
-    private func skipThenPause(_ op: AndroidMediaOp, pause: Double, notice: Double, depth: Int = 3_000) -> [Double] {
+    /// `pause`, and the reading of the next track reaching the plan at
+    /// `notice`, paused or (while the Pause awaits its answer) still playing
+    /// (the notice of the guest coalesces what it said). With `frame`, a
+    /// frame of the old track that still plays, read after the Pause, comes
+    /// first at the time and position given.
+    private func skipThenPause(
+        _ op: AndroidMediaOp, pause: Double, notice: Double, state: Int = AndroidPlayback.paused,
+        frame: (at: Double, position: Int64)? = nil
+    ) -> [Double] {
         var r = Replay()
         r.read(1, 113_000, title: "A", duration: 120_000)
         r.sent(op, at: 1)
         r.sent(.pause, at: pause)
-        r.read(notice, 0, state: AndroidPlayback.paused, title: "B", duration: 200_000)
+        if let frame { r.read(frame.at, frame.position, title: "A", duration: 120_000) }
+        r.read(notice, state == AndroidPlayback.paused ? 0 : 100, state: state, title: "B", duration: 200_000)
         return r.flushes
     }
 
@@ -1155,6 +1162,21 @@ struct MediaCushionPlanTests {
             #expect(skipThenPause(op, pause: 2, notice: 4) == [1, 4], "\(op), the notice 2 s after the Pause")
             #expect(skipThenPause(op, pause: 2.9, notice: 3.2) == [1, 3.2], "\(op), the Pause 5.1 s from the end")
             #expect(skipThenPause(op, pause: 2, notice: 60) == [1, 60], "\(op), the notice a minute later")
+            // The notice still playing, while the Pause awaits its answer.
+            #expect(
+                skipThenPause(op, pause: 2, notice: 4, state: AndroidPlayback.playing) == [1, 4],
+                "\(op), a playing notice")
+            #expect(
+                skipThenPause(op, pause: 2.9, notice: 3.2, state: AndroidPlayback.playing) == [1, 3.2],
+                "\(op), a playing notice 5.1 s from the end")
+            // A frame of the old track read after the Pause is ahead of the
+            // sound that was heard, by the time since the Pause.
+            #expect(
+                skipThenPause(op, pause: 2, notice: 4, frame: (2.25, 114_500)) == [1, 4],
+                "\(op), a frame of the old track after the Pause")
+            #expect(
+                skipThenPause(op, pause: 2.9, notice: 3.4, frame: (3.05, 115_050)) == [1, 3.4],
+                "\(op), a frame read 150 ms after a Pause 5.1 s from the end")
         }
         // The same by the guest's own controls, with no command of the host:
         // one millisecond more than the end's margin (the depth and 2 s) is
@@ -1181,6 +1203,20 @@ struct MediaCushionPlanTests {
         edge.sent(.pause, at: 1)
         edge.read(5, 0, state: AndroidPlayback.paused, title: "B", duration: 180_000)
         #expect(edge.flushes == [])
+        // The notice still playing, while the Pause awaits its answer: the
+        // sound stopped at the Pause, 1 s before the end.
+        var playing = Replay()
+        playing.read(0, 118_000, title: "A", duration: 120_000)
+        playing.sent(.pause, at: 1)
+        playing.read(3, 100, title: "B", duration: 180_000)
+        #expect(playing.flushes == [])
+        // A frame of the old track read after the Pause, as late as 4 s.
+        var late = Replay()
+        late.read(0, 117_000, title: "A", duration: 120_000)
+        late.sent(.pause, at: 1)
+        late.read(1.25, 118_250, title: "A", duration: 120_000)
+        late.read(4, 0, state: AndroidPlayback.paused, title: "B", duration: 180_000)
+        #expect(late.flushes == [])
         // A hold that ended before the track did: the sound played on to its
         // end, and the notice of the next track is no skip.
         var resumed = Replay()
