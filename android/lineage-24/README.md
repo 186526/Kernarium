@@ -909,11 +909,15 @@ hold the first); FAST and flagless tracks and voice communication stay on the
 primary output (`audio.deep_buffer.media` is unset), and the command line raises
 the driver's buffer limit to 320 ms (route `p0005`). Each output reports
 its position from its ALSA device, less the frames in the ring and the latency
-the host reports for its output (route `p0005`). The input's ALSA read alone
-paces its I/O thread, and the frames its client takes keep to real time: a read
-waits for its frames until a short slack after the last of them is due and makes
-the missing ones up then, so that a stall of the device leaves the audio of a
-recording as long as its timestamps span. The count may lead the clock by that
+the host reports for its output (route `p0005`). An output counts the frames
+its ALSA write took: a write that fails, as the ring does while the host holds
+the sound, reports no frame, so an output without a fast mixer is offered the
+buffer again (the primary output's fast mixer drops it, as before) and the
+position never runs ahead of the device (route `p0005`). The input's ALSA read
+alone paces its I/O thread, and the frames its client takes keep to real time: a
+read waits for its frames until a short slack after the last of them is due and
+makes the missing ones up then, so that a stall of the device leaves the audio
+of a recording as long as its timestamps span. The count may lead the clock by that
 slack at most and the frames beyond are dropped; with the host's capture credit
 capped a stall causes none, they are stale backlog or come from a device faster
 than the clock. A long interruption of the whole process is not caught up: the
