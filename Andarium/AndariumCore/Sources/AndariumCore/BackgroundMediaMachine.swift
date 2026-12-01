@@ -846,7 +846,7 @@ struct BackgroundMediaMachine {
     /// bound, and not after it was given or the hold ended.
     private mutating func endCushionCheck(_ commands: [CushionCommand], waited: Bool) {
         if commands.contains(.hold), cushion.awaitingGuest {
-            armTimer(.cushionCheck, after: CushionPlan.pauseAnswerBound)
+            armTimer(.cushionCheck, after: cushion.answerRemaining(at: now))
         } else if (waited && !cushion.awaitingGuest) || !cushion.held {
             cancelTimer(.cushionCheck)
         }
@@ -895,6 +895,20 @@ struct BackgroundMediaMachine {
         } else if !paused, clockPaused {
             clockPaused = false
             out.append(.resumeRunClock)
+        }
+        syncCushionGuest()
+    }
+
+    /// The guest answers the person's Pause only while it runs: the answer
+    /// timer stops with the guest and goes on, with what was left of its
+    /// bound, when the guest does.
+    private mutating func syncCushionGuest() {
+        cushion.guest(running: !clockPaused, at: now)
+        guard cushion.held, cushion.awaitingGuest else { return }
+        if clockPaused {
+            cancelTimer(.cushionCheck)
+        } else {
+            armTimer(.cushionCheck, after: cushion.answerRemaining(at: now))
         }
     }
 

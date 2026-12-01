@@ -1494,6 +1494,79 @@ struct MediaCushionPlanTests {
         #expect(answered.held)
     }
 
+    @Test func aGuestTheHostSuspendedHasNotRefusedThePause() {
+        var plan = CushionPlan()
+        _ = plan.sent(.pause, at: 10)
+        let playing = track()
+        // The host suspends the guest 2 s after the Pause: its answer was not
+        // due, and what the host's own clock says after that is no answer.
+        plan.guest(running: false, at: 12)
+        #expect(plan.recheck(playing, at: 13) == [], "3 s of the host's clock passed, not of the guest's")
+        #expect(plan.recheck(playing, at: 100) == [], "and a minute is no more")
+        #expect(plan.held)
+        #expect(abs(plan.answerRemaining(at: 100) - 1.0) < 1e-9, "it has a second of its bound left")
+    }
+
+    @Test func aGuestThatReturnsAndAnswersWithinItsBoundKeepsTheHold() {
+        var plan = CushionPlan()
+        _ = plan.sent(.pause, at: 10)
+        let playing = track()
+        plan.guest(running: false, at: 12)
+        plan.guest(running: true, at: 100)
+        #expect(plan.recheck(playing, at: 100.5) == [], "the bound is not spent")
+        let paused = track(state: AndroidPlayback.paused)
+        #expect(read(&plan, playing, paused, at: 100.6) == [], "the answer is a hold that stays")
+        #expect(plan.recheck(playing, at: 200) == [], "nothing is awaited after it")
+        #expect(plan.held)
+    }
+
+    @Test func aGuestThatReturnsAndStaysPlayingGetsOneResumeAtTheEndOfItsBound() {
+        var plan = CushionPlan()
+        _ = plan.sent(.pause, at: 10)
+        let playing = track()
+        plan.guest(running: false, at: 12)
+        plan.guest(running: true, at: 100)
+        #expect(plan.recheck(playing, at: 100.9) == [], "0.9 s of its 1 s")
+        #expect(plan.recheck(playing, at: 101) == [.resume], "the bound of running time was spent")
+        #expect(!plan.held)
+        #expect(plan.recheck(playing, at: 150) == [], "once")
+    }
+
+    @Test func aSecondPauseHasABoundOfItsOwn() {
+        var plan = CushionPlan()
+        _ = plan.sent(.pause, at: 10)
+        plan.guest(running: false, at: 12)
+        plan.guest(running: true, at: 20)
+        let playing = track()
+        let paused = track(state: AndroidPlayback.paused)
+        _ = read(&plan, playing, paused, at: 20.1)
+        #expect(plan.sent(.play, at: 30) == [.resume])
+        #expect(plan.sent(.pause, at: 40) == [.hold])
+        #expect(abs(plan.answerRemaining(at: 40) - CushionPlan.pauseAnswerBound) < 1e-9, "the first one's run is not its")
+        #expect(plan.recheck(playing, at: 42.9) == [])
+        #expect(plan.recheck(playing, at: 43) == [.resume])
+    }
+
+    @Test func theRunningTimeOfSeveralStretchesAddsUp() {
+        var plan = CushionPlan()
+        _ = plan.sent(.pause, at: 10)
+        plan.guest(running: false, at: 11)
+        plan.guest(running: true, at: 50)
+        plan.guest(running: false, at: 51.5)
+        plan.guest(running: true, at: 90)
+        #expect(abs(plan.answerRemaining(at: 90) - 0.5) < 1e-9, "1 s and 1.5 s of 3")
+        #expect(plan.recheck(track(), at: 90.4) == [])
+        #expect(plan.recheck(track(), at: 90.5) == [.resume])
+        // A guest that was stopped at the Pause has its whole bound from when
+        // it runs.
+        var late = CushionPlan()
+        late.guest(running: false, at: 5)
+        _ = late.sent(.pause, at: 10)
+        #expect(abs(late.answerRemaining(at: 10) - CushionPlan.pauseAnswerBound) < 1e-9)
+        late.guest(running: true, at: 20)
+        #expect(abs(late.answerRemaining(at: 21) - 2.0) < 1e-9)
+    }
+
     // MARK: The run
 
     @Test func theEndOfTheRunDropsWhatIsHeldAndEndsTheHold() {
@@ -1564,6 +1637,55 @@ struct MediaCushionMachineTests {
         let token = try #require(machine.armedTimers[.cushionCheck])
         let effects = machine.handle(.timer(.cushionCheck, token: token), env: env, at: 2 + CushionPlan.pauseAnswerBound)
         #expect(cushions(effects) == [.resume])
+    }
+
+    /// The answer timer of the person's Pause goes with the guest's run: a
+    /// guest the host suspended refused nothing, and has what was left of its
+    /// bound when it runs again.
+    private func armedCushionCheck(_ effects: [BackgroundMediaMachine.Effect]) -> Double? {
+        for effect in effects {
+            if case .armTimer(.cushionCheck, let after, _, _) = effect { return after }
+        }
+        return nil
+    }
+
+    @Test func aSuspendedGuestIsNotAskedForItsAnswerAndGetsTheRestOfItsBoundOnReturn() throws {
+        var (machine, env) = machine(depth: 3_000)
+        let run = machine.runGeneration
+        _ = machine.handle(.mediaSession(session(), uptimeMs: 100_000, guestRun: run), env: env, at: 1)
+        let held = machine.handle(.remote(.pause), env: env, at: 2)
+        #expect(cushions(held) == [.hold])
+        #expect(armedCushionCheck(held) == CushionPlan.pauseAnswerBound)
+        // The host suspends the guest 2 s later: the timer stops with it.
+        _ = machine.handle(.beginSpacePause, env: env, at: 4)
+        #expect(machine.clockPaused)
+        #expect(machine.armedTimers[.cushionCheck] == nil)
+        // The guest comes back much later: it has a second of its bound left.
+        let back = machine.handle(.spacePauseRunning, env: env, at: 20)
+        #expect(cushions(back).isEmpty, "no resume at the return")
+        let rest = try #require(armedCushionCheck(back))
+        #expect(abs(rest - 1.0) < 1e-9)
+        #expect(machine.cushion.held)
+        // Still playing when the second is over: one resume.
+        let token = try #require(machine.armedTimers[.cushionCheck])
+        let ended = machine.handle(.timer(.cushionCheck, token: token), env: env, at: 21)
+        #expect(cushions(ended) == [.resume])
+        #expect(!machine.cushion.held)
+    }
+
+    @Test func aGuestThatAnswersPausedAfterItsReturnKeepsTheHold() throws {
+        var (machine, env) = machine(depth: 3_000)
+        let run = machine.runGeneration
+        _ = machine.handle(.mediaSession(session(), uptimeMs: 100_000, guestRun: run), env: env, at: 1)
+        _ = machine.handle(.remote(.pause), env: env, at: 2)
+        _ = machine.handle(.beginSpacePause, env: env, at: 4)
+        _ = machine.handle(.spacePauseRunning, env: env, at: 20)
+        let paused = machine.handle(
+            .mediaSession(session(AndroidPlayback.paused, position: 62_000, updated: 102_000), uptimeMs: 102_000, guestRun: run),
+            env: env, at: 20.5)
+        #expect(cushions(paused).isEmpty)
+        #expect(machine.cushion.held, "the hold stays: no resume")
+        #expect(machine.armedTimers[.cushionCheck] == nil, "and nothing is awaited")
     }
 
     @Test func aSkipFromTheLockScreenFlushesAndASeekTheSessionReportsFlushesNothing() {

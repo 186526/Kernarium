@@ -30,9 +30,11 @@ public enum CushionCommand: Int, Equatable, Sendable {
 ///
 /// - A Pause that goes out holds at once, and a Play that goes out resumes at
 ///   once. The guest's session answers the Pause with a paused state; a session
-///   that still says playing after `pauseAnswerBound` is a Pause the guest did
-///   not obey, and the hold ends (`recheck`), so a refused Pause never leaves
-///   the output silent.
+///   that still says playing after `pauseAnswerBound` of the guest's running
+///   time is a Pause the guest did not obey, and the hold ends (`recheck`), so
+///   a refused Pause never leaves the output silent. A guest that is not
+///   running (the host suspended it) has refused nothing: the time it was
+///   stopped is not counted.
 /// - A session that goes from playing to paused holds too, whoever paused it
 ///   (the guest's own controls, a call, an interruption the policy answered),
 ///   also within the last seconds of a track, and one that plays again
@@ -59,8 +61,11 @@ public enum CushionCommand: Int, Equatable, Sendable {
 ///   sound too, and one that ends at its end plays out.
 struct CushionPlan: Equatable, Sendable {
     /// How long the guest has to answer the person's Pause with a paused
-    /// state, in seconds.
+    /// state, in seconds of its running time.
     static let pauseAnswerBound = 3.0
+    /// What is left of a bound that was reached, in seconds, so that a timer
+    /// armed for the rest, and read back, finds it spent.
+    private static let boundSlack = 1e-6
     /// A session that is gone within the cushion's depth plus this much of the
     /// track's end plays the sound out, in milliseconds.
     static let tailMarginMilliseconds: Int64 = 2000
@@ -71,7 +76,13 @@ struct CushionPlan: Equatable, Sendable {
     /// (or `pauseAnswerBound` passes), a session that says playing is a
     /// reading from before the Pause.
     private(set) var awaitingGuest = false
-    private var heldAt = 0.0
+    /// Whether the guest runs, as the machine's run clock says: a guest that
+    /// the host suspended cannot answer.
+    private(set) var guestRunning = true
+    /// The guest's running time since the Pause up to `runStarted`, and the
+    /// host's time at which it ran again.
+    private var ranBefore = 0.0
+    private var runStarted = 0.0
     /// The host's time at which the reading the plan holds was first seen
     /// (`seenFrame`): the position of a bridge reading, which carries no
     /// Android clock, counts on from there.
@@ -163,10 +174,29 @@ struct CushionPlan: Equatable, Sendable {
         return commands
     }
 
-    /// The person's Pause had `pauseAnswerBound` to be answered: a session that
-    /// still says playing did not obey it.
+    /// The guest began or stopped running: the host suspended it, or woke it.
+    /// Only the time it runs counts towards the answer to a Pause.
+    mutating func guest(running: Bool, at now: Double) {
+        guard running != guestRunning else { return }
+        guestRunning = running
+        if running {
+            runStarted = now
+        } else {
+            ranBefore += max(now - runStarted, 0)
+        }
+    }
+
+    /// How much of `pauseAnswerBound` the guest still has, in seconds of its
+    /// running time.
+    func answerRemaining(at now: Double) -> Double {
+        let ran = ranBefore + (guestRunning ? max(now - runStarted, 0) : 0)
+        return max(Self.pauseAnswerBound - ran, 0)
+    }
+
+    /// The person's Pause had `pauseAnswerBound` of the guest's running time
+    /// to be answered: a session that still says playing did not obey it.
     mutating func recheck(_ session: MediaSession?, at now: Double) -> [CushionCommand] {
-        guard held, awaitingGuest, now >= heldAt + Self.pauseAnswerBound else { return [] }
+        guard held, awaitingGuest, answerRemaining(at: now) <= Self.boundSlack else { return [] }
         awaitingGuest = false
         guard session?.isPlaying == true else { return [] }
         return release()
@@ -191,7 +221,8 @@ struct CushionPlan: Equatable, Sendable {
         guard !held else { return [] }
         held = true
         awaitingGuest = byPerson
-        heldAt = now
+        ranBefore = 0
+        runStarted = now
         return [.hold]
     }
 

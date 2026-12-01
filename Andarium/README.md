@@ -921,7 +921,8 @@ channel reads at most once
   one ends it), and sound held for a pause is dropped, as it
   is when the session stops or is gone, the mode stops passing media through,
   or the run ends. A Pause the
-  guest does not answer within three seconds ends the hold. A Toggle follows the Play or Pause
+  guest does not answer within three seconds of its running time ends the
+  hold (a guest the host suspended has refused nothing). A Toggle follows the Play or Pause
   the host last sent, or kept waiting for a wake, until the guest answers with
   another session or contradicts it, or 2 s pass, so two taps in a row ask for
   the opposite things. A card looks again when it may change with
