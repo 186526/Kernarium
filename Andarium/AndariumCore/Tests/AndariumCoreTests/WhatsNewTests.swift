@@ -456,13 +456,13 @@ struct WhatsNewCatalogTests {
         ])
         let media = try #require(current.entries.first { $0.id == "keep-media-playing" })
         #expect(media.title == "Keep media playing" && media.symbol == "music.note")
-        #expect(media.text?.contains("Lock Screen") == true && media.text?.contains("Control Center") == true)
+        #expect(media.text?.contains("Lock Screen") == true && media.text?.contains("Dynamic Island") == true)
         let window = try #require(current.entries.first { $0.id == "picture-in-picture" })
         #expect(window.title == "Picture in Picture" && window.symbol == "pip.fill")
         #expect(media.requirement == nil && window.requirement == nil)
         let earlier = releases.filter { $0.build < 19 }
         let words = earlier.flatMap(\.entries).flatMap { [$0.title, $0.text ?? ""] + $0.points }
-        for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Control Center"] {
+        for word in ["Keep media playing", "Picture in Picture", "Lock Screen", "Dynamic Island"] {
             let named = words.contains { $0.localizedCaseInsensitiveContains(word) }
             #expect(!named, Comment(rawValue: word))
         }
