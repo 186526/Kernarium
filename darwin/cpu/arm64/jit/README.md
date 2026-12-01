@@ -203,10 +203,13 @@ retires the units it touches and takes back the links to them; a full table
 of units recycles the cache when the next unit is compiled, and a full table
 of links at the next dispatch, each before any unit is entered. A
 load or store probes the TLB inline; a miss refills and resumes in the unit,
-a crossing or a fault takes the legacy terminal helper. Every dispatch holds
-the block store publication, so the store is no link requirement; while a
-reservation is held a unit with stores runs as the legacy tracked variant and
-one without runs alone, so the dispatcher decides the next. The
+a crossing or a fault takes the legacy terminal helper. Every dispatch that
+may run a store holds the block store publication, so the store is no link
+requirement. While a reservation is held a unit with stores runs as the legacy
+tracked variant, and one without chains as a legacy block without stores does,
+holding no publication: its budget fails the charge of every unit with stores,
+which leaves at its entry before it ran anything, and the dispatcher runs that
+unit tracked. The
 table of the stubs' records is bounded by the arena's size, and a unit that
 would pass it stays on the backend above. The linking tables, the context the
 units reach through the frame and that table of records, at its capacity, are
@@ -289,9 +292,11 @@ path retires (v2 units, legacy blocks, the ahead-of-time series and its
 steps), the cost of compiling on each backend, how often each table
 recycled the cache, and the links v2 made and refused (by whether the
 target is of another mode), the indirect misses and the (estimated) exits at
-a unit's entry test, with a reporter that writes their sum over the process's
-executors to stderr as one `JITMEAS` line every ten seconds and at exit. It
-is the build for a phone measurement and holds no test hook.
+a unit's entry test, the dispatches that begin under a held reservation with
+what they retired, by whether the unit has stores, with a reporter that
+writes their sum over the process's executors to stderr as one `JITMEAS` line
+every ten seconds and at exit. It is the build for a phone measurement and
+holds no test hook.
 `scripts/check-no-aot-diagnostics.py` refuses it in every package that does
 not name it (`package-ios-frameworks.sh --jit-measurement`), the Andarium
 archive and the XCFrameworks included.

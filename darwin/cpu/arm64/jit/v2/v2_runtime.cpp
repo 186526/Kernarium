@@ -236,11 +236,14 @@ Installed install(jit::detail::ExecutableArena &arena,
 
 std::uint64_t enter(::uml::cpu::arm64::CpuState &cpu, ::uml::memory::Tlb &tlb,
 		    RuntimeContext &context, const void *code, std::size_t length,
-		    bool step) noexcept
+		    bool step, bool tracked) noexcept
 {
-	if (!step)
-		return uml_arm64_jit_v2_enter(&cpu, &tlb, code, dispatch_budget,
-					      dispatch_budget, &context);
+	if (!step) {
+		const auto budget = tracked ? tracked_dispatch_budget
+					    : dispatch_budget;
+		return uml_arm64_jit_v2_enter(&cpu, &tlb, code, budget, budget,
+					      &context);
+	}
 	return uml_arm64_jit_v2_enter(
 		&cpu, &tlb, static_cast<const std::byte *>(code) + charge_bytes,
 		step_budget, step_b0(length), &context);
