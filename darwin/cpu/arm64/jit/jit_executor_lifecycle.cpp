@@ -110,6 +110,8 @@ JitExecutor::Implementation::Implementation(
     v2_context_->links->enabled = diagnostics.v2_links;
     v2_before_history_read_ = diagnostics.before_v2_history_read;
     v2_before_history_read_context_ = diagnostics.before_v2_history_read_context;
+    v2_on_refill_ = diagnostics.on_v2_refill;
+    v2_on_refill_context_ = diagnostics.on_v2_refill_context;
 #endif
   }
 #if UML_AOT

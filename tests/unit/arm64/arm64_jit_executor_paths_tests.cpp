@@ -228,7 +228,7 @@ void tracked_variant_runs_the_block(Isa isa, unsigned long generation)
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -286,7 +286,7 @@ void tracked_variant_that_no_longer_matches_runs_one_instruction(Isa isa,
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -378,7 +378,7 @@ void tracked_variant_is_not_built_from_other_words(Isa isa,
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -459,7 +459,7 @@ void block_without_a_copy_runs_current_code_with_its_fp_state(Isa isa,
 {
 	Region region{generation, code_base};
 	write_fp_program(region, isa, false);
-	JitExecutor executor{arm64::JitExecutorOptions{}, copyless_blocks()};
+	JitExecutor executor{legacy_jit_backend(), copyless_blocks()};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -497,7 +497,7 @@ void block_without_a_copy_keeps_no_tracked_variant(Isa isa,
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{arm64::JitExecutorOptions{}, copyless_blocks()};
+	JitExecutor executor{legacy_jit_backend(), copyless_blocks()};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -532,7 +532,7 @@ void single_step_stores(Isa isa, unsigned long generation)
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	executor.set_single_step(true);
 	StaticGuestMemory memory;
 	for (const bool tracked : {false, true}) {
@@ -629,8 +629,8 @@ void a_stepped_store_ends_another_vcpus_reservation(Isa isa, bool intervening,
 		}
 		return cpu;
 	};
-	JitExecutor first;
-	JitExecutor second;
+	JitExecutor first{legacy_jit_backend()};
+	JitExecutor second{legacy_jit_backend()};
 	first.set_single_step(true);
 	second.set_single_step(true);
 	StaticGuestMemory first_memory;
@@ -685,7 +685,7 @@ void it_block_entry_stores(bool tracked, unsigned long generation)
 	region.put16(0, t32_str);
 	region.put16(2, t32_svc);
 	region.changed(0, 4);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	auto cpu = task(Isa::t32, code_base, code_base);
 	cpu.a32_itstate = 0xe8U;
@@ -733,7 +733,7 @@ void rewritten_aarch32_code_is_found(Isa isa, bool even_units,
 	}
 	region.changed(0, 16);
 	StaticGuestMemory memory;
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	const std::size_t instructions = isa == Isa::a32 || even_units ? 3 : 2;
 	{
 		auto cpu = task(isa, base, base);
@@ -793,7 +793,7 @@ void a_fetch_fault_is_reported(Isa isa, bool single_step,
 	if (isa == Isa::t32)
 		region.put16(offset, t32_str_w[0]);
 	region.changed(0, page);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	executor.set_single_step(single_step);
 	StaticGuestMemory memory;
 	for (const bool unmapped_entry : {true, false}) {
@@ -831,7 +831,7 @@ void a_block_ends_at_the_end_of_the_mapping(Isa isa, unsigned long generation)
 		region.put32(offset + 4, isa == Isa::a32 ? a32_svc : a64_svc);
 	}
 	region.changed(0, page);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	auto cpu = task(isa, code_base + static_cast<std::uint32_t>(offset),
 		code_base);
@@ -865,7 +865,7 @@ void a_block_stops_at_the_end_of_the_address_space(Isa isa,
 		region.put32(page + 4U, a32_svc);
 	}
 	region.changed(0, 2U * page);
-	JitExecutor executor;
+	JitExecutor executor{legacy_jit_backend()};
 	StaticGuestMemory memory;
 	auto cpu = task(isa, last_page + static_cast<std::uint32_t>(page - 8U),
 		last_page);

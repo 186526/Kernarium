@@ -1554,9 +1554,16 @@ blocker in every one of them.
   (`vmmap`, macOS) and was not with the component off. Reading the text
   raises residency too, so that proves the framework was touched and not that
   rewritten instructions ran. Speed is printed, not judged.
-- `arm64-instruction-corpus-jit-v2` runs the cases whose programs hold a word
-  the JIT's second A64 backend lowers on that backend, the gadget engine and
-  the legacy backend, and requires equal outcomes. The lane's v2 engine is an
+- `arm64-instruction-corpus-jit-v2` runs every case on the JIT's default A64
+  backend (v2, with the legacy backend running what it does not lower), the
+  gadget engine and the legacy backend alone, and requires equal outcomes.
+  `arm64-jit-v2_fallback` runs each class of word v2 leaves to the legacy
+  backend first in a program, and a guest in an SME mode, on both, and
+  `arm64-jit-v2_hint` states that all 128 HINT words run inside v2 and change
+  nothing; the JIT
+  tests whose subject is the legacy backend's own block shape select it, and
+  `DARWIN_UML_A64_JIT_BACKEND=legacy` runs a default-configured JIT test or
+  guest on it for diagnosis. The lane's v2 engine is an
   executor with diagnostics, whose own counts must show a unit entered where
   the entry word lowers, so a lane that ran the legacy backend fails. For a
   pinned plain access of each form v2 lowers, and a pinned exclusive run, the

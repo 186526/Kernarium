@@ -44,27 +44,30 @@ struct ExecutionRequest final {
 	bool single_step{};
 };
 
-/* The backend an arm64 JIT executor translates A64 with: the one the JIT has
- * always had, or the second backend that is built beside it (cpu/arm64/jit/v2).
- * Internal: no launch option or public API names it. */
+/* The backend an arm64 JIT executor translates A64 with: the second backend
+ * (cpu/arm64/jit/v2), which is the default, or the one the JIT had first,
+ * which also runs every word the second does not lower. Internal: no launch
+ * option or public API names it. */
 enum class JitBackend : std::uint8_t {
 	legacy,
 	v2,
 };
 
 /* The backend a word names: `v2` selects the second one, and every other word
- * (an absent variable included) is the legacy backend. */
+ * is the legacy backend. An absent variable is not a word: see below. */
 [[nodiscard]] constexpr JitBackend parse_jit_backend(
 	std::string_view word) noexcept
 {
 	return word == "v2" ? JitBackend::v2 : JitBackend::legacy;
 }
 
-/* DARWIN_UML_A64_JIT_BACKEND=legacy|v2, read where a configuration is made. */
+/* DARWIN_UML_A64_JIT_BACKEND=legacy|v2, read where a configuration is made.
+ * Unset is v2. The variable is a diagnostics switch for running the old
+ * backend, not a setting. */
 [[nodiscard]] inline JitBackend jit_backend_from_environment() noexcept
 {
 	const char *value = std::getenv("DARWIN_UML_A64_JIT_BACKEND");
-	return value == nullptr ? JitBackend::legacy : parse_jit_backend(value);
+	return value == nullptr ? JitBackend::v2 : parse_jit_backend(value);
 }
 
 struct EngineConfiguration final {
