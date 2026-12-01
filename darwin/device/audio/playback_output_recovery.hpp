@@ -128,20 +128,34 @@ public:
     [[nodiscard]] WaitCause cause() const noexcept { return cause_; }
 
     /* The wait is looked at, on the device thread, at every turn. When more
-     * than `gap` passed since the last look the thread was not running: the
-     * time that passed is not budget, and the answer is how long it was (zero
-     * for an ordinary turn). One attempt is owed before the wait may expire. */
+     * than `gap` passed since the last look the thread was not running: all
+     * of that but the interval of an ordinary turn is not budget, and the
+     * answer is how long the gap was (zero for an ordinary turn). One attempt
+     * is owed before the wait may expire, unless its budget was spent before
+     * the gap: a thread that stalls again and again then never keeps a wait
+     * from ending. */
     [[nodiscard]] Clock::duration look(Clock::time_point now) noexcept
     {
         if (!waiting_)
             return Clock::duration::zero();
         const auto passed = now - looked_;
+        const bool spent = looked_ - since_ >= limit;
         looked_ = now;
         if (passed <= gap)
             return Clock::duration::zero();
-        since_ += passed;
-        owed_ = true;
+        since_ += passed - routeRetryInterval;
+        if (!spent)
+            owed_ = true;
         return passed;
+    }
+
+    /* The thread ran until `now` without looking, in work that a look found
+     * the end of (a player that took seconds to say it would not play): that
+     * is no gap. */
+    void awake(Clock::time_point now) noexcept
+    {
+        if (waiting_)
+            looked_ = now;
     }
 
     /* An attempt to start the output was made, or the poll that makes it
@@ -191,6 +205,9 @@ enum class FailureAction : std::uint8_t {
  * keeps running, so that the next change of the route or the next start asks
  * the output again. */
 struct ExpiryAction final {
+    // The player stops and the engine pauses first, so that the periods that
+    // go back are not played later and no output runs without a session.
+    bool stopOutput {};
     bool retireTickets {};
     bool releaseSession {};
     bool sayFailure {};
@@ -203,7 +220,8 @@ struct ExpiryAction final {
 
 [[nodiscard]] constexpr ExpiryAction expiryAction() noexcept
 {
-    return {.retireTickets = true,
+    return {.stopOutput = true,
+        .retireTickets = true,
         .releaseSession = true,
         .sayFailure = true,
         .keepRunning = true,

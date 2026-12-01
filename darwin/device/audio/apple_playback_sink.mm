@@ -396,6 +396,8 @@ enum class EngineStart : std::uint8_t {
     // The output node reports no route: nothing was started.
     noRoute,
     failed,
+    // An exception was raised: terminal, never a wait.
+    raised,
 };
 
 /* Starts the engine of `output` with the session active. An engine that is to
@@ -447,7 +449,7 @@ enum class EngineStart : std::uint8_t {
             stale = true;
         }
     } @catch (NSException*) {
-        return EngineStart::failed;
+        return EngineStart::raised;
     }
 }
 
@@ -840,7 +842,8 @@ public:
             return true;
         }
 #endif
-        switch (bringUpOutput()) {
+        const auto brought = bringUpOutput();
+        switch (brought) {
         case OutputStart::running:
             faulted_ = false;
             return true;
@@ -849,9 +852,11 @@ public:
                 return true;
             break;
         case OutputStart::failed:
+        case OutputStart::raised:
             // A stream with the cushion's slots waits for the output, with
-            // the session it took (see waitOnFailure).
-            if (waitOnFailure())
+            // the session it took (see waitOnFailure); an exception is not
+            // waited for.
+            if (waitOnFailure(brought == OutputStart::raised))
                 return true;
             break;
         }
@@ -1142,7 +1147,7 @@ public:
                 } else if (refused && waitForOutput(WaitCause::session)) {
                     // Asked again by the mute's poll.
                 } else if (result != OutputStart::noRoute) {
-                    if (!waitOnFailure())
+                    if (!waitOnFailure(result == OutputStart::raised))
                         failOutput("the output did not restart after a change");
                 } else if (!waitForOutput(WaitCause::route)) {
                     abortPending();
@@ -1562,6 +1567,8 @@ private:
         std::condition_variable ended;
         bool finished {};
         Outcome outcome {Outcome::sessionRefused};
+        // The attempt ended in an exception: terminal, never a wait.
+        bool raised {};
         // The engine and player the thread works on. The sink hands its own
         // over (it has none while the thread runs, and the muted stream
         // needs none) and takes back what the thread leaves, which is a
@@ -1578,6 +1585,29 @@ private:
         // thread's wait for the first cycle of the engine ends.
         std::atomic<bool> cancelled {};
         dispatch_semaphore_t __strong rendered {};
+    };
+
+    /* What the thread that takes the session back asks the session layer
+     * before each of its calls: the claim's own conditions, and for an attempt
+     * `fromWait` that no other app plays (mayActivate), as late as the layer
+     * lets it ask. */
+    struct ActivationGuard final {
+        const Claim::Decision& decision;
+        bool fromWait;
+
+        [[nodiscard]] session::Guard guard() const noexcept
+        {
+            return {&ActivationGuard::check, this};
+        }
+
+    private:
+        [[nodiscard]] static bool check(const void* context) noexcept
+        {
+            const auto& self = *static_cast<const ActivationGuard*>(context);
+            return self.decision.guard()() &&
+                mayActivate(self.fromWait,
+                    self.fromWait && session::otherAudioPlaying());
+        }
     };
 
     // Starts taking the session back, unless that is already under way. An
@@ -1625,14 +1655,18 @@ private:
               auto outcome = Resumption::Outcome::sessionRefused;
               Output& output = resumption->output;
               bool replaced = false;
+              bool raised = false;
               @try {
                   const Conditions conditions(
                       notifications->sessionEpoch, hub.get());
                   const Claim::Decision decision {conditions, decided};
+                  // An attempt from a wait looks for another app first, which
+                  // spares the category change, and again in the guard.
+                  const ActivationGuard activation {decision, fromWait};
                   const auto taken =
                       mayActivate(fromWait,
                           fromWait && session::otherAudioPlaying())
-                      ? session::acquire(client, decision.guard())
+                      ? session::acquire(client, activation.guard())
                       : session::Acquired::refused;
                   if (taken == session::Acquired::superseded) {
                       outcome = Resumption::Outcome::superseded;
@@ -1643,6 +1677,7 @@ private:
                       const auto started = startEngine(output, format, stale,
                           state->epoch, replaced, notifications);
                       const bool running = started == EngineStart::running;
+                      raised = started == EngineStart::raised;
                       outcome = running ? Resumption::Outcome::ready
                           : started == EngineStart::noRoute
                           ? Resumption::Outcome::noRoute
@@ -1680,10 +1715,12 @@ private:
                   }
               } @catch (NSException*) {
                   outcome = Resumption::Outcome::engineFailed;
+                  raised = true;
               }
               {
                   const std::lock_guard lock(resumption->mutex);
                   resumption->outcome = outcome;
+                  resumption->raised = raised;
                   resumption->replaced = replaced;
                   resumption->finished = true;
               }
@@ -1706,13 +1743,14 @@ private:
                 lock, [this] { return resumption_->finished; });
         }
         const auto outcome = resumption_->outcome;
+        const bool raised = resumption_->raised;
         const bool interruptedSince =
             interruptions_ != resumption_->interruptions;
         collectResumption();
         // An engine that would not start ends the output, as it does when the
         // device thread finds it out itself.
         if (outcome == Resumption::Outcome::engineFailed)
-            failRecovery(interruptedSince);
+            failRecovery(interruptedSince, raised);
     }
 
     // Asks the thread that is taking the session back to give up, and ends
@@ -1730,13 +1768,15 @@ private:
      * ran is about the stream that ended, so it claims nothing after it. An
      * interruption that began while the thread ran is not over because the
      * thread failed: it keeps the session and its way back. */
-    void failRecovery(bool interruptedSince = false) noexcept
+    void failRecovery(
+        bool interruptedSince = false, bool raised = false) noexcept
     {
         // A stream with the cushion's slots waits for the engine instead, in
         // the mute that kept its sound, with the session it took and the
         // wait's first deadline. An interruption that began meanwhile owns
-        // the mute and its way back, so no wait begins then.
-        if (cushionStream()) {
+        // the mute and its way back, so no wait begins then. An exception is
+        // terminal.
+        if (cushionStream() && !raised) {
             if (!interruptedSince) {
                 interrupted_.settle();
                 (void)waitOnFailure();
@@ -1824,7 +1864,10 @@ private:
         // A player that will not play takes the periods back into the mute,
         // and the stream stays in its wait; an exception stays terminal.
         if (cushionStream()) {
+            // The wait goes on from the work that ended just now, which is
+            // not a gap in it.
             routeWait_ = carriedWait;
+            routeWait_.awake(Clock::now());
             if (waitOnFailure(raised)) {
                 nextHintPoll_ = Clock::now() + hintPollInterval;
                 armMute();
@@ -1880,10 +1923,12 @@ private:
         if (inFlight) {
             auto outcome = Resumption::Outcome::sessionRefused;
             bool finished = false;
+            bool raised = false;
             {
                 const std::lock_guard lock(resumption_->mutex);
                 finished = resumption_->finished;
                 outcome = resumption_->outcome;
+                raised = resumption_->raised;
             }
             if (finished) {
                 const bool interruptedSince =
@@ -1900,7 +1945,7 @@ private:
                 // An engine that did not start fails the output whatever came
                 // meanwhile: the session the thread took goes back.
                 if (outcome == Resumption::Outcome::engineFailed) {
-                    failRecovery(interruptedSince);
+                    failRecovery(interruptedSince, raised);
                     return;
                 }
                 // The pause is applied before any of the guest's audio goes
@@ -1946,6 +1991,15 @@ private:
                     // Another app still holds the session, or an interruption
                     // began meanwhile: stay muted and ask again after the next
                     // poll interval.
+                    if (otherAudio) {
+                        // The thread took the session just before that app
+                        // began to play: the output it started stops, and the
+                        // session goes back to the app, unless an interruption
+                        // owns it now.
+                        haltOutput();
+                        if (!interruptedSince)
+                            claim_.release();
+                    }
                     nextHintPoll_ = now + hintPollInterval;
                     break;
                 }
@@ -1979,6 +2033,8 @@ private:
         const ExpiryAction end = expiryAction();
         if (end.sayFailure)
             restartFailed(reason);
+        if (end.stopOutput)
+            haltOutput();
         if (end.retireTickets)
             abortPending();
         if (end.releaseSession)
@@ -2233,6 +2289,8 @@ private:
         // The output has no route, so it was not started.
         noRoute,
         failed,
+        // An exception was raised: terminal, never a wait.
+        raised,
     };
 
     /* Starts the engine and the player with the session active, and measures
@@ -2253,6 +2311,7 @@ private:
         adoptOutput(std::move(output), replaced);
         if (started != EngineStart::running) {
             return started == EngineStart::noRoute ? OutputStart::noRoute
+                : started == EngineStart::raised   ? OutputStart::raised
                                                    : OutputStart::failed;
         }
         @try {
@@ -2266,6 +2325,7 @@ private:
                 return OutputStart::running;
             }
         } @catch (NSException*) {
+            return OutputStart::raised;
         }
         return OutputStart::failed;
     }
@@ -2471,7 +2531,11 @@ private:
                 // full limit, if the output has no route when the
                 // interruption ends. A paused output has no output to mute:
                 // it takes the session back, if it needs it, when the mode
-                // changes.
+                // changes. If the app was asleep, the mute's clock goes on
+                // from here (serviceMute does that for a wait that goes on).
+                if (muted_ && cushionStream() &&
+                    routeWait_.look(Clock::now()) != Clock::duration::zero())
+                    muteClock_.restart(Clock::now());
                 routeWait_.end();
                 if (running_ && !muted_ &&
                     effective_ != BackgroundMode::paused)
@@ -2960,6 +3024,19 @@ private:
                                             : word.mode);
     }
 
+    /* The output's I/O stops: the handlers of the buffers the player holds
+     * stand down first, so that stopping it does not complete them as played,
+     * and no output runs on a session that is given back. */
+    void haltOutput() noexcept
+    {
+        state_->epoch.fetch_add(1, std::memory_order_acq_rel);
+        @try {
+            [player_ stop];
+            [engine_ pause];
+        } @catch (NSException*) {
+        }
+    }
+
     /* The output's I/O stops and the periods it holds go back unplayed, for
      * the device to pace: the handlers of the buffers the player holds stand
      * down first, so that stopping the player does not complete them as
@@ -2971,12 +3048,7 @@ private:
         endDeferral_.forget();
         disarmEndTimer();
         forgetRest(RestEnd::silence);
-        state_->epoch.fetch_add(1, std::memory_order_acq_rel);
-        @try {
-            [player_ stop];
-            [engine_ pause];
-        } @catch (NSException*) {
-        }
+        haltOutput();
 #if TARGET_OS_IPHONE
         endStreamMute();
 #endif

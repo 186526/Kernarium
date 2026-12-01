@@ -219,10 +219,11 @@ void aFailedStartIsAWaitOnlyForACushionStreamOnIos()
 void anExpiryRetiresOnceAndKeepsTheStreamRunning()
 {
     const ExpiryAction action = expiryAction();
-    require(action.retireTickets && action.releaseSession &&
-            action.sayFailure && action.keepRunning && action.endWait,
-        "the wait ends: tickets retired, the session given back, the failure "
-        "said, the stream still running");
+    require(action.stopOutput && action.retireTickets &&
+            action.releaseSession && action.sayFailure && action.keepRunning &&
+            action.endWait,
+        "the wait ends: the output stopped, tickets retired, the session given "
+        "back, the failure said, the stream still running");
 
     RouteWait wait;
     wait.begin(origin, WaitCause::restart);
@@ -293,9 +294,11 @@ void aSuspensionIsNotBudget()
     require(!wait.expired(woke + seconds(1)),
         "the minute was not budget: the wait is not expired at the wake");
     wait.attempted();
-    require(!wait.expired(woke + seconds(1)) &&
-            wait.expired(origin + RouteWait::limit + seconds(60)),
-        "the deadline moved on by the minute, and no earlier");
+    // The turn that the look found late is awake: 59 s of the 60 were not.
+    require(!wait.expired(origin + RouteWait::limit + seconds(59) -
+                nanoseconds(1)) &&
+            wait.expired(origin + RouteWait::limit + seconds(59)),
+        "the deadline moved on by the minute less its ordinary turn");
 }
 
 // A wake gets one attempt before any expiry, also from a wait that was nearly
@@ -341,6 +344,84 @@ void aWakeIsOwedOneAttemptBeforeAnExpiry()
                 RouteWait::Clock::duration::zero() &&
             !wait.attemptOwed() && !wait.expired(woke + seconds(500)),
         "a stream that is not waiting has no sleep to count");
+}
+
+// Work that took the thread seconds, inside one turn, is no gap: a held wait
+// whose player keeps saying it will not play, 2 s a time, plus the poll's
+// second, is a wait that ends at its limit, not one that is taken for a
+// suspension at every turn and never ends.
+void aSlowFailingStartIsNoSuspension()
+{
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    auto at = origin;
+    int turns = 0;
+    bool suspended = false;
+    while (!wait.expired(at) && turns < 30) {
+        at += seconds(1);
+        suspended = suspended ||
+            wait.look(at) != RouteWait::Clock::duration::zero();
+        wait.attempted();
+        // The hand-back: the player's start, which says no, and the sink
+        // takes the wait up again where the work ended.
+        at += milliseconds(2050);
+        wait.awake(at);
+        ++turns;
+    }
+    require(!suspended, "two seconds of the thread's own work are no gap");
+    require(wait.expired(at) && turns <= 6,
+        "the wait ends at its limit: 5 turns of 3.05 s, not never");
+}
+
+// A thread that stalls again and again, a little beyond the gap, does not keep
+// the wait for ever: each stall costs the wait the stall, not the turn it
+// came in.
+void stallsThatRecurDoNotKeepAWaitForEver()
+{
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    auto at = origin;
+    int turns = 0;
+    while (!wait.expired(at) && turns < 40) {
+        at += milliseconds(3100);
+        (void)wait.look(at);
+        // The poll asked, or found another app playing.
+        wait.attempted();
+        ++turns;
+    }
+    require(wait.expired(at), "the wait ends");
+    require(turns <= 16, "after the awake time it was given, 15 turns");
+
+    // A gap that comes after the budget was spent owes nothing: an attempt
+    // that was in flight hid the expiry, and the stall ends nothing.
+    RouteWait spent;
+    spent.begin(origin, WaitCause::restart);
+    auto time = origin;
+    for (int turn = 0; turn < 16; ++turn) {
+        time += seconds(1);
+        (void)spent.look(time);
+    }
+    time += seconds(5);
+    require(spent.look(time) == seconds(5), "a stall");
+    require(!spent.attemptOwed() && spent.expired(time),
+        "the budget was spent before it: no attempt is owed, the wait ends");
+}
+
+// A wait that an interruption ends while the app was asleep reports its gap to
+// the look that comes before it ends (the sink looks there, and restarts the
+// mute's clock), and none to the look that comes after.
+void aWaitThatAnInterruptionEndsReportsItsGapBefore()
+{
+    RouteWait wait;
+    wait.begin(origin, WaitCause::restart);
+    require(wait.look(origin + seconds(1)) ==
+            RouteWait::Clock::duration::zero(),
+        "an ordinary turn");
+    const auto woke = origin + seconds(61);
+    require(wait.look(woke) == seconds(60), "the look before it ends");
+    wait.end();
+    require(wait.look(woke + seconds(1)) == RouteWait::Clock::duration::zero(),
+        "after it ended there is nothing to look at");
 }
 
 // The mute's catch-up is awake time too: periods that fell due while the
@@ -489,6 +570,9 @@ int main()
     aHandbackThatDidNotPlayKeepsTheFirstDeadline();
     aSuspensionIsNotBudget();
     aWakeIsOwedOneAttemptBeforeAnExpiry();
+    aSlowFailingStartIsNoSuspension();
+    stallsThatRecurDoNotKeepAWaitForEver();
+    aWaitThatAnInterruptionEndsReportsItsGapBefore();
     aCatchUpOverAGapCompletesNothing();
     nothingActivatesAfterTheGuestsStop();
     thePollEndsAnExpiredWaitBeforeItAsksAgain();
