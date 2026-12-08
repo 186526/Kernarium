@@ -67,15 +67,19 @@ values become tool, pressure and the existing position.
       at least one, because Android reads a pressure of zero as a hovering
       pointer (`MultiTouchInputMapper.cpp:132-134`) and would not deliver the
       contact at all. A lift and a cancel carry no pressure event, so a cancel
-      stays twelve events and the longest sequence becomes a pen lift at a new
-      point, fourteen, inside the sixteen the buffer holds
-      (`touchscreen.hpp:17`). The comment above `events` states the new longest
-      sequence.
+      stays twelve events. A finger press of a new contact grows from nine to
+      ten with the pressure event, and a lift at a new point grows from
+      thirteen to fourteen: its first sub-report is a press report and carries
+      the event too. A pen press reports ten events, the same as a finger's,
+      because the only difference is the tool type's value. Every sequence
+      stays inside the sixteen the buffer holds (`touchscreen.hpp:17`). The
+      comment above `events` states the new longest sequence.
       Verify: `ctest --test-dir .build/presets/macos-unit
       -R '^virtio-input-protocol$' --output-on-failure`, whose
-      `aReportFitsItsBuffer` (`virtio_input_tests.cpp:532`) gains a pen press of
-      ten events, a pen lift of fourteen, a pen press whose force is zero, and
-      moves its finger expectations from nine and thirteen to ten and fourteen.
+      `aReportFitsItsBuffer` (`virtio_input_tests.cpp:532`) gains a pen press
+      of ten events, a pen lift of fourteen, a pen press whose force is zero,
+      and moves its finger expectations from nine and thirteen to ten and
+      fourteen.
 
 - [ ] A3. `darwin/device/input/virtio/virtio_input_device.cpp` advertises the
       axis: `touchscreenEventBits` sets `absoluteMtPressure` in the `EV_ABS`
@@ -122,12 +126,16 @@ values become tool, pressure and the existing position.
       change in the button state it accumulates
       (`TouchButtonAccumulator.cpp:35-40`), and emits it as
       `AMOTION_EVENT_ACTION_BUTTON_PRESS` or `_RELEASE` against the pointer
-      that is already down (`TouchInputMapper.cpp:1983-2022`). A contact that
-      is not down has no position to report and is ignored. A tap sends a
-      press and a release of the same code, four events each; the two calls
-      are two reports, because the reader compares consecutive reports'
-      button states and one report holding both edges has no change between
-      them.
+      that is already down (`TouchInputMapper.cpp:2005-2020`). That dispatch
+      names its pointer with `findActiveIdBits`, which returns the touching
+      bits when any contact is down and the hovering bits otherwise; with
+      neither, `dispatchMotion` asserts a non-zero pointer count. A report
+      therefore requires a contact that is down, and one for any other slot is
+      ignored: a pen tap that reaches the guest is the double tap a person
+      makes while the nib is on the display. A press and a release are two
+      calls, because the reader compares consecutive reports' button states and
+      one report holding both edges has no change between them. Each report is
+      four events: `BTN_TOUCH`, the slot, the button edge, and `SYN_REPORT`.
       Verify: the same test's `aReportFitsItsBuffer` (`:532`) covers the
       four-event report and asserts a report for a slot that is not down is
       empty.
@@ -180,9 +188,10 @@ the one aggregate initializer that fills the published table
       version of its own. The button code is the `BTN_STYLUS` or `BTN_STYLUS2`
       value the device header states, and `KERNARIUM_RUNTIME_STYLUS_SECONDARY`
       names the second one beside `KERNARIUM_RUNTIME_TOUCH_MAXIMUM`
-      (`:52-55`). The declaration states that the slot is one `send_touch` has
-      down, that the call adds no movement, and that a press and its release
-      are two calls.
+      (`:52-55`). The declaration states that the slot is one `send_stylus` or
+      `send_touch` has down, that the call adds no movement, that a slot with
+      no contact down is ignored, and that a press and its release are two
+      calls.
       `KernariumRuntime.mm` implements it beside `runtimeCancelTouch`
       (`:3140-3147`), pairs the constant with the device header by
       `static_assert` beside the touch ones (`:3108-3114`), sets
@@ -224,9 +233,13 @@ reads a `UITouch`.
       (`:390-405`) and `touchesMoved` (`:408-424`) take `touch.type == .pencil`
       and `force / maximumPossibleForce` as the sample, and `sendTouchEvents`
       (`:512-527`) calls the stylus entry point for a pen contact and
-      `kernarium_runtime_loader_send_touch` for a finger. Both applications
-      share these files ([`README.md`](README.md) row `GuestHost`), so the
-      Linux product gains the same input.
+      `kernarium_runtime_loader_send_touch` for a finger. A device or a
+      simulator can report `maximumPossibleForce` as zero, so the ratio is
+      taken only when that value is positive, clamped to `[0, 1]`, and mapped
+      onto `[1, KERNARIUM_RUNTIME_STYLUS_PRESSURE_MAXIMUM]`; a contact with no
+      usable force reports the maximum, the same value a finger reports. Both
+      applications share these files ([`README.md`](README.md) row
+      `GuestHost`), so the Linux product gains the same input.
       Verify: `xcodebuild test -project Andarium/Andarium.xcodeproj
       -scheme Andarium -destination 'platform=iOS Simulator,name=<simulator>'
       -only-testing:AndariumTests/GuestHardwareInputTests`, whose `FakeTouch`
@@ -239,17 +252,23 @@ reads a `UITouch`.
       one place the view installs its `UIPointerInteraction`, and implements
       `pencilInteraction(_:didReceiveTap:)`. A tap sends
       `kernarium_runtime_loader_send_stylus_button` down and up with
-      `KERNARIUM_RUNTIME_STYLUS_SECONDARY` at the contact the view last
-      reported: the view keeps the last pen contact's slot and point, because
-      the tap arrives with no touch of its own, and uses the centre of the
-      display when no pen contact is down. The two calls are separate events,
-      as A6 requires. `UIPencilInteraction.preferredTapAction` is the person's
-      system-wide choice for what a double tap does, and the view honours it:
-      `.ignore` sends nothing to the guest, and every other value sends the
-      button edge.
+      `KERNARIUM_RUNTIME_STYLUS_SECONDARY` at the slot the pen's current
+      contact holds. Gated on A6's contract, the tap reaches the guest only
+      while the nib is on the display: a double tap made with the pen lifted
+      has no active pointer for Android's `dispatchButtonPress` to name, and
+      the call is dropped. The view keeps the pen's slot only for the contact
+      it has already reported and does not synthesize a position; a tap with
+      no pen contact down sends nothing.
+      The two calls are separate events, as A6 requires.
+      `UIPencilInteraction.preferredTapAction` is the person's system-wide
+      choice for what a double tap does, and the view honours it: `.ignore`
+      sends nothing to the guest, and every other value sends the button edge.
       `pencilInteraction(_:didReceiveTap:)` is iOS 17.5 and the deployment
       floor is 26.0 (`cmake/toolchains/Apple.cmake:16`), so there is no
-      availability branch.
+      availability branch today. A build that lowers the floor to iPadOS 16.x
+      needs `@available(iOS 17.5, *)` on this method and a fallback to
+      `pencilInteractionDidTap(_:)`, which exists from iOS 12.1 and is
+      deprecated at 17.5.
       Verify: `xcodebuild test -project Andarium/Andarium.xcodeproj
       -scheme Andarium -destination 'platform=iOS Simulator,name=<simulator>'
       -only-testing:AndariumTests/GuestHardwareInputTests`, which gains a tap
@@ -275,11 +294,17 @@ reads a `UITouch`.
   false, and the constructor sets it true
   (`services/inputflinger/include/InputReaderBase.h:304`). A product that turns
   stylus button reporting off makes the tap invisible to its applications.
+- A pen contact that is down is the only context a button edge reaches the
+  guest in, for the reason C3 states: a lifted double tap has no active
+  pointer for `findActiveIdBits` to name, and `dispatchMotion` asserts against
+  an empty set. Supporting a lifted double tap means reporting a hovering pen
+  contact, which this plan excludes.
 - The deployment floor is 26.0 for the iOS device
   (`cmake/toolchains/Apple.cmake:16`) and every `IPHONEOS_DEPLOYMENT_TARGET`
   in `Kernarium/Kernarium.xcodeproj/project.pbxproj` is that value, so a build
   that runs on iPadOS 16.x needs a floor this repository does not configure.
   `UITouch.TouchType.pencil` and `force` exist from iOS 9.1,
-  `UIHoverGestureRecognizer` from iOS 13 and
-  `pencilInteraction(_:didReceiveTap:)` from iOS 17.5, so the floor is the
-  build's, not the API's.
+  `UIHoverGestureRecognizer` from iOS 13, and
+  `pencilInteraction(_:didReceiveTap:)` from iOS 17.5. That last version is a
+  real API floor for a 16.x build, not only the build's own: C3 names the
+  `@available` branch and the fallback the older callback provides.

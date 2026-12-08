@@ -20,6 +20,8 @@ reader needs the material. What must happen first is the dependency list:
 - `I5` before `C1`'s build runs offline, and `I6` before `C3`'s checker
   admits `.rs`. Both are first changes to their files, so neither waits for
   any other item.
+- `E1` before `E6`, and `E6` before every `check-hvf` boot of groups `F`,
+  `G` and `J`. `G1` writes the tree `E6` places, so `G1` precedes `E6`.
 - `E4` needs a host that answers `hv_gic_create`; `E4a` covers every other
   host, so one of the two lands for each supported device and `G2` follows
   whichever the host selects.
@@ -81,14 +83,26 @@ layer the archive belongs to.
 
 - [ ] A4. `darwin/vmm/build.sh` builds the workspace and produces one
       relocatable object per platform. It runs
-      `cargo build --release --target <triple>`, extracts `libhvf_vmm.a` with
-      `ar x` in a temporary directory, and runs `ld -r -o <out>.o <members>`.
+      `cargo build --release --target <triple>`, extracts `libhvf_vmm.a` into a
+      temporary directory, and runs `ld -r -o <out>.o <members>`.
+      The extraction is not a bare `ar x`: a Rust `staticlib` can carry two
+      members with the same basename from different codegen units, and
+      extracting them into one directory silently overwrites one. The script
+      extracts each member under a unique name (`ar t` for the list, then
+      `ar xN` or a per-member `ar p ... > <index>-<name>.o`), and it skips
+      `__.SYMDEF`, which is an archive index and not an object. `ld -r` then
+      needs the platform spelled out on a cross-build: `-arch arm64` plus
+      `-platform_version <platform> <min> <sdk>`, because the object ends up
+      in an xcframework slice and a missing platform tag makes the slice
+      invalid. `-exported_symbols_list` limits the result to `_uml_hvf_vmm_*`
+      so the archive does not carry Rust's internal symbols.
       Both steps are required: `ld -r` given an archive writes an empty object
       with no symbols, and a Rust `staticlib` passed to `add_library` as a
       source is embedded as one opaque member whose symbols the linker cannot
       resolve.
       Verify: `nm -g <out>.o | grep ' T uml_hvf_vmm_'` prints each exported
-      entry point, and `ls -l <out>.o` is not a few hundred bytes.
+      entry point, `nm -g <out>.o` prints no Rust-mangled symbol, and
+      `ls -l <out>.o` is not a few hundred bytes.
 
 - [ ] A5. `darwin/emulator/CMakeLists.txt` adds
       `add_dependencies(uml_emulator uml_hvf_vmm_rust)` inside
@@ -107,12 +121,16 @@ layer the archive belongs to.
       macOS slice build produces an archive carrying `hvf_vmm.o`.
 
 - [ ] A7. `scripts/check-public-api.py` holds the HVF entry points to their
-      declarations the way it holds `_uml_emulator_`. Three changes: replace
-      `OWNED_PREFIX` (line 29) with a list that also names `_uml_hvf_vmm_`,
-      make `--headers` repeatable so one run reads both
-      `darwin/api/include/uml` and `darwin/vmm/include`, and take the union of
-      the declared functions. `scripts/build-xcframework.sh:75` then invokes
-      the checker once with both `--headers` values, and
+      declarations the way it holds `_uml_emulator_`. Four changes: replace
+      `OWNED_PREFIX` (line 29) with a table keyed by header directory that
+      also names `_uml_hvf_vmm_`, apply the table at `:135` (which hard-codes
+      `"_" + name` for every declared function), make `--headers` repeatable
+      so one run reads both `darwin/api/include/uml` and `darwin/vmm/include`,
+      and take the union of the declared functions. Without the `:135` change
+      the two prefixes cannot coexist, because a name is checked against one
+      prefix for every header root.
+      `scripts/build-xcframework.sh:75` then invokes the checker once with
+      both `--headers` values, and
       `tests/tooling/cmake/test_check_public_api.py` gains a fixture whose
       archive defines an undeclared `_uml_hvf_vmm_` symbol and must fail.
       Without this item the archive exports a C ABI that no check covers.
@@ -159,7 +177,10 @@ macOS host, and these tests need a device that answers `hv_vm_create`.
       helper has no `SKIP_RETURN_CODE` keyword
       (`cmake/UmlTesting.cmake:209-210`), and the suite sets it this way
       everywhere else (`tests/integration/CMakeLists.txt:1569`). The runner
-      returns 77 where `hv_vm_create` answers anything but success.
+      exits 77 only where `hv_vm_create` answers `HV_UNSUPPORTED` or
+      `HV_DENIED`; every other non-zero code is a failure, because a bad
+      argument or `HV_ERROR` on a host that has a hypervisor is a defect and
+      a skip would hide it.
       Verify: `cmake --workflow --preset check-hvf` reports those tests
       skipped on a host without a hypervisor and passed on one with it.
 
@@ -177,33 +198,52 @@ macOS host, and these tests need a device that answers `hv_vm_create`.
 
 ## C. Rust workspace and its checks
 
-The workspace keeps `unsafe` inside one crate. `hvf-sys` owns the FFI
-declarations and the `hv_return_t` conversion, and exposes a safe API over
-them: `Vm`, `Vcpu` and `VcpuExit` are safe types whose constructors and
-methods wrap each `hv_*` call, and each wrapping block carries a `// SAFETY:`
-line. `vmm` and `vmm-cli` declare `#![forbid(unsafe_code)]` and hold no
-`unsafe` block at all. Guest RAM uses `vm_memory::MmapRegion::from_range` and
-`GuestMemoryMmap::from_ranges`, both safe functions; the two `unsafe`
-constructors `MmapRegion::build_raw` and `MmapRegion::with_raw_mmap_pointer`
-stay unused. The vhost-user front end is
-`vhost::vhost_user::Frontend::from_stream`, also safe. `cargo clippy -- -D
+The workspace keeps `unsafe` inside two crates, each a boundary rather than a
+layer. `hvf-sys` owns the FFI declarations and the `hv_return_t` conversion,
+and exposes a safe API over them: `Vm`, `Vcpu` and `VcpuExit` are safe types
+whose constructors and methods wrap each `hv_*` call, and each wrapping block
+carries a `// SAFETY:` line. `vmm-ffi` owns the C symbols the VMM calls or
+exports: the four `darwin_uml_net_*` entry points and the `uml_hvf_vmm_*`
+entry points, each behind a safe Rust function. `vmm` and `vmm-cli` declare
+`#![forbid(unsafe_code)]` and hold no `unsafe` block at all. Guest RAM uses
+`vm_memory::MmapRegion::from_range` and `GuestMemoryMmap::from_ranges`, both
+safe functions; the two `unsafe` constructors `MmapRegion::build_raw` and
+`MmapRegion::with_raw_mmap_pointer` stay unused. `cargo clippy -- -D
 clippy::undocumented_unsafe_blocks` requires a `// SAFETY:` line above every
 remaining `unsafe` block.
 
+The vhost-user message layer is first-party, because no published crate
+provides it for a Darwin target:
+[`vhost 0.18.1`](https://github.com/rust-vmm/vhost) does not compile there.
+Its `src/backend.rs:18` and `src/vhost_user/frontend.rs:15` name
+`vmm_sys_util::eventfd::EventFd` unconditionally, and
+`vmm-sys-util 0.15.0` compiles `src/linux/` (which holds `eventfd`) only for
+`target_os = "linux"` and `"android"`. `EventFd` appears in the
+`VhostBackend` trait's methods, so no feature selection removes it. The
+`VhostHeader` wire format is 12 bytes and is stated in
+`darwin/device/vhost_user/vhost_user_protocol.hpp:57-61`, so the header and
+payload encoding are small enough to own. Descriptor passing uses
+`vmm_sys_util::sock_ctrl_msg::ScmSocket`, which has a Darwin branch
+(`src/unix/sock_ctrl_msg.rs:31-33`, `:57-65`).
+
 - [ ] C1. `darwin/vmm/Cargo.toml` is a workspace with members `hvf-sys`,
-      `vmm`, and `vmm-cli`. `darwin/vmm/Cargo.lock` is committed.
+      `vmm-ffi`, `vmm`, and `vmm-cli`. `darwin/vmm/Cargo.lock` is committed.
       Verify: `cargo metadata --manifest-path darwin/vmm/Cargo.toml --locked`
       exits 0.
 
 - [ ] C1a. `hvf-sys` exposes safe `Vm`, `Vcpu` and `VcpuExit` types whose
-      methods wrap every `hv_*` call, and `vmm` and `vmm-cli` declare
+      methods wrap every `hv_*` call, and `vmm-ffi` exposes a safe wrapper
+      over each C symbol the VMM calls or exports. `vmm` and `vmm-cli` declare
       `#![forbid(unsafe_code)]`. No `unsafe` block appears outside
-      `darwin/vmm/hvf-sys/src`. The crate is also the only one that names
-      `Hypervisor.framework` or `libHypervisor`.
+      `darwin/vmm/hvf-sys/src` and `darwin/vmm/vmm-ffi/src`. The two crates
+      are also the only ones that name `Hypervisor.framework`,
+      `libHypervisor` or a `darwin_uml_net_*` symbol.
       Verify: `cargo clippy --manifest-path darwin/vmm/Cargo.toml
       --workspace -- -D warnings -D clippy::undocumented_unsafe_blocks`, then
-      `grep -rl 'unsafe' darwin/vmm/vmm/src darwin/vmm/vmm-cli/src` prints
-      nothing.
+      `grep -rnE 'unsafe[[:space:]]*\{|unsafe fn|unsafe impl|unsafe\('
+      darwin/vmm/vmm/src darwin/vmm/vmm-cli/src` prints nothing. The pattern
+      matches `unsafe` as a keyword; the crate's own `#![forbid(unsafe_code)]`
+      line contains the word and is not a use.
 
 - [ ] C2. `darwin/vmm/rust-toolchain.toml` pins the toolchain and the
       `clippy` and `rustfmt` components.
@@ -220,11 +260,17 @@ remaining `unsafe` block.
 
 - [ ] C4. `darwin/vmm/include/uml_hvf_vmm.h` declares
       `uml_hvf_vmm_create`, `uml_hvf_vmm_run`, `uml_hvf_vmm_stop` and
-      `uml_hvf_vmm_destroy`, and `vmm-cli` calls them. The header is the ABI
-      A7 checks.
+      `uml_hvf_vmm_destroy`; `vmm-ffi` defines them as `#[unsafe(no_mangle)]
+      pub extern "C"` functions that call the safe `vmm` entry points, and
+      `vmm-cli` links `vmm` and calls those. Exporting the C ABI from
+      `vmm-ffi` rather than from `vmm` is what keeps the latter under
+      `#![forbid(unsafe_code)]`, because Rust 2024 requires `unsafe` on the
+      `no_mangle` attribute and on every dereference of a raw pointer a C
+      caller passes in. The header is the ABI A7 checks.
       Verify: `nm -g .build/presets/<preset>/darwin/emulator/libuml_emulator.a`
-      defines each of the four, and `grep -c uml_hvf_vmm_ darwin/vmm/include/uml_hvf_vmm.h`
-      counts the same names.
+      defines each of the four, and
+      `grep -c uml_hvf_vmm_ darwin/vmm/include/uml_hvf_vmm.h` counts the same
+      names.
 
 ## D. Hypervisor bindings
 
@@ -236,18 +282,33 @@ remaining `unsafe` block.
       symbols, and `cargo test -p hvf-sys` for the declarations alone.
 
 - [ ] D2. `darwin/vmm/hvf-sys/build.rs` links `Hypervisor.framework` on macOS
-      and the decompiled `utmapp/Hypervisor` library on iOS, selected by
-      `CARGO_CFG_TARGET_OS`. The iOS framework does not ship, so that library
-      is the only source of these symbols there. The library is a Git
-      repository, not a release archive, so it takes a
+      and the decompiled `utmapp/Hypervisor` library on an iOS device, selected
+      by `CARGO_CFG_TARGET_OS` and `CARGO_CFG_TARGET_ABI`. The simulator slice
+      is a third case: `aarch64-apple-ios-sim` reports `TARGET_OS = "ios"`
+      with `TARGET_ABI = "sim"`, it runs on the Mac's own hypervisor rather
+      than the device's, and the decompiled library is built for the device
+      platform, so linking it into the simulator slice is a platform mismatch.
+      The simulator slice therefore compiles `hvf-sys` with a stub backend
+      whose every call returns `HV_UNSUPPORTED`, and the file that selects the
+      backend is a `cfg` block, not a runtime test.
+      `hv_gic_*` are not in the decompiled iOS library and are macOS 15.0 API,
+      so `hvf-sys` resolves them with `dlsym(RTLD_DEFAULT, ...)` instead of
+      declaring them `extern "C"`: a plain declaration compiles but makes the
+      symbol a link-time requirement, which fails on an iOS target that lacks
+      it and makes `dyld` abort on a macOS host older than 15.0 before any
+      probe runs. Each resolution is cached in a `OnceLock`, and a host that
+      answers null takes the E4a path.
+      The library is a Git repository, not a release archive, so it takes a
       `dependencies/manifest.tsv` row with `products` set to `hvf-vmm` and a
       full commit identity; I5 adds that row and lists `hvf-vmm` in
       `dependencies/prepare.sh`'s `--product` help text (`:42`), since
       `selected_product` (`:632-639`) reads the manifest's `products` column
       and the row needs a product name to be prepared at all.
       Verify: `cargo build -p hvf-sys --target aarch64-apple-ios` links on an
-      Apple host, and `dependencies/prepare.sh --product hvf-vmm --root
-      external/sources --validate-manifest-only` accepts the row.
+      Apple host, `cargo build -p hvf-sys --target aarch64-apple-ios-sim`
+      links without the decompiled library, and
+      `dependencies/prepare.sh --product hvf-vmm --root external/sources
+      --validate-manifest-only` accepts the row.
 
 - [ ] D3. `hvf-sys` maps `HV_UNSUPPORTED` (`0xfae9400f`) and `HV_DENIED`
       (`0xfae94007`) to distinct error values, and every other non-zero
@@ -266,52 +327,102 @@ remaining `unsafe` block.
       `EC_AA64_HVC` for PSCI, `EC_DATAABORT` for MMIO, `EC_WFX` for WFE/WFI,
       and `EC_SYSTEMREGISTERTRAP` for the trapped system registers. Each
       handler returns the register and memory it needs in a value the run loop
-      owns.
+      owns. `EC_WFX` is not a no-op: a WFI the VMM acknowledges without
+      parking the vCPU leaves the host core spinning, so the handler parks
+      the vCPU until an interrupt is pending, a mapped timer expires, or the
+      run loop is asked to stop, and `hv_vcpu_run` is not called again before
+      one of those. A WFE with no other vCPU in the same cluster is treated as
+      WFI.
       Verify: `cargo test -p vmm` covers each reason through a simulated
-      exit.
+      exit, and the `check-hvf` test `vmm-idle-wfi` measures host CPU time
+      across an idle second against a bound the test states.
 
-- [ ] E3. `vmm/src/psci.rs` answers `PSCI_VERSION`, `CPU_ON`, `SYSTEM_OFF`,
-      `SYSTEM_RESET` and `MIGRATE_INFO_TYPE`, so a standard arm64 kernel
-      brings up its secondary CPUs and powers off.
-      Verify: `cargo test -p vmm` covers each function and command.
+- [ ] E3. `vmm/src/psci.rs` answers `PSCI_VERSION`, `PSCI_FEATURES`,
+      `CPU_ON`, `CPU_OFF`, `SYSTEM_OFF`, `SYSTEM_RESET` and
+      `MIGRATE_INFO_TYPE`, so a standard arm64 kernel brings up its secondary
+      CPUs, parks one, and powers off. `PSCI_FEATURES` answers zero for an
+      unknown function id and the PSCI 1.0 result for each one above, because
+      the kernel probes it during bring-up. `CPU_ON` and `CPU_OFF` answer both
+      the SMC32 and SMC64 function numbers; the kernel calls SMC64 on arm64.
+      Verify: `cargo test -p vmm` covers each function and command, including
+      both SMC32 and SMC64 numbering of `CPU_ON`.
 
 - [ ] E4. `vmm/src/gic.rs` uses the in-kernel GICv3 where the host has one:
       `hv_gic_config_create`, `hv_gic_config_set_distributor_base`,
       `hv_gic_config_set_redistributor_base` and `hv_gic_create` between
       `hv_vm_create` and the first `hv_vcpu_create`, and `hv_gic_set_spi` for
       the interrupt a used-ring notification names. Apple documents these as
-      macOS 15.0; `hvf-sys` declares them so that a target without them still
-      builds, and the mode asks `hv_gic_create` at startup rather than testing
-      an SDK version.
+      macOS 15.0 and the decompiled iOS library does not carry them, so
+      `hvf-sys` resolves each through `dlsym` as D2 states; a host that
+      answers null for any of them takes E4a instead. The mode asks
+      `hv_gic_create` at startup rather than testing an SDK version.
       Verify: the `check-hvf` test `vmm-gic-injection` on a host whose
       `hv_gic_create` answers success.
 
 - [ ] E4a. `vmm/src/gic.rs` carries a userspace GICv3 for a host without
       `hv_gic_create`, which is every iPadOS 16.x device the HVF mode targets.
       The distributor and redistributor windows are MMIO and arrive as
-      `EC_DATAABORT`; the CPU interface registers `ICC_IAR1_EL1`,
-      `ICC_EOIR1_EL1`, `ICC_PMR_EL1`, `ICC_CTLR_EL1`, `ICC_BPR1_EL1`,
-      `ICC_IGRPEN1_EL1` and `ICC_SGI1R_EL1` arrive as
-      `EC_SYSTEMREGISTERTRAP`; a line is asserted with
-      `hv_vcpu_set_pending_interrupt`. The device tree G1 writes says
-      `arm,gic-v3`, because the CPU interface is what the guest kernel
-      programs and a GICv3 kernel reads an acknowledge from `ICC_IAR1_EL1`.
-      A GICv2 node describes `GICC` MMIO instead, and a guest built to program
-      GICv3 would not agree with that layout on where an acknowledge is read.
-      The distributor state is one bitmap per SPI plus one priority byte, and
-      the redistributor holds one pending queue per vCPU, so a notification the
-      guest has not acknowledged is not lost when a second one arrives.
-      Verify: `cargo test -p vmm` covers a distributor enable, an `IAR1`
-      acknowledge of a queued interrupt, an `EOIR1` completion that lets the
-      next one through, and an `SGI1R` addressed to one vCPU. Whether HVF
-      traps `ICC_*` on a 16.x device is the one fact the implementation
-      measures; the test asserts the handler's contract, and the `check-hvf`
-      run on the device is what confirms the exit arrives.
+      `EC_DATAABORT`; the CPU interface registers arrive as
+      `EC_SYSTEMREGISTERTRAP`. The trapped set is the one Linux's
+      `drivers/irqchip/irq-gic-v3.c` and `arch/arm64/include/asm/sysreg.h`
+      name: `ICC_SRE_EL1` (the first register the driver writes, and the one
+      whose `SRE` bit gates the rest), `ICC_IAR1_EL1`, `ICC_EOIR1_EL1`,
+      `ICC_DIR_EL1`, `ICC_PMR_EL1`, `ICC_CTLR_EL1`, `ICC_BPR1_EL1`,
+      `ICC_AP1R0_EL1`, `ICC_RPR_EL1`, `ICC_IGRPEN1_EL1` and `ICC_SGI1R_EL1`.
+      A line is asserted with `hv_vcpu_set_pending_interrupt`. The device
+      tree G1 writes says `arm,gic-v3`, because the CPU interface is what the
+      guest kernel programs and a GICv3 kernel reads an acknowledge from
+      `ICC_IAR1_EL1`. A GICv2 node describes `GICC` MMIO instead, and a guest
+      built to program GICv3 would not agree with that layout on where an
+      acknowledge is read. The distributor state is one bitmap per SPI plus
+      one priority byte, and the redistributor holds one pending queue per
+      vCPU, so a notification the guest has not acknowledged is not lost when
+      a second one arrives.
+      Whether HVF traps `ICC_*` on a 16.x device is unmeasured, and
+      `ID_AA64PFR0_EL1.GIC` must report the system-register interface for
+      Linux to probe the driver at all. The first `check-hvf` boot on a 16.x
+      device records the exit class each `ICC_*` access produces, and a boot
+      that never reaches `irq-gic-v3`'s probe is the signal that the field
+      reads zero. If the guest's `ID_AA64PFR0_EL1.GIC` reads zero, the mode
+      emits G1's `arm,cortex-a15-gic` variant with a userspace `GICC` window,
+      which needs no trapped register and no `PFR0` field; E4a's distributor
+      and pending-queue code carries over unchanged.
+      Verify: `cargo test -p vmm` covers a distributor enable, an `SRE`
+      write that enables the interface, an `IAR1` acknowledge of a queued
+      interrupt, an `EOIR1` completion that lets the next one through, and an
+      `SGI1R` addressed to one vCPU. The `check-hvf` run on the device is what
+      confirms the exit arrives.
 
 - [ ] E5. `vmm-cli` parses the guest RAM size, vCPU count, kernel path, FDT
       path and the device socket paths, and exits non-zero with a named
       message when a required argument is absent.
       Verify: `cargo test -p vmm-cli`.
+
+- [ ] E6. `vmm/src/loader.rs` places the kernel and the tree, and sets the
+      first vCPU's registers. The artifact is an `ET_DYN` aarch64 ELF
+      (`kernel/common/artifacts/kernel_artifact.py:66-80` fixes that format),
+      so the loader walks `PT_LOAD` and copies each segment to its physical
+      address instead of assuming a flat `Image`. `CONFIG_RELOCATABLE` makes
+      the kernel position-independent, so the segment addresses are
+      link-time offsets and the loader chooses the base and adds it to every
+      segment's `p_paddr` before copying. The destination region covers
+      `p_vaddr + p_memsz` so `.bss` is mapped, and the loader zeroes from
+      `p_filesz` to `p_memsz` rather than trusting the file image to carry
+      it. `/chosen` carries `linux,initrd-start`/`-end` when an initramfs is
+      present.
+      This item consumes G1's tree: `fdt.rs` writes it and `loader.rs` places
+      it, so G1 precedes E6 in the dependency list.
+      The first vCPU is then initialised per
+      `Documentation/arch/arm64/booting.rst`: `PC` at the image entry and
+      `X0` at the FDT's guest physical address; the boot protocol's `X1`–`X3`
+      are zero, and `PSTATE` is `EL1h` with `DAIF` masked. Every other vCPU
+      stays powered off until `PSCI_CPU_ON` (E3) starts it, and the address
+      that call returns is the one the guest names.
+      Verify: `cargo test -p vmm` loads a synthetic `ET_DYN` fixture, asserts
+      each segment lands at base plus `p_paddr`, asserts the `.bss` tail reads
+      zero, and asserts the register values the boot protocol names; the
+      `check-hvf` test `vmm-boot-protocol` boots the accepted artifact to the
+      first console write.
 
 ## F. vhost-user front end and the listening transport
 
@@ -323,8 +434,13 @@ remaining `unsafe` block.
       `setVringBase` (10), `getVringBase` (11), `setVringKick` (12),
       `setVringCall` (13), `getProtocolFeatures` (15),
       `setProtocolFeatures` (16), `getQueueNum` (17), `setVringEnable` (18),
-      `getConfig` (24), `setConfig` (25) and `vringKick` (35). Every one of
-      them has a server-side case in
+      `getConfig` (24), `setConfig` (25) and `vringKick` (35). C's preamble
+      states why this layer is first-party rather than
+      `vhost::vhost_user::Frontend`: the crate does not compile on a Darwin
+      target. The header is the 12-byte `VhostHeader`
+      (`vhost_user_protocol.hpp:57-61`) and the payload structs beside it, and
+      descriptor passing is `vmm_sys_util::sock_ctrl_msg`. Every request has a
+      server-side case in
       `darwin/device/vhost_user/vhost_user_server.cpp:2572-2934`.
       Verify: `cargo test -p vmm` drives the front end against an in-process
       socketpair for every number in that list.
@@ -355,12 +471,17 @@ remaining `unsafe` block.
 
 - [ ] G1. `vmm/src/fdt.rs` generates the tree with `vm-fdt`: `/memory`, one
       `/cpus/cpu@N` per vCPU, `/intc`, `/psci`, `/chosen`, and one node per
-      device. The node set matches what the kernel binds.
+      device. The `/intc` node follows the GIC the host selected: an
+      `arm,gic-v3` node with distributor and redistributor ranges when E4 or
+      E4a's GICv3 serves the guest, and an `arm,cortex-a15-gic` node with
+      `GICC`/`GICD` ranges in the E4a GICv2 fallback. The node set matches
+      what the kernel binds.
       Verify: `cargo test -p vmm` parses the generated tree back and asserts
-      the node and property set.
+      the node and property set for both interrupt-controller variants.
 
 - [ ] G2. Each device node states a `virtio,mmio` region with its interrupt
-      number and its queue size, and E4's GIC injection uses the same number.
+      number and its queue size, and the GIC injection of E4, E4a or J4 uses
+      the same number.
       Verify: the `check-hvf` test `vmm-fdt-matches-gic`.
 
 - [ ] G3. The MMIO handler in E2 decodes the virtio-mmio register window
@@ -379,11 +500,13 @@ virtio-blk and virtio-net, so both are front ends inside the VMM.
       Verify: `cargo test -p vmm` completes a read and a write request through
       a used ring the test fills.
 
-- [ ] H2. `vmm/src/net.rs` serves virtio-net and calls the four `extern "C"`
-      entry points `darwin/device/network/device.cpp:19-56` exports
+- [ ] H2. `vmm/src/net.rs` serves virtio-net and calls the four C entry points
+      `darwin/device/network/device.cpp:19-56` exports
       (`darwin_uml_net_open`, `darwin_uml_net_irq_fd`, `darwin_uml_net_read`,
-      `darwin_uml_net_write`), so the packet path stays in the existing
-      provider and the VMM adds no second network stack.
+      `darwin_uml_net_write`) through `vmm-ffi`'s safe wrappers, so the packet
+      path stays in the existing provider and the VMM adds no second network
+      stack. The wrappers are where the `unsafe` lives, so `vmm` keeps
+      `#![forbid(unsafe_code)]`.
       Verify: `cargo test -p vmm` with stubbed entry points observes a
       transmit reaching `darwin_uml_net_write` and a receive interrupt
       injected when `darwin_uml_net_read` has bytes.
@@ -512,19 +635,20 @@ Two build conditions make the zero-patch claim true rather than nominal.
       `kernel/mainline-6.18/artifacts/accepted-4k.env` uses. The file appears
       only with an accepted build. Embedding this kernel in an app archive is
       a separate change: `scripts/check-embedded-artifacts.py:160-191` and the
-      framework packaging under `Kernarium/Runtime/CMakeLists.txt:158` name
-      one framework per existing kernel, and this plan consumes the artifact
-      through `kernel/CMakeLists.txt` for the VMM binary only.
+      framework packaging name one framework per existing kernel, and this
+      plan consumes the artifact through `kernel/CMakeLists.txt` for the VMM
+      binary only.
       Verify: `ctest --test-dir .build/presets/macos-tooling -R
       '^kernel-artifact-contract$' --output-on-failure`, then
       `cmake --preset macos-hvf` resolves
       `UML_HVF_618_KERNEL_ARTIFACT_DIR`.
 
-- [ ] I5. The VMM's dependencies enter the tree as verified archives, the way
+- [ ] I5. The VMM's dependencies enter the tree two ways, one per source kind.
+
+      **Crates.** `dependencies/vmm/archives.tsv` lists one `name`/`url`/`sha256`
+      row per `.crate` that `darwin/vmm/Cargo.lock` resolves, the way
       `dependencies/kernel-host-tools/archives.tsv` and
-      `dependencies/llvm/archives.tsv` do. `dependencies/vmm/archives.tsv`
-      lists one `name`/`url`/`sha256` row per `.crate` that
-      `darwin/vmm/Cargo.lock` resolves; `dependencies/prepare.sh
+      `dependencies/llvm/archives.tsv` do. `dependencies/prepare.sh
       --archive-manifest` already validates and caches exactly that shape
       (`:147-210`). The SHA-256 of a `.crate` is the `checksum` field
       `Cargo.lock` records for it, so the manifest and the lock verify each
@@ -533,12 +657,21 @@ Two build conditions make the zero-patch claim true rather than nominal.
       `darwin/vmm/vendor/<name>-<version>/` and writes the
       `.cargo-checksum.json` cargo requires, whose `package` field is that
       same SHA-256. `darwin/vmm/.cargo/config.toml` replaces the `crates-io`
-      registry with `vendor/`. `dependencies/README.md` gains the row's
-      description, and `dependencies/prepare.sh` needs no new `--product`
-      value because the archive manifest carries the product's inputs itself.
-      Verify: `dependencies/build-vmm-vendor.sh --verify` against a populated
-      cache, then `cargo metadata --manifest-path darwin/vmm/Cargo.toml
-      --locked --offline` exits 0 with `CARGO_HOME` empty.
+      registry with `vendor/`.
+
+      **The iOS hypervisor library.** `dependencies/manifest.tsv` gains one Git
+      row for `utmapp/Hypervisor` with `products` set to `hvf-vmm` and a full
+      commit identity, and `dependencies/prepare.sh`'s `--product` help text
+      (`:42`) names `hvf-vmm`, because `selected_product` (`:632-639`) reads
+      the manifest's `products` column and a row without a selected product is
+      never prepared. D2 links that checkout.
+
+      `dependencies/README.md` gains the crates' description and the library's
+      row. Verify: `dependencies/build-vmm-vendor.sh --verify` against a
+      populated cache, then `cargo metadata --manifest-path
+      darwin/vmm/Cargo.toml --locked --offline` exits 0 with `CARGO_HOME`
+      empty, and `dependencies/prepare.sh --product hvf-vmm --root
+      external/sources --validate-manifest-only` accepts the library row.
 
 - [ ] I6. `tests/tooling/cmake/check_license_headers.py` gains a
       `CARRIED_DIRECTORIES` tuple beside `EXCLUDED_ROOT_DIRECTORIES`
@@ -560,18 +693,25 @@ removes one round trip or one redundant hypervisor call from the path between
 a guest request and the device that serves it, and none of them changes a
 protocol.
 
-- [ ] J1. `vmm/src/vhost_user/frontend.rs` passes the eventfd it created for
-      each queue in `SET_VRING_KICK` and `SET_VRING_CALL` instead of the
-      no-descriptor form. `VhostUserServer::configureKick`
+- [ ] J1. `vmm/src/vhost_user/frontend.rs` passes a notification descriptor
+      it created for each queue in `SET_VRING_KICK` and `SET_VRING_CALL`
+      instead of the no-descriptor form. The descriptor is a `socketpair`
+      pair, not `eventfd`: Darwin has no `eventfd(2)`, and a socketpair is
+      what `VhostUserServer` can read and write the same way.
+      `VhostUserServer::configureKick`
       (`darwin/device/vhost_user/vhost_user_server.cpp:864-889`) stores that
       descriptor, `:3034` puts it in the poll set, and `:891-919` drains it
-      with one `read` and one `processQueue`. Without it the server sets
-      `queue.polling` and `mainPollTimeout` (`:1107-1112`) returns 1 ms, so the
-      VMM pays a round trip per kick and the device wakes a thousand times a
-      second while idle. `SET_VRING_CALL` is the same choice for the used-ring
-      notification: a descriptor at `:2844-2869` makes `signalQueue`
-      (`:1006-1020`) write eight bytes, and the no-descriptor form sets
-      `callPolling` and returns without notifying.
+      by looping `read` until `EAGAIN`, so a burst on a socketpair coalesces
+      into one `processQueue` instead of one per datagram. Without the
+      descriptor the server sets `queue.polling` and `mainPollTimeout`
+      (`:1107-1112`) returns 1 ms, so the VMM pays a round trip per kick and
+      the device wakes a thousand times a second while idle.
+      `SET_VRING_CALL` is the same choice for the used-ring notification: a
+      descriptor at `:2844-2869` makes `signalQueue` (`:1006-1020`) write
+      eight bytes, and the no-descriptor form sets `callPolling` and returns
+      without notifying. The counterpart read on the VMM side stays
+      non-blocking and drains in the same loop shape, so a write that a full
+      socket buffer defers does not stall the run loop.
       Verify: the `check-hvf` test `vmm-vhost-user-kick` asserts the server's
       queue reports `polling == false` and `callPolling == false` after a
       handshake, and that one guest kick reaches `processQueue` without the

@@ -13,12 +13,12 @@ subsystem READMEs beside the code.
 guest share one address space: the kernel is linked at
 `DARWIN_UML_NATIVE_LINK_ADDRESS` (48 GiB, asserted by
 `tests/unit/emulator/emulator_options_tests.cpp`) and runs as native host
-code inside the native kernel window (`runtime/native_kernel_layout.hpp`,
+code inside the native kernel window (`darwin/runtime/native_kernel_layout.hpp`,
 [`architecture.md`](architecture.md#memory-and-executable-code)). Guest EL0
 tasks run on a CPU engine: the gadget engine or the JIT under
 `darwin/cpu/arm64`. Guest RAM is a linear window the software MMU maps; the
 guest commits and releases pages as it uses them
-(`memory/guest_ram_commitment.cpp`).
+(`darwin/memory/guest_ram_commitment.cpp`).
 
 **Hardware virtualization (HVF).** The guest kernel is a standard
 `arch/arm64` kernel. It runs at EL1 under `Hypervisor.framework`, which owns
@@ -66,7 +66,7 @@ under `darwin` names an FDT.
 **A memory model.** Guest RAM is mapped into the virtual machine with
 `hv_vm_map`, at 16 KiB granularity, the host page of every Apple product.
 `protocol::sharedMemoryMapAlignment` in
-`device/vhost_user/vhost_user_protocol.hpp` is already that value. A
+`darwin/device/vhost_user/vhost_user_protocol.hpp` is already that value. A
 hypervisor guest wires its RAM at boot, where a UML guest commits pages as it
 uses them, so a hypervisor guest cannot be sized like a 1536 MiB UML guest on
 a device whose process limit ends below that.
@@ -75,13 +75,23 @@ a device whose process limit ends below that.
 
 The four components above are one Rust program, `hvf-vmm`. The device layer
 stays C++, and the two meet at the standard vhost-user protocol over a Unix
-socket, never at a shared type or a linked C++ symbol.
+socket, never at a shared C++ type. The C symbols that cross that seam are
+the four `darwin_uml_net_*` imports and the exported `uml_hvf_vmm_*` entry
+points. All are `extern "C"` declarations in a header, not C++ types, and
+`vmm-ffi` is the crate that holds them. The listening transport's call into
+`VhostUserServer::runConnected` is not one of them: that is a C++ member
+function, and the listener that calls it is C++ that joins the same archive.
 
 The VMM owns the address translation, the exit loop, the interrupt routing
-and the guest's vhost-user front-end. Three crates provide these parts:
-[`vhost`](https://github.com/rust-vmm/vhost) for the protocol messages,
-[`vm-fdt`](https://github.com/rust-vmm/vm-fdt) for the device tree, and
+and the guest's vhost-user front-end. Two crates provide the data structures:
+[`vm-fdt`](https://github.com/rust-vmm/vm-fdt) for the device tree and
 [`vm-memory`](https://github.com/rust-vmm/vm-memory) for guest RAM. The
+vhost-user message layer is this project's own, because
+[`vhost 0.18.1`](https://github.com/rust-vmm/vhost) cannot compile for a
+Darwin target: its `src/backend.rs` and `src/vhost_user/frontend.rs` name
+`vmm_sys_util::eventfd` unconditionally, and `vmm-sys-util 0.15.0` compiles
+that module for Linux and Android only. Descriptor passing comes from
+`vmm_sys_util::sock_ctrl_msg`, which does carry a Darwin branch. The
 `Hypervisor.framework` bindings are this project's own; the iOS framework is
 the hand-decompiled one, not the macOS dylib.
 
@@ -93,31 +103,37 @@ the accepted artifact. The build runs on a Linux host that cross-compiles for
 for a macOS host and are not used. The line is `6.18`, the same line the UML
 mode builds, so one release series covers both artifacts.
 
-`hvf-sys` is the only crate that holds `unsafe`: it owns the FFI
-declarations and exposes safe `Vm`, `Vcpu` and `VcpuExit` types over them.
-`vmm` and `vmm-cli` declare `#![forbid(unsafe_code)]`. Guest RAM is mapped
-through `vm_memory::MmapRegion::from_range` and
-`GuestMemoryMmap::from_ranges`, both safe functions, and the vhost-user front
-end is `vhost::vhost_user::Frontend::from_stream`, also safe. `cargo clippy --
--D clippy::undocumented_unsafe_blocks` requires a `// SAFETY:` line above
-every remaining `unsafe` block.
+Two crates hold `unsafe`, and each owns one boundary. `hvf-sys` owns the
+`hv_*` declarations and exposes safe `Vm`, `Vcpu` and `VcpuExit` types over
+them. `vmm-ffi` owns the C symbols the VMM calls or exports:
+`darwin_uml_net_open`, `darwin_uml_net_irq_fd`, `darwin_uml_net_read`,
+`darwin_uml_net_write`, and the `uml_hvf_vmm_*` entry points. `vmm` and
+`vmm-cli` declare `#![forbid(unsafe_code)]` and reach those symbols through
+the safe wrappers the two crates expose. Guest RAM is mapped through
+`vm_memory::MmapRegion::from_range` and `GuestMemoryMmap::from_ranges`, both
+safe functions. `cargo clippy -- -D clippy::undocumented_unsafe_blocks`
+requires a `// SAFETY:` line above every remaining `unsafe` block.
 
 The device servers are unchanged. `VhostUserServer::runConnected` already
 takes a connected descriptor, so a listening transport accepts the connection
 and hands it over, and the existing nine devices serve it. The Rust program
-holds no `VhostUserDevice`, no `uml::` type and no C++ allocation.
+holds no `VhostUserDevice` and no `uml::` type.
 
-Build and layout:
+Build and layout, as the target contract (HVF_PLAN groups A to C produce it):
 
-- The workspace is `darwin/vmm/`, one Cargo workspace whose only product is a
-  static library merged into the emulator archive as carried objects, the way
-  `darwin/emulator/CMakeLists.txt` already carries `uml_memory_heap`.
+- The workspace is `darwin/vmm/`, one Cargo workspace. Its archive product is
+  a static library merged into the emulator archive as carried objects, the
+  way `darwin/emulator/CMakeLists.txt` already carries `uml_memory_heap`.
   `scripts/build-xcframework.sh` builds it for `macos`, `ios` and
-  `ios-simulator`, all arm64, before the archive is verified.
+  `ios-simulator`, all arm64, before the archive is verified. Its binary
+  product is `vmm-cli`, the standalone VMM process that H3 launches and the
+  `check-hvf` tests run.
 - The library exports a C ABI declared in `darwin/vmm/include/uml_hvf_vmm.h`
-  under a `uml_hvf_vmm_` prefix. The archive's unresolved-symbol check at
-  `scripts/build-xcframework.sh` already matches that prefix;
-  `scripts/check-public-api.py` owns `_uml_emulator_` and does not inspect it.
+  under a `uml_hvf_vmm_` prefix. `scripts/check-public-api.py` checks that
+  ABI once A7 extends it: today `:29` holds one `OWNED_PREFIX`, `:135`
+  prefixes every declared name with one `_`, and `:149` takes one `--headers`
+  directory, so A7 replaces the constant with a prefix table keyed by header
+  directory and makes the option repeatable.
 - The Rust workspace is covered by `cargo fmt --check`, `cargo clippy
   -- -D warnings` in `check-unit`, and `cargo test` for the parts that do not
   need a hypervisor. The VMM's own integration tests run under the `check-hvf`
@@ -127,13 +143,14 @@ Build and layout:
 ## The seam between the modes
 
 The device layer is shared, and the seam is the standard vhost-user protocol,
-not this project's invention. `device/vhost_user/vhost_user_protocol.hpp` states
+not this project's invention.
+`darwin/device/vhost_user/vhost_user_protocol.hpp` states
 `vhostUserVersion = 1` and the request set a front-end sends.
 Each of the nine `VhostUserDevice` subclasses under `darwin/device` (sound,
 battery, camera, console, GNSS, input, video, video encoder, vsock) serves a
 virtio device whose guest driver is the same in both kernels. The GPU's
-`GpuVhostUserDevice` (`device/gpu/gpu_vhost_user_server.cpp`) serves the standard
-virtio-gpu command set.
+`GpuVhostUserDevice` (`darwin/device/gpu/gpu_vhost_user_server.cpp`) serves
+the standard virtio-gpu command set.
 
 The guest's virtio driver is the front-end and `VhostUserServer` is the
 backend. Two transports carry the guest end of the connection:
