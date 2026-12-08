@@ -156,6 +156,57 @@ guest Mesa -> Virtio-GPU/Virgl -> vhost-user -> virglrenderer
   prefix verifier and `Kernarium/scripts/package-ios-frameworks.sh` reject the
   software renderer in any other product.
 
+## No host GL provider reaches the guest's floor
+
+Each provider below is excluded by the reason recorded beside it; the
+one-provider rule above stands, and a return to any of them is a new product
+decision rather than a configuration change. Paths name the upstream tree
+they come from.
+
+- **virglrenderer over ANGLE's Metal backend.** ANGLE's Metal renderer offers
+  desktop GL 3.0 (`src/libANGLE/renderer/metal/mtl_common.h:173` in ANGLE),
+  reports zero for every shader-storage limit
+  (`DisplayMtl.mm:875-878`, `:896-898`), implements no geometry stage, and
+  its tessellation entry point is a comment (`ContextMtl.mm:1372`). Its GLES
+  ceiling comes from `getMaxSupportedESVersion` (`DisplayMtl.mm:432-446`):
+  GL 3.0 on Apple4 and above, 2.0 below. It exposes no
+  `GL_EXT_buffer_storage`, which virglrenderer's `FEAT_ARB_BUFFER_STORAGE`
+  probe requires in GLES mode (`src/vrend/vrend_renderer.c:250` in
+  virglrenderer), so persistent buffer creation reports
+  `Missing buffer storage and interop extensions` (`:8350`) and a mapped
+  buffer is refused with `-EINVAL` (`:13707-13716`). The guest would lose the
+  desktop OpenGL 4.6 core context this product guarantees.
+- **Venus over MoltenVK.** virglrenderer's Venus requires Vulkan 1.1
+  (`src/venus/vkr_instance.c:139-143` in virglrenderer), which MoltenVK
+  satisfies, and Venus appends `VK_KHR_portability_subset` to the device
+  extension list it creates because a MoltenVK device requires it
+  (`src/venus/vkr_device.c:136`, `:155-156`). The Android guest still cannot
+  use it: `VK_ANDROID_native_buffer` is advertised only when the renderer
+  offers an external-memory handle type plus
+  `VK_EXT_image_drm_format_modifier` and `VK_EXT_queue_family_foreign`
+  (`src/virtio/vulkan/vn_physical_device.c:1172-1178` in Mesa), and MoltenVK
+  provides none of the three. The desktop guest cannot reach its floor
+  through it either: its desktop GL is Zink over this Vulkan, and Zink needs
+  a geometry stage and transform feedback for GL 3.2 and above, which
+  MoltenVK does not offer (next bullet).
+- **Zink over MoltenVK.** This is the same layer as the current provider with
+  Metal reached through MoltenVK instead of KosmicKrisp, and it caps the
+  guest far below the guaranteed desktop OpenGL 4.6 core. MoltenVK reports
+  `geometryShader = false` with every `maxGeometry*` limit at zero (the
+  Apple M2 report in the Vulkan hardware database records this), and its
+  extension set carries no `VK_EXT_transform_feedback`
+  ([MoltenVK runtime user guide](https://github.com/KhronosGroup/MoltenVK/blob/main/Docs/MoltenVK_Runtime_UserGuide.md),
+  extension list). Zink derives the GL version it advertises from the
+  features it finds, and without a geometry stage the ceiling sits below the
+  4.6 core profile this product guarantees.
+- **KosmicKrisp on Metal 3.** Mesa 26.1.x gates KosmicKrisp on
+  `MTLGPUFamilyMetal3` where 26.2.6 gates on `MTLGPUFamilyMetal4`, but both
+  call `MTLCopyAllDevices()` unconditionally
+  (`src/kosmickrisp/bridge/mtl_device.m:24` at 26.2.6, `:23` at 26.1.8).
+  Nothing in `src/kosmickrisp/` tests `TARGET_OS_IPHONE`, and a Metal 3 build
+  for iPadOS 16.1 needs a patch series that does not exist yet; no build
+  option reaches it.
+
 ## Guest capability boundary
 
 What the guest is told must be what the host can do.

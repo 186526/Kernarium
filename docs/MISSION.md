@@ -67,9 +67,10 @@ under `darwin` names an FDT.
 `hv_vm_map`, at 16 KiB granularity, the host page of every Apple product.
 `protocol::sharedMemoryMapAlignment` in
 `darwin/device/vhost_user/vhost_user_protocol.hpp` is already that value. A
-hypervisor guest wires its RAM at boot, where a UML guest commits pages as it
-uses them, so a hypervisor guest cannot be sized like a 1536 MiB UML guest on
-a device whose process limit ends below that.
+hypervisor guest cannot be sized like a 1536 MiB UML guest on a device whose
+process limit ends below that: `hv_vm_map` maps the region whole, and the mode
+budgets the guest's size as resident instead of relying on the demand paging a
+UML guest gets.
 
 ## The HVF runtime is written in Rust
 
@@ -199,9 +200,11 @@ position runs the UML mode without the graphics stack, or the HVF mode with
 a virtio-gpu device whose 3-D context the host cannot create. Neither mode
 gives that device the GPU path a device on 26.0 has.
 
-Making the HVF mode useful on 16.3.1 therefore means a second host GL
-provider, which [`graphics.md`](graphics.md) currently forbids. That is a
-separate decision with its own documentation change.
+Making the HVF mode useful on 16.3.1 therefore means a host GL provider the
+deployment floor admits.
+[`graphics.md`](graphics.md#no-host-gl-provider-reaches-the-guests-floor)
+records why none of the candidates reaches the guest's floor today, so the
+graphics stack on such a device stays unwritten.
 
 ## The version boundary
 

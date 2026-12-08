@@ -225,6 +225,15 @@ reads a `UITouch`.
       caller that builds an event or a path follows: `AndariumTests` has seven
       constructions and `KernariumTests` thirty-four, and both suites build
       paths and samples as well.
+      One sample is one report, and `send_touch` submits each report on its
+      own. The queue wakes the guest only when a write takes it from empty to
+      non-empty (`darwin/device/input/virtio/virtio_input_device.cpp:249-257`),
+      so the samples taken while the guest drains a report cost no second
+      notification. Its bound is `maximumQueuedEvents = 4096`
+      (`darwin/device/input/virtio/virtio_input_device.cpp:19`), and one
+      `InputEvent` is 8 bytes (`darwin/device/input/virtio/protocol.hpp:140-147`),
+      far above one frame of 240 Hz sampling, and merging samples would drop
+      the pressure and position readings A2 and C2 exist to carry.
       Verify: `xcodebuild test -project Andarium/Andarium.xcodeproj
       -scheme Andarium -destination 'platform=iOS Simulator,name=<simulator>'
       -only-testing:AndariumTests/MultitouchTests`, and the same command with
