@@ -37,7 +37,10 @@ The order:
 
 - `A1` before `A2` and `A3`.
 - `A2`, `A3` before `A4` and `B2`.
-- `B1` before `B2`, and `B2` before every item of group `C`.
+- `B1` before `B2`, and `B2` before every item of group `C`. `B1` and `B3`
+  land in one change: both add a field to the same table and share the bump
+  to version 58, so a tree carrying one without the other has no version of
+  its own.
 - `A5` before `A6`, and `A6` before `B3` and `C3`: the device report and its
   runtime entry point exist before the host sends one.
 - `B3` before `C3`, and `C3` needs `B2`'s loader forwarder for the same
@@ -66,8 +69,9 @@ values become tool, pressure and the existing position.
       pressed contact carries `ABS_MT_PRESSURE`. A pen's pressure is clamped to
       at least one, because Android reads a pressure of zero as a hovering
       pointer (`MultiTouchInputMapper.cpp:132-134`) and would not deliver the
-      contact at all. A lift and a cancel carry no pressure event, so a cancel
-      stays twelve events. A finger press of a new contact grows from nine to
+      contact at all. A lift and a cancel carry no pressure event: neither
+      path gains one, so a cancel stays at the event count it has today. A
+      finger press of a new contact grows from nine to
       ten with the pressure event, and a lift at a new point grows from
       thirteen to fourteen: its first sub-report is a press report and carries
       the event too. A pen press reports ten events, the same as a finger's,
@@ -84,7 +88,7 @@ values become tool, pressure and the existing position.
 - [ ] A3. `darwin/device/input/virtio/virtio_input_device.cpp` advertises the
       axis: `touchscreenEventBits` sets `absoluteMtPressure` in the `EV_ABS`
       bitmap (`:635-648`), and the touchscreen branch of `configAbsoluteInfo`
-      answers its range (`:788-812`). Every press and every move of a finger
+      answers its range (`:788-808`). Every press and every move of a finger
       reports the maximum, for the reason A2 gives.
       `darwin/device/input/README.md` states the pen in the touchscreen row and
       the pressure axis beside the contact axes, and keeps the rule that a
@@ -98,15 +102,15 @@ values become tool, pressure and the existing position.
       sequence, so the guest probe builds a device with the pressure axis and
       replays the reports. `tests/integration/input/touch_cancel_probe.py`
       keeps its assertions unchanged: it sets one `UI_ABS_SETUP` per axis the
-      device description lists (`:108-118`), and its tool-type check (`:277`)
+      device description lists (`:108-117`), and its tool-type check (`:277`)
       still reads `0..MT_TOOL_PALM`.
       Verify: `ctest --test-dir .build/presets/macos-integration
       -R '^guest-touch-cancel$' --output-on-failure`.
 
 - [ ] A5. `darwin/device/input/virtio/protocol.hpp` gains `buttonStylus =
       0x14b` and `buttonStylus2 = 0x14c` beside `buttonTouch` (`:55`), and
-      gains `toolTypePen` where `toolTypeFinger` and `toolTypePalm` sit
-      (`:51-52`) if A1 has not added it. The comment above the two buttons
+      gains no second pen tool type: A1 already adds `toolTypePen`. The
+      comment above the two buttons
       states that a stylus button is a key edge and not a contact, and that
       `buttonStylus2` is the only code a pen's own gesture reaches the guest
       through. `touchscreenEventBits` (`virtio_input_device.cpp:635-648`) sets
@@ -155,7 +159,7 @@ the one aggregate initializer that fills the published table
       `kernarium_runtime_send_stylus_function`, appends `send_stylus` to
       `kernarium_runtime_api` (`:1503-1564`), sets
       `KERNARIUM_RUNTIME_API_VERSION` to `58`, and records the change in the
-      version comment (`:8-18`). `KERNARIUM_RUNTIME_STYLUS_PRESSURE_MAXIMUM`
+      version comment (`:8-16`). `KERNARIUM_RUNTIME_STYLUS_PRESSURE_MAXIMUM`
       joins the touch constants beside `KERNARIUM_RUNTIME_TOUCH_MAXIMUM`
       (`:52-55`). The declaration states that pressure is the pen's value on
       that range and at least one, that a slot is the same slot `send_touch`
@@ -164,7 +168,7 @@ the one aggregate initializer that fills the published table
       -R '^kernarium-loader-api-table$' --output-on-failure`.
 
 - [ ] B2. `Kernarium/Runtime/KernariumRuntime.mm` implements the entry point
-      beside `runtimeSendTouch` (`:3127-3141`), pairs the range with the
+      beside `runtimeSendTouch` (`:3127-3138`), pairs the range with the
       device's by `static_assert` beside the existing touch ones
       (`:3108-3114`), and sets `.send_stylus` in the aggregate initializer
       (`:3858-3911`) without which the loader refuses the whole table.
@@ -183,7 +187,7 @@ the one aggregate initializer that fills the published table
       `kernarium_runtime_send_stylus_button_function`, taking a slot, a button
       code and a pressed flag, and appends `send_stylus_button` to
       `kernarium_runtime_api` (`:1503-1564`) beside `cancel_touch` (`:1530`).
-      It shares B1's bump to `58`: the version comment (`:8-18`) names both
+      It shares B1's bump to `58`: the version comment (`:8-16`) names both
       entries, because a table with one of them and not the other has no
       version of its own. The button code is the `BTN_STYLUS` or `BTN_STYLUS2`
       value the device header states, and `KERNARIUM_RUNTIME_STYLUS_SECONDARY`
@@ -214,7 +218,7 @@ reads a `UITouch`.
       contact. `GuestTouchEvent` (`:129-141`) carries the tool and the
       pressure, `GuestTouchGeometry.touchEvent(at:pressed:)` (`:269-286`) takes
       them as parameters, and `GuestTouchPath` (`:357`) keeps the last sample
-      so that the release and the cancel it synthesizes (`:473-480`,
+      so that the release and the cancel it synthesizes (`:471-485`,
       `:498-508`) repeat the contact's own tool. The movement entry points take
       samples rather than bare points, so a coalesced sample carries its own
       force; `GuestTouchSamples.ordered` (`:216-224`) orders samples. Every
@@ -230,7 +234,7 @@ reads a `UITouch`.
       (`MultitouchTests.swift:34-35`), so they state the new sample explicitly.
 
 - [ ] C2. `GuestHost/Sources/GuestDisplay.swift` reads the tool: `touchesBegan`
-      (`:390-405`) and `touchesMoved` (`:408-424`) take `touch.type == .pencil`
+      (`:390-406`) and `touchesMoved` (`:408-425`) take `touch.type == .pencil`
       and `force / maximumPossibleForce` as the sample, and `sendTouchEvents`
       (`:512-527`) calls the stylus entry point for a pen contact and
       `kernarium_runtime_loader_send_touch` for a finger. A device or a
@@ -258,7 +262,9 @@ reads a `UITouch`.
       has no active pointer for Android's `dispatchButtonPress` to name, and
       the call is dropped. The view keeps the pen's slot only for the contact
       it has already reported and does not synthesize a position; a tap with
-      no pen contact down sends nothing.
+      no pen contact down sends nothing, and the person sees no response
+      until the Hover support this plan excludes makes a lifted pen a contact
+      Android can attach a button edge to.
       The two calls are separate events, as A6 requires.
       `UIPencilInteraction.preferredTapAction` is the person's system-wide
       choice for what a double tap does, and the view honours it: `.ignore`

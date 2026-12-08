@@ -77,8 +77,11 @@ The four components above are one Rust program, `hvf-vmm`. The device layer
 stays C++, and the two meet at the standard vhost-user protocol over a Unix
 socket, never at a shared C++ type. The C symbols that cross that seam are
 the four `darwin_uml_net_*` imports and the exported `uml_hvf_vmm_*` entry
-points. All are `extern "C"` declarations in a header, not C++ types, and
-`vmm-ffi` is the crate that holds them. The listening transport's call into
+points. All are `extern "C"` declarations in a header, not C++ types.
+`net-sys` holds the four imports and `vmm-ffi` holds the exported entry
+points, which keeps one dependency direction per crate: `vmm` depends on
+`hvf-sys` and `net-sys`, and `vmm-ffi` depends on `vmm`. The listening
+transport's call into
 `VhostUserServer::runConnected` is not one of them: that is a C++ member
 function, and the listener that calls it is C++ that joins the same archive.
 
@@ -87,13 +90,13 @@ and the guest's vhost-user front-end. Two crates provide the data structures:
 [`vm-fdt`](https://github.com/rust-vmm/vm-fdt) for the device tree and
 [`vm-memory`](https://github.com/rust-vmm/vm-memory) for guest RAM. The
 vhost-user message layer is this project's own, because
-[`vhost 0.18.1`](https://github.com/rust-vmm/vhost) cannot compile for a
-Darwin target: its `src/backend.rs` and `src/vhost_user/frontend.rs` name
-`vmm_sys_util::eventfd` unconditionally, and `vmm-sys-util 0.15.0` compiles
-that module for Linux and Android only. Descriptor passing comes from
-`vmm_sys_util::sock_ctrl_msg`, which does carry a Darwin branch. The
-`Hypervisor.framework` bindings are this project's own; the iOS framework is
-the hand-decompiled one, not the macOS dylib.
+[`vhost 0.18.1`](https://github.com/rust-vmm/vhost) depends unconditionally
+on a Linux-only `EventFd` and therefore cannot compile for a Darwin target;
+[`HVF_PLAN.md`](HVF_PLAN.md#c-rust-workspace-and-its-checks) names the
+lines. Descriptor passing comes from `vmm_sys_util::sock_ctrl_msg`, which
+does carry a Darwin branch. The `Hypervisor.framework` bindings are this
+project's own; the iOS framework is the hand-decompiled one, not the macOS
+dylib.
 
 The guest kernel is a standard `arch/arm64` kernel built from an upstream tag
 with no patch of this project's applied. `kernel/hvf-6.18/` carries an empty
@@ -103,15 +106,17 @@ the accepted artifact. The build runs on a Linux host that cross-compiles for
 for a macOS host and are not used. The line is `6.18`, the same line the UML
 mode builds, so one release series covers both artifacts.
 
-Two crates hold `unsafe`, and each owns one boundary. `hvf-sys` owns the
-`hv_*` declarations and exposes safe `Vm`, `Vcpu` and `VcpuExit` types over
-them. `vmm-ffi` owns the C symbols the VMM calls or exports:
-`darwin_uml_net_open`, `darwin_uml_net_irq_fd`, `darwin_uml_net_read`,
-`darwin_uml_net_write`, and the `uml_hvf_vmm_*` entry points. `vmm` and
+Three crates hold `unsafe`, and each owns one boundary. `hvf-sys`
+owns the `hv_*` declarations and exposes safe `Vm`, `Vcpu` and `VcpuExit`
+types over them. `net-sys` owns the `darwin_uml_net_open`,
+`darwin_uml_net_irq_fd`, `darwin_uml_net_read` and `darwin_uml_net_write`
+imports. `vmm-ffi` owns the exported `uml_hvf_vmm_*` entry points. `vmm` and
 `vmm-cli` declare `#![forbid(unsafe_code)]` and reach those symbols through
-the safe wrappers the two crates expose. Guest RAM is mapped through
-`vm_memory::MmapRegion::from_range` and `GuestMemoryMmap::from_ranges`, both
-safe functions. `cargo clippy -- -D clippy::undocumented_unsafe_blocks`
+the safe wrappers the crates expose. Guest RAM is allocated with
+`GuestMemoryMmap::from_ranges`, a safe function that builds each region
+through `MmapRegionBuilder::new`; `MmapRegion::from_range` exists only under
+the `xen` feature and is not used. `cargo clippy -- -D
+clippy::undocumented_unsafe_blocks`
 requires a `// SAFETY:` line above every remaining `unsafe` block.
 
 The device servers are unchanged. `VhostUserServer::runConnected` already
@@ -121,7 +126,9 @@ holds no `VhostUserDevice` and no `uml::` type.
 
 Build and layout, as the target contract (HVF_PLAN groups A to C produce it):
 
-- The workspace is `darwin/vmm/`, one Cargo workspace. Its archive product is
+- The workspace is `darwin/vmm/`, one Cargo workspace whose crates keep the
+  edges `vmm -> hvf-sys`, `vmm -> net-sys` and `vmm-ffi -> vmm`. Its archive
+  product is
   a static library merged into the emulator archive as carried objects, the
   way `darwin/emulator/CMakeLists.txt` already carries `uml_memory_heap`.
   `scripts/build-xcframework.sh` builds it for `macos`, `ios` and
@@ -130,8 +137,9 @@ Build and layout, as the target contract (HVF_PLAN groups A to C produce it):
   `check-hvf` tests run.
 - The library exports a C ABI declared in `darwin/vmm/include/uml_hvf_vmm.h`
   under a `uml_hvf_vmm_` prefix. `scripts/check-public-api.py` checks that
-  ABI once A7 extends it: today `:29` holds one `OWNED_PREFIX`, `:135`
-  prefixes every declared name with one `_`, and `:149` takes one `--headers`
+  ABI once A7 extends it: today `:29` holds one `OWNED_PREFIX`, `:133` selects
+  which `nm` lines count as definitions by that one prefix, `:135` prefixes
+  every declared name with one `_`, and `:149` takes one `--headers`
   directory, so A7 replaces the constant with a prefix table keyed by header
   directory and makes the option repeatable.
 - The Rust workspace is covered by `cargo fmt --check`, `cargo clippy
