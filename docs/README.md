@@ -6,6 +6,9 @@ investigation date.
 | Topic | Owner |
 | --- | --- |
 | Architecture, dependency direction, runtime boundaries | [`architecture.md`](architecture.md) |
+| The two guest runtimes, what each keeps, and the constraints that decide which one a device runs | [`MISSION.md`](MISSION.md) |
+| The work the HVF mode needs, grouped and checkable | [`HVF_PLAN.md`](HVF_PLAN.md) |
+| The work an Apple Pencil needs, grouped and checkable | [`INPUT_PLAN.md`](INPUT_PLAN.md) |
 | Build, test, guest, sanitizer, and package entry points | [`testing.md`](testing.md) |
 | Apple graphics support and limits | [`graphics.md`](graphics.md) |
 | Virtio sound: playback pacing, the null output, capture and the microphone | [`../darwin/device/audio/README.md`](../darwin/device/audio/README.md) |
