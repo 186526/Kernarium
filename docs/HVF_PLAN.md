@@ -14,8 +14,8 @@ reader needs the material. What must happen first is the dependency list:
 - `C1` before `D1`, which calls the bindings.
 - `B1`, `B2` before the first item whose `Verify:` names `hvf-vmm`, because a
   test cannot run before its preset exists. `B3` and `B4` land with the first
-  test they cover, and `B5` lands with `C1`. `I1` precedes `B1`, because the
-  preset names the `hvf-6.18` product I1 adds.
+  test they cover, and `B5` lands with `C1`. `B1` configures once `I1` has
+  named the `hvf-6.18` product and `I4` has accepted its artifact.
 - `D1` before every `check-hvf` test of groups `E`, `F`, `G` and `J`.
 - `I1` before `I2`, and `I2` before `I3` and `I4`.
 - `I5` before `C1`'s build runs offline, and `I6` before `C3`'s checker
@@ -164,9 +164,8 @@ macOS host, and these tests need a device that answers `hv_vm_create`.
       `darwin/CMakeLists.txt:36-47`. The integration switch is required
       because the tests of groups `E` to `G` and `J` boot a kernel
       (`CMakePresets.json:23` sets it to false in `macos-unit`).
-      `UML_KERNEL_PRODUCT` names the new family I1 adds, and the kernel
-      artifact it selects must exist before this preset configures, so
-      `I1` precedes `B1`.
+      `UML_KERNEL_PRODUCT` names the new family I1 adds, and the artifact it
+      selects is the one I4 accepts, so `B1` configures after both land.
       Verify: `cmake --preset macos-hvf` configures with a staged
       `rootfs.erofs` and an accepted `hvf-6.18` artifact, and
       `ctest --preset hvf-vmm -N` lists the tests.
@@ -702,8 +701,8 @@ Two build conditions make the zero-patch claim true rather than nominal.
       plan consumes the artifact through `kernel/CMakeLists.txt` for the VMM
       binary only.
       Verify: `ctest --test-dir .build/presets/macos-tooling -R
-      '^kernel-artifact-contract$' --output-on-failure`, then
-      `cmake --preset macos-hvf` resolves
+      '^kernel-artifact-contract$' --output-on-failure`, then a configure
+      with `-DUML_KERNEL_PRODUCT=hvf-6.18` resolves
       `UML_HVF_618_KERNEL_ARTIFACT_DIR`.
 
 - [ ] I5. The VMM's dependencies enter the tree two ways, one per source kind.
