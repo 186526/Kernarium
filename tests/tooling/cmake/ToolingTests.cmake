@@ -196,6 +196,7 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/cmake/test_check_public_api.py
         --checker ${PROJECT_SOURCE_DIR}/scripts/check-public-api.py
         --headers ${PROJECT_SOURCE_DIR}/darwin/api/include/uml
+        --hvf-headers ${PROJECT_SOURCE_DIR}/darwin/vmm/include
     LABELS audit;package
     TIMEOUT 60)
 
