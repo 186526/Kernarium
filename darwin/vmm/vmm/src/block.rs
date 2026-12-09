@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The virtio-blk front end: one raw image per device.
+//! The virtio-blk front end: one device over one or more raw images.
 //!
-//! The guest reads its own partition table, so the device serves the image
-//! byte for byte and parses nothing. A request's I/O and its `fsync` run on the
+//! The device presents its images back to back in configuration order, so a
+//! request addresses one flat extent and the guest reads its own partition
+//! table, which the device parses no part of. An image configured read-only
+//! refuses a write into its range. A request's I/O and its `fsync` run on the
 //! queue's worker thread, and the vCPU thread returns from the exit that
 //! queued the request without waiting for either.
 
@@ -16,7 +18,8 @@ use std::time::{Duration, Instant};
 
 use hvf_sys::file::{File, RecordedCall};
 use vm_memory::{
-    GuestAddress, GuestMemoryBackend, GuestMemoryMmap, ReadVolatile, VolatileSlice, WriteVolatile,
+    Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap, ReadVolatile, VolatileSlice,
+    WriteVolatile,
 };
 
 use crate::{Error, Result};
@@ -62,6 +65,24 @@ pub struct Image {
     pub path: PathBuf,
     /// Whether the guest may write it.
     pub read_only: bool,
+}
+
+/// The configuration space a virtio-blk driver reads before it sends a request.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Config {
+    /// The device's size in 512-byte sectors, which `virtio_blk_config`
+    /// reports first.
+    pub capacity: u64,
+}
+
+impl Config {
+    /// The bytes the configuration space occupies.
+    pub const SIZE: usize = 8;
+
+    /// The bytes the guest reads.
+    pub fn encode(self) -> [u8; Self::SIZE] {
+        self.capacity.to_le_bytes()
+    }
 }
 
 /// What a request's header word names.
@@ -267,11 +288,18 @@ pub struct Completion {
     pub flushed: bool,
 }
 
-/// One image opened for serving.
+/// One image opened for serving, with the span it occupies in the device's
+/// address space.
 #[derive(Debug)]
 struct Backing {
     file: File,
+    /// The `fcntl` calls the wrapper recorded while opening it.
+    calls: Vec<RecordedCall>,
     read_only: bool,
+    /// The first byte of this image in the device's flat extent.
+    start: u64,
+    /// The bytes this image contributes.
+    length: u64,
 }
 
 impl Backing {
@@ -281,34 +309,145 @@ impl Backing {
         } else {
             File::open_read_write(&image.path)?
         };
+        let length = file.as_file().metadata()?.len();
         Ok(Backing {
+            calls: file.recorded_calls().to_vec(),
             file,
             read_only: image.read_only,
+            start: 0,
+            length,
         })
     }
 
-    /// Fills `slice` from `offset`.
+    /// The image's last byte in the device's flat extent.
+    fn end(&self) -> u64 {
+        self.start + self.length
+    }
+
+    /// Fills `slice` from the device offset `offset`.
     fn read_into(&mut self, offset: u64, slice: &mut VolatileSlice<'_>) -> Result<()> {
+        let length = u64::try_from(slice.len()).map_err(|_| guest("the buffer is too long"))?;
+        if offset < self.start || offset.saturating_add(length) > self.end() {
+            return Err(guest("the read crosses the image's end"));
+        }
         let file = self.file.as_file_mut();
-        file.seek(SeekFrom::Start(offset))?;
+        file.seek(SeekFrom::Start(offset - self.start))?;
         file.read_exact_volatile(slice).map_err(volatile_error)
     }
 
-    /// Writes `slice` at `offset`.
+    /// Writes `slice` at the device offset `offset`.
     fn write_from(&mut self, offset: u64, slice: &VolatileSlice<'_>) -> Result<()> {
         if self.read_only {
-            return Err(Error::InvalidConfiguration(
-                "the image is configured read-only".to_string(),
-            ));
+            return Err(guest("the image is configured read-only"));
+        }
+        let length = u64::try_from(slice.len()).map_err(|_| guest("the buffer is too long"))?;
+        if offset < self.start || offset.saturating_add(length) > self.end() {
+            return Err(guest("the write crosses the image's end"));
         }
         let file = self.file.as_file_mut();
-        file.seek(SeekFrom::Start(offset))?;
+        file.seek(SeekFrom::Start(offset - self.start))?;
         file.write_all_volatile(slice).map_err(volatile_error)
     }
 
     /// Flushes the image to the medium.
     fn flush(&mut self) -> Result<()> {
         Ok(self.file.as_file().sync_all()?)
+    }
+}
+
+/// A device's images, presented as one flat extent in configuration order.
+#[derive(Debug)]
+struct BackingSet {
+    images: Vec<Backing>,
+    /// The bytes every image contributes together.
+    length: u64,
+}
+
+impl BackingSet {
+    fn open(images: &[Image]) -> Result<Self> {
+        if images.is_empty() {
+            return Err(guest("the device has no image"));
+        }
+        let mut opened = Vec::with_capacity(images.len());
+        let mut start = 0_u64;
+        for image in images {
+            let mut backing = Backing::open(image)?;
+            backing.start = start;
+            start = start
+                .checked_add(backing.length)
+                .ok_or_else(|| guest("the images are longer than the address space"))?;
+            opened.push(backing);
+        }
+        Ok(BackingSet {
+            images: opened,
+            length: start,
+        })
+    }
+
+    /// The device's size in 512-byte sectors.
+    fn capacity(&self) -> u64 {
+        self.length / SECTOR_SIZE
+    }
+
+    /// The images the byte range `offset` for `length` bytes reaches, in order,
+    /// with the device offset and the count each of them covers.
+    fn parts(&self, offset: u64, length: usize) -> Result<Vec<(usize, u64, usize)>> {
+        let end = offset
+            .checked_add(u64::try_from(length).map_err(|_| guest("the buffer is too long"))?)
+            .ok_or_else(|| guest("the request is past the last image"))?;
+        if end > self.length {
+            return Err(guest("the request is past the last image"));
+        }
+        let mut parts = Vec::new();
+        let mut cursor = offset;
+        while cursor < end {
+            let index = self
+                .images
+                .iter()
+                .position(|image| cursor >= image.start && cursor < image.end())
+                .ok_or_else(|| guest("the request is past the last image"))?;
+            let count = usize::try_from((self.images[index].end() - cursor).min(end - cursor))
+                .map_err(|_| guest("the buffer is too long"))?;
+            parts.push((index, cursor, count));
+            cursor += u64::try_from(count).unwrap_or(0);
+        }
+        Ok(parts)
+    }
+
+    /// Reads `slice` from `offset`, in every image the read reaches.
+    fn read_into(&mut self, offset: u64, slice: &mut VolatileSlice<'_>) -> Result<()> {
+        let parts = self.parts(offset, slice.len())?;
+        let mut position = 0_usize;
+        for (index, at, count) in parts {
+            let mut part = slice
+                .subslice(position, count)
+                .map_err(|error| guest(&format!("the read: {error}")))?;
+            self.images[index].read_into(at, &mut part)?;
+            position += count;
+        }
+        Ok(())
+    }
+
+    /// Writes `slice` at `offset`, in every image the write reaches.
+    fn write_from(&mut self, offset: u64, slice: &VolatileSlice<'_>) -> Result<()> {
+        let parts = self.parts(offset, slice.len())?;
+        let mut position = 0_usize;
+        for (index, at, count) in parts {
+            let part = slice
+                .subslice(position, count)
+                .map_err(|error| guest(&format!("the write: {error}")))?;
+            self.images[index].write_from(at, &part)?;
+            position += count;
+        }
+        Ok(())
+    }
+
+    /// Flushes every image to the medium.
+    fn flush(&mut self) -> Result<()> {
+        for image in &mut self.images {
+            image.flush()?;
+        }
+        Ok(())
     }
 }
 
@@ -361,8 +500,13 @@ impl From<Error> for Failure {
 
 /// Serves every chain the available ring published since the last readiness,
 /// then advances the used ring once.
+///
+/// A chain the device cannot parse is completed with a failure status rather
+/// than ending the batch, so a malformed chain never costs the chains queued
+/// beside it. Only a fault in the ring itself ends the job, and then
+/// `last` is left where the batch began.
 fn serve_job(
-    backing: &mut Backing,
+    backing: &mut BackingSet,
     serial: &[u8],
     memory: &GuestMemoryMmap<()>,
     layout: QueueLayout,
@@ -371,63 +515,123 @@ fn serve_job(
     if layout.size == 0 {
         return Err(guest("the queue has no descriptors"));
     }
-    let published = read_u16(memory, layout.available_index())?;
+    let published = load_u16(memory, layout.available_index(), Ordering::Acquire)?;
+    let batch_start = *last;
     let mut served = Vec::new();
     let mut flushed = false;
     while *last != published {
         let address = layout.available_ring() + u64::from(*last % layout.size) * 2;
-        let head = read_u16(memory, address)?;
-        let entry = serve_chain(backing, serial, memory, layout, head)?;
+        let head = match load_u16(memory, address, Ordering::Acquire) {
+            Ok(head) => head,
+            Err(error) => {
+                *last = batch_start;
+                return Err(error);
+            }
+        };
+        let entry = serve_chain(backing, serial, memory, layout, head);
         flushed |= entry.flushed;
         served.push(entry.served);
         *last = last.wrapping_add(1);
     }
     let entries: Vec<Used> = served.iter().map(Served::used).collect();
-    publish_used(memory, layout, &entries)?;
+    if let Err(error) = publish_used(memory, layout, &entries) {
+        *last = batch_start;
+        return Err(error);
+    }
     Ok(ServedJob { served, flushed })
 }
 
 /// Serves one descriptor chain.
+///
+/// The result is always a completion: a chain whose descriptors cannot be
+/// parsed, whose buffers lie outside guest memory, or whose status buffer is
+/// unwritable is answered with the failure status its placement allows. Only
+/// a chain that leaves no status buffer at all reports the failure without a
+/// status byte, and still gets its used-ring entry.
 fn serve_chain(
-    backing: &mut Backing,
+    backing: &mut BackingSet,
     serial: &[u8],
     memory: &GuestMemoryMmap<()>,
     layout: QueueLayout,
     head: u16,
-) -> Result<ChainEntry> {
-    let descriptors = chain(memory, layout, head)?;
-    let header = header_of(memory, descriptors[0])?;
-    let data = descriptors
-        .get(1..descriptors.len().saturating_sub(1))
-        .ok_or_else(|| guest("the chain carries no data descriptor"))?;
-    let status = buffer(
-        memory,
-        descriptors
-            .last()
-            .ok_or_else(|| guest("the chain is empty"))?,
-    )?;
-
-    let answer = answer(backing, serial, memory, header, data);
+) -> ChainEntry {
+    let (header, data, status) = match prepare(memory, layout, head) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            log::warn!("virtio-blk: {error}");
+            return unpreparable(memory, layout, head);
+        }
+    };
+    let answer = answer(backing, serial, memory, header, &data);
     let (written, status_byte, flushed) = match answer {
         Ok(answer) => (answer.written, STATUS_OK, answer.flushed),
         Err(Failure::Unsupported) => (0, STATUS_UNSUPPORTED, false),
-        Err(Failure::Io) => (0, STATUS_IO_ERROR, false),
-        Err(Failure::Guest) => return Err(guest("the chain does not describe a request")),
+        Err(Failure::Io | Failure::Guest) => (0, STATUS_IO_ERROR, false),
     };
     status.copy_from(&[status_byte]);
-    Ok(ChainEntry {
+    ChainEntry {
         served: Served {
             head,
             written: written.saturating_add(1),
             status: status_byte,
         },
         flushed,
-    })
+    }
+}
+
+/// The chain's request header, its data descriptors, and the buffer its status
+/// byte goes in, or the fault that leaves it without one.
+fn prepare(
+    memory: &GuestMemoryMmap<()>,
+    layout: QueueLayout,
+    head: u16,
+) -> Result<(RequestHeader, Vec<Descriptor>, VolatileSlice<'_>)> {
+    let descriptors = chain(memory, layout, head)?;
+    if descriptors.len() < 2 {
+        return Err(guest("the chain carries no status buffer"));
+    }
+    let header = header_of(memory, descriptors[0])?;
+    let status = buffer(
+        memory,
+        descriptors.last().expect("at least two descriptors"),
+    )?;
+    let data = descriptors[1..descriptors.len() - 1].to_vec();
+    Ok((header, data, status))
+}
+
+/// The completion a chain that describes no request still gets: its status
+/// byte carries a failure, or nothing does when the chain names no buffer that
+/// could hold one.
+fn unpreparable(memory: &GuestMemoryMmap<()>, layout: QueueLayout, head: u16) -> ChainEntry {
+    let status_byte = STATUS_IO_ERROR;
+    if let Some(status) = status_buffer(memory, layout, head) {
+        status.copy_from(&[status_byte]);
+    }
+    ChainEntry {
+        served: Served {
+            head,
+            written: 0,
+            status: status_byte,
+        },
+        flushed: false,
+    }
+}
+
+/// The buffer the chain's last descriptor names, when it names one the device
+/// can write.
+fn status_buffer(
+    memory: &GuestMemoryMmap<()>,
+    layout: QueueLayout,
+    head: u16,
+) -> Option<VolatileSlice<'_>> {
+    let descriptors = chain(memory, layout, head).ok()?;
+    let last = descriptors.last()?;
+    buffer(memory, last).ok()
 }
 
 /// Answers one request in the chain's data descriptors.
 fn answer(
-    backing: &mut Backing,
+    backing: &mut BackingSet,
     serial: &[u8],
     memory: &GuestMemoryMmap<()>,
     header: RequestHeader,
@@ -446,7 +650,7 @@ fn answer(
 }
 
 fn read_image(
-    backing: &mut Backing,
+    backing: &mut BackingSet,
     memory: &GuestMemoryMmap<()>,
     data: &[Descriptor],
     mut offset: u64,
@@ -465,7 +669,7 @@ fn read_image(
 }
 
 fn write_image(
-    backing: &mut Backing,
+    backing: &mut BackingSet,
     memory: &GuestMemoryMmap<()>,
     data: &[Descriptor],
     mut offset: u64,
@@ -475,9 +679,6 @@ fn write_image(
             return Err(Failure::Guest);
         }
         let slice = buffer(memory, descriptor).map_err(|_| Failure::Guest)?;
-        if backing.read_only {
-            return Err(Failure::Io);
-        }
         let length = u32::try_from(slice.len()).map_err(|_| Failure::Guest)?;
         backing.write_from(offset, &slice).map_err(Failure::from)?;
         offset = offset.saturating_add(u64::from(length));
@@ -485,7 +686,7 @@ fn write_image(
     Ok(Answer::writing(0))
 }
 
-fn flush_image(backing: &mut Backing) -> std::result::Result<Answer, Failure> {
+fn flush_image(backing: &mut BackingSet) -> std::result::Result<Answer, Failure> {
     backing.flush().map_err(Failure::from)?;
     Ok(Answer {
         written: 0,
@@ -560,6 +761,10 @@ fn buffer<'a>(
 }
 
 /// Appends the entries to the used ring and advances its index once.
+///
+/// The entries are plain stores, so the index is published with a release
+/// store: the guest driver reads that index to learn a slot is valid, and the
+/// release keeps its slot writes ahead of it.
 pub(crate) fn publish_used(
     memory: &GuestMemoryMmap<()>,
     layout: QueueLayout,
@@ -571,7 +776,7 @@ pub(crate) fn publish_used(
     if layout.size == 0 {
         return Err(guest("the queue has no descriptors"));
     }
-    let mut used = read_u16(memory, layout.used_index())?;
+    let mut used = load_u16(memory, layout.used_index(), Ordering::Acquire)?;
     for entry in entries {
         let address = layout.used_ring() + u64::from(used % layout.size) * 8;
         let mut slot = [0_u8; 8];
@@ -580,13 +785,27 @@ pub(crate) fn publish_used(
         write_bytes(memory, address, &slot)?;
         used = used.wrapping_add(1);
     }
-    write_bytes(memory, layout.used_index(), &used.to_le_bytes())
+    store_u16(memory, layout.used_index(), used, Ordering::Release)
 }
 
-fn read_u16(memory: &GuestMemoryMmap<()>, address: u64) -> Result<u16> {
-    let mut bytes = [0_u8; 2];
-    read_bytes(memory, address, &mut bytes)?;
-    Ok(u16::from_le_bytes(bytes))
+/// A 16-bit ring field the guest has published, read so the guest's writes
+/// ahead of it are visible.
+fn load_u16(memory: &GuestMemoryMmap<()>, address: u64, order: Ordering) -> Result<u16> {
+    memory
+        .load::<u16>(GuestAddress(address), order)
+        .map_err(|error| guest(&format!("the ring: {error}")))
+}
+
+/// A 16-bit ring field the device publishes, stored with `order`.
+fn store_u16(
+    memory: &GuestMemoryMmap<()>,
+    address: u64,
+    value: u16,
+    order: Ordering,
+) -> Result<()> {
+    memory
+        .store::<u16>(value, GuestAddress(address), order)
+        .map_err(|error| guest(&format!("the ring: {error}")))
 }
 
 fn read_bytes(memory: &GuestMemoryMmap<()>, address: u64, bytes: &mut [u8]) -> Result<()> {
@@ -623,45 +842,73 @@ fn serial_of(path: &Path) -> Vec<u8> {
         .collect()
 }
 
-/// One virtio-blk device: one queue over one image.
+/// One virtio-blk device: one queue over the images it was configured with.
 #[derive(Debug)]
 pub struct BlockDevice {
-    image: Image,
+    images: Vec<Image>,
     serial: Vec<u8>,
-    backing: Option<Backing>,
+    config: Config,
+    recorded: Vec<Vec<RecordedCall>>,
+    backing: Option<BackingSet>,
     queue: Option<BlockQueue>,
 }
 
 impl BlockDevice {
-    /// A device over the configured image, opened with `F_NOCACHE`.
-    pub fn new(image: Image) -> Result<Self> {
+    /// A device over the configured images, each opened with `F_NOCACHE`.
+    ///
+    /// The images keep their configuration order. A guest that negotiated
+    /// [`FEATURE_READ_ONLY`] may read all of them; every other guest may write
+    /// the writable ones. The device only advertises that bit when no image is
+    /// writable, because the bit describes the device and a mixed device that
+    /// set it would tell the guest to refuse its own writable image.
+    pub fn new(images: Vec<Image>) -> Result<Self> {
+        let backing = BackingSet::open(&images)?;
+        let config = Config {
+            capacity: backing.capacity(),
+        };
+        let recorded = backing
+            .images
+            .iter()
+            .map(|image| image.calls.clone())
+            .collect();
+        let serial = images
+            .first()
+            .map(|image| serial_of(&image.path))
+            .unwrap_or_default();
         Ok(BlockDevice {
-            serial: serial_of(&image.path),
-            backing: Some(Backing::open(&image)?),
-            image,
+            images,
+            serial,
+            config,
+            recorded,
+            backing: Some(backing),
             queue: None,
         })
     }
 
-    /// The image this device serves.
-    pub fn image(&self) -> &Image {
-        &self.image
+    /// The images this device serves, in configuration order.
+    pub fn images(&self) -> &[Image] {
+        &self.images
+    }
+
+    /// The configuration space the guest reads, which carries the device's
+    /// capacity in 512-byte sectors.
+    pub fn config(&self) -> Config {
+        self.config
     }
 
     /// The feature bits this device offers.
     pub fn features(&self) -> u64 {
-        features(std::slice::from_ref(&self.image))
+        features(&self.images)
     }
 
-    /// The `fcntl` calls the wrapper issued for the image, oldest first, or
-    /// `None` once the queue's worker owns it.
-    pub fn recorded_calls(&self) -> Option<&[RecordedCall]> {
-        self.backing
-            .as_ref()
-            .map(|backing| backing.file.recorded_calls())
+    /// The `fcntl` calls the wrapper issued for each image, oldest first, one
+    /// slice per image in configuration order. The worker keeps its own copy
+    /// once the queue starts, so this stays readable.
+    pub fn recorded_calls(&self) -> &[Vec<RecordedCall>] {
+        &self.recorded
     }
 
-    /// Starts the queue's worker, which takes the image over. The worker
+    /// Starts the queue's worker, which takes the images over. The worker
     /// serves the readinesses the vCPU thread posts and leaves the ring
     /// addresses fixed at `layout`.
     pub fn start_queue(&mut self, layout: QueueLayout) -> Result<()> {
@@ -671,7 +918,7 @@ impl BlockDevice {
         let backing = self
             .backing
             .take()
-            .ok_or_else(|| guest("the queue's worker already owns the image"))?;
+            .ok_or_else(|| guest("the queue's worker already owns the images"))?;
         self.queue = Some(BlockQueue::start(backing, self.serial.clone(), layout)?);
         Ok(())
     }
@@ -682,7 +929,7 @@ impl BlockDevice {
     }
 }
 
-/// The queue's worker thread: it owns the image and serves one readiness per
+/// The queue's worker thread: it owns the images and serves one readiness per
 /// job the vCPU thread posts.
 #[derive(Debug)]
 pub struct BlockQueue {
@@ -694,9 +941,12 @@ pub struct BlockQueue {
 }
 
 impl BlockQueue {
-    fn start(backing: Backing, serial: Vec<u8>, layout: QueueLayout) -> Result<Self> {
+    fn start(backing: BackingSet, serial: Vec<u8>, layout: QueueLayout) -> Result<Self> {
         let (job_sender, job_receiver) = mpsc::channel::<GuestMemoryMmap<()>>();
-        let (completion_sender, completion_receiver) = mpsc::channel::<Completion>();
+        // One completion in flight: a caller that posts a second readiness
+        // before reading the first blocks the worker on its report, never the
+        // queueing thread.
+        let (completion_sender, completion_receiver) = mpsc::sync_channel::<Completion>(1);
         let (thread_sender, thread_receiver) = mpsc::channel::<ThreadId>();
         let flushes = Arc::new(AtomicUsize::new(0));
         let worker_flushes = Arc::clone(&flushes);
@@ -785,6 +1035,11 @@ impl Drop for BlockQueue {
     fn drop(&mut self) {
         let (sender, _) = mpsc::channel();
         let _ = std::mem::replace(&mut self.jobs, sender);
+        // The completion channel is bounded, so a worker blocked on a report
+        // would never see its job channel close. Dropping this side first
+        // makes that send fail, which ends the worker.
+        let (_sender, completions) = mpsc::sync_channel(1);
+        let _ = std::mem::replace(&mut self.completions, completions);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -886,25 +1141,28 @@ mod tests {
         bytes
     }
 
-    /// One chain's header, data buffer and status byte, published at `index`.
-    fn publish_request(
+    /// One chain's header, data buffer and status byte, with its descriptors at
+    /// `descriptor_base` of the table. `status_at` may be moved outside guest
+    /// memory to model a chain the device cannot complete.
+    fn place_chain(
         memory: &GuestMemoryMmap<()>,
         header: RequestHeader,
         data_length: u32,
         device_writes_data: bool,
-        index: u16,
-    ) -> (Vec<Descriptor>, u64, u64) {
+        descriptor_base: u16,
+        buffer_base: u64,
+        status_at: u64,
+    ) -> (u64, u64) {
         let layout = layout();
-        let header_at = 0x10_0000_u64;
+        let header_at = buffer_base;
         let data_at = header_at + 0x1000;
-        let status_at = data_at + 0x1000;
         write_guest(memory, header_at, &header.encode());
         let chain = [
             Descriptor {
                 address: header_at,
                 length: RequestHeader::SIZE as u32,
                 flags: DESCRIPTOR_NEXT,
-                next: 1,
+                next: descriptor_base + 1,
             },
             Descriptor {
                 address: data_at,
@@ -914,7 +1172,7 @@ mod tests {
                 } else {
                     DESCRIPTOR_NEXT
                 },
-                next: 2,
+                next: descriptor_base + 2,
             },
             Descriptor {
                 address: status_at,
@@ -926,15 +1184,54 @@ mod tests {
         for (position, descriptor) in chain.iter().enumerate() {
             write_guest(
                 memory,
-                layout.descriptor + position as u64 * Descriptor::SIZE as u64,
+                layout.descriptor
+                    + u64::from(descriptor_base + position as u16) * Descriptor::SIZE as u64,
                 &descriptor.encode(),
             );
         }
-        let mut available = [0_u8; 6];
-        available[2..4].copy_from_slice(&index.to_le_bytes());
-        available[4..6].copy_from_slice(&0_u16.to_le_bytes());
-        write_guest(memory, layout.driver, &available);
-        (chain.to_vec(), data_at, status_at)
+        (data_at, status_at)
+    }
+
+    /// Appends the chains whose head descriptors `heads` names, in order.
+    fn publish_heads(memory: &GuestMemoryMmap<()>, heads: &[u16]) {
+        let layout = layout();
+        let mut index = [0_u8; 2];
+        memory
+            .get_slice(GuestAddress(layout.driver + 2), 2)
+            .expect("the available index")
+            .copy_to(&mut index);
+        let first = u16::from_le_bytes(index);
+        for (position, head) in heads.iter().enumerate() {
+            let slot = u64::from(first.wrapping_add(position as u16) % layout.size);
+            write_guest(memory, layout.driver + 4 + slot * 2, &head.to_le_bytes());
+        }
+        let published = first.wrapping_add(heads.len() as u16);
+        write_guest(memory, layout.driver + 2, &published.to_le_bytes());
+    }
+
+    /// One chain at the table's start, published alone.
+    fn publish_request(
+        memory: &GuestMemoryMmap<()>,
+        header: RequestHeader,
+        data_length: u32,
+        device_writes_data: bool,
+    ) -> (u64, u64) {
+        let placed = place_chain(
+            memory,
+            header,
+            data_length,
+            device_writes_data,
+            0,
+            0x10_0000,
+            status_of(0x10_0000),
+        );
+        publish_heads(memory, &[0]);
+        placed
+    }
+
+    /// One chain's status byte, `0x2000` past its header buffer.
+    fn status_of(buffer_base: u64) -> u64 {
+        buffer_base + 0x2000
     }
 
     /// The used ring's index and the entries below it.
@@ -967,6 +1264,24 @@ mod tests {
             .remove(0)
     }
 
+    /// Starts the queue and drives one readiness, answering every completion.
+    fn serve_batch(device: &mut BlockDevice, memory: &GuestMemoryMmap<()>) -> Completion {
+        device.start_queue(layout()).expect("the worker starts");
+        let queue = device.queue().expect("the queue");
+        queue.kick(memory.clone()).expect("the readiness is queued");
+        queue
+            .wait_for(1, Duration::from_secs(10))
+            .expect("the worker reports")
+            .remove(0)
+    }
+
+    fn one_image(path: &Path, read_only: bool) -> Vec<Image> {
+        vec![Image {
+            path: path.to_path_buf(),
+            read_only,
+        }]
+    }
+
     #[test]
     fn a_read_request_fills_the_guests_buffers_through_the_used_ring() {
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -975,13 +1290,9 @@ mod tests {
             .collect();
         let path = directory.path().join("root.img");
         std::fs::write(&path, &contents).expect("the image");
-        let mut device = BlockDevice::new(Image {
-            path: path.clone(),
-            read_only: true,
-        })
-        .expect("the device opens");
+        let mut device = BlockDevice::new(one_image(&path, true)).expect("the device opens");
         assert_eq!(
-            device.recorded_calls().expect("the image").first(),
+            device.recorded_calls().first().expect("the image").first(),
             Some(&RecordedCall {
                 command: hvf_sys::file::Command::NoCache,
                 argument: Some(1),
@@ -990,7 +1301,7 @@ mod tests {
         );
 
         let memory = guest_memory();
-        let (_, data_at, status_at) = publish_request(
+        let (data_at, status_at) = publish_request(
             &memory,
             RequestHeader {
                 request_type: RequestType::Read,
@@ -998,7 +1309,6 @@ mod tests {
             },
             512,
             true,
-            1,
         );
         let served = serve_once(&mut device, &memory);
         assert_eq!(served.status, STATUS_OK);
@@ -1016,15 +1326,11 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let path = directory.path().join("data.img");
         std::fs::write(&path, [0_u8; 4096]).expect("the image");
-        let mut device = BlockDevice::new(Image {
-            path: path.clone(),
-            read_only: false,
-        })
-        .expect("the device opens");
+        let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
         let payload: Vec<u8> = (0..512).map(|index| (index % 240) as u8).collect();
 
         let memory = guest_memory();
-        let (_, data_at, status_at) = publish_request(
+        let (data_at, status_at) = publish_request(
             &memory,
             RequestHeader {
                 request_type: RequestType::Write,
@@ -1032,7 +1338,6 @@ mod tests {
             },
             512,
             false,
-            1,
         );
         write_guest(&memory, data_at, &payload);
         let served = serve_once(&mut device, &memory);
@@ -1049,14 +1354,10 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let path = directory.path().join("read-only.img");
         std::fs::write(&path, [0_u8; 4096]).expect("the image");
-        let mut device = BlockDevice::new(Image {
-            path: path.clone(),
-            read_only: true,
-        })
-        .expect("the device opens");
+        let mut device = BlockDevice::new(one_image(&path, true)).expect("the device opens");
 
         let memory = guest_memory();
-        let (_, _, status_at) = publish_request(
+        let (_, status_at) = publish_request(
             &memory,
             RequestHeader {
                 request_type: RequestType::Write,
@@ -1064,7 +1365,6 @@ mod tests {
             },
             512,
             false,
-            1,
         );
         let served = serve_once(&mut device, &memory);
         assert_eq!(served.status, STATUS_IO_ERROR);
@@ -1077,14 +1377,10 @@ mod tests {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let path = directory.path().join("flush.img");
         std::fs::write(&path, [0_u8; 4096]).expect("the image");
-        let mut device = BlockDevice::new(Image {
-            path: path.clone(),
-            read_only: false,
-        })
-        .expect("the device opens");
+        let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
 
         let memory = guest_memory();
-        let (_, _, status_at) = publish_request(
+        let (_, status_at) = publish_request(
             &memory,
             RequestHeader {
                 request_type: RequestType::Flush,
@@ -1092,7 +1388,6 @@ mod tests {
             },
             0,
             false,
-            1,
         );
         let served = serve_once(&mut device, &memory);
         assert_eq!(served.status, STATUS_OK);
@@ -1100,22 +1395,242 @@ mod tests {
         assert_eq!(device.queue().expect("the queue").flush_count(), 1);
     }
 
+    /// A chain whose status buffer lies past guest memory still gets a used
+    /// entry, and the valid write beside it still lands.
+    #[test]
+    fn a_poisoned_chain_does_not_cost_the_valid_chain_queued_beside_it() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("mixed.img");
+        std::fs::write(&path, [0_u8; 4096]).expect("the image");
+        let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
+        let payload: Vec<u8> = (0..512).map(|index| (index % 200) as u8).collect();
+
+        let memory = guest_memory();
+        place_chain(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Write,
+                sector: 0,
+            },
+            512,
+            false,
+            0,
+            0x10_0000,
+            status_of(0x10_0000),
+        );
+        let payload_at = 0x10_1000_u64;
+        write_guest(&memory, payload_at, &payload);
+        place_chain(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Write,
+                sector: 1,
+            },
+            512,
+            false,
+            3,
+            0x20_0000,
+            0x60_0000,
+        );
+        publish_heads(&memory, &[0, 3]);
+
+        let completion = serve_batch(&mut device, &memory);
+        assert_eq!(
+            completion.served,
+            [
+                Served {
+                    head: 0,
+                    written: 1,
+                    status: STATUS_OK,
+                },
+                Served {
+                    head: 3,
+                    written: 0,
+                    status: STATUS_IO_ERROR,
+                },
+            ],
+            "both chains complete, the poisoned one with a failure status"
+        );
+        assert_eq!(
+            &std::fs::read(&path).expect("the image")[..512],
+            &payload,
+            "the valid write reaches the image"
+        );
+        assert_eq!(used_entries(&memory), [(0, 1), (3, 0)]);
+    }
+
+    /// Two images share one extent: the read-only image's sectors are readable
+    /// and refuse a write, and the writable image's sectors both read and write.
+    #[test]
+    fn two_images_share_one_extent_and_the_read_only_one_refuses_writes() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let read_only_path = directory.path().join("root.img");
+        let writable_path = directory.path().join("data.img");
+        std::fs::write(&read_only_path, [0x11_u8; 2048]).expect("the read-only image");
+        std::fs::write(&writable_path, [0_u8; 2048]).expect("the writable image");
+        let images = || {
+            vec![
+                Image {
+                    path: read_only_path.clone(),
+                    read_only: true,
+                },
+                Image {
+                    path: writable_path.clone(),
+                    read_only: false,
+                },
+            ]
+        };
+        let mut device = BlockDevice::new(images()).expect("the device opens");
+        assert_eq!(
+            device.config().capacity,
+            8,
+            "the capacity counts both 4-sector images"
+        );
+        assert_eq!(device.features(), FEATURE_FLUSH | FEATURE_VERSION_1);
+
+        let memory = guest_memory();
+        publish_request(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Read,
+                sector: 1,
+            },
+            512,
+            true,
+        );
+        assert_eq!(serve_once(&mut device, &memory).status, STATUS_OK);
+        assert_eq!(
+            read_guest(&memory, 0x10_1000, 512),
+            [0x11_u8; 512],
+            "sector 1 reads from the read-only image"
+        );
+
+        publish_request(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Write,
+                sector: 1,
+            },
+            512,
+            false,
+        );
+        write_guest(&memory, 0x10_1000, &[0x22_u8; 512]);
+        assert_eq!(
+            serve_once(&mut device, &memory).status,
+            STATUS_IO_ERROR,
+            "a write into the read-only image's range is refused"
+        );
+        assert_eq!(
+            std::fs::read(&read_only_path).expect("the read-only image"),
+            [0x11_u8; 2048]
+        );
+
+        publish_request(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Read,
+                sector: 4,
+            },
+            512,
+            true,
+        );
+        assert_eq!(serve_once(&mut device, &memory).status, STATUS_OK);
+        assert_eq!(
+            read_guest(&memory, 0x10_1000, 512),
+            [0_u8; 512],
+            "sector 4 reads from the writable image"
+        );
+
+        publish_request(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Write,
+                sector: 4,
+            },
+            512,
+            false,
+        );
+        write_guest(&memory, 0x10_1000, &[0x33_u8; 512]);
+        assert_eq!(serve_once(&mut device, &memory).status, STATUS_OK);
+        assert_eq!(
+            &std::fs::read(&writable_path).expect("the writable image")[..512],
+            [0x33_u8; 512],
+            "the write lands in the writable image"
+        );
+    }
+
+    #[test]
+    fn a_write_that_crosses_the_images_is_split_between_them() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let first_path = directory.path().join("first.img");
+        let second_path = directory.path().join("second.img");
+        std::fs::write(&first_path, [0_u8; 1024]).expect("the first image");
+        std::fs::write(&second_path, [0_u8; 1024]).expect("the second image");
+        let mut device = BlockDevice::new(vec![
+            Image {
+                path: first_path.clone(),
+                read_only: false,
+            },
+            Image {
+                path: second_path.clone(),
+                read_only: false,
+            },
+        ])
+        .expect("the device opens");
+
+        let memory = guest_memory();
+        publish_request(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Write,
+                sector: 1,
+            },
+            1024,
+            false,
+        );
+        let payload: Vec<u8> = (0..1024).map(|index| (index % 200) as u8).collect();
+        write_guest(&memory, 0x10_1000, &payload);
+        assert_eq!(serve_once(&mut device, &memory).status, STATUS_OK);
+        assert_eq!(
+            std::fs::read(&first_path).expect("the first image")[512..],
+            payload[..512]
+        );
+        assert_eq!(
+            std::fs::read(&second_path).expect("the second image")[..512],
+            payload[512..],
+            "the request's second half lands in the second image"
+        );
+    }
+
+    /// Waits, with a hard bound, until the worker has flushed `count`
+    /// readinesses.
+    fn wait_until_flushed(queue: &BlockQueue, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while queue.flush_count() < count {
+            assert!(
+                Instant::now() < deadline,
+                "the worker flushed {} of {count} readinesses",
+                queue.flush_count()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The worker reports one completion at a time, so it blocks once two
+    /// readinesses are served with neither report read. Queueing a third
+    /// readiness still returns, and every report names the worker's thread.
     #[test]
     fn a_readiness_is_served_on_the_workers_thread_and_returns_before_it() {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let path = directory.path().join("async.img");
         std::fs::write(&path, [0_u8; 4096]).expect("the image");
-        let mut device = BlockDevice::new(Image {
-            path,
-            read_only: false,
-        })
-        .expect("the device opens");
+        let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
         device.start_queue(layout()).expect("the worker starts");
         let queue = device.queue().expect("the queue");
         assert_ne!(queue.thread(), std::thread::current().id());
 
         let memory = guest_memory();
-        publish_request(
+        place_chain(
             &memory,
             RequestHeader {
                 request_type: RequestType::Flush,
@@ -1123,26 +1638,38 @@ mod tests {
             },
             0,
             false,
-            1,
+            0,
+            0x10_0000,
+            status_of(0x10_0000),
         );
-        let queued = std::time::Instant::now();
-        queue.kick(memory).expect("the readiness is queued");
-        let latency = queued.elapsed();
+        // One readiness at a time, so no job can see two published entries:
+        // the first report is buffered, and the second is what the worker
+        // blocks on.
+        for target in 1..=2 {
+            publish_heads(&memory, &[0]);
+            queue.kick(memory.clone()).expect("the readiness is queued");
+            wait_until_flushed(queue, target);
+        }
 
-        let completion = queue
-            .wait_for(1, Duration::from_secs(10))
-            .expect("the worker reports")
-            .remove(0);
-        assert!(completion.flushed);
+        publish_heads(&memory, &[0]);
+        queue.kick(memory.clone()).expect("the readiness is queued");
         assert_eq!(
-            completion.thread,
-            queue.thread(),
-            "the I/O and the fsync run on the queue's worker"
+            queue.flush_count(),
+            2,
+            "the kick returned while the worker was blocked on its second report"
         );
-        assert_eq!(queue.flush_count(), 1);
-        assert!(
-            latency < queued.elapsed(),
-            "queueing the readiness took {latency:?}, the whole service longer"
-        );
+
+        for completion in queue
+            .wait_for(3, Duration::from_secs(10))
+            .expect("every readiness reports")
+        {
+            assert!(completion.flushed);
+            assert_eq!(
+                completion.thread,
+                queue.thread(),
+                "the I/O and the fsync run on the queue's worker"
+            );
+        }
+        assert_eq!(queue.flush_count(), 3);
     }
 }

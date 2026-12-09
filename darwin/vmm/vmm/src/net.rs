@@ -24,7 +24,8 @@ pub const FEATURE_VERSION_1: u64 = 1 << 32;
 /// `VIRTIO_NET_S_LINK_UP`.
 pub const STATUS_LINK_UP: u16 = 1;
 
-/// The four-byte header every virtio-net frame starts with.
+/// The twelve-byte header every virtio-net frame starts with, as
+/// `struct virtio_net_hdr` declares it under `VIRTIO_F_VERSION_1`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FrameHeader {
     /// `flags`, which the mergeable-receive feature uses.
@@ -52,23 +53,32 @@ impl FrameHeader {
 }
 
 /// The device's configuration space, which the guest reads as a byte range.
+///
+/// The layout is `struct virtio_net_config`'s prefix: `mac[6]` then a 16-bit
+/// `status` at offset 6. `max_virtqueue_pairs` (8..10) and `mtu` (10..12)
+/// follow, and the device omits them because it advertises neither
+/// `VIRTIO_NET_F_MQ` nor `VIRTIO_NET_F_MTU`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Config {
     /// The guest's hardware address.
     pub mac: MacAddress,
-    /// The link status word.
+    /// The link status word, at offset 6.
     pub status: u16,
 }
 
 impl Config {
     /// The configuration space's size.
-    pub const SIZE: usize = 14;
+    pub const SIZE: usize = 8;
+
+    /// The offset `status` occupies, which is `mac`'s length.
+    pub const STATUS_OFFSET: usize = 6;
 
     /// The bytes the guest reads.
     pub fn encode(self) -> [u8; Self::SIZE] {
         let mut bytes = [0_u8; Self::SIZE];
         bytes[0..6].copy_from_slice(&self.mac.octets());
-        bytes[12..14].copy_from_slice(&self.status.to_le_bytes());
+        bytes[Self::STATUS_OFFSET..Self::STATUS_OFFSET + 2]
+            .copy_from_slice(&self.status.to_le_bytes());
         bytes
     }
 }
@@ -224,6 +234,11 @@ impl<P: Packets> NetDevice<P> {
 
     /// Writes a batch of frames and publishes the batch's used-ring entries
     /// once, so the guest is notified once rather than once per frame.
+    ///
+    /// Every frame starts with the `virtio_net_hdr`, which the provider must
+    /// not see; the entry's `written` counts only the payload, as the driver
+    /// expects. A frame shorter than that header is rejected before anything
+    /// reaches the provider.
     pub fn transmit_batch(
         &self,
         memory: &GuestMemoryMmap<()>,
@@ -232,10 +247,16 @@ impl<P: Packets> NetDevice<P> {
     ) -> Result<Transmit> {
         let mut batch = Transmit::default();
         for (head, frame) in frames {
-            self.provider.write(&frame)?;
+            let payload_length = frame_payload_length(frame.len()).ok_or_else(|| {
+                crate::Error::InvalidConfiguration(format!(
+                    "the frame at head {head} is shorter than the virtio-net header"
+                ))
+            })?;
+            let payload = &frame[FrameHeader::SIZE..];
+            self.provider.write(payload)?;
             batch.used.push(Used {
                 head,
-                written: u32::try_from(frame.len()).unwrap_or(u32::MAX),
+                written: u32::try_from(payload_length).unwrap_or(u32::MAX),
             });
             batch.frames += 1;
         }
@@ -278,8 +299,21 @@ mod tests {
         let bytes = config.encode();
         assert_eq!(bytes.len(), Config::SIZE);
         assert_eq!(&bytes[0..6], &[0x02, 0, 0, 0, 0, 1]);
-        assert_eq!(&bytes[6..12], &[0; 6]);
-        assert_eq!(&bytes[12..14], &[1, 0]);
+        assert_eq!(
+            &bytes[Config::STATUS_OFFSET..Config::STATUS_OFFSET + 2],
+            &[1, 0],
+            "status sits at offset 6, where virtio_net_config places it"
+        );
+        assert_eq!(
+            Config::STATUS_OFFSET,
+            6,
+            "virtio_net_config follows mac[6] with status"
+        );
+        assert_eq!(
+            &bytes[8..],
+            &[],
+            "the device advertises neither mtu nor max_virtqueue_pairs"
+        );
     }
 
     #[test]
@@ -446,15 +480,17 @@ mod tests {
         let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
             .expect("guest memory");
 
+        let mut frame = vec![0_u8; FrameHeader::SIZE];
+        frame.extend([9_u8; 60]);
+        let mut other = vec![0_u8; FrameHeader::SIZE];
+        other.extend([8_u8; 60]);
+        let mut third = vec![0_u8; FrameHeader::SIZE];
+        third.extend([7_u8; 60]);
         let batch = device
             .transmit_batch(
                 &memory,
                 test_layout(),
-                vec![
-                    (0, vec![9_u8; 60]),
-                    (1, vec![8_u8; 60]),
-                    (2, vec![7_u8; 60]),
-                ],
+                vec![(0, frame), (1, other), (2, third)],
             )
             .expect("the batch is written");
 
@@ -463,12 +499,38 @@ mod tests {
         assert_eq!(
             *provider.frames.lock().expect("the frames"),
             [vec![9_u8; 60], vec![8_u8; 60], vec![7_u8; 60]],
-            "every frame of the batch reaches the provider's write entry point"
+            "the provider sees each frame's payload without the virtio-net header"
         );
         assert_eq!(
             used_entries(&memory, test_layout()),
             [(0, 60), (1, 60), (2, 60)],
-            "the used ring was published once for the batch"
+            "the used ring counts the payload, not the header"
+        );
+    }
+
+    #[test]
+    fn a_frame_shorter_than_the_header_is_rejected_before_the_provider_sees_it() {
+        let provider = FakeProvider::default();
+        let device = fake_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+
+        let error = device
+            .transmit_batch(&memory, test_layout(), vec![(0, vec![0_u8; 11])])
+            .expect_err("a frame without the header is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("shorter than the virtio-net header")
+        );
+        assert!(
+            provider.frames.lock().expect("the frames").is_empty(),
+            "nothing reaches the provider"
+        );
+        assert_eq!(
+            used_entries(&memory, test_layout()),
+            [],
+            "the batch publishes no entry for the refused frame"
         );
     }
 

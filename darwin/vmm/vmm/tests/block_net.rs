@@ -13,6 +13,7 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hvf_sys::file::{Command, RecordedCall};
 use hvf_sys::{HvError, Vm};
 use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 use vmm::block::{BlockDevice, Descriptor, Image, QueueLayout, RequestHeader, RequestType};
@@ -29,6 +30,9 @@ const GUEST_RAM: usize = 4 << 20;
 
 const NEXT: u16 = 1;
 const WRITE: u16 = 2;
+
+/// How long any wait in the body may take before it fails.
+const WAIT: Duration = Duration::from_secs(30);
 
 fn guest_memory() -> GuestMemoryMmap<()> {
     GuestMemoryMmap::from_ranges(&[(GuestAddress(0), GUEST_RAM)]).expect("guest memory")
@@ -50,10 +54,8 @@ fn write_guest(memory: &GuestMemoryMmap<()>, address: u64, bytes: &[u8]) {
         .copy_from(bytes);
 }
 
-/// Publishes one flush request on the available ring.
-fn write_flush(memory: &GuestMemoryMmap<()>) {
-    let layout = layout();
-    let status_at = BUFFER_AREA + 0x1000;
+/// Places the one flush chain every readiness in this test publishes.
+fn place_flush(memory: &GuestMemoryMmap<()>) {
     let header = RequestHeader {
         request_type: RequestType::Flush,
         sector: 0,
@@ -67,7 +69,7 @@ fn write_flush(memory: &GuestMemoryMmap<()>) {
             next: 1,
         },
         Descriptor {
-            address: status_at,
+            address: BUFFER_AREA + 0x1000,
             length: 1,
             flags: WRITE,
             next: 0,
@@ -76,23 +78,46 @@ fn write_flush(memory: &GuestMemoryMmap<()>) {
     for (position, descriptor) in chain.iter().enumerate() {
         write_guest(
             memory,
-            layout.descriptor + position as u64 * Descriptor::SIZE as u64,
+            DESCRIPTOR_TABLE + position as u64 * Descriptor::SIZE as u64,
             &descriptor.encode(),
         );
     }
-    let mut available = [0_u8; 6];
-    available[2..4].copy_from_slice(&1_u16.to_le_bytes());
-    available[4..6].copy_from_slice(&0_u16.to_le_bytes());
-    write_guest(memory, layout.driver, &available);
 }
 
-/// The check-hvf test: the queueing thread leaves the exit before the worker's
-/// `fsync` returns.
+/// Publishes readiness number `published`, counting from one: the driver's
+/// available index rises by one and the ring names the flush chain's head.
+fn publish_flush(memory: &GuestMemoryMmap<()>, published: u16) {
+    let layout = layout();
+    let slot = u64::from(published.wrapping_sub(1) % layout.size);
+    write_guest(memory, layout.driver + 4 + slot * 2, &0_u16.to_le_bytes());
+    write_guest(memory, layout.driver + 2, &published.to_le_bytes());
+}
+
+/// Waits, with a hard bound, until the worker has flushed `count` readinesses.
 ///
-/// The image holds more data than the host flushes inside the call that queues
-/// the request, so a `kick` that waited for the flush would take as long as the
-/// flush does. The test measures the queueing call's own latency against the
-/// whole service the worker reported, and names the thread the `fsync` ran on.
+/// The worker raises its flush count before it reports the readiness, so a
+/// count of two against a one-slot report channel means the worker is blocked
+/// on the second report and cannot serve a third job.
+fn wait_until_flushed(device: &BlockDevice, count: usize) {
+    let queue = device.queue().expect("the queue");
+    let deadline = Instant::now() + WAIT;
+    while queue.flush_count() < count {
+        assert!(
+            Instant::now() < deadline,
+            "the worker flushed {} of {count} readinesses in {WAIT:?}",
+            queue.flush_count()
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The check-hvf test: queueing a readiness never waits for the worker.
+///
+/// The worker reports one completion at a time, so it blocks once two
+/// readinesses are served and neither report has been read. The test reaches
+/// that state, kicks a third readiness, and requires the kick to return while
+/// the worker is blocked on the second report. Every readiness then reports
+/// from the worker's own thread.
 #[test]
 fn vmm_block_async() {
     match Vm::create() {
@@ -110,12 +135,20 @@ fn vmm_block_async() {
 
     let directory = tempfile::tempdir().expect("a temporary directory");
     let path = directory.path().join("flush.img");
-    fs::write(&path, vec![0x5a_u8; 64 << 20]).expect("the image");
-    let mut device = BlockDevice::new(Image {
+    fs::write(&path, vec![0x5a_u8; 4 << 20]).expect("the image");
+    let mut device = BlockDevice::new(vec![Image {
         path,
         read_only: false,
-    })
+    }])
     .expect("the device opens");
+    assert_eq!(
+        device.recorded_calls().first().expect("the image").first(),
+        Some(&RecordedCall {
+            command: Command::NoCache,
+            argument: Some(1),
+        }),
+        "the image is opened with the host cache bypassed"
+    );
     device.start_queue(layout()).expect("the worker starts");
     let queue = device.queue().expect("the queue");
     assert_ne!(
@@ -125,30 +158,33 @@ fn vmm_block_async() {
     );
 
     let memory = guest_memory();
-    write_flush(&memory);
-    let queued = Instant::now();
-    queue.kick(memory).expect("the flush is queued");
-    let kick_latency = queued.elapsed();
+    place_flush(&memory);
+    // One readiness at a time, so no job can see two published entries: the
+    // first report is buffered, and the second is what the worker blocks on.
+    for published in 1..=2 {
+        publish_flush(&memory, published);
+        queue.kick(memory.clone()).expect("the readiness is queued");
+        wait_until_flushed(&device, usize::from(published));
+    }
+
+    publish_flush(&memory, 3);
+    queue.kick(memory.clone()).expect("the readiness is queued");
     assert_eq!(
         queue.flush_count(),
-        0,
-        "the queueing call returned before the worker flushed"
+        2,
+        "the kick returned while the worker was blocked on its second report"
     );
 
-    let completion = queue
-        .wait_for(1, Duration::from_secs(30))
-        .expect("the flush completes")
-        .remove(0);
-    let service = queued.elapsed();
-    assert!(completion.flushed, "the flush ran on the worker");
-    assert_eq!(
-        completion.thread,
-        queue.thread(),
-        "the fsync ran on the queue's worker, never on the queueing thread"
-    );
-    assert_eq!(queue.flush_count(), 1);
-    assert!(
-        kick_latency < service,
-        "the queueing call took {kick_latency:?} of the {service:?} the worker needed"
-    );
+    let completions = queue.wait_for(3, WAIT).expect("every readiness reports");
+    for completion in completions {
+        assert!(completion.flushed, "the flush ran on the worker");
+        assert_eq!(
+            completion.thread,
+            queue.thread(),
+            "the fsync ran on the queue's worker, never on the queueing thread"
+        );
+        assert_eq!(completion.served.len(), 1);
+        assert_eq!(completion.served[0].head, 0);
+    }
+    assert_eq!(queue.flush_count(), 3);
 }
