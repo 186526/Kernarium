@@ -1,20 +1,33 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! The vhost-user front end: one Unix socket per device.
 //!
-//! The protocol layer is [`frontend`]. This module owns the socket: the
-//! connect, the reconnect, and the descriptor it passes to the device server.
-//! The device side owns only the accepted connection.
+//! The protocol layer is [`frontend`]. This module owns the sockets: the
+//! connect, the reconnect, the frames those sockets carry, and the
+//! notification pair each queue hands the device server in place of an
+//! `eventfd`, which Darwin does not have.
 
+use std::io::{self, Read, Write};
+use std::os::fd::RawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use vmm_sys_util::sock_ctrl_msg::ScmSocket;
 
 use crate::{Error, Result};
 
 pub mod frontend;
 
+use frontend::{Header, MAXIMUM_PAYLOAD, VERSION, VERSION_MASK};
+
 /// How long one connect attempt waits before it is reported.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The bytes the device server writes for one used-ring notification.
+///
+/// The server writes one `u64` per call, so the front end counts a
+/// notification only when it has read that many bytes.
+pub const CALL_NOTIFICATION_SIZE: usize = 8;
 
 /// One device's connected socket.
 #[derive(Debug)]
@@ -23,20 +36,32 @@ pub struct Connection {
     stream: UnixStream,
 }
 
+fn open(path: &Path) -> Result<UnixStream> {
+    let stream = UnixStream::connect(path).map_err(|source| Error::Device {
+        device: path.display().to_string(),
+        source: Box::new(Error::Io(source)),
+    })?;
+    stream
+        .set_read_timeout(Some(CONNECT_TIMEOUT))
+        .map_err(Error::Io)?;
+    Ok(stream)
+}
+
 impl Connection {
     /// Connects to the device server listening on `path`.
     pub fn connect(path: &Path) -> Result<Self> {
-        let stream = UnixStream::connect(path).map_err(|source| Error::Device {
-            device: path.display().to_string(),
-            source: Box::new(Error::Io(source)),
-        })?;
-        stream
-            .set_read_timeout(Some(CONNECT_TIMEOUT))
-            .map_err(Error::Io)?;
         Ok(Connection {
             path: path.to_path_buf(),
-            stream,
+            stream: open(path)?,
         })
+    }
+
+    /// Replaces the socket with a fresh connection to the same path, which is
+    /// what a restarted device server needs. The requests that describe the
+    /// device's state travel again after this returns.
+    pub fn reconnect(&mut self) -> Result<()> {
+        self.stream = open(&self.path)?;
+        Ok(())
     }
 
     /// The path the connection was made to.
@@ -55,11 +80,182 @@ impl Connection {
     }
 }
 
+/// One queue's notification descriptors.
+///
+/// Darwin has no `eventfd(2)`, so each direction is one end of a socketpair:
+/// the front end writes a kick the device server drains until `EAGAIN`, and
+/// reads the eight-byte notification the server writes. Both ends the front
+/// end keeps are non-blocking, so a queue cannot stall the run loop; a kick
+/// the pair cannot take is dropped, because the server rescans the ring after
+/// its last successful read.
+#[derive(Debug)]
+pub struct Queue {
+    index: u32,
+    kick: UnixStream,
+    call: UnixStream,
+    kick_descriptor: Option<UnixStream>,
+    call_descriptor: Option<UnixStream>,
+    calls: [u8; CALL_NOTIFICATION_SIZE],
+    calls_read: usize,
+}
+
+impl Queue {
+    /// Creates the pair a queue that is not yet configured needs.
+    pub fn new(index: u32) -> Result<Self> {
+        let (kick_descriptor, kick) = UnixStream::pair().map_err(Error::Io)?;
+        let (call, call_descriptor) = UnixStream::pair().map_err(Error::Io)?;
+        kick.set_nonblocking(true).map_err(Error::Io)?;
+        call.set_nonblocking(true).map_err(Error::Io)?;
+        Ok(Queue {
+            index,
+            kick,
+            call,
+            kick_descriptor: Some(kick_descriptor),
+            call_descriptor: Some(call_descriptor),
+            calls: [0; CALL_NOTIFICATION_SIZE],
+            calls_read: 0,
+        })
+    }
+
+    /// The queue index the device server knows this queue by.
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
+    /// Writes one kick, or reports that the pair is full for now.
+    ///
+    /// A full pair is not an error: the server drains what is already there
+    /// and rescans the ring, which now holds the request the kick announced.
+    pub fn kick(&self) -> io::Result<bool> {
+        match (&self.kick).write(&1_u64.to_le_bytes()) {
+            Ok(written) => Ok(written == CALL_NOTIFICATION_SIZE),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Reads the used-ring notifications the server has written, and reports
+    /// how many it found.
+    ///
+    /// A read may end between two notifications, so the bytes of one are kept
+    /// until its last byte arrives rather than counted from a partial read.
+    pub fn drain_calls(&mut self) -> io::Result<usize> {
+        let mut scratch = [0_u8; 64];
+        let mut notifications = 0;
+        loop {
+            match (&self.call).read(&mut scratch) {
+                Ok(0) => return Ok(notifications),
+                Ok(count) => {
+                    let mut copied = 0;
+                    while copied < count {
+                        let wanted = CALL_NOTIFICATION_SIZE - self.calls_read;
+                        let taken = wanted.min(count - copied);
+                        self.calls[self.calls_read..self.calls_read + taken]
+                            .copy_from_slice(&scratch[copied..copied + taken]);
+                        self.calls_read += taken;
+                        copied += taken;
+                        if self.calls_read == CALL_NOTIFICATION_SIZE {
+                            notifications += 1;
+                            self.calls_read = 0;
+                        }
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(notifications);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// The descriptor `SET_VRING_KICK` hands over, which is available once.
+    pub(crate) fn take_kick_descriptor(&mut self) -> Option<UnixStream> {
+        self.kick_descriptor.take()
+    }
+
+    /// The descriptor `SET_VRING_CALL` hands over, which is available once.
+    pub(crate) fn take_call_descriptor(&mut self) -> Option<UnixStream> {
+        self.call_descriptor.take()
+    }
+}
+
+/// Writes every byte, retrying only a call the host interrupted.
+fn write_all(mut stream: &UnixStream, bytes: &[u8]) -> io::Result<()> {
+    let mut written = 0;
+    while written < bytes.len() {
+        match stream.write(&bytes[written..]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(count) => written += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Sends one message, with the descriptors the request carries.
+///
+/// The header and payload travel as one frame, so a descriptor reaches the
+/// server with the first byte of the message that names it. A frame that the
+/// first call writes only in part is finished by plain writes; its
+/// descriptors were already delivered.
+pub(crate) fn send_frame(
+    stream: &UnixStream,
+    header: &Header,
+    payload: &[u8],
+    descriptors: &[RawFd],
+) -> Result<()> {
+    let mut frame = Vec::with_capacity(frontend::HEADER_SIZE + payload.len());
+    frame.extend_from_slice(&header.encode());
+    frame.extend_from_slice(payload);
+    if descriptors.is_empty() {
+        write_all(stream, &frame).map_err(Error::Io)?;
+        return Ok(());
+    }
+    let sent = loop {
+        match stream.send_with_fds(&[frame.as_slice()], descriptors) {
+            Ok(sent) => break sent,
+            Err(error) if io::Error::from(error).kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(Error::Io(io::Error::from(error))),
+        }
+    };
+    write_all(stream, &frame[sent..]).map_err(Error::Io)
+}
+
+/// Reads one message the device server sends, which carries no descriptor.
+pub(crate) fn receive_frame(stream: &UnixStream) -> Result<(Header, Vec<u8>)> {
+    let mut reader = stream;
+    let mut header_bytes = [0_u8; frontend::HEADER_SIZE];
+    reader.read_exact(&mut header_bytes).map_err(Error::Io)?;
+    let header = Header::decode(&header_bytes).ok_or_else(|| {
+        Error::InvalidConfiguration("vhost-user header cannot be decoded".to_string())
+    })?;
+    if header.flags & VERSION_MASK != VERSION {
+        return Err(Error::InvalidConfiguration(format!(
+            "vhost-user reply names version {}",
+            header.flags & VERSION_MASK
+        )));
+    }
+    if header.size as usize > MAXIMUM_PAYLOAD {
+        return Err(Error::InvalidConfiguration(format!(
+            "vhost-user reply carries {} bytes",
+            header.size
+        )));
+    }
+    let mut payload = vec![0_u8; header.size as usize];
+    reader.read_exact(&mut payload).map_err(Error::Io)?;
+    Ok((header, payload))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixListener;
 
     use super::*;
+    use crate::vhost_user::frontend::{FLAG_NEED_REPLY, FLAG_REPLY, Request};
 
     #[test]
     fn a_connection_reaches_a_listening_socket() {
@@ -85,5 +281,66 @@ mod tests {
         let path = directory.path().join("absent.sock");
         let error = Connection::connect(&path).expect_err("no listener");
         assert!(matches!(error, Error::Device { .. }));
+    }
+
+    #[test]
+    fn a_frame_round_trips_over_a_socketpair() {
+        let (front_end, server) = UnixStream::pair().expect("a socketpair");
+        let header = Header {
+            request: Request::SetVringNum.code(),
+            flags: VERSION | FLAG_NEED_REPLY,
+            size: 8,
+        };
+        send_frame(&front_end, &header, &7_u64.to_le_bytes(), &[]).expect("one frame");
+
+        let (received, payload) = receive_frame(&server).expect("the frame");
+        assert_eq!(received, header);
+        assert_eq!(payload, 7_u64.to_le_bytes());
+        assert_eq!(received.request(), Request::SetVringNum);
+    }
+
+    #[test]
+    fn a_frame_carries_one_descriptor() {
+        let (front_end, server) = UnixStream::pair().expect("a socketpair");
+        let (descriptor, peer) = UnixStream::pair().expect("a descriptor");
+        let header = Header {
+            request: Request::SetVringKick.code(),
+            flags: VERSION | FLAG_NEED_REPLY,
+            size: 8,
+        };
+        send_frame(
+            &front_end,
+            &header,
+            &0_u64.to_le_bytes(),
+            &[descriptor.as_raw_fd()],
+        )
+        .expect("one frame with a descriptor");
+
+        let mut header_bytes = [0_u8; frontend::HEADER_SIZE];
+        let (read, received) = server
+            .recv_with_fd(&mut header_bytes)
+            .expect("the header and its descriptor");
+        assert_eq!(read, frontend::HEADER_SIZE);
+        let received = received.expect("one descriptor");
+        drop(received);
+        let mut payload = [0_u8; 8];
+        (&server).read_exact(&mut payload).expect("the payload");
+        assert_eq!(payload, 0_u64.to_le_bytes());
+        assert_eq!(Header::decode(&header_bytes), Some(header));
+        drop(peer);
+    }
+
+    #[test]
+    fn a_reply_names_the_version_in_its_flags() {
+        let (front_end, server) = UnixStream::pair().expect("a socketpair");
+        let header = Header {
+            request: Request::GetFeatures.code(),
+            flags: VERSION | FLAG_REPLY,
+            size: 8,
+        };
+        send_frame(&server, &header, &0_u64.to_le_bytes(), &[]).expect("one reply");
+        let (received, _) = receive_frame(&front_end).expect("the reply");
+        assert!(received.is_reply());
+        assert_eq!(received.flags & VERSION_MASK, VERSION);
     }
 }
