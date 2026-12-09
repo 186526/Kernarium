@@ -196,8 +196,9 @@ exists.
 
 A host that answers `HV_UNSUPPORTED` (`0xfae9400f`) or `HV_DENIED`
 (`0xfae94007`) to `hv_vm_create` reports CTest's skip status, and a host that
-is not macOS skips before cargo runs. Every other non-zero exit, a missing
-harness verdict, a build error or a name with no test is a failure.
+is not macOS skips before cargo runs. A run that reaches neither a libtest
+verdict nor one of those two codes, or a cargo exit that is non-zero, is a
+failure.
 
 ## Integration prerequisites and workflows
 

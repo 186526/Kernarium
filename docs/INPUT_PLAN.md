@@ -282,7 +282,7 @@ reads a `UITouch`.
       marked `@available(iOS 17.5, *)` and the view implements
       `pencilInteractionDidTap(_:)`, which exists from iOS 12.1 and is
       deprecated at 17.5, for every floor below it. The HVF product builds at
-      iPadOS 16.0 (`HVF_PLAN.md` K1 and K5) and compiles this file, so both
+      iPadOS 16.0 (`HVF_PLAN.md` K5) and compiles this file, so both
       callbacks exist there; Andarium keeps its 26.0 floor and compiles the
       same two.
       Verify: `xcodebuild test -project Andarium/Andarium.xcodeproj
