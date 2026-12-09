@@ -3,8 +3,8 @@
 /* The listening transport is the object a front end reaches: it binds a
  * filesystem socket and serves every accepted connection with a server built
  * from a device the transport creates for that connection, until the caller
- * requests a stop. These cases connect a plain client to that socket, so the
- * protocol helpers they use come from the GPU test support. */
+ * requests a stop. The cases that connect a plain client to that socket take
+ * their protocol helpers from the GPU test support. */
 
 #include "gpu_test_support.hpp"
 #include "scratch_directory.hpp"
@@ -130,15 +130,14 @@ void requireReadableWithin(int descriptor,
     }
 }
 
-/* Reads `size` bytes within `limit`, ending the case when they do not
+/* Reads `size` bytes before `deadline`, ending the case when they do not
  * arrive. */
 void readExactWithin(int descriptor,
     void* destination,
     std::size_t size,
-    std::chrono::milliseconds limit,
+    std::chrono::steady_clock::time_point deadline,
     std::string_view what)
 {
-    const auto deadline = std::chrono::steady_clock::now() + limit;
     auto* bytes = static_cast<std::uint8_t*>(destination);
     while (size != 0) {
         const auto remaining =
@@ -153,7 +152,7 @@ void readExactWithin(int descriptor,
     }
 }
 
-/* Reads the feature reply within `limit`, so a server that never answers ends
+/* Reads the feature reply before `limit`, so a server that never answers ends
  * the case instead of leaving the process blocked in a read. */
 [[nodiscard]] std::uint64_t getFeaturesWithin(int connection,
     std::chrono::milliseconds limit,
@@ -161,10 +160,11 @@ void readExactWithin(int descriptor,
 {
     sendRequest(connection, uml::gpu::protocol::VhostRequest::getFeatures, {}, {},
         false);
+    const auto deadline = std::chrono::steady_clock::now() + limit;
     uml::gpu::protocol::VhostHeader header {};
     std::uint64_t features = 0;
-    readExactWithin(connection, &header, sizeof(header), limit, what);
-    readExactWithin(connection, &features, sizeof(features), limit, what);
+    readExactWithin(connection, &header, sizeof(header), deadline, what);
+    readExactWithin(connection, &features, sizeof(features), deadline, what);
     require(header.request == static_cast<std::uint32_t>(
                                  uml::gpu::protocol::VhostRequest::getFeatures));
     require(header.flags ==
@@ -306,6 +306,66 @@ void stopEndsTheListener()
     requireSocketPathRemoved(socketPath);
 }
 
+void stopWithoutConnection()
+{
+    const uml::testing::ScratchSubdirectory directory {
+        "vhost-user-listening-idle-XXXXXX",
+        uml::testing::socket_scratch_parent()};
+    const std::filesystem::path socketPath = directory.path() / "transport.sock";
+
+    const ListeningTransportOptions options {
+        .socketPath = socketPath,
+        .transportDescription = "test filesystem socket"};
+    std::atomic<int> devicesCreated {};
+    VhostUserListeningTransport transport {options, [&devicesCreated] {
+        devicesCreated.fetch_add(1, std::memory_order_relaxed);
+        return std::make_unique<TagDevice>();
+    }};
+
+    std::atomic_bool stop {};
+    std::atomic_bool failed {};
+    std::exception_ptr failure;
+    auto finished = std::make_shared<std::promise<void>>();
+    std::future<void> done = finished->get_future();
+    std::thread serving {[&, finished] {
+        try {
+            transport.run(stop);
+        } catch (...) {
+            failure = std::current_exception();
+            failed.store(true, std::memory_order_release);
+        }
+        finished->set_value();
+    }};
+
+    /* bind() publishes the socket path before listen(), so the path existing
+     * means the listener has started; no client ever connects. */
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    for (;;) {
+        if (failed.load(std::memory_order_acquire)) {
+            serving.join();
+            std::rethrow_exception(failure);
+        }
+        struct stat info {};
+        if (::lstat(socketPath.c_str(), &info) == 0)
+            break;
+        require(errno == ENOENT,
+            "the transport socket path could not be inspected");
+        require(std::chrono::steady_clock::now() < deadline,
+            "the listening transport never bound its socket path");
+        std::this_thread::sleep_for(10ms);
+    }
+
+    stop = true;
+    joinWithin(serving, done, 2000ms,
+        "a stop without a connection did not end the listener");
+    if (failure)
+        std::rethrow_exception(failure);
+
+    require(devicesCreated.load() == 0,
+        "the transport built a device with no connection");
+    requireSocketPathRemoved(socketPath);
+}
+
 } // namespace
 
 /* With a case's name as its argument, runs that case alone. */
@@ -318,6 +378,7 @@ int main(int argc, char** argv)
     const std::vector<Case> cases {
         {"single-connection", servesOneAcceptedConnection},
         {"stop", stopEndsTheListener},
+        {"stop-without-connection", stopWithoutConnection},
     };
     try {
         for (const auto& test : cases) {
