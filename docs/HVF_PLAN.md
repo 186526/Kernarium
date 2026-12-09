@@ -492,38 +492,58 @@ packaging, and the source floor.
       software-renderer check. So the GPU list becomes a per-product input,
       and `--runtimes` (`:81`) gains `ios-16`, which packages
       `KRuntime_16_6_18_4K` alone and leaves those five steps out. That name
-      is a second constant beside `RUNTIME_4K` (`:149`): `:161` and `:175`
-      derive the device and Simulator framework paths from `RUNTIME_4K`, and
-      `:332` creates the XCFramework under it, so the 16.0 tree sets
-      `RUNTIME_4K` and `RUNTIME_TREE` (`:156`) to its own values.
-      Xcode embeds `MesaEGL` and `MesaGallium` from the unconditional
-      `Embed Frameworks` phase (`Kernarium/Kernarium.xcodeproj/
-      project.pbxproj:44-49`, build files at `:10-11`), and a package without
-      them fails that phase. The two move to
+      is a second constant, `RUNTIME_16_4K` with its own `RUNTIME_16_TREE`,
+      beside `RUNTIME_4K`: the device framework path and the XCFramework
+      derive from that pair the way the 26.0 ones derive from `RUNTIME_4K`
+      and `RUNTIME_TREE`.
+      Xcode embeds `MesaEGL` and `MesaGallium` from an `Embed Frameworks`
+      phase (`Kernarium/Kernarium.xcodeproj/project.pbxproj`) in the
+      repository this plan was written against, and a package without them
+      fails that phase. The two move to
       `embed-device-framework.sh --optional` beside KosmicKrisp: that option
       already embeds a framework the output holds, embeds nothing for one it
-      does not, and fails when an embedded runtime links the missing one
-      (`:29-38`, `:93-105`).
+      does not, and fails when an embedded runtime links the missing one.
+      `Embed Frameworks` itself goes: an entry of that phase is copied for
+      every build and cannot be conditioned, so the runtimes move to
+      `Kernarium/scripts/embed-runtime-frameworks.sh`, a script phase that
+      embeds the set the build's deployment floor names.
       The runtime's name is an input, not a constant:
-      `Kernarium/Runtime/CMakeLists.txt:32-44` builds it from the artifact
-      family and the page variant, and gains a `KERNARIUM_RUNTIME_PRODUCT`
-      segment (empty for the 26.0 products, `16` for this one), so the 16.0
-      framework is `KRuntime_16_6_18_4K`. That name is what keeps the two
-      apart: `GuestHost/Sources/KernariumRuntimeLoader.mm:422-440` requires
-      exactly one embedded framework to match the running product's prefix,
-      and two `KRuntime_*_4K` frameworks in one application would make it
-      find two and load neither. The name appears in two places in
-      `scripts/check-embedded-artifacts.py`: a new `ios16` entry of
-      `KERNELS` names the framework, and the check that locates each kernel
-      framework in a packaged application reads that entry; the `arm64`
-      entry keeps `KRuntime_6_18_4K`.
-      `tests/integration/support/kernarium.py:49` stays as it is:
-      `require_automation_app` (`:205`) requires
-      `LINUX_RUNTIME_FRAMEWORKS` in an automation application, and that
-      harness never sees the 16.0 product. The two other checkers name the
-      Android runtime's own framework, which this product does not change:
-      `tests/tooling/kernarium/test_package_framework_signatures.py:43` and
-      `Andarium/scripts/acknowledgements.py:406`.
+      `Kernarium/Runtime/CMakeLists.txt` builds it from the artifact family
+      and the page variant, and gains a `KERNARIUM_RUNTIME_PRODUCT` segment
+      (empty for the 26.0 products, `16` for this one), so the 16.0 framework
+      is `KRuntime_16_6_18_4K`. That name is what keeps the two apart:
+      `GuestHost/Sources/KernariumRuntimeLoader.mm` derives the one framework
+      it opens from the build's deployment floor (`16` below 26.0, empty
+      otherwise) and matches the whole name, and two `KRuntime_*_4K`
+      frameworks in one application would make a prefix match find two and
+      load neither. The name is also written into four checkers
+      that read a packaged application, so each gains the product:
+      `scripts/check-embedded-artifacts.py` names the 16.0 bundle in its
+      `KERNELS` table and locates the framework it verifies against the
+      accepted bundle; `tests/integration/support/kernarium.py` is
+      `LINUX_RUNTIME_FRAMEWORKS`, which `require_automation_app` requires in
+      an automation application; the `RUNTIME` constant of
+      `tests/tooling/kernarium/test_package_framework_signatures.py` and the
+      acknowledgements entry in `Andarium/scripts/acknowledgements.py` name
+      the Android runtime's own framework, which this product does not
+      change.
+      `CMakePresets.json` gains `kernarium-ios-16`, which inherits
+      `ios-16-device` and sets `UML_BUILD_KERNEL_RUNNER`,
+      `UML_BUILD_NETWORK_PROVIDER` and `UML_BUILD_KERNARIUM_RUNTIME`,
+      `UML_BUILD_AUDIO` ON and `UML_BUILD_GPU` OFF. The first two are not
+      inherited: `ios-16-device` descends from `macos-unit`, which clears
+      them, and `Kernarium/Runtime/CMakeLists.txt` rejects a product that
+      turns either off. The audio one is not either: the root
+      `CMakeLists.txt` defaults `UML_BUILD_AUDIO` to `UML_BUILD_GPU`, so
+      clearing the GPU would clear it too. A matching
+      `kernarium-ios-16` build preset is added beside the `kernarium-ios-device`
+      build preset in `CMakePresets.json`, because
+      `cmake --build --preset` needs one. `UML_BUILD_HVF_VMM` stays off in
+      this preset: K3 proves the runtime framework builds with no GPU stack,
+      and the VMM's own switch is A1's, A6's and B1's, configured on macOS. The
+      framework's devices come from the C++ device layer, which this preset
+      builds, so the 16.0 runtime's device set does not depend on the VMM
+      switch.
       The runtime source compiles without the GPU: the option reaches
       `Kernarium/Runtime/KernariumRuntime.mm` as `KERNARIUM_RUNTIME_GPU`, the
       way the guest flavour already reaches it, and at 0 these go:

@@ -5,7 +5,7 @@
 # phase of an application target that also builds for the iOS Simulator calls
 # it in place of an Embed Frameworks entry.
 #
-# usage: embed-device-framework.sh [--optional] XCFRAMEWORK
+# usage: embed-device-framework.sh [--optional | --sdk-slice] XCFRAMEWORK
 #
 # KosmicKrisp is the Vulkan driver of the device's GPU stack and requires
 # Metal 4, which the Simulator does not have, so its XCFramework has a device
@@ -16,6 +16,13 @@
 # as the phase does for a device build, with no headers or modules and the
 # target's signing identity, and for any other SDK embeds nothing: the
 # Simulator's GPU stack has no Vulkan driver to carry.
+#
+# --sdk-slice embeds the slice of the SDK being built, for a framework that
+# has one for each SDK (a runtime the packaging step builds for the device and
+# the Simulator). It is what a product whose embedded frameworks depend on a
+# build setting needs, since an Embed Frameworks entry cannot be conditioned:
+# the calling script names the framework for the product it builds. A missing
+# slice fails the build, because the product named the framework it carries.
 #
 # Xcode runs it with the target's build settings in the environment, on every
 # build. It touches the embedded framework only when the framework, or how it
@@ -43,19 +50,19 @@ fail()
 	exit 1
 }
 
-OPTIONAL=0
-if [ "${1:-}" = --optional ]; then
-	OPTIONAL=1
-	shift
-fi
-[ "$#" -eq 1 ] || fail "usage: embed-device-framework.sh [--optional] XCFRAMEWORK"
+MODE=device
+case "${1:-}" in
+--optional) MODE=optional; shift ;;
+--sdk-slice) MODE=sdk; shift ;;
+esac
+[ "$#" -eq 1 ] || fail "usage: embed-device-framework.sh [--optional | --sdk-slice] XCFRAMEWORK"
 XCFRAMEWORK=$1
 NAME=$(basename -- "$XCFRAMEWORK" .xcframework)
 
 case "${PLATFORM_NAME:-}" in
 iphoneos) SLICE_NAME=ios-arm64 ;;
 iphonesimulator)
-	if [ "$OPTIONAL" -eq 0 ]; then
+	if [ "$MODE" = device ]; then
 		printf '%s\n' "$NAME is a device-only framework: not embedded for $PLATFORM_NAME"
 		exit 0
 	fi
@@ -92,7 +99,9 @@ linking_framework()
 
 SLICE="$XCFRAMEWORK/$SLICE_NAME/$NAME.framework"
 if [ ! -d "$SLICE" ]; then
-	if [ "$OPTIONAL" -eq 1 ]; then
+	# --optional names a framework the packaging step may not make at all; one
+	# this product carries is a packaging step that did not run.
+	if [ "$MODE" = optional ]; then
 		LINKER=$(linking_framework)
 		[ -z "$LINKER" ] ||
 			fail "$LINKER links $NAME, and $XCFRAMEWORK has no $SLICE_NAME slice: package it with Kernarium/scripts/package-ios-frameworks.sh"
@@ -100,7 +109,7 @@ if [ ! -d "$SLICE" ]; then
 		printf '%s\n' "$NAME is not packaged for ${PLATFORM_NAME}: not embedded"
 		exit 0
 	fi
-	fail "$XCFRAMEWORK has no device slice; package it with Kernarium/scripts/package-ios-frameworks.sh"
+	fail "$XCFRAMEWORK has no $SLICE_NAME slice; package it with Kernarium/scripts/package-ios-frameworks.sh"
 fi
 
 # tree_digest DIRECTORY: one digest of the mode, content and path of every

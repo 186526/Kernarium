@@ -3277,7 +3277,7 @@ int runtimeSetGpuHold(int held)
 #endif
 #else
     (void)held;
-    return -ENODEV;
+    return -1;
 #endif
 }
 
@@ -3326,7 +3326,7 @@ int runtimeHoldGpuWhenIdle(
 #else
     (void)quietMs;
     (void)limitMs;
-    return -ENODEV;
+    return -1;
 #endif
 }
 
@@ -3557,8 +3557,11 @@ int runtimeSetFrameSink(
     return 0;
 #else
     (void)context;
-    (void)maximumWidth;
-    (void)framesPerSecond;
+    /* A null sink is the mirror stopped, and the same answer without a GPU. */
+    if (sink == nullptr)
+        return 0;
+    if (maximumWidth == 0 || framesPerSecond == 0)
+        return -EINVAL;
     return -ENODEV;
 #endif
 }

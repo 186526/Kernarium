@@ -365,79 +365,61 @@ __attribute__((constructor)) void isolateGuestTimerFromApplicationThreads()
     blockGuestTimer();
 }
 
-/* The flavour leads the framework name. Linux additionally requires a numeric
- * release after its prefix because the specialized names share its stem. */
-[[nodiscard]] NSString* flavorPrefix(uint32_t guestFlavor)
+/* The product marker of a runtime framework name, as the runtime build takes
+ * it (Kernarium/Runtime/CMakeLists.txt): empty for the 26.0 products and `16`
+ * for the 16.0 one. The deployment floor names the product: the HVF archive
+ * passes IPHONEOS_DEPLOYMENT_TARGET=16.0, a floor the application cannot load
+ * on 16.x without, so one input names both the floor and the runtime. */
+#if defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && \
+    __IPHONE_OS_VERSION_MIN_REQUIRED < 260000
+#define KERNARIUM_RUNTIME_PRODUCT_SEGMENT "16_"
+#else
+#define KERNARIUM_RUNTIME_PRODUCT_SEGMENT ""
+#endif
+
+/* The one framework this product loads, under the name its runtime build
+ * gives it: the flavour leads, the product segment follows when the product has
+ * one, and the kernel release and page variant close the name. Matching the
+ * whole name keeps a product with two Linux runtimes embedded, or one built
+ * for another floor, from loading the wrong one; the flavour alone cannot tell
+ * `KRuntime_6_18_4K` from `KRuntime_16_6_18_4K`. */
+[[nodiscard]] NSString* runtimeFrameworkName(uint32_t guestFlavor)
 {
+    NSString* prefix;
     switch (guestFlavor) {
     case KERNARIUM_RUNTIME_GUEST_LINUX:
-        return @"KRuntime_";
+        prefix = @"KRuntime_";
+        break;
     case KERNARIUM_RUNTIME_GUEST_ANDROID:
-        return @"KRuntime_Android_";
+        prefix = @"KRuntime_Android_";
+        break;
     default:
         return nil;
     }
+    return [NSString stringWithFormat:@"%@%s6_18_4K", prefix,
+                                      KERNARIUM_RUNTIME_PRODUCT_SEGMENT];
 }
 
-[[nodiscard]] bool matchesFlavor(
-    NSString* name,
-    NSString* prefix,
-    uint32_t guestFlavor)
-{
-    if (![name hasPrefix:prefix])
-        return false;
-    if (guestFlavor != KERNARIUM_RUNTIME_GUEST_LINUX)
-        return true;
-
-    NSUInteger releaseIndex = prefix.length;
-    if (name.length <= releaseIndex)
-        return false;
-    unichar releaseFirst = [name characterAtIndex:releaseIndex];
-    return releaseFirst >= '0' && releaseFirst <= '9';
-}
-
-[[nodiscard]] NSURL* findRuntimeFramework(
-    NSString* prefix,
-    uint32_t guestFlavor)
+[[nodiscard]] NSURL* findRuntimeFramework(NSString* name)
 {
     NSURL* frameworks = NSBundle.mainBundle.privateFrameworksURL;
     if (frameworks == nil)
         return nil;
 
-    NSError* error = nil;
-    NSArray<NSURL*>* contents = [NSFileManager.defaultManager
-        contentsOfDirectoryAtURL:frameworks
-        includingPropertiesForKeys:@[NSURLIsDirectoryKey]
-        options:NSDirectoryEnumerationSkipsHiddenFiles
-        error:&error];
-    if (contents == nil) {
-        std::fprintf(
-            stderr,
-            "Kernarium: cannot inspect embedded frameworks: %s\n",
-            error.localizedDescription.UTF8String ?: "unknown error");
-        return nil;
-    }
+    NSURL* candidate = [frameworks URLByAppendingPathComponent:
+        [name stringByAppendingString:@".framework"]];
+    BOOL isDirectory = NO;
+    if ([NSFileManager.defaultManager
+            fileExistsAtPath:candidate.path
+            isDirectory:&isDirectory] && isDirectory)
+        return candidate;
 
-    NSMutableArray<NSURL*>* matches = [NSMutableArray array];
-    for (NSURL* candidate in contents) {
-        NSString* name = candidate.lastPathComponent;
-        if (matchesFlavor(name, prefix, guestFlavor) &&
-            [name hasSuffix:@"_4K.framework"])
-            [matches addObject:candidate];
-    }
-    [matches sortUsingComparator:^NSComparisonResult(NSURL* first, NSURL* second) {
-        return [first.lastPathComponent compare:second.lastPathComponent];
-    }];
-    if (matches.count != 1U) {
-        std::fprintf(
-            stderr,
-            "Kernarium: expected one embedded %s4K runtime framework, "
-            "found %lu\n",
-            prefix.UTF8String,
-            static_cast<unsigned long>(matches.count));
-        return nil;
-    }
-    return matches.firstObject;
+    std::fprintf(
+        stderr,
+        "Kernarium: no embedded %s framework: the build did not embed the "
+        "runtime its product names\n",
+        name.UTF8String);
+    return nil;
 }
 
 /* Every embedded runtime has 4 KiB guest pages; a framework that says
@@ -526,11 +508,11 @@ void publishRuntime(const kernarium_runtime_api* api)
     updateInputStatusForwarder(api);
 }
 
-/* `prefix` names the framework for `guestFlavor`; the caller has resolved it.
+/* `name` names the framework for `guestFlavor`; the caller has resolved it.
  * The handle stays loaded for the life of the process. */
-[[nodiscard]] int loadRuntime(NSString* prefix, uint32_t guestFlavor)
+[[nodiscard]] int loadRuntime(NSString* name, uint32_t guestFlavor)
 {
-    NSURL* framework = findRuntimeFramework(prefix, guestFlavor);
+    NSURL* framework = findRuntimeFramework(name);
     NSBundle* bundle = framework == nil ? nil : [NSBundle bundleWithURL:framework];
     NSString* executable = bundle.executablePath;
     if (executable == nil) {
@@ -585,8 +567,8 @@ void publishRuntime(const kernarium_runtime_api* api)
 
 extern "C" int kernarium_runtime_loader_select(uint32_t guestFlavor)
 {
-    NSString* prefix = flavorPrefix(guestFlavor);
-    if (prefix == nil) {
+    NSString* name = runtimeFrameworkName(guestFlavor);
+    if (name == nil) {
         std::fprintf(
             stderr,
             "Kernarium: unsupported guest flavour %u\n",
@@ -600,7 +582,7 @@ extern "C" int kernarium_runtime_loader_select(uint32_t guestFlavor)
     if (selectionAttempted)
         return -1;
     selectionAttempted = true;
-    return loadRuntime(prefix, guestFlavor);
+    return loadRuntime(name, guestFlavor);
 }
 
 extern "C" int kernarium_runtime_loader_run(

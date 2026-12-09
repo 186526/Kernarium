@@ -33,12 +33,17 @@ into this application and into Andarium.
 Kernarium uses `6.18`-series runtime frameworks: `KRuntime_6_18_4K` for Linux
 and `KRuntime_Android_6_18_4K` for Android, both with 4 KiB guest pages, and
 `KRuntime_16_6_18_4K`, the Linux runtime for the iOS 16.0 deployment target,
-which carries no GPU service and no automation harness, so its GPU requests
-return `-ENODEV`. Their names stay stable across patch releases and kernel
-commits, and each carries its kernel ELF in signed Mach-O `__TEXT` (see the
-[architecture](../docs/architecture.md#memory-and-executable-code)). The
-application embeds every framework, links none at launch, and loads exactly
-one for the process lifetime. Packaging includes each runtime's dSYM in its
+which carries no GPU service and no automation harness, so its GPU calls
+answer what a product without a GPU stack answers (a hold `-1`, a null frame
+sink `0`, a frame source or graphics-memory read `-ENODEV`). Their names
+stay stable across patch releases and kernel commits, and each carries its
+kernel ELF in signed Mach-O `__TEXT` (see the
+[architecture](../docs/architecture.md#memory-and-executable-code)). A 26.0
+build embeds the Linux and Android frameworks and links none at launch; the
+16.0 build embeds its one framework. `Kernarium/scripts/embed-runtime-frameworks.sh`
+picks the set from the deployment floor the build passes, and the loader picks
+the one framework it opens from the same floor, so an application never asks
+for a runtime it does not carry. Packaging includes each runtime's dSYM in its
 XCFramework and then strips the framework binary with `strip -S`, which drops
 the linker's debug map (it names the build host's directories) and keeps the
 UUID the dSYM matches. The dSYM alone also names the kernel's functions, at
