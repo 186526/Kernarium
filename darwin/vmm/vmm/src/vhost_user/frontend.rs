@@ -609,7 +609,14 @@ pub fn indirect_chain(
         if entry.flags & DESCRIPTOR_FLAG_NEXT == 0 {
             return Some(chain);
         }
+        // The declared entry count bounds every step, so a `next` that leaves
+        // the table is a broken chain rather than a longer one. The check sits
+        // where the index is taken from the table's own `next`, so an
+        // out-of-range value never reaches a descriptor read.
         index = entry.next as usize;
+        if index >= entries {
+            return None;
+        }
     }
     None
 }
@@ -1366,6 +1373,111 @@ mod tests {
         );
         assert_eq!(
             indirect_chain(&memory, base, head, MAXIMUM_DESCRIPTORS),
+            None
+        );
+    }
+
+    #[test]
+    fn an_indirect_table_never_follows_a_next_past_its_declared_length() {
+        let base = 0x1000_u64;
+        let table = base + 0x800;
+        let mut memory = guest_memory();
+
+        /* The table's offset of entry `index`, which `indirect_chain` reads. */
+        let entry_at = |index: usize| (table - base) as usize + index * Descriptor::SIZE;
+
+        /* A three-entry table whose first entry names entry 5, which holds a
+         * valid descriptor outside the declared range. */
+        put_descriptor(
+            &mut memory,
+            entry_at(0),
+            Descriptor {
+                address: base + 0x100,
+                length: 64,
+                flags: DESCRIPTOR_FLAG_NEXT,
+                next: 5,
+            },
+        );
+        put_descriptor(
+            &mut memory,
+            entry_at(1),
+            Descriptor {
+                address: base + 0x200,
+                length: 32,
+                flags: DESCRIPTOR_FLAG_NEXT,
+                next: 2,
+            },
+        );
+        put_descriptor(
+            &mut memory,
+            entry_at(2),
+            Descriptor {
+                address: base + 0x300,
+                length: 16,
+                flags: DESCRIPTOR_FLAG_WRITE,
+                next: 0,
+            },
+        );
+        put_descriptor(
+            &mut memory,
+            entry_at(5),
+            Descriptor {
+                address: base + 0x999,
+                length: 16,
+                flags: DESCRIPTOR_FLAG_WRITE,
+                next: 0,
+            },
+        );
+
+        let three = Descriptor {
+            address: table,
+            length: 3 * Descriptor::SIZE as u32,
+            flags: DESCRIPTOR_FLAG_INDIRECT,
+            next: 0,
+        };
+        assert_eq!(
+            indirect_chain(&memory, base, three, MAXIMUM_DESCRIPTORS),
+            None
+        );
+
+        /* The same table with entry 0 pointing at entry 1 walks its three
+         * declared entries, so the refusal above comes from the bound. */
+        put_descriptor(
+            &mut memory,
+            entry_at(0),
+            Descriptor {
+                address: base + 0x100,
+                length: 64,
+                flags: DESCRIPTOR_FLAG_NEXT,
+                next: 1,
+            },
+        );
+        let walked =
+            indirect_chain(&memory, base, three, MAXIMUM_DESCRIPTORS).expect("the declared three");
+        assert_eq!(walked.len(), 3);
+        assert_eq!(walked[2].address, base + 0x300);
+
+        /* A one-entry table whose entry names entry 3 is refused: the bound is
+         * checked where the `next` index is taken, so the out-of-range value
+         * never reaches a descriptor read. */
+        put_descriptor(
+            &mut memory,
+            entry_at(0),
+            Descriptor {
+                address: base + 0x100,
+                length: 64,
+                flags: DESCRIPTOR_FLAG_NEXT,
+                next: 3,
+            },
+        );
+        let one = Descriptor {
+            address: table,
+            length: Descriptor::SIZE as u32,
+            flags: DESCRIPTOR_FLAG_INDIRECT,
+            next: 0,
+        };
+        assert_eq!(
+            indirect_chain(&memory, base, one, MAXIMUM_DESCRIPTORS),
             None
         );
     }
