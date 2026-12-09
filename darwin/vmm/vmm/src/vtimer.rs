@@ -104,10 +104,12 @@ pub enum Park {
     Indefinite,
 }
 
-/// How a wait ended other than by its bound elapsing.
+/// How a wait ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Wake {
-    /// A notification or a stop request was recorded and woke the vCPU.
+    /// The wait ended for a reason other than the guest's deadline arriving:
+    /// a notification or a stop request was recorded, or the deadline was
+    /// moved or masked before the bound that was computed for it elapsed.
     Woken,
     /// The guest's timer reached its deadline.
     Expired,
@@ -259,9 +261,10 @@ impl VirtualTimer {
     ///
     /// `wake_requested` answers whether either of the first two is recorded;
     /// it runs under the condition's mutex, so it must not call [`wake`] or
-    /// [`wake_all`](Self::wake_all). The registers are read again after a
-    /// wake, so a deadline the guest armed or moved is followed and only a
-    /// deadline that has arrived is reported as [`Wake::Expired`].
+    /// [`wake_all`](Self::wake_all). The registers are read again whenever a
+    /// wait ends, so a deadline the guest moved or masked before the bound
+    /// elapsed answers [`Wake::Woken`] and only a deadline that has arrived is
+    /// reported as [`Wake::Expired`].
     pub fn wait(
         &self,
         source: &dyn TimerSource,
@@ -813,35 +816,61 @@ mod tests {
     }
 
     #[test]
-    fn a_clear_enable_re_checks_the_registers_after_its_bound() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
+    fn a_bound_that_elapses_reads_the_registers_again() {
+        // A clear `ENABLE` gives the wait no deadline, so it parks for the
+        // one-second bound. This source answers clear `ENABLE` while the
+        // bound is planned and an expired, enabled timer afterwards, so the
+        // wait answers `Expired` only if it read the registers once the
+        // bound had elapsed: trusting the planning read would park a second
+        // time, which the round-trip count catches.
+        struct BoundSource {
+            reads: Cell<u32>,
+            planning_reads: Cell<u32>,
+        }
 
-        let timer = Arc::new(timer());
-        let source = StubSource::new(
-            0,
-            0,
-            TimerRegisters {
-                compare_value: 0,
-                control: 0,
-            },
+        impl TimerSource for BoundSource {
+            fn host_counter(&self) -> Instant {
+                let reads = self.reads.get();
+                self.reads.set(reads + 1);
+                Instant::default()
+            }
+
+            fn vtimer_offset(&self) -> std::result::Result<u64, HvError> {
+                Ok(0)
+            }
+
+            fn timer_registers(&self) -> std::result::Result<TimerRegisters, HvError> {
+                let reads = self.reads.get();
+                self.reads.set(reads + 1);
+                if self.planning_reads.get() == 0 {
+                    self.planning_reads.set(reads + 1);
+                    return Ok(TimerRegisters {
+                        compare_value: 0,
+                        control: 0,
+                    });
+                }
+                Ok(armed(0))
+            }
+        }
+
+        let timer = timer();
+        let source = BoundSource {
+            reads: Cell::new(0),
+            planning_reads: Cell::new(0),
+        };
+        let wake = timer.wait(&source, &|| false).expect("the wait is made");
+        assert_eq!(wake, Wake::Expired);
+        // One round trip: the bound, and no second park from a stale read.
+        assert_eq!(timer.round_trips(), 1);
+        // The counter read and the register read that planned the bound.
+        assert_eq!(source.planning_reads.get(), 2);
+        // A counter read and a register read once the bound elapsed.
+        assert!(
+            source.reads.get() >= source.planning_reads.get() + 2,
+            "the registers were read {} times around a planning read at {}",
+            source.reads.get(),
+            source.planning_reads.get()
         );
-        let ready = Arc::new(AtomicBool::new(false));
-        let signaller = Arc::clone(&timer);
-        let flag = Arc::clone(&ready);
-        let thread = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            flag.store(true, Ordering::SeqCst);
-            signaller.wake().expect("the signal is made");
-        });
-        let wake = timer
-            .wait(&source, &|| ready.load(Ordering::SeqCst))
-            .expect("the wait is made");
-        thread.join().expect("the signaller finishes");
-        assert_eq!(wake, Wake::Woken);
-        // The registers were read again after the wake, not trusted from
-        // before the park.
-        assert!(source.reads.get() >= 2);
     }
 
     #[test]

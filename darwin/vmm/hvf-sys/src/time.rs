@@ -610,13 +610,19 @@ mod tests {
 
     #[test]
     fn the_measured_park_cost_is_the_wait_less_the_timeout_it_asked_for() {
-        // The sample this replaces asked for a 1 ns timeout and timed the
-        // call from before the deadline check, so it returned on that check
-        // and measured the check itself: about 3 us here, against a real
-        // 50 us park that costs about 60 us. Looking for a call that never
-        // enters the condition variable is what makes the threshold 20 times
-        // too small. A 20 us floor is above the early return and below a
-        // genuine park on every Linux host this runs on.
+        // What makes the measurement correct is the arithmetic: each sample
+        // asks for 50 us, enters the wait, and subtracts the ticks that
+        // timeout accounts for, so the remainder is the call's own cost. The
+        // sample this replaces asked for a 1 ns timeout and timed the call
+        // from before the deadline check, so it returned on that check and
+        // measured the check itself: about 3 us here, against a real 50 us
+        // park of about 60 us.
+        //
+        // The floor below is a heuristic that separates those two orders of
+        // magnitude, not a bound the measurement promises: it is above the
+        // early return and below a genuine park on the Linux hosts this runs
+        // on, and a host whose wake-up is cheaper than it would have to
+        // measure the early return in the same run instead.
         const FLOOR: Duration = Duration::from_micros(20);
         let timebase = Timebase::read().expect("the host has a clock");
         let cost = timebase.to_duration(
