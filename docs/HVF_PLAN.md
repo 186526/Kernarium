@@ -1067,21 +1067,26 @@ protocol.
       reader drains the socket to `EAGAIN` and rescans the ring, so a
       coalesced kick is already honoured once the ring has the request.
       The VMM watches every call descriptor, `darwin_uml_net_irq_fd` and
-      the stop pipe in one `kqueue`, and one kernel thread blocks in
-      `kevent` on it. That thread is the only place a device notification
-      becomes visible: it drains each ready descriptor, sets the target
-      vCPU's pending bit with an atomic fetch-or, and then wakes that vCPU
-      according to J6's state, calling `hv_vcpus_exit` while the target is
-      `InGuest` and signalling its E2a condition while it is `Parked`. A
-      kick descriptor is not in this set: the VMM writes kicks and reads
-      calls, so a kick is watched by the server, not by the VMM. One
-      thread serves every queue, so no queue gets a blocking thread of its
-      own, and that thread never calls `hv_vcpu_set_pending_interrupt`:
-      the interrupt is injected by the owning vCPU thread before its next
-      `hv_vcpu_run` (J4), which is the thread the call must run on. Without
-      this thread a vCPU that is inside `hv_vcpu_run` and every other one
-      that is parked would leave nobody reading the `kqueue`, and a call
-      would wait for the park's own timeout instead.
+      the stop pipe in one `kqueue`, and one OS thread blocks in
+      `kevent` on it. `hvf-sys` owns the `kqueue`, `kevent` and
+      `close` declarations behind safe wrappers, as it does for E2a's
+      timebase calls and E7's thread attributes, so `vmm` spells none of
+      the raw descriptors and none of the `kevent` struct; the thread is a
+      `std::thread`, not a kernel thread. That thread is the only place a
+      device notification becomes visible: it drains each ready
+      descriptor, sets the target vCPU's pending bit with an atomic
+      fetch-or, and then wakes that vCPU according to J6's state, calling
+      `hv_vcpus_exit` while the target is `InGuest` and signalling its
+      E2a condition while it is `Parked`. A kick descriptor is not in this
+      set: the VMM writes kicks and reads calls, so a kick is watched by
+      the server, not by the VMM. One thread serves every queue, so no
+      queue gets a blocking thread of its own, and that thread never calls
+      `hv_vcpu_set_pending_interrupt`: the interrupt is injected by the
+      owning vCPU thread before its next `hv_vcpu_run` (J4), which is the
+      thread the call must run on. Without this thread a vCPU that is
+      inside `hv_vcpu_run` and every other one that is parked would leave
+      nobody reading the `kqueue`, and a call would wait for the park's
+      own timeout instead.
       The virtual-timer deadline is not in this set: while a vCPU runs, HVF
       raises `HV_EXIT_REASON_VTIMER_ACTIVATED` at the deadline, and while
       it is parked, E2a's condition variable carries the same deadline, so

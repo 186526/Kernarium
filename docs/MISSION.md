@@ -109,7 +109,12 @@ mode builds, so one release series covers both artifacts.
 
 Three crates hold `unsafe`, and each owns one boundary. `hvf-sys`
 owns the `hv_*` declarations and exposes safe `Vm`, `Vcpu` and `VcpuExit`
-types over them. `net-sys` owns the `darwin_uml_net_open`,
+types over them. It also wraps the Darwin calls the run loop makes:
+`mach_absolute_time`, `mach_timebase_info`,
+`pthread_cond_timedwait_relative_np`, the `kqueue`/`kevent` pair,
+`vm_remap` and `fcntl`. `vmm` therefore names no raw descriptor and no
+Mach or pthread entry point.
+`net-sys` owns the `darwin_uml_net_open`,
 `darwin_uml_net_irq_fd`, `darwin_uml_net_read` and `darwin_uml_net_write`
 imports. `vmm-ffi` owns the exported `uml_hvf_vmm_*` entry points. `vmm` and
 `vmm-cli` declare `#![forbid(unsafe_code)]` and reach those symbols through
