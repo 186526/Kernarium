@@ -37,11 +37,14 @@ EXCLUDED_ROOT_DIRECTORIES = frozenset({".build", ".git", "external", "linux"})
 # Carried content: a patch keeps the licence of the project it patches.
 EXCLUDED_SUFFIXES = frozenset({".patch"})
 
+# Carried content: a vendored dependency keeps its own project's licence.
+CARRIED_DIRECTORIES = ("darwin/vmm/vendor/",)
+
 # A file of one of these kinds must carry a header wherever it lives.
 SOURCE_SUFFIXES = frozenset({
     ".bp", ".c", ".cc", ".cmake", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx",
-    ".inc", ".ipp", ".java", ".ld", ".m", ".mk", ".mm", ".py", ".rc", ".s",
-    ".S", ".sh", ".swift", ".te",
+    ".inc", ".ipp", ".java", ".ld", ".m", ".mk", ".mm", ".py", ".rc", ".rs",
+    ".s", ".S", ".sh", ".swift", ".te", ".toml",
 })
 SOURCE_NAMES = frozenset({"CMakeLists.txt"})
 
@@ -164,15 +167,23 @@ def git_files(root: Path) -> list[str] | None:
     return sorted(set(name for name in names if name))
 
 
+def carried(relative: str) -> bool:
+    """Whether a path names content that keeps its own project's licence."""
+    return any(f"{relative}/".startswith(prefix) for prefix in CARRIED_DIRECTORIES)
+
+
 def walked_files(root: Path) -> list[str]:
     names: list[str] = []
     for directory, subdirectories, files in os.walk(root):
         relative = Path(directory).relative_to(root)
+        parent = "" if relative == Path(".") else str(relative) + "/"
         if relative == Path("."):
             subdirectories[:] = [name for name in subdirectories
                                  if name not in EXCLUDED_ROOT_DIRECTORIES]
-        subdirectories[:] = [name for name in subdirectories if name != ".git"]
-        names.extend(str(relative / name) for name in files)
+        subdirectories[:] = [name for name in subdirectories
+                             if name != ".git" and not carried(parent + name)]
+        names.extend(str(relative / name) for name in files
+                     if not carried(parent + name))
     return sorted(names)
 
 
@@ -251,6 +262,8 @@ def identifiers(expression: str) -> list[str]:
 def check_file(root: Path, name: str, exceptions: dict[str, ExceptionEntry],
                in_use: set[str]) -> list[Finding]:
     if Path(name).suffix in EXCLUDED_SUFFIXES:
+        return []
+    if name.startswith(CARRIED_DIRECTORIES):
         return []
     head = read_head(root, name)
     if head is None:

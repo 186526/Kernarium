@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The HVF product's overlay on the standard arm64 defconfig. build/build-kernel.sh
+# applies it after `make ARCH=arm64 defconfig`, then resolves it with
+# olddefconfig.
+
+# The guest's devices are virtio-mmio transports published by the hypervisor
+# device tree. The block, network and console drivers bind to the transports
+# the host presents; the guest boots from the disk the host attaches.
+CONFIG_VIRTIO_MMIO=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_VIRTIO_NET=y
+CONFIG_VIRTIO_CONSOLE=y
+
+# Power state changes go through PSCI, and the interrupt controller is the GIC
+# the hypervisor forwards. Both are how the guest receives interrupts at all.
+CONFIG_ARM_PSCI_FW=y
+CONFIG_ARM_GIC=y
+CONFIG_ARM_GIC_V3=y
+
+# Every arm64 Linux guest in this project runs 4 KiB pages, and the published
+# image carries BTF for the same runtime queries every other family answers.
+CONFIG_ARM64_4K_PAGES=y
+CONFIG_DEBUG_INFO_BTF=y
+
+# The firmware interface is the hypervisor's job, not the guest's, and every
+# driver this product runs is built in: the artifact publisher rejects a build
+# tree that produced a loadable module.
+# CONFIG_EFI is not set
+# CONFIG_MODULES is not set

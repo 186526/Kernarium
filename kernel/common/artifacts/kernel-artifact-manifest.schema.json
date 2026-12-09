@@ -15,40 +15,53 @@
     "page_size",
     "elf_role",
     "source",
-    "abi",
     "inventory"
   ],
   "properties": {
     "schema_version": { "const": 3 },
     "release_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
     "directory_name": { "type": "string" },
-    "family": { "enum": ["mainline-6.18", "android-6.18"] },
+    "family": { "enum": ["mainline-6.18", "android-6.18", "hvf-6.18"] },
     "slice": { "enum": ["arm64", "x86_64"] },
     "published_at_utc": { "type": "string" },
     "release": { "type": "string" },
     "page_size": { "const": 4096 },
-    "elf_role": { "const": "darwin-uml" },
+    "elf_role": { "enum": ["darwin-uml", "hvf-arm64"] },
     "source": { "type": "object" },
     "abi": { "type": "object" },
     "inventory": { "type": "array" }
   },
   "oneOf": [
     {
+      "required": ["abi"],
       "properties": {
         "family": { "const": "mainline-6.18" },
-        "slice": { "const": "arm64" }
+        "slice": { "const": "arm64" },
+        "elf_role": { "const": "darwin-uml" }
       }
     },
     {
+      "required": ["abi"],
       "properties": {
         "family": { "const": "mainline-6.18" },
-        "slice": { "const": "x86_64" }
+        "slice": { "const": "x86_64" },
+        "elf_role": { "const": "darwin-uml" }
       }
     },
     {
+      "required": ["abi"],
       "properties": {
         "family": { "const": "android-6.18" },
-        "slice": { "const": "arm64" }
+        "slice": { "const": "arm64" },
+        "elf_role": { "const": "darwin-uml" }
+      }
+    },
+    {
+      "not": { "required": ["abi"] },
+      "properties": {
+        "family": { "const": "hvf-6.18" },
+        "slice": { "const": "arm64" },
+        "elf_role": { "const": "hvf-arm64" }
       }
     }
   ]
