@@ -18,11 +18,12 @@ everything else has landed:
 - The other items are independent. Each names the file it changes and its own
   `Verify:` command, and none of them waits for another to land first.
 
-The tests and `check-hvf` names an item verifies already exist, except
-three: E4 registers `vmm-run-loop` in `tests/integration/hvf/CMakeLists.txt`
-and `run_vmm_test.py`'s `CHECKS`, H3 adds a tooling test that starts the
-launcher against a fake VMM, and J1 adds the `EventQueue` unit test that
-waits on two descriptors.
+The tests an item verifies already exist, except the ones five items add:
+E4 lands `darwin/vmm/vmm/tests/run_loop.rs` and registers `vmm-run-loop` in
+`tests/integration/hvf/CMakeLists.txt` and `run_vmm_test.py`'s `CHECKS`, H1
+and H2 each add the machine-level test that drives a request through a device
+window, H3 adds a tooling test that starts the launcher against a fake VMM,
+and J1 adds the `EventQueue` unit test that waits on two descriptors.
 
 ## A. Build integration and layer ownership
 
