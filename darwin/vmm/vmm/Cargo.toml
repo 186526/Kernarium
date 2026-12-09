@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+[package]
+name = "vmm"
+description = "The HVF virtual machine monitor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bitflags.workspace = true
+hvf-sys.workspace = true
+log.workspace = true
+net-sys.workspace = true
+thiserror.workspace = true
+vm-fdt.workspace = true
+vm-memory.workspace = true
+vmm-sys-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

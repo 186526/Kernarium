@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The workspace holds one crate per boundary. `hvf-sys` and `net-sys` own the
+# C calls, `vmm` is the monitor itself, `vmm-ffi` exports its C entry points and
+# `vmm-cli` is the standalone process. Every dependency a later change needs is
+# declared here, so a mission that fills one crate never edits a manifest.
+
+[workspace]
+resolver = "2"
+members = ["hvf-sys", "net-sys", "vmm", "vmm-ffi", "vmm-cli"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-2.0-or-later"
+publish = false
+
+[workspace.dependencies]
+hvf-sys = { path = "hvf-sys" }
+net-sys = { path = "net-sys" }
+vmm = { path = "vmm" }
+
+bitflags = "2"
+libc = "0.2"
+log = "0.4"
+tempfile = "3"
+thiserror = "2"
+vm-fdt = "0.3"
+vm-memory = { version = "0.18", features = ["backend-mmap"] }
+vmm-sys-util = "0.15"

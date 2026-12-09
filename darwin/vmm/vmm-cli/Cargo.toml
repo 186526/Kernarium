@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+[package]
+name = "vmm-cli"
+description = "The standalone HVF monitor process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+vmm.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
