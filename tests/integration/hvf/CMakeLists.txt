@@ -3,7 +3,10 @@
 # The check-hvf tests. Each one is a #[test] function in an integration-test
 # target of the Rust workspace under darwin/vmm, run through run_vmm_test.py,
 # which skips only on a host whose hypervisor cannot answer hv_vm_create and
-# fails on every other non-zero status or failed run. A name the runner does not
+# fails on every other non-zero status or failed run. The runner runs the test
+# binary with --nocapture and reads the code a body prints before leaving, so a
+# body that finds the host cannot create a VM reports hv_vm_create's answer and
+# exits with status 0 ahead of the harness verdict. A name the runner does not
 # know fails, so a name added here without a test cannot pass.
 foreach(_check IN ITEMS
     vmm-machine-create

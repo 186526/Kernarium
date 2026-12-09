@@ -9,20 +9,23 @@ outside it fails rather than skips: a registration that names no test is a
 defect, not a host limitation.
 
 The test binary is run with --exact and its filter is the function name, so a
-run that reports fewer than one passing test is a failure too. The harness
-decides the verdict: a "test result: ok" line with at least one pass is a
-success, and a "test result: FAILED" line or a non-zero exit is a failure,
-whatever codes its diagnostics quote. Only when the harness gave no verdict at
-all does the runner look at the output for the two hypervisor codes that mean
-"this host cannot create a VM" and map them to CTest's skip status:
-hv_vm_create answering HV_UNSUPPORTED (0xfae9400f) or HV_DENIED (0xfae94007).
-A build error, a missing target and an aborted run are failures too, because
-the harness never reported. A test body that finds hv_vm_create answering one
-of those codes must therefore report the code and leave the process before the
-harness prints its verdict; a panicking body prints "test result: FAILED" and
-is treated as the failure it is. On a host that is not macOS the runner skips
-without invoking cargo, so the Apple-only tests report skipped rather than
-failed where the SDK cannot build them at all. The target directory comes from
+run that reports fewer than one passing test is a failure too. It also runs
+with --nocapture: libtest otherwise holds a test's own output until the harness
+reports, and the skip path below depends on reading a line the body printed
+before it left. The harness decides the verdict: a "test result: ok" line with
+at least one pass is a success, and any other "test result:" line or a
+non-zero exit is a failure, whatever codes its diagnostics quote. Only when
+the harness gave no verdict at all does the runner look at the output for the
+two hypervisor codes that mean "this host cannot create a VM" and map them to
+CTest's skip status: hv_vm_create answering HV_UNSUPPORTED (0xfae9400f) or
+HV_DENIED (0xfae94007). A build error, a missing target and an aborted run are
+failures too, because the harness never reported. A test body that finds
+hv_vm_create answering one of those codes must therefore report the code and
+leave the process with status 0 before the harness prints its verdict; a body
+that returns or panics instead prints "test result: FAILED" and is treated as
+the failure it is. On a host that is not macOS the runner skips without
+invoking cargo, so the Apple-only tests report skipped rather than failed where
+the SDK cannot build them at all. The target directory comes from
 CARGO_TARGET_DIR, which the CMake registration points at the build tree, so a
 run never leaves a target/ tree inside the checkout.
 """
@@ -65,10 +68,10 @@ CHECKS = {
 # The two hv_return_t answers that mean this host has no hypervisor to offer.
 UNAVAILABLE_HOST = ("HV_UNSUPPORTED", "HV_DENIED", "0xfae9400f", "0xfae94007")
 # The harness verdicts. Neither present means cargo never got as far as reporting
-# on the test: a build error, a missing test target, or a crashed process.
+# on the test: a build error, a missing test target, or a body that left before
+# the harness reported.
 HARNESS = re.compile(r"^test result: ", re.MULTILINE)
 PASSED = re.compile(r"^test result: ok\. (?P<passed>\d+) passed", re.MULTILINE)
-FAILED = re.compile(r"^test result: FAILED\b", re.MULTILINE)
 CHANNEL = re.compile(r'^\s*channel\s*=\s*"?(?P<channel>[^"\s]+)"?\s*$', re.MULTILINE)
 
 
@@ -150,6 +153,9 @@ def main() -> int:
     target, function = CHECKS[arguments.name]
 
     if platform.system() != "Darwin":
+        # A second skip class beside the hv_vm_create answers: this host runs no
+        # cargo at all, because the Apple frameworks these tests link cannot
+        # build there.
         print(
             f"{arguments.name}: SKIP: check-hvf tests need macOS and a host "
             f"whose hypervisor answers hv_vm_create, this host is "
@@ -182,6 +188,9 @@ def main() -> int:
         "--",
         function,
         "--exact",
+        # Without this libtest holds the body's output until it reports, and the
+        # code a body prints before leaving never reaches the check below.
+        "--nocapture",
     ]
     environment = dict(os.environ)
     environment["CARGO_TERM_COLOR"] = "never"
