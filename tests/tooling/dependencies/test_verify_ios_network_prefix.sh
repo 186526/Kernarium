@@ -40,6 +40,8 @@ make_prefix()
 	case "$2" in
 	ios) sdk=iphoneos target=arm64-apple-ios26.0
 		receipt=ios-device-network-arm64.tsv ;;
+	ios-16) sdk=iphoneos target=arm64-apple-ios16.0
+		receipt=ios-16-device-network-arm64.tsv ;;
 	ios-simulator) sdk=iphonesimulator target=arm64-apple-ios26.0-simulator
 		receipt=ios-simulator-network-arm64.tsv ;;
 	esac
@@ -75,13 +77,41 @@ printf '%s\n' 'int uml_ios_network_fixture(void) { return 0; }' \
 	>"$TEST_ROOT/fixture.c"
 DEVICE="$TEST_ROOT/device"
 SIMULATOR="$TEST_ROOT/simulator"
+SIXTEEN="$TEST_ROOT/ios-16"
 make_prefix "$DEVICE" ios
 make_prefix "$SIMULATOR" ios-simulator
+make_prefix "$SIXTEEN" ios-16
 TREES="$DEVICE/share/uml-dependencies/source-trees.tsv"
 
 verify "$DEVICE" ios >/dev/null || fail "a valid device prefix was rejected"
 verify "$SIMULATOR" ios-simulator >/dev/null ||
 	fail "a valid Simulator prefix was rejected"
+verify "$SIXTEEN" ios-16 >/dev/null ||
+	fail "a valid ios-16 prefix was rejected"
+
+# The 16.0 product shares the device architecture and Mach-O platform, so each
+# product's receipt is the only thing that names the deployment floor.
+expect_cmake_diagnostic "ios-16-device-network-arm64.tsv" \
+	verify "$DEVICE" ios-16
+expect_cmake_diagnostic "ios-device-network-arm64.tsv" \
+	verify "$SIXTEEN" ios
+
+# The 16.0 floor is checked on every archive, not only the archived receipt.
+CASE="$TEST_ROOT/ios-16-26.0-archive"
+cp -R "$SIXTEEN" "$CASE"
+archive "$CASE/lib/libglib-2.0.a" iphoneos arm64-apple-ios26.0
+expect_cmake_diagnostic "lib/libglib-2.0.a: minos 26.0" verify "$CASE" ios-16
+
+CASE="$TEST_ROOT/device-16.0-archive"
+copy_fixture "$CASE"
+archive "$CASE/lib/libslirp.a" iphoneos arm64-apple-ios16.0
+expect_cmake_diagnostic "lib/libslirp.a: minos 16.0" verify "$CASE" ios
+
+# A Simulator archive in the 16.0 prefix is the wrong Mach-O platform.
+CASE="$TEST_ROOT/ios-16-simulator-archive"
+cp -R "$SIXTEEN" "$CASE"
+archive "$CASE/lib/libffi.a" iphonesimulator arm64-apple-ios26.0-simulator
+expect_cmake_diagnostic "lib/libffi.a: platform 7" verify "$CASE" ios-16
 
 expect_cmake_diagnostic "Unsupported iOS network platform" \
 	verify "$DEVICE" macos
