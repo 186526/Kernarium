@@ -134,23 +134,41 @@ member_names=$work_dir/members.txt
 ar t "$archive" > "$member_names"
 
 # A Rust `staticlib` can carry two members with the same basename from
-# different codegen units. Each one is extracted into its own directory,
-# because a shared directory would let one silently overwrite the other.
-# `__.SYMDEF*` is the archive's index rather than an object member.
+# different codegen units. `ar x` selects a member by name and always takes
+# the first match, so each name is annotated with its occurrence in the
+# archive and extracted with `ar xN`, which takes the N-th one. Each copy goes
+# into its own directory, because a shared directory would let one silently
+# overwrite the other. `__.SYMDEF*` is the archive's index rather than an
+# object member.
+armed_members=$work_dir/members-numbered.txt
+awk '{ occurrence[$0] += 1; print occurrence[$0], $0 }' "$member_names" \
+	> "$armed_members"
+
 members=()
 index=0
-while IFS= read -r member; do
+while read -r occurrence member; do
 	case "$member" in
 	__.SYMDEF*) continue ;;
 	esac
 	member_dir=$work_dir/$index
 	mkdir -p "$member_dir"
-	(cd "$member_dir" && ar x "$archive" "$member") ||
-		fail "cannot extract $member from $archive"
-	members+=("$member_dir/$member")
+	(cd "$member_dir" && ar xN "$occurrence" "$archive" "$member") ||
+		fail "cannot extract occurrence $occurrence of $member from $archive"
+	# GNU `ar` reports a missing member on stderr but still exits 0.
+	[ -f "$member_dir/$member" ] ||
+		fail "cannot extract occurrence $occurrence of $member from $archive"
+	mv "$member_dir/$member" "$member_dir/$index-$member"
+	members+=("$member_dir/$index-$member")
 	index=$((index + 1))
-done < "$member_names"
-[ "${#members[@]}" -gt 0 ] || fail "$archive holds no object members"
+done < "$armed_members"
+[ "$index" -gt 0 ] || fail "$archive holds no object members"
+
+total_members=$(wc -l < "$member_names" | tr -d ' ')
+index_members=$(awk '/^__.SYMDEF/ { count += 1 } END { print count + 0 }' \
+	"$member_names")
+object_members=$((total_members - index_members))
+[ "$index" -eq "$object_members" ] ||
+	fail "extracted $index of $object_members object members from $archive"
 
 # The object carries the four entry points and nothing else, so no Rust
 # internal symbol reaches the archive the emulator links.
