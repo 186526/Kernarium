@@ -15,13 +15,16 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -61,8 +64,9 @@ public:
 {
     sockaddr_un address {};
     address.sun_family = AF_UNIX;
-    require(path.size() < sizeof(address.sun_path));
-    std::memcpy(address.sun_path, path.c_str(), path.size() + 1U);
+    const std::string rawPath = path.string();
+    require(rawPath.size() < sizeof(address.sun_path));
+    std::memcpy(address.sun_path, rawPath.c_str(), rawPath.size() + 1U);
     const int connection = ::socket(AF_UNIX, SOCK_STREAM, 0);
     require(connection >= 0);
     if (::connect(connection,
@@ -79,6 +83,23 @@ void requireSocketPathRemoved(const std::filesystem::path& path)
     struct stat info {};
     require(::lstat(path.c_str(), &info) != 0 && errno == ENOENT,
         "the transport left its socket path behind");
+}
+
+/* Waits `limit` for the thread serving `transport` to return, and ends the
+ * case instead of hanging when the listener never observes the stop. The
+ * thread reads the case's frame, so once the bound passes the frame cannot be
+ * unwound from under it and the process ends instead. */
+void joinWithin(std::thread& serving,
+    std::future<void>& finished,
+    std::chrono::milliseconds limit,
+    std::string_view what)
+{
+    if (finished.wait_for(limit) != std::future_status::ready) {
+        std::fwrite(what.data(), 1, what.size(), stderr);
+        std::fputc('\n', stderr);
+        std::_Exit(1);
+    }
+    serving.join();
 }
 
 void servesOneAcceptedConnection()
@@ -99,13 +120,16 @@ void servesOneAcceptedConnection()
     std::atomic_bool stop {};
     std::atomic_bool failed {};
     std::exception_ptr failure;
-    std::thread serving {[&] {
+    auto finished = std::make_shared<std::promise<void>>();
+    std::future<void> done = finished->get_future();
+    std::thread serving {[&, finished] {
         try {
             transport.run(stop);
         } catch (...) {
             failure = std::current_exception();
             failed.store(true, std::memory_order_release);
         }
+        finished->set_value();
     }};
 
     int connection = -1;
@@ -122,11 +146,12 @@ void servesOneAcceptedConnection()
             std::this_thread::sleep_for(10ms);
     }
 
-    require(getFeatures(connection) == 0,
-        "the accepted connection was not served by the device");
+    /* Read the reply while the server still serves the connection; it carries
+     * the transport's feature set, so it shows this device answered. */
+    const std::uint64_t features = getFeatures(connection);
 
     stop = true;
-    serving.join();
+    joinWithin(serving, done, 2000ms, "the listening transport did not stop");
     if (failure)
         std::rethrow_exception(failure);
 
@@ -135,6 +160,9 @@ void servesOneAcceptedConnection()
     waitForConnectionClose(connection);
     ::close(connection);
     requireSocketPathRemoved(socketPath);
+    require(features == (uml::gpu::protocol::vhostFeatureProtocol |
+                            uml::gpu::protocol::virtioFeatureVersion1),
+        "the accepted connection was not served by the transport's device");
 }
 
 void stopEndsTheListener()
@@ -156,25 +184,24 @@ void stopEndsTheListener()
     std::atomic_bool stop {};
     std::atomic_bool failed {};
     std::exception_ptr failure;
-    std::thread serving {[&] {
+    auto finished = std::make_shared<std::promise<void>>();
+    std::future<void> done = finished->get_future();
+    std::thread serving {[&, finished] {
         try {
             transport.run(stop);
         } catch (...) {
             failure = std::current_exception();
             failed.store(true, std::memory_order_release);
         }
+        finished->set_value();
     }};
 
     std::this_thread::sleep_for(200ms);
-    const auto begin = std::chrono::steady_clock::now();
     stop = true;
-    serving.join();
-    const auto elapsed = std::chrono::steady_clock::now() - begin;
-
+    joinWithin(serving, done, 2000ms,
+        "a stop did not end the listener within two seconds");
     if (failure)
         std::rethrow_exception(failure);
-    require(elapsed < 2s,
-        "a stop did not end the listener within two seconds");
     require(devicesCreated.load() == 0,
         "the transport built a device with no connection");
     requireSocketPathRemoved(socketPath);

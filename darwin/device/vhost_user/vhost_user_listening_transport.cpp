@@ -83,16 +83,29 @@ void VhostUserListeningTransport::run(
     sockaddr_un address {};
     address.sun_family = AF_UNIX;
     std::memcpy(address.sun_path, path.c_str(), path.size() + 1U);
-    if (::bind(
-            listener_.get(),
-            reinterpret_cast<const sockaddr*>(&address),
-            sizeof(address)) != 0)
+
+    /* Another user must not be able to connect to this socket, so its node
+     * must never exist with a wider mode: bind under a private umask and
+     * narrow it again before listen() makes it connectable. */
+    const mode_t previousMask = ::umask(0177);
+    const int bound = ::bind(
+        listener_.get(),
+        reinterpret_cast<const sockaddr*>(&address),
+        sizeof(address));
+    const int bindError = errno;
+    ::umask(previousMask);
+    if (bound != 0)
         throw std::runtime_error {
             "VhostUser transport bind " + path + " failed: " +
-            std::string {std::strerror(errno)}};
+            std::string {std::strerror(bindError)}};
 
     cleanup_.emplace(options_.socketPath);
     cleanup_->adopt();
+
+    if (::chmod(path.c_str(), 0600) != 0)
+        throw std::runtime_error {
+            "VhostUser transport socket permission update failed: " +
+            std::string {std::strerror(errno)}};
 
     if (::listen(listener_.get(), 1) != 0)
         throw std::runtime_error {
@@ -146,6 +159,7 @@ void VhostUserListeningTransport::run(
     }
 
     cleanup_.reset();
+    listener_.reset();
 }
 
 const std::filesystem::path& VhostUserListeningTransport::socketPath()
