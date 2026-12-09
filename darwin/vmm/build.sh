@@ -129,6 +129,27 @@ esac
 [ -d "$vendor_dir" ] ||
 	fail "$vendor_dir is absent; run dependencies/prepare.sh --archive-manifest dependencies/vmm/archives.tsv and then dependencies/build-vmm-vendor.sh"
 
+# The iOS device slice links the decompiled hypervisor as a static library.
+# Its checkout is a dependency source, and the archive beside it is built from
+# that checkout on an Apple host; the library's own build script produces a
+# shared object, so the archive is not something the checkout ships.
+if [ "$triple" = aarch64-apple-ios ]; then
+	dependency_source_root=${UML_DEPENDENCY_SOURCE_ROOT:-"$(CDPATH= cd -- "$script_dir/../.." && pwd)/external/sources"}
+	case "$dependency_source_root" in
+	/*) ;;
+	*) dependency_source_root=$PWD/$dependency_source_root ;;
+	esac
+	hypervisor_source=$dependency_source_root/hypervisor
+	# A missing checkout makes `find` exit non-zero, which `pipefail` would
+	# turn into a silent exit; the empty answer is the case below reports.
+	hypervisor_library=$(find "$hypervisor_source" -name libHypervisor.a -type f -print 2>/dev/null |
+		head -n 1 || true)
+	[ -n "$hypervisor_library" ] ||
+		fail "$hypervisor_source holds no libHypervisor.a; run dependencies/prepare.sh --product hvf-vmm to materialize the checkout, then build the archive in the checkout with 'xcrun -sdk iphoneos clang -c -fmodules -Os -g -target arm64-apple-ios14 -DUSE_EXTERNAL_HV_TRAP -DOLDSTRUCT_IOS141 -Ifixed_hv_headers hv.m userclient_hv_trap.m' and 'xcrun libtool -static -o libHypervisor.a hv.o userclient_hv_trap.o'"
+	HVF_SYS_IOS_LIBRARY_DIR=$(dirname -- "$hypervisor_library")
+	export HVF_SYS_IOS_LIBRARY_DIR
+fi
+
 mkdir -p -- "$build_dir"
 # The staticlib joins the device layer that defines the four `darwin_uml_net_*`
 # imports, so `net-sys` resolves them instead of compiling its stub.

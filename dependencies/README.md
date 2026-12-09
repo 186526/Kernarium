@@ -24,7 +24,7 @@ script below; per-platform contracts are under [`platforms/`](platforms).
 | `kernel-host-tools` | `build-kernel-host-tools.sh`, after `prepare.sh --archive-manifest kernel-host-tools/archives.tsv` |
 | `x86-conformance` | none: prepared only |
 | `andarium-accessibility` | none: prepared only |
-| `hvf-vmm` | `build-vmm-vendor.sh`, after `prepare.sh --archive-manifest vmm/archives.tsv`; the iOS device library is linked by `darwin/vmm/build.sh` |
+| `hvf-vmm` | `build-vmm-vendor.sh`, after `prepare.sh --archive-manifest vmm/archives.tsv`; `darwin/vmm/build.sh` reads the checkout for the iOS device library |
 
 - `macos`: non-graphics static host libraries at
   `.build/dependencies/macos-arm64-27`. It also carries FEXCore for the
@@ -54,10 +54,16 @@ script below; per-platform contracts are under [`platforms/`](platforms).
 - `x86-conformance`: the test-only FEX and K x86-64 corpora and their pinned
   producer inputs, used to generate the checked-in x86 unit corpus (see
   [`../tools/fex-tests/README.md`](../tools/fex-tests/README.md)).
-- `hvf-vmm`: the hand-decompiled `utmapp/Hypervisor` checkout that
-  [`../darwin/vmm/build.sh`](../darwin/vmm/build.sh) links into the iOS device
-  slice. The monitor's Rust crates take the archive path instead, described
-  under [Rust crates for the monitor](#rust-crates-for-the-monitor).
+- `hvf-vmm`: the hand-decompiled `utmapp/Hypervisor` checkout. Its own build
+  produces a shared `Hypervisor` library, and the iOS device slice links a
+  static `libHypervisor.a` that an Apple host builds from that checkout (see
+  [`../darwin/vmm/build.sh`](../darwin/vmm/build.sh)). The monitor's Rust
+  crates take the archive path instead, described under
+  [Rust crates for the monitor](#rust-crates-for-the-monitor).
+
+  `darwin/vmm/build.sh` exports the archive's directory as
+  `HVF_SYS_IOS_LIBRARY_DIR` to the crate build of an iOS device slice, and
+  refuses a checkout that holds no archive.
 
 The libslirp series is [`patches/libslirp`](patches/libslirp/series.tsv); the
 user-network contract it provides is in

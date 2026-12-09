@@ -16,14 +16,15 @@
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+#[cfg(any(not(hvf_backend = "stub"), test))]
+use std::ffi::CStr;
+use std::ffi::c_void;
 use std::fmt;
+#[cfg(any(not(hvf_backend = "stub"), test))]
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bitflags::bitflags;
-
-#[cfg(not(hvf_backend = "stub"))]
-use std::ffi::c_void;
-#[cfg(not(hvf_backend = "stub"))]
-use std::sync::OnceLock;
 
 /// Which backend this build selected, from the target triple in `build.rs`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,6 +91,11 @@ pub enum Error {
         /// The raw `hv_return_t`.
         code: u64,
     },
+    /// A call that succeeded answered with no handle.
+    NoHandle {
+        /// The C call that answered it.
+        call: &'static str,
+    },
 }
 
 impl Error {
@@ -117,7 +123,8 @@ impl Error {
         match self {
             Error::Unsupported { call }
             | Error::Denied { call, .. }
-            | Error::Failed { call, .. } => call,
+            | Error::Failed { call, .. }
+            | Error::NoHandle { call } => call,
         }
     }
 }
@@ -133,6 +140,9 @@ impl fmt::Display for Error {
             }
             Error::Failed { call, code } => {
                 write!(formatter, "{call} failed ({code:#x})")
+            }
+            Error::NoHandle { call } => {
+                write!(formatter, "{call} answered no handle")
             }
         }
     }
@@ -358,6 +368,7 @@ mod ffi {
             config: *mut c_void,
         ) -> HvReturn;
         pub fn hv_vcpu_run(vcpu: HvVcpu) -> HvReturn;
+        pub fn hv_vcpu_destroy(vcpu: HvVcpu) -> HvReturn;
         pub fn hv_vcpu_get_reg(vcpu: HvVcpu, reg: u32, value: *mut u64) -> HvReturn;
         pub fn hv_vcpu_set_reg(vcpu: HvVcpu, reg: u32, value: u64) -> HvReturn;
         pub fn hv_vcpu_get_sys_reg(vcpu: HvVcpu, reg: u16, value: *mut u64) -> HvReturn;
@@ -378,16 +389,16 @@ mod ffi {
     unsafe extern "C" {
         pub fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     }
-
-    /// One resolved `hv_gic_*` call.
-    pub type GicCreate = unsafe extern "C" fn(*mut c_void) -> HvReturn;
-    /// One resolved `hv_gic_config_create` call.
-    pub type GicConfigCreate = unsafe extern "C" fn() -> *mut c_void;
-    /// One resolved `hv_gic_config_set_*_base` call.
-    pub type GicConfigSetBase = unsafe extern "C" fn(*mut c_void, HvIpa) -> HvReturn;
-    /// One resolved `hv_gic_set_spi` call.
-    pub type GicSetSpi = unsafe extern "C" fn(u32, bool) -> HvReturn;
 }
+
+/// One resolved `hv_gic_create` call.
+pub type GicCreate = unsafe extern "C" fn(*mut c_void) -> u64;
+/// One resolved `hv_gic_config_create` call.
+pub type GicConfigCreate = unsafe extern "C" fn() -> *mut c_void;
+/// One resolved `hv_gic_config_set_*_base` call.
+pub type GicConfigSetBase = unsafe extern "C" fn(*mut c_void, u64) -> u64;
+/// One resolved `hv_gic_set_spi` call.
+pub type GicSetSpi = unsafe extern "C" fn(u32, bool) -> u64;
 
 use std::marker::PhantomData;
 
@@ -408,9 +419,8 @@ impl GicConfig {
         // refused to allocate a configuration.
         let handle = unsafe { (calls.config_create)() };
         if handle.is_null() {
-            return Err(Error::Failed {
+            return Err(Error::NoHandle {
                 call: "hv_gic_config_create",
-                code: 0,
             });
         }
         Ok(GicConfig { handle })
@@ -466,16 +476,16 @@ impl Gic {
     }
 }
 
-/// The `hv_gic_*` calls this host resolved, or the null answer that says it
+/// The `hv_gic_*` calls a host resolved, or the null answer that says it
 /// carries none of them.
-#[cfg(not(hvf_backend = "stub"))]
+#[cfg(any(not(hvf_backend = "stub"), test))]
 #[derive(Debug)]
 struct GicCalls {
-    config_create: ffi::GicConfigCreate,
-    config_set_distributor_base: ffi::GicConfigSetBase,
-    config_set_redistributor_base: ffi::GicConfigSetBase,
-    create: ffi::GicCreate,
-    set_spi: ffi::GicSetSpi,
+    config_create: GicConfigCreate,
+    config_set_distributor_base: GicConfigSetBase,
+    config_set_redistributor_base: GicConfigSetBase,
+    create: GicCreate,
+    set_spi: GicSetSpi,
 }
 
 #[cfg(not(hvf_backend = "stub"))]
@@ -486,29 +496,44 @@ impl GicCalls {
     /// controller path, so the first null answer is cached and reported as
     /// [`Error::Unsupported`] for every later caller.
     fn get() -> Result<&'static GicCalls, Error> {
-        match GIC_CALLS.get_or_init(resolve_gic_calls) {
-            Some(calls) => Ok(calls),
-            None => Err(Error::Unsupported {
-                call: "hv_gic_create",
-            }),
-        }
+        cached_gic_calls(&GIC_CALLS, |name| {
+            // SAFETY: the name is NUL-terminated, and `RTLD_DEFAULT` searches
+            // every image already loaded.
+            unsafe { ffi::dlsym(ffi::RTLD_DEFAULT, name.as_ptr()) }
+        })
     }
 }
 
-/// The process-wide answer of [`resolve_gic_calls`], so one host is asked once.
+/// The process-wide answer of [`resolve_all_gic_calls`], so one host is asked
+/// once.
 #[cfg(not(hvf_backend = "stub"))]
 static GIC_CALLS: OnceLock<Option<GicCalls>> = OnceLock::new();
 
-#[cfg(not(hvf_backend = "stub"))]
-fn resolve_gic_calls() -> Option<GicCalls> {
-    /// Resolves one symbol, and answers null when the image does not carry it.
-    fn resolve(name: &str) -> Option<*mut c_void> {
-        let mut symbol = name.as_bytes().to_vec();
-        symbol.push(0);
-        // SAFETY: the buffer is NUL-terminated and outlives the call, and
-        // `RTLD_DEFAULT` searches every image already loaded.
-        let answer = unsafe { ffi::dlsym(ffi::RTLD_DEFAULT, symbol.as_ptr().cast()) };
-        (!answer.is_null()).then_some(answer)
+/// The resolved calls, or the [`Error::Unsupported`] the cache keeps after a
+/// null answer.
+///
+/// The resolver is a parameter so that a build without the library still
+/// exercises the null answer, the cache, and the error it produces.
+#[cfg(any(not(hvf_backend = "stub"), test))]
+fn cached_gic_calls(
+    cache: &OnceLock<Option<GicCalls>>,
+    resolve: impl Fn(&CStr) -> *mut c_void,
+) -> Result<&GicCalls, Error> {
+    match cache.get_or_init(|| resolve_all_gic_calls(resolve)) {
+        Some(calls) => Ok(calls),
+        None => Err(Error::Unsupported {
+            call: "hv_gic_create",
+        }),
+    }
+}
+
+/// Resolves each `hv_gic_*` name, and answers `None` at the first null answer
+/// so a host that carries only some of them is asked no further.
+#[cfg(any(not(hvf_backend = "stub"), test))]
+fn resolve_all_gic_calls(resolve: impl Fn(&CStr) -> *mut c_void) -> Option<GicCalls> {
+    /// Answers the address the resolver gave, or `None` when it is null.
+    fn present(address: *mut c_void) -> Option<*mut c_void> {
+        (!address.is_null()).then_some(address)
     }
 
     /// Reinterprets a resolved symbol as the call it names.
@@ -524,11 +549,11 @@ fn resolve_gic_calls() -> Option<GicCalls> {
         unsafe { std::mem::transmute_copy(&address) }
     }
 
-    let create = resolve("hv_gic_create")?;
-    let config_create = resolve("hv_gic_config_create")?;
-    let set_distributor_base = resolve("hv_gic_config_set_distributor_base")?;
-    let set_redistributor_base = resolve("hv_gic_config_set_redistributor_base")?;
-    let set_spi = resolve("hv_gic_set_spi")?;
+    let create = present(resolve(c"hv_gic_create"))?;
+    let config_create = present(resolve(c"hv_gic_config_create"))?;
+    let set_distributor_base = present(resolve(c"hv_gic_config_set_distributor_base"))?;
+    let set_redistributor_base = present(resolve(c"hv_gic_config_set_redistributor_base"))?;
+    let set_spi = present(resolve(c"hv_gic_set_spi"))?;
     Some(GicCalls {
         // SAFETY: each name is the C call the target type declares.
         config_create: unsafe { cast(config_create) },
@@ -600,6 +625,8 @@ impl Gic {
 #[derive(Debug)]
 pub struct Vm {
     _private: PhantomData<*mut u8>,
+    /// How many `hv_vm_map` calls have succeeded.
+    mapped_ranges: AtomicUsize,
 }
 
 impl Vm {
@@ -614,6 +641,7 @@ impl Vm {
             })?;
             Ok(Vm {
                 _private: PhantomData,
+                mapped_ranges: AtomicUsize::new(0),
             })
         }
         #[cfg(hvf_backend = "stub")]
@@ -628,24 +656,36 @@ impl Vm {
     pub fn map(&self, region: GuestRamRegion) -> Result<(), Error> {
         #[cfg(not(hvf_backend = "stub"))]
         {
-            // SAFETY: the caller owns `region.host_address` for
-            // `region.length` bytes, and the length is a whole number of host
-            // pages, which is the library's contract.
-            let code = unsafe {
-                ffi::hv_vm_map(
-                    region.host_address.cast(),
-                    region.guest_address,
-                    region.length,
-                    u64::from(region.flags.bits()),
-                )
-            };
-            check("hv_vm_map", code)
+            map_and_count(&self.mapped_ranges, || {
+                // SAFETY: the caller owns `region.host_address` for
+                // `region.length` bytes, and the length is a whole number of
+                // host pages, which is the library's contract.
+                let code = unsafe {
+                    ffi::hv_vm_map(
+                        region.host_address.cast(),
+                        region.guest_address,
+                        region.length,
+                        u64::from(region.flags.bits()),
+                    )
+                };
+                check("hv_vm_map", code)
+            })
         }
         #[cfg(hvf_backend = "stub")]
         {
             let _ = region;
-            Err(Error::Unsupported { call: "hv_vm_map" })
+            map_and_count(&self.mapped_ranges, || {
+                Err(Error::Unsupported { call: "hv_vm_map" })
+            })
         }
+    }
+
+    /// How many guest RAM ranges this VM has mapped.
+    ///
+    /// This counts successful [`Vm::map`] calls and no call decrements it, so
+    /// an unmapped range stays counted.
+    pub fn mapped_range_count(&self) -> usize {
+        self.mapped_ranges.load(Ordering::SeqCst)
     }
 
     /// Removes one guest RAM mapping.
@@ -695,9 +735,8 @@ impl Vm {
             let code = unsafe { ffi::hv_vcpu_create(&mut vcpu, &mut exit, std::ptr::null_mut()) };
             check("hv_vcpu_create", code)?;
             if exit.is_null() {
-                return Err(Error::Failed {
+                return Err(Error::NoHandle {
                     call: "hv_vcpu_create",
-                    code: 0,
                 });
             }
             Ok(Vcpu { vcpu, index, exit })
@@ -921,6 +960,31 @@ impl Vcpu {
     }
 }
 
+impl Drop for Vcpu {
+    fn drop(&mut self) {
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            // SAFETY: this value owns the identifier `hv_vcpu_create`
+            // returned, and the call runs on the thread that created it,
+            // which is the thread that owns the vCPU.
+            check("hv_vcpu_destroy", unsafe {
+                ffi::hv_vcpu_destroy(self.vcpu)
+            })
+            .ok();
+        }
+    }
+}
+
+/// Runs one mapping call and counts it only when it succeeded.
+fn map_and_count(
+    mapped: &AtomicUsize,
+    map: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    map()?;
+    mapped.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+}
+
 /// Turns a raw `hv_return_t` into the result the wrappers answer.
 #[cfg_attr(hvf_backend = "stub", allow(dead_code))]
 fn check(call: &'static str, code: u64) -> Result<(), Error> {
@@ -1070,25 +1134,137 @@ mod tests {
         ));
     }
 
-    /// On a host whose images do not carry `hv_gic_*`, resolution answers
-    /// null and the cache keeps that answer, which is what makes E4 compile
-    /// the same way on a Linux build host.
-    #[cfg(not(hvf_backend = "stub"))]
+    /// A resolver that answers real addresses until one name is missing is
+    /// reported as [`Error::Unsupported`], and the cache keeps that answer
+    /// instead of asking again.
     #[test]
-    fn a_host_without_the_gic_calls_answers_unsupported_from_the_cache() {
-        let first = GicCalls::get();
-        let second = GicCalls::get();
-        match (first, second) {
-            (Err(Error::Unsupported { call }), Err(Error::Unsupported { call: again })) => {
-                assert_eq!(call, "hv_gic_create");
-                assert_eq!(call, again);
-            }
-            (Ok(resolved), Ok(again)) => {
-                // A host that does carry the calls answers from one cached
-                // resolution both times.
-                assert!(std::ptr::eq(resolved, again));
-            }
-            _ => panic!("the two resolutions of one cache disagreed"),
+    fn a_missing_symbol_is_cached_as_unsupported() {
+        unsafe extern "C" fn answer_set_base(_handle: *mut c_void, _base: u64) -> u64 {
+            HV_SUCCESS
         }
+        unsafe extern "C" fn answer_create(_handle: *mut c_void) -> u64 {
+            HV_SUCCESS
+        }
+
+        let cache = OnceLock::new();
+        let asked = AtomicUsize::new(0);
+        let first = cached_gic_calls(&cache, |name| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            match name.to_bytes() {
+                b"hv_gic_create" => answer_create as *mut c_void,
+                b"hv_gic_config_set_distributor_base" => answer_set_base as *mut c_void,
+                // `hv_gic_config_create` and the names after it are absent,
+                // so resolution stops at the first one it reaches.
+                _ => std::ptr::null_mut(),
+            }
+        });
+        assert!(matches!(
+            first,
+            Err(Error::Unsupported {
+                call: "hv_gic_create"
+            })
+        ));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+
+        let second = cached_gic_calls(&cache, |_| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            std::ptr::null_mut()
+        });
+        assert!(second.is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// A resolved symbol is called through the cache, and a later caller gets
+    /// the same resolution without asking the resolver again.
+    #[test]
+    fn a_resolved_call_runs_and_later_callers_reuse_it() {
+        static CONFIG: u8 = 0;
+
+        unsafe extern "C" fn answer_config_create() -> *mut c_void {
+            std::ptr::addr_of!(CONFIG).cast_mut().cast()
+        }
+        unsafe extern "C" fn answer_set_base(_handle: *mut c_void, _base: u64) -> u64 {
+            HV_SUCCESS
+        }
+        unsafe extern "C" fn answer_create(_handle: *mut c_void) -> u64 {
+            HV_SUCCESS
+        }
+        unsafe extern "C" fn answer_set_spi(_line: u32, _level: bool) -> u64 {
+            HV_SUCCESS
+        }
+
+        let cache = OnceLock::new();
+        let asked = AtomicUsize::new(0);
+        let resolve = |name: &CStr| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            match name.to_bytes() {
+                b"hv_gic_create" => answer_create as *mut c_void,
+                b"hv_gic_config_create" => answer_config_create as *mut c_void,
+                b"hv_gic_config_set_distributor_base" | b"hv_gic_config_set_redistributor_base" => {
+                    answer_set_base as *mut c_void
+                }
+                b"hv_gic_set_spi" => answer_set_spi as *mut c_void,
+                _ => std::ptr::null_mut(),
+            }
+        };
+
+        let calls = cached_gic_calls(&cache, resolve).expect("every name resolved");
+        assert_eq!(asked.load(Ordering::SeqCst), 5);
+        // SAFETY: each field was resolved from the function above whose
+        // signature the target type declares.
+        let handle = unsafe { (calls.config_create)() };
+        assert_eq!(handle, std::ptr::addr_of!(CONFIG).cast_mut().cast());
+        // SAFETY: the handle is the live configuration the call would fill,
+        // and the base is a plain integer.
+        let code = unsafe { (calls.config_set_distributor_base)(handle, 0x0800_0000) };
+        assert_eq!(code, HV_SUCCESS);
+        // SAFETY: as above, with the other window's address.
+        let code = unsafe { (calls.config_set_redistributor_base)(handle, 0x080a_0000) };
+        assert_eq!(code, HV_SUCCESS);
+        // SAFETY: the handle is a configuration this test owns.
+        let code = unsafe { (calls.create)(handle) };
+        assert_eq!(code, HV_SUCCESS);
+        // SAFETY: both arguments are plain values.
+        let code = unsafe { (calls.set_spi)(4, true) };
+        assert_eq!(code, HV_SUCCESS);
+
+        let again = cached_gic_calls(&cache, |_| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            std::ptr::null_mut()
+        })
+        .expect("the cache keeps the resolved calls");
+        assert!(std::ptr::eq(calls, again));
+        assert_eq!(asked.load(Ordering::SeqCst), 5);
+    }
+
+    /// Each successful mapping is counted once, and a failed one is not
+    /// counted at all.
+    #[test]
+    fn a_mapping_is_counted_only_when_it_succeeded() {
+        let mapped = AtomicUsize::new(0);
+        for _ in 0..3 {
+            map_and_count(&mapped, || Ok(())).expect("a successful mapping");
+        }
+        assert_eq!(mapped.load(Ordering::SeqCst), 3);
+        let refused = map_and_count(&mapped, || Err(Error::Unsupported { call: "hv_vm_map" }));
+        assert!(refused.is_err());
+        assert_eq!(mapped.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_null_handle_is_not_reported_as_a_zero_return_code() {
+        let error = Error::NoHandle {
+            call: "hv_gic_config_create",
+        };
+        assert_eq!(
+            error,
+            Error::NoHandle {
+                call: "hv_gic_config_create"
+            }
+        );
+        assert_eq!(error.call(), "hv_gic_config_create");
+        assert!(error.to_string().contains("hv_gic_config_create"));
+        assert!(error.to_string().contains("no handle"));
+        assert!(!error.is_unsupported());
     }
 }

@@ -140,6 +140,15 @@ impl Machine {
     }
 }
 
+impl Drop for Machine {
+    fn drop(&mut self) {
+        // The vCPUs must be destroyed before the VM that carries them, and a
+        // field's own drop order would run the VM first because it is
+        // declared first. Draining the vector destroys them here.
+        self.vcpus.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
