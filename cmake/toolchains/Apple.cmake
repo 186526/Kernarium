@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Configure with -DUML_APPLE_PLATFORM=macos|ios|ios-simulator.
+# Configure with -DUML_APPLE_PLATFORM=macos|ios|ios-16|ios-simulator.
 
 set(UML_APPLE_PLATFORM "macos" CACHE STRING "Apple target platform")
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES UML_APPLE_PLATFORM)
@@ -7,13 +7,17 @@ set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "Apple architectures" FORCE)
 
 # Each platform's SDK, CMake system name and deployment floor, which its
 # dependency prefixes record as well. macOS builds at 27.0; iOS and the iOS
-# Simulator build at 26.0 and guard the newer APIs they use.
+# Simulator build at 26.0 and guard the newer APIs they use. ios-16 is the
+# device product that loads on iPadOS 16.x.
 if(UML_APPLE_PLATFORM STREQUAL "macos")
     set(_uml_apple_platform macosx Darwin)
     set(_uml_apple_deployment_target 27.0)
 elseif(UML_APPLE_PLATFORM STREQUAL "ios")
     set(_uml_apple_platform iphoneos iOS)
     set(_uml_apple_deployment_target 26.0)
+elseif(UML_APPLE_PLATFORM STREQUAL "ios-16")
+    set(_uml_apple_platform iphoneos iOS)
+    set(_uml_apple_deployment_target 16.0)
 elseif(UML_APPLE_PLATFORM STREQUAL "ios-simulator")
     set(_uml_apple_platform iphonesimulator iOS)
     set(_uml_apple_deployment_target 26.0)

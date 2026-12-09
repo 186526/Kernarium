@@ -12,7 +12,6 @@ PREFIX=${UML_IOS_NETWORK_DEPENDENCY_PREFIX:-}
 WORK_ROOT=${UML_IOS_NETWORK_DEPENDENCY_BUILD_ROOT:-"$ROOT_DIR/.build/dependency-build/ios-network"}
 VERIFY_SCRIPT="$ROOT_DIR/dependencies/cmake/VerifyIosNetworkPrefix.cmake"
 JOBS=${UML_IOS_NETWORK_DEPENDENCY_JOBS:-8}
-DEPLOYMENT_TARGET=26.0
 PLATFORM=ios-simulator
 VERIFY_ONLY=0
 
@@ -28,7 +27,7 @@ usage()
 		"Usage: dependencies/build-ios-network.sh [options]" \
 		"" \
 		"Options:" \
-		"  --platform NAME    ios-simulator (default) or ios" \
+		"  --platform NAME    ios-simulator (default), ios or ios-16" \
 		"  --source-root PATH  Verified dependency source trees" \
 		"  --prefix PATH       Output prefix" \
 		"  --work-root PATH    Temporary build parent" \
@@ -40,7 +39,7 @@ usage()
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--platform)
-		[ "$#" -ge 2 ] || fail "--platform requires ios or ios-simulator"
+		[ "$#" -ge 2 ] || fail "--platform requires ios, ios-16 or ios-simulator"
 		PLATFORM=$2
 		shift 2
 		;;
@@ -87,6 +86,7 @@ arm64|aarch64) ;;
 esac
 case "$PLATFORM" in
 ios-simulator)
+	DEPLOYMENT_TARGET=26.0
 	SDK_NAME=iphonesimulator
 	TARGET=arm64-apple-ios${DEPLOYMENT_TARGET}-simulator
 	SUBSYSTEM=ios-simulator
@@ -95,6 +95,7 @@ ios-simulator)
 		DEFAULT_PREFIX="$ROOT_DIR/.build/dependencies/ios-simulator-arm64/network"
 	;;
 ios)
+	DEPLOYMENT_TARGET=26.0
 	SDK_NAME=iphoneos
 	TARGET=arm64-apple-ios${DEPLOYMENT_TARGET}
 	SUBSYSTEM=ios
@@ -102,7 +103,16 @@ ios)
 	RECEIPT_NAME=ios-device-network-arm64.tsv
 		DEFAULT_PREFIX="$ROOT_DIR/.build/dependencies/ios-device-arm64/network"
 	;;
-*) fail "platform must be ios or ios-simulator" ;;
+ios-16)
+	DEPLOYMENT_TARGET=16.0
+	SDK_NAME=iphoneos
+	TARGET=arm64-apple-ios${DEPLOYMENT_TARGET}
+	SUBSYSTEM=ios
+	CMAKE_SYSROOT=iphoneos
+	RECEIPT_NAME=ios-16-device-network-arm64.tsv
+		DEFAULT_PREFIX="$ROOT_DIR/.build/dependencies/ios-16-device-arm64/network"
+	;;
+*) fail "platform must be ios, ios-16 or ios-simulator" ;;
 esac
 RECEIPT="$ROOT_DIR/dependencies/platforms/$RECEIPT_NAME"
 if [ -z "$PREFIX" ]; then

@@ -37,8 +37,9 @@ endfunction()
 # The accepted artifact of a product: the descriptor names the release it was
 # built from, and it is installed below .build/android/aot beside the accepted
 # release. An iOS device runtime (<apple-platform> "ios") takes it only when
-# the descriptor says "yes" for archives; macOS and the iOS Simulator take
-# every accepted artifact. When one is taken the function sets
+# the descriptor says "yes" for archives; macOS, ios-16 and the iOS Simulator
+# take it whenever it is installed. The 16.0 product archives no AOT component,
+# so that acceptance does not gate ios-16. When one is taken the function sets
 # <source-variable> to "artifact", <directory-variable> to its directory and
 # <descriptor-variable> to the descriptor; otherwise it leaves the three alone.
 # <mode> is the UML_AOT_MODE, which only decides whether a missing install is
