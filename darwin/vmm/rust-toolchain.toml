@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Edition 2024 needs rustc 1.85, and the workspace is formatted and linted with
+# the rustfmt and clippy of the same release.
+
+[toolchain]
+channel = "1.85.0"
+components = ["clippy", "rustfmt"]
