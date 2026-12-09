@@ -505,6 +505,13 @@ impl From<Error> for Failure {
 /// than ending the batch, so a malformed chain never costs the chains queued
 /// beside it. Only a fault in the ring itself ends the job, and then
 /// `last` is left where the batch began.
+///
+/// A readiness whose available index advanced further than the queue has
+/// slots is refused before any chain is served, because the ring only holds
+/// that many heads and a guest could otherwise make one readiness serve up to
+/// 65 535 requests from them. The refusal is a job-level error: no used entry
+/// is published, the worker reports an empty completion, and `last` stays
+/// where the batch began.
 fn serve_job(
     backing: &mut BackingSet,
     serial: &[u8],
@@ -517,6 +524,9 @@ fn serve_job(
     }
     let published = load_u16(memory, layout.available_index(), Ordering::Acquire)?;
     let batch_start = *last;
+    if published.wrapping_sub(*last) > layout.size {
+        return Err(guest("the available ring advanced beyond the queue size"));
+    }
     let mut served = Vec::new();
     let mut flushed = false;
     while *last != published {
@@ -581,6 +591,9 @@ fn serve_chain(
 
 /// The chain's request header, its data descriptors, and the buffer its status
 /// byte goes in, or the fault that leaves it without one.
+///
+/// The status buffer must be device-writable: a device must not write a buffer
+/// the driver posted as device-readable.
 fn prepare(
     memory: &GuestMemoryMmap<()>,
     layout: QueueLayout,
@@ -591,7 +604,7 @@ fn prepare(
         return Err(guest("the chain carries no status buffer"));
     }
     let header = header_of(memory, descriptors[0])?;
-    let status = buffer(
+    let status = writable_buffer(
         memory,
         descriptors.last().expect("at least two descriptors"),
     )?;
@@ -617,8 +630,9 @@ fn unpreparable(memory: &GuestMemoryMmap<()>, layout: QueueLayout, head: u16) ->
     }
 }
 
-/// The buffer the chain's last descriptor names, when it names one the device
-/// can write.
+/// The buffer the chain's last descriptor names, when it is device-writable
+/// and inside guest memory. A status byte never goes into a device-readable
+/// buffer.
 fn status_buffer(
     memory: &GuestMemoryMmap<()>,
     layout: QueueLayout,
@@ -626,7 +640,7 @@ fn status_buffer(
 ) -> Option<VolatileSlice<'_>> {
     let descriptors = chain(memory, layout, head).ok()?;
     let last = descriptors.last()?;
-    buffer(memory, last).ok()
+    writable_buffer(memory, last).ok()
 }
 
 /// Answers one request in the chain's data descriptors.
@@ -657,7 +671,7 @@ fn read_image(
 ) -> std::result::Result<Answer, Failure> {
     let mut written = 0_u32;
     for descriptor in data {
-        let mut slice = buffer(memory, descriptor).map_err(|_| Failure::Guest)?;
+        let mut slice = writable_buffer(memory, descriptor).map_err(|_| Failure::Guest)?;
         let length = u32::try_from(slice.len()).map_err(|_| Failure::Guest)?;
         backing
             .read_into(offset, &mut slice)
@@ -701,7 +715,7 @@ fn device_id(
 ) -> std::result::Result<Answer, Failure> {
     let mut written = 0_usize;
     for descriptor in data {
-        let slice = buffer(memory, descriptor).map_err(|_| Failure::Guest)?;
+        let slice = writable_buffer(memory, descriptor).map_err(|_| Failure::Guest)?;
         let start = written.min(serial.len());
         let end = (start + slice.len()).min(serial.len());
         slice.copy_from(&serial[start..end]);
@@ -758,6 +772,19 @@ fn buffer<'a>(
     memory
         .get_slice(GuestAddress(descriptor.address), length)
         .map_err(|error| guest(&format!("the buffer: {error}")))
+}
+
+/// The guest buffer one descriptor names, when the descriptor marks it
+/// device-writable. A device must not write a buffer the driver posted as
+/// device-readable.
+fn writable_buffer<'a>(
+    memory: &'a GuestMemoryMmap<()>,
+    descriptor: &Descriptor,
+) -> Result<VolatileSlice<'a>> {
+    if descriptor.flags & DESCRIPTOR_WRITE == 0 {
+        return Err(guest("the descriptor is not device-writable"));
+    }
+    buffer(memory, descriptor)
 }
 
 /// Appends the entries to the used ring and advances its index once.
@@ -1153,6 +1180,31 @@ mod tests {
         buffer_base: u64,
         status_at: u64,
     ) -> (u64, u64) {
+        place_chain_with_status_flags(
+            memory,
+            header,
+            data_length,
+            device_writes_data,
+            descriptor_base,
+            buffer_base,
+            status_at,
+            DESCRIPTOR_WRITE,
+        )
+    }
+
+    /// The same chain with `status_flags` on its status descriptor, so a test
+    /// can post a status buffer the device must not write.
+    #[allow(clippy::too_many_arguments)]
+    fn place_chain_with_status_flags(
+        memory: &GuestMemoryMmap<()>,
+        header: RequestHeader,
+        data_length: u32,
+        device_writes_data: bool,
+        descriptor_base: u16,
+        buffer_base: u64,
+        status_at: u64,
+        status_flags: u16,
+    ) -> (u64, u64) {
         let layout = layout();
         let header_at = buffer_base;
         let data_at = header_at + 0x1000;
@@ -1177,7 +1229,7 @@ mod tests {
             Descriptor {
                 address: status_at,
                 length: 1,
-                flags: DESCRIPTOR_WRITE,
+                flags: status_flags,
                 next: 0,
             },
         ];
@@ -1671,5 +1723,213 @@ mod tests {
             );
         }
         assert_eq!(queue.flush_count(), 3);
+    }
+
+    /// Writes the available index, as a guest driver advances it.
+    fn publish_index(memory: &GuestMemoryMmap<()>, index: u16) {
+        let layout = layout();
+        write_guest(memory, layout.driver + 2, &index.to_le_bytes());
+    }
+
+    /// The device must not write a status byte into a buffer the driver
+    /// posted as device-readable: VIRTIO 1.4 §2.7.5.1 forbids it. The chain
+    /// completes with `STATUS_IO_ERROR`, the readable buffer keeps its bytes,
+    /// and the used entry still counts the chain.
+    #[test]
+    fn a_chain_whose_status_buffer_is_readable_gets_a_failure_and_keeps_the_buffer() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("readable-status.img");
+        std::fs::write(&path, [0_u8; 4096]).expect("the image");
+        let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
+
+        let memory = guest_memory();
+        let status_at = status_of(0x10_0000);
+        write_guest(&memory, status_at, &[0xaa_u8]);
+        place_chain_with_status_flags(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Flush,
+                sector: 0,
+            },
+            0,
+            false,
+            0,
+            0x10_0000,
+            status_at,
+            0,
+        );
+        publish_heads(&memory, &[0]);
+
+        let completion = serve_batch(&mut device, &memory);
+        assert_eq!(
+            completion.served,
+            [Served {
+                head: 0,
+                written: 0,
+                status: STATUS_IO_ERROR,
+            }],
+            "the chain is refused rather than completed"
+        );
+        assert_eq!(
+            read_guest(&memory, status_at, 1),
+            [0xaa],
+            "the device-readable buffer keeps its byte"
+        );
+        assert_eq!(used_entries(&memory), [(0, 0)]);
+    }
+
+    /// A read fills device-writable data buffers, so a read whose data
+    /// descriptor is device-readable is refused and touches neither the image
+    /// nor the guest's buffer.
+    #[test]
+    fn a_read_into_a_device_readable_buffer_is_refused() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let contents: Vec<u8> = (0..2048).map(|index| (index % 251) as u8).collect();
+        let path = directory.path().join("readable-data.img");
+        std::fs::write(&path, &contents).expect("the image");
+        let mut device = BlockDevice::new(one_image(&path, true)).expect("the device opens");
+
+        let memory = guest_memory();
+        let (data_at, status_at) = publish_request(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Read,
+                sector: 0,
+            },
+            512,
+            false,
+        );
+        write_guest(&memory, data_at, &[0x5a_u8; 512]);
+        assert_eq!(serve_once(&mut device, &memory).status, STATUS_IO_ERROR);
+        assert_eq!(
+            read_guest(&memory, data_at, 512),
+            [0x5a_u8; 512],
+            "the device-readable buffer is untouched"
+        );
+        assert_eq!(read_guest(&memory, status_at, 1), [STATUS_IO_ERROR]);
+    }
+
+    /// A readiness whose available index advanced past the queue's slots is
+    /// refused before any chain runs: no used entry is published, the worker
+    /// reports nothing, and the index it abandoned is served intact next time.
+    #[test]
+    fn a_readiness_that_advances_past_the_queue_size_is_refused() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("hop.img");
+        std::fs::write(&path, [0_u8; 4096]).expect("the image");
+        let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
+        device.start_queue(layout()).expect("the worker starts");
+        let queue = device.queue().expect("the queue");
+
+        let memory = guest_memory();
+        place_chain(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Flush,
+                sector: 0,
+            },
+            0,
+            false,
+            0,
+            0x10_0000,
+            status_of(0x10_0000),
+        );
+        publish_index(&memory, 9);
+        queue.kick(memory.clone()).expect("the readiness is queued");
+        let refused = queue
+            .wait_for(1, Duration::from_secs(10))
+            .expect("the worker reports")
+            .remove(0);
+        assert!(
+            refused.served.is_empty(),
+            "no chain runs for a hop the ring cannot hold"
+        );
+        assert_eq!(queue.flush_count(), 0, "no chain is served");
+        assert_eq!(
+            read_guest(&memory, layout().device + 2, 2),
+            [0, 0],
+            "the device publishes no used entry"
+        );
+
+        publish_index(&memory, 1);
+        queue.kick(memory.clone()).expect("the readiness is queued");
+        let completion = queue
+            .wait_for(1, Duration::from_secs(10))
+            .expect("the worker reports")
+            .remove(0);
+        assert_eq!(completion.served.len(), 1);
+        assert_eq!(completion.served[0].status, STATUS_OK);
+        assert_eq!(used_entries(&memory), [(0, 1)]);
+        assert_eq!(
+            queue.flush_count(),
+            1,
+            "the refused readiness left the ring where it was"
+        );
+    }
+
+    /// When the used ring itself cannot be written, the job ends and leaves
+    /// the available index where the batch began, so the same chains are
+    /// served once the fault clears rather than being skipped.
+    #[test]
+    fn a_job_whose_used_ring_faults_leaves_the_available_index_where_it_began() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("used-fault.img");
+        std::fs::write(&path, [0_u8; 4096]).expect("the image");
+        let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
+        device.start_queue(layout()).expect("the worker starts");
+        let queue = device.queue().expect("the queue");
+
+        // Guest memory that ends before the used ring, so publishing fails
+        // while the descriptor and available rings stay reachable.
+        let memory = GuestMemoryMmap::from_ranges(&[
+            (GuestAddress(0), 0x3_0000),
+            (GuestAddress(0x10_0000), 0x1000),
+        ])
+        .expect("guest memory");
+        place_chain(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Flush,
+                sector: 0,
+            },
+            0,
+            false,
+            0,
+            0x10_0000,
+            status_of(0x10_0000),
+        );
+        publish_heads(&memory, &[0]);
+        queue.kick(memory.clone()).expect("the readiness is queued");
+        let failed = queue
+            .wait_for(1, Duration::from_secs(10))
+            .expect("the worker reports")
+            .remove(0);
+        assert!(failed.served.is_empty(), "the job ends on a ring fault");
+        assert_eq!(queue.flush_count(), 0, "no used entry was published");
+
+        // The same readiness on memory that can hold the used ring: the chain
+        // runs, which only happens when `last` never advanced.
+        let memory = guest_memory();
+        place_chain(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Flush,
+                sector: 0,
+            },
+            0,
+            false,
+            0,
+            0x10_0000,
+            status_of(0x10_0000),
+        );
+        publish_heads(&memory, &[0]);
+        queue.kick(memory.clone()).expect("the readiness is queued");
+        let completion = queue
+            .wait_for(1, Duration::from_secs(10))
+            .expect("the worker reports")
+            .remove(0);
+        assert_eq!(completion.served.len(), 1);
+        assert_eq!(completion.served[0].status, STATUS_OK);
+        assert_eq!(used_entries(&memory), [(0, 1)]);
     }
 }
