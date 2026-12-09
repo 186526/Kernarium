@@ -23,6 +23,16 @@ target_link_libraries(uml_vhost_user_transport PUBLIC
 # AutoreleaseScope calls the Objective-C runtime directly.
 target_link_libraries(uml_vhost_user_transport PRIVATE UML::GuestTimerMask objc)
 
+# The listener a front end connects to through a filesystem socket: one fresh
+# device and server per accepted connection.
+add_library(uml_vhost_user_listening_transport STATIC
+    vhost_user_listening_transport.cpp)
+add_library(UML::VhostUserListeningTransport ALIAS uml_vhost_user_listening_transport)
+uml_configure_vhost_user_component(uml_vhost_user_listening_transport)
+target_link_libraries(uml_vhost_user_listening_transport PUBLIC
+    UML::VhostUserTransport
+    UML::DeviceSocketPaths)
+
 if(UML_BUILD_UNIT_TESTS AND UML_BUILD_GPU)
     # The GPU service tests build the transport under test-only policies;
     # the hooks those policies call are implemented beside the tests.

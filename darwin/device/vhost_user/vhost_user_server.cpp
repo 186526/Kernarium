@@ -3209,17 +3209,20 @@ void VhostUserServer::serveConnection(
 void VhostUserServer::runConnected(
     int connection,
     const std::atomic_bool& stopRequested,
-    const std::function<void()>& ready)
+    const std::function<void()>& ready,
+    std::string_view transportDescription)
 {
     if (connection < 0)
-        throw std::invalid_argument("invalid in-process vhost-user socket");
+        throw std::invalid_argument("invalid vhost-user connection descriptor");
     UniqueDescriptor guard {connection};
     setCloseOnExec(connection);
     configureOutputDescriptor(connection);
     std::fprintf(
         stdout,
-        "%s vhost-user transport: in-process socketpair\n",
-        device_->name());
+        "%s vhost-user transport: %.*s\n",
+        device_->name(),
+        static_cast<int>(transportDescription.size()),
+        transportDescription.data());
     if (const auto readiness = device_->readinessDescription();
         !readiness.empty()) {
         std::fputs(readiness.c_str(), stdout);
