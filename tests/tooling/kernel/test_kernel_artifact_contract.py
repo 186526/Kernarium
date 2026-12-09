@@ -145,6 +145,9 @@ def config_values(kernel_slice: str, family: str = "mainline-6.18") -> dict[str,
         "CONFIG_DEBUG_INFO_BTF": "y",
     }
     if family == "hvf-6.18":
+        # A standard arm64 kernel selects its page size from the granule.
+        values.pop("CONFIG_PAGE_SHIFT")
+        values.pop("CONFIG_PAGE_SIZE_4KB")
         values["CONFIG_ARM64_4K_PAGES"] = "y"
     else:
         values["CONFIG_UML"] = "y"
@@ -153,6 +156,28 @@ def config_values(kernel_slice: str, family: str = "mainline-6.18") -> dict[str,
         )
     return values
 
+
+# The lines a stock arm64 defconfig resolves to, as Kbuild writes them. It has
+# no user-mode Linux layer at all, so it names neither the UML page shift nor
+# the UML 4 KiB page symbol: the page size is the arm64 granule choice.
+REALISTIC_HVF_CONFIG = """\
+CONFIG_64BIT=y
+CONFIG_ARM64=y
+CONFIG_ARM64_4K_PAGES=y
+CONFIG_ARM_GIC=y
+CONFIG_ARM_GIC_V3=y
+CONFIG_ARM_PSCI_FW=y
+CONFIG_BPF=y
+CONFIG_BPF_SYSCALL=y
+CONFIG_CGROUP_BPF=y
+CONFIG_DEBUG_INFO_BTF=y
+CONFIG_VIRTIO_MMIO=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_VIRTIO_NET=y
+CONFIG_VIRTIO_CONSOLE=y
+# CONFIG_EFI is not set
+# CONFIG_MODULES is not set
+"""
 
 SHT_PROGBITS = 1
 SHT_STRTAB = 3
@@ -603,6 +628,42 @@ def verify_config_policy_contract(module: ModuleType, root: Path) -> None:
         raise AssertionError("config policy accepted a missing list")
 
 
+def verify_realistic_hvf_config(module: ModuleType, root: Path) -> None:
+    """The hvf family must accept a stock arm64 config and its own symbol lists.
+
+    The fixture is written the way Kbuild resolves an arm64 defconfig, not from
+    the table under test, so a UML-only page symbol that creeps back into either
+    the family's expected values or its required list fails here.
+    """
+    config = root / "hvf-realistic.config"
+    config.write_text(REALISTIC_HVF_CONFIG, encoding="utf-8")
+    module.verify_config(config, "arm64", "hvf-6.18")
+
+    line_root = Path(module.__file__).resolve().parents[2] / "hvf-6.18/config"
+    required = line_root / "hvf-required-builtins.txt"
+    forbidden = line_root / "hvf-forbidden-options.txt"
+    require(
+        required.is_file() and forbidden.is_file(),
+        f"the hvf-6.18 symbol lists are not where the family keeps them: {line_root}",
+    )
+    module.verify_config_policy(config, required, forbidden)
+
+    without_granule = root / "hvf-realistic-no-granule.config"
+    without_granule.write_text(
+        REALISTIC_HVF_CONFIG.replace("CONFIG_ARM64_4K_PAGES=y\n", ""),
+        encoding="utf-8",
+    )
+    try:
+        module.verify_config(without_granule, "arm64", "hvf-6.18")
+    except SystemExit as error:
+        require(
+            "kernel config CONFIG_ARM64_4K_PAGES=n, expected y" in str(error),
+            f"a config without the arm64 granule was rejected oddly: {error}",
+        )
+    else:
+        raise AssertionError("an hvf config without CONFIG_ARM64_4K_PAGES was accepted")
+
+
 def verify_bundle_page_size_contract(module: ModuleType, root: Path) -> None:
     """Verifying a bundle checks its manifest, and its page size, first."""
     for kernel_slice in ("arm64", "x86_64"):
@@ -833,6 +894,7 @@ def main() -> int:
 
         hvf = config_values("arm64", "hvf-6.18")
         require_config_accepted(module, root, "arm64", hvf, "hvf-6.18")
+        verify_realistic_hvf_config(module, root)
         require_config_rejected(
             module,
             root,

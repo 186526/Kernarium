@@ -96,6 +96,9 @@ SOURCE_DIR=$(CDPATH= cd -- "$SOURCE_DIR" && pwd -P)
 BUILD_DIR=$(CDPATH= cd -- "$BUILD_DIR" && pwd -P)
 [ "$SOURCE_DIR" != "$BUILD_DIR" ] ||
 	fail "kernel output must be outside the source tree"
+case "$BUILD_DIR" in
+"$SOURCE_DIR"/*) fail "kernel output must be outside the source tree: $BUILD_DIR" ;;
+esac
 
 command -v "$UML_KERNEL_MAKE" >/dev/null 2>&1 ||
 	fail "make program is unavailable: $UML_KERNEL_MAKE"

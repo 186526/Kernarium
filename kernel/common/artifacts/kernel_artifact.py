@@ -245,6 +245,8 @@ def verify_config(path: Path, kernel_slice: str, family: str = "mainline-6.18") 
         # comes from the arm64 page-granule choice instead.
         expected.pop("CONFIG_UML")
         expected.pop("CONFIG_UML_X86_64_USERSPACE_ONLY")
+        expected.pop("CONFIG_PAGE_SHIFT")
+        expected.pop("CONFIG_PAGE_SIZE_4KB")
         expected["CONFIG_ARM64_4K_PAGES"] = "y"
     for symbol, wanted in expected.items():
         observed = config.get(symbol, "n")
