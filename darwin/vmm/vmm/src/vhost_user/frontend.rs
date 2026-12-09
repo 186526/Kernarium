@@ -73,8 +73,15 @@ pub const MAXIMUM_DESCRIPTORS: usize = 64;
 /// The flags and producer index a split ring starts with.
 pub const SPLIT_RING_HEADER_SIZE: usize = 4;
 
-/// One ring entry's size.
+/// One available-ring entry's size.
 pub const DESCRIPTOR_SIZE: usize = 16;
+
+/// One used-ring entry's size, which is shorter than a descriptor.
+///
+/// `vhost_user_protocol.hpp:125-128` declares `VirtqueueUsedElement` as
+/// `{ u32 id; u32 length; }`, and the device server indexes the used ring with
+/// `sizeof(protocol::VirtqueueUsedElement)`.
+pub const USED_ELEMENT_SIZE: usize = 8;
 
 /// `VRING_DESC_F_NEXT`: another entry follows.
 pub const DESCRIPTOR_FLAG_NEXT: u16 = 1;
@@ -462,7 +469,13 @@ pub fn available_ring_size(queue_size: u16) -> usize {
 
 /// The bytes a used ring occupies when `EVENT_IDX` is negotiated.
 pub fn used_ring_size(queue_size: u16) -> usize {
-    SPLIT_RING_HEADER_SIZE + Descriptor::SIZE * queue_size as usize + 2
+    used_ring_tail(queue_size) + 2
+}
+
+/// The used ring's tail, where `avail_event` sits: the four-byte header
+/// followed by one eight-byte element per queue entry.
+fn used_ring_tail(queue_size: u16) -> usize {
+    SPLIT_RING_HEADER_SIZE + USED_ELEMENT_SIZE * queue_size as usize
 }
 
 /// `vring_need_event`: whether the index `new` passes the threshold `event`
@@ -478,16 +491,13 @@ pub fn used_event(available: &[u8], queue_size: u16) -> Option<u16> {
 
 /// `avail_event`, the threshold past the used ring's entries.
 pub fn avail_event(used: &[u8], queue_size: u16) -> Option<u16> {
-    little_endian_u16(
-        used,
-        SPLIT_RING_HEADER_SIZE + Descriptor::SIZE * queue_size as usize,
-    )
+    little_endian_u16(used, used_ring_tail(queue_size))
 }
 
 /// Writes `avail_event`, the last available index the driver needs to be told
 /// about.
 pub fn suppress_kicks(used: &mut [u8], queue_size: u16, index: u16) -> bool {
-    let offset = SPLIT_RING_HEADER_SIZE + Descriptor::SIZE * queue_size as usize;
+    let offset = used_ring_tail(queue_size);
     let Some(bytes) = used.get_mut(offset..offset + 2) else {
         return false;
     };
@@ -1119,9 +1129,39 @@ mod tests {
     #[test]
     fn the_ring_tails_grow_by_one_queue_index() {
         assert_eq!(available_ring_size(4), 4 + 8 + 2);
-        assert_eq!(used_ring_size(4), 4 + 64 + 2);
+        assert_eq!(used_ring_size(4), 4 + 32 + 2);
         assert_eq!(available_ring_size(256), 4 + 512 + 2);
-        assert_eq!(used_ring_size(256), 4 + 4096 + 2);
+        assert_eq!(used_ring_size(256), 4 + 2048 + 2);
+    }
+
+    #[test]
+    fn the_used_ring_tail_is_measured_in_used_elements() {
+        // `vhost_user_protocol.hpp:125-128` declares `VirtqueueUsedElement` as
+        // `{ u32 id; u32 length; }`, and the device server indexes the used
+        // ring with `sizeof(protocol::VirtqueueUsedElement)`.
+        assert_eq!(USED_ELEMENT_SIZE, 8);
+        for size in [1_u16, 2, 4, 8, 16, 256] {
+            assert_eq!(
+                used_ring_tail(size),
+                4 + USED_ELEMENT_SIZE * size as usize,
+                "avail_event sits one header and {size} used elements in"
+            );
+            let used = vec![0_u8; used_ring_size(size)];
+            assert_eq!(avail_event(&used, size), Some(0));
+        }
+        assert_eq!(used_ring_tail(MAXIMUM_VIRTQUEUE_SIZE), 2052);
+    }
+
+    #[test]
+    fn suppress_kicks_lands_inside_the_used_ring_only() {
+        let size = 4_u16;
+        let mut used = vec![0_u8; used_ring_size(size)];
+        assert!(suppress_kicks(&mut used, size, 12));
+        assert_eq!(
+            used[SPLIT_RING_HEADER_SIZE..SPLIT_RING_HEADER_SIZE + 2],
+            [0, 0]
+        );
+        assert_eq!(&used[used_ring_tail(size)..], [12, 0]);
     }
 
     #[test]

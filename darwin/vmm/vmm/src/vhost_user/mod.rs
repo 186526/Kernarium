@@ -20,8 +20,14 @@ pub mod frontend;
 
 use frontend::{Header, MAXIMUM_PAYLOAD, VERSION, VERSION_MASK};
 
-/// How long one connect attempt waits before it is reported.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long one read from a connected device server waits before it is
+/// reported as timed out.
+///
+/// The constant bounds the reads that follow a connect, not the connect
+/// itself: `UnixStream::connect` on a Unix socket has no deadline to set, and
+/// the kernel answers it as soon as the listener's backlog accepts the
+/// connection or the path has no listener.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The bytes the device server writes for one used-ring notification.
 ///
@@ -42,7 +48,7 @@ fn open(path: &Path) -> Result<UnixStream> {
         source: Box::new(Error::Io(source)),
     })?;
     stream
-        .set_read_timeout(Some(CONNECT_TIMEOUT))
+        .set_read_timeout(Some(READ_TIMEOUT))
         .map_err(Error::Io)?;
     Ok(stream)
 }
@@ -57,8 +63,9 @@ impl Connection {
     }
 
     /// Replaces the socket with a fresh connection to the same path, which is
-    /// what a restarted device server needs. The requests that describe the
-    /// device's state travel again after this returns.
+    /// what a restarted device server needs. This makes one attempt and
+    /// reports its error; the caller replays the requests that describe the
+    /// device's state afterwards, because the front end does not keep them.
     pub fn reconnect(&mut self) -> Result<()> {
         self.stream = open(&self.path)?;
         Ok(())
@@ -126,12 +133,16 @@ impl Queue {
     ///
     /// A full pair is not an error: the server drains what is already there
     /// and rescans the ring, which now holds the request the kick announced.
+    /// A call the host interrupted wrote nothing, so it is retried rather
+    /// than reported as a drop.
     pub fn kick(&self) -> io::Result<bool> {
-        match (&self.kick).write(&1_u64.to_le_bytes()) {
-            Ok(written) => Ok(written == CALL_NOTIFICATION_SIZE),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
-            Err(error) => Err(error),
+        loop {
+            match (&self.kick).write(&1_u64.to_le_bytes()) {
+                Ok(written) => return Ok(written == CALL_NOTIFICATION_SIZE),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
         }
     }
 
