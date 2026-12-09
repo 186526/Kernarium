@@ -552,6 +552,9 @@ add_subdirectory(memory_pressure)
 add_subdirectory(no_sve)
 add_subdirectory(restart)
 add_subdirectory(sme)
+if(UML_BUILD_HVF_VMM AND UML_BUILD_INTEGRATION_TESTS)
+    add_subdirectory(hvf)
+endif()
 
 # One-vCPU guest: an input burst past the tty buffer must not end console input.
 uml_add_guest_integration_test(
