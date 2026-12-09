@@ -31,6 +31,21 @@ public headers under `darwin/api/include/uml`. The assembly-visible CPU and TLB
 layout is owned by `darwin/cpu/arm64/layout/assembly_offsets.h`; test-only hooks
 belong in test/support targets.
 
+The hardware-virtualization monitor is one Rust workspace under `darwin/vmm`
+with five crates: `hvf-sys`, `net-sys`, `vmm`, `vmm-ffi` and `vmm-cli`. Its
+crate edges are `vmm -> hvf-sys`, `vmm -> net-sys`, `vmm-ffi -> vmm` and
+`vmm-cli -> vmm`, all one way, and `vmm` and `vmm-cli` carry
+`#![forbid(unsafe_code)]`. `hvf-sys` owns every `hv_*`, Mach and pthread call
+and exposes safe wrappers; `net-sys` owns the four `darwin_uml_net_*` imports;
+`vmm-ffi` owns the exported `uml_hvf_vmm_*` entry points declared in
+`darwin/vmm/include/uml_hvf_vmm.h`. The device layer stays C++: the monitor and
+the device servers meet only over the vhost-user protocol on a Unix socket, and
+the only plain-C symbols that cross that seam are the four network imports and
+the exported entry points. The workspace's relocatable object joins
+`uml_emulator` as a carried object under `UML_BUILD_HVF_VMM`, the way
+`uml_memory_heap` is carried, so no new architecture layer exists
+(`darwin/emulator/CMakeLists.txt:59-62`).
+
 ## Runtime ownership
 
 Each `uml_emulator` handle owns its runtime context, engine selection, stop
