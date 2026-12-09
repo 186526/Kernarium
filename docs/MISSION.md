@@ -48,7 +48,8 @@ and an `arch/arm64` kernel has no CPU engine in its path.
 
 The monitor is `darwin/vmm/vmm/src`, divided into `machine`, `exit`, `psci`,
 `vtimer`, `gic`, `fdt`, `loader`, `virtio_mmio`, `vhost_user`, `block` and
-`net`, with `vm-fdt` and `vm-memory` providing the device tree and guest RAM.
+`net`, with `vm-fdt` providing the device tree and `hvf-sys`'s `mem` module
+providing the guest RAM.
 Four pieces are still missing:
 
 - **The run loop.** `Machine::run` answers `Error::Unsupported`, so no vCPU
@@ -86,9 +87,9 @@ function, and the listener that calls it is C++ that joins the same archive.
 edges and each crate's boundary.
 
 The VMM owns the address translation, the exit loop, the interrupt routing
-and the guest's vhost-user front-end. Two crates provide the data structures:
-[`vm-fdt`](https://github.com/rust-vmm/vm-fdt) for the device tree and
-[`vm-memory`](https://github.com/rust-vmm/vm-memory) for guest RAM. The
+and the guest's vhost-user front-end. The data structures come from
+[`vm-fdt`](https://github.com/rust-vmm/vm-fdt) for the device tree and from
+`hvf-sys`'s `mem` module for guest RAM. The
 vhost-user message layer is this project's own, because
 [`vhost 0.18.1`](https://github.com/rust-vmm/vhost) depends unconditionally
 on a Linux-only `EventFd` and therefore cannot compile for a Darwin target;
@@ -107,13 +108,14 @@ release (`6.18`) whose tree the family builds. The build runs on a Linux host
 that cross-compiles for `arm64`; the Darwin host-tool adaptations under
 `kernel/common/patches` exist for a macOS host and are not used.
 The accepted artifact is `artifacts/accepted-4k.env`, which the family gains
-with its first accepted build; `kernel/CMakeLists.txt:39-48` imports it
+with its first accepted build; `kernel/CMakeLists.txt:40-49` imports it
 through `UML_HVF_618_KERNEL_ARTIFACT_DIR`. The line is `6.18`, the same line
 the UML mode builds, so one release series covers both artifacts.
 
-Guest RAM is allocated with `GuestMemoryMmap::from_ranges`, a safe function
-that builds each region through `MmapRegionBuilder::new`;
-`MmapRegion::from_range` exists only under the `xen` feature and is not used.
+Guest RAM is `hvf_sys::mem::GuestRam`: one 16 KiB-aligned anonymous
+allocation per machine, which `hvf-sys` gives one VM object on macOS. The
+`mmap` and `vm_remap` calls behind it are the `unsafe` that stays inside the
+bindings.
 `cargo clippy -- -D clippy::undocumented_unsafe_blocks` requires a
 `// SAFETY:` line above every remaining `unsafe` block.
 

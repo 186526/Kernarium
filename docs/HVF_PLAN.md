@@ -19,8 +19,8 @@ everything else has landed:
   `Verify:` command, and none of them waits for another to land first.
 
 The tests an item verifies already exist under `tests/integration/hvf/`,
-except the two the surviving items add: H1's `vmm-block-async` target and a
-run-loop test.
+except H1's `vmm-block-async` target, which its item adds, and E4's run loop,
+which lands with the `vmm-run-loop` test.
 
 ## A. Build integration and layer ownership
 
@@ -61,11 +61,12 @@ and the network imports, and `vmm-ffi` exports the entry points `vmm`
 provides, so one crate holding both directions would make `vmm` and that
 crate depend on each other. `vmm` and `vmm-cli` declare
 `#![forbid(unsafe_code)]` and hold no `unsafe` block at all. Guest RAM is
-allocated with `GuestMemoryMmap::from_ranges`, a safe function that builds
-each region through `MmapRegionBuilder::new`; `MmapRegion::from_range` is not
-used, because it exists only under the `xen` feature. The two `unsafe`
-constructors `MmapRegion::build_raw` and
-`MmapRegion::with_raw_mmap_pointer` stay unused. `cargo clippy -- -D
+`hvf_sys::mem::GuestRam` (`machine.rs:17`, allocated at `:137`): one
+16 KiB-aligned anonymous allocation per machine, which the `mem` module gives
+one VM object on macOS, where `hv_vm_map` requires it. The `mmap`, `vm_remap`
+and `munmap` calls behind it are the `unsafe` that stays inside the bindings,
+and the allocation is a whole number of `HOST_PAGE_SIZE` (16 KiB) pages, the
+host page of both arm64 products. `cargo clippy -- -D
 clippy::undocumented_unsafe_blocks` requires a `// SAFETY:` line above every
 remaining `unsafe` block.
 
@@ -105,8 +106,10 @@ The guest RAM, exit, PSCI, vTimer, GIC, loader and tree modules exist and are
 tested, and `Machine::run` (`darwin/vmm/vmm/src/machine.rs:185-187`) still
 answers `Error::Unsupported("Machine::run")`, so no run loop exists yet. The
 loop body, the stop path, the in-kernel GIC wiring E4 describes and the
-per-run injection are missing, and so is the `vmm-run-loop` test that replaces
-the placeholder. Until they land, a `check-hvf` boot test cannot pass.
+per-run injection are missing. E4's run loop lands with the `vmm-run-loop`
+test (`darwin/vmm/vmm/tests/run_loop.rs`), and its registration in
+`tests/integration/hvf/CMakeLists.txt` and `run_vmm_test.py`'s `CHECKS`
+arrives with it. Until they land, a `check-hvf` boot test cannot pass.
 
 - [ ] E4. `vmm/src/gic.rs` uses the in-kernel GICv3 where the host has one:
       `hv_gic_config_create`, `hv_gic_config_set_distributor_base`,
@@ -269,7 +272,7 @@ because it boots no user-mode Linux guest, so its manifest carries no `abi`
 block and `verify_elf` skips the bridge-import check. Its family-aware
 `verify_config` drops the `CONFIG_UML` symbol set and requires
 `CONFIG_ARM64_4K_PAGES`, and `verify_elf_geometry` holds the arm64 geometry.
-`kernel/CMakeLists.txt:5-8` lists the product and `:39-48` imports the
+`kernel/CMakeLists.txt:5-8` lists the product and `:40-49` imports the
 accepted artifact through `UML_HVF_618_KERNEL_ARTIFACT_DIR`.
 `kernel/hvf-6.18/` holds nine files: `README.md`, `build/build-kernel.sh`,
 `build/publish-artifact.py`, `config/cross.env`, `config/hvf.fragment`,
