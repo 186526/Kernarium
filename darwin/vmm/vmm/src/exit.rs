@@ -478,9 +478,7 @@ impl ExitHandler {
             ExitClass::Hvc => Self::hvc(caller, context, system.psci),
             ExitClass::DataAbort => Self::data_abort(exit, context, system.devices),
             ExitClass::WaitForEventOrInterrupt => self.wait_for_event(context),
-            ExitClass::SystemRegisterTrap => {
-                Self::system_register(exit, context, system.sysregs)
-            }
+            ExitClass::SystemRegisterTrap => Self::system_register(exit, context, system.sysregs),
             // The timer's own line and the mask that lets it arrive are the
             // timer model's; the loop re-enters the guest either way.
             ExitClass::VirtualTimer | ExitClass::Canceled => Ok(ExitAction::Resume),
@@ -690,8 +688,8 @@ fn sign_extend(value: u64, width: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use hvf_sys::Exception;
-    use hvf_sys::time::{ParkCost, Ticks, Timebase};
     use hvf_sys::hv::Error as HvFault;
+    use hvf_sys::time::{ParkCost, Ticks, Timebase};
 
     use super::*;
     use crate::virtio_mmio::{Device, MAGIC_VALUE};
@@ -1030,10 +1028,7 @@ mod tests {
             .handle(0, &exit, &mut context, &mut system)
             .expect("the load is served");
 
-        assert_eq!(
-            context.value(Register::X(3)),
-            Some(0xffff_ffff_8000_0000)
-        );
+        assert_eq!(context.value(Register::X(3)), Some(0xffff_ffff_8000_0000));
     }
 
     #[test]
@@ -1108,7 +1103,11 @@ mod tests {
             .expect_err("no window covers the access");
 
         match fault {
-            ExitFault::Device { address, width, source } => {
+            ExitFault::Device {
+                address,
+                width,
+                source,
+            } => {
                 assert_eq!(address, 0x1000);
                 assert_eq!(width, 4);
                 assert!(matches!(source, AccessError::Unmapped));

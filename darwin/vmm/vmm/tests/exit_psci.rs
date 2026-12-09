@@ -22,9 +22,7 @@ use std::time::Duration;
 
 use hvf_sys::time::{Instant, ParkCost, Timebase};
 use hvf_sys::{Exception, ExitReason, HvError, SystemRegister, VcpuExit, Vm};
-use vmm::exit::{
-    EC_WFX, ExitAction, ExitHandler, System, SystemRegisterHost, WFX_TRAP_IS_WFE,
-};
+use vmm::exit::{EC_WFX, ExitAction, ExitHandler, System, SystemRegisterHost, WFX_TRAP_IS_WFE};
 use vmm::psci::Psci;
 use vmm::virtio_mmio::{Device, Devices};
 use vmm::vtimer::{CNTV_CTL_ENABLE, Park, VirtualTimer};
