@@ -264,6 +264,9 @@ mod tests {
 
     #[test]
     fn a_zeroed_range_is_the_tail_of_a_segment_its_file_does_not_fill() {
+        // This pins the range formula only. The copy and zero step that
+        // consumes it is missing from `loader.rs`, and M10 wires it there;
+        // until that lands nothing here observes what the loader writes.
         let image = Image::new(
             vec![
                 Segment {
