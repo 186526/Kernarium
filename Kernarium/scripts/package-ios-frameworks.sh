@@ -166,7 +166,7 @@ RUNTIME_ANDROID_4K="KRuntime_Android_6_18_4K"
 
 # The iOS 16.0 deployment-target runtime carries no GPU stack.
 RUNTIME_16_4K="KRuntime_16_6_18_4K"
-RUNTIME_16_TREE=kernarium-runtime-ios16-device
+RUNTIME_16_TREE=kernarium-runtime-ios-16-device
 SIMULATOR_RUNTIME_16_TREE=kernarium-runtime-ios16-simulator
 
 RUNTIME_TREE=kernarium-runtime-ios-device

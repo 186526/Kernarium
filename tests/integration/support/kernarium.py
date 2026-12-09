@@ -46,7 +46,7 @@ PAYLOAD_REMOVED_LINE = "Kernarium: removed the boot payload Documents/"
 RUNTIME_RESULT = re.compile(r"Kernarium: runtime returned (-?[0-9]+)")
 SESSION_EXIT = re.compile(r"UML_SESSION_EXIT:([0-9]+)")
 SYSTEMD_TARGET = re.compile(r"[A-Za-z0-9@_.:-]{1,121}\.target")
-LINUX_RUNTIME_FRAMEWORKS = ("KRuntime_6_18_4K",)
+LINUX_RUNTIME_FRAMEWORKS = ("KRuntime_6_18_4K", "KRuntime_16_6_18_4K")
 WORKLOAD_GUEST_PATH = "/usr/local/libexec/uml-workload"
 # What the device plumbing needs to know about Kernarium: a launch clears the
 # inherited KERNARIUM_ settings, and a run ends at the runtime-result line.
