@@ -46,6 +46,8 @@ enum class VhostSlaveRequest : std::uint32_t {
 };
 
 constexpr std::uint64_t vhostFeatureProtocol = 1ULL << 30U;
+constexpr std::uint64_t virtioFeatureIndirectDesc = 1ULL << 28U;
+constexpr std::uint64_t virtioFeatureEventIdx = 1ULL << 29U;
 constexpr std::uint64_t virtioFeatureVersion1 = 1ULL << 32U;
 constexpr std::uint64_t protocolFeatureMultipleQueues = 1ULL << 0U;
 constexpr std::uint64_t protocolFeatureReplyAck = 1ULL << 3U;
@@ -142,5 +144,22 @@ constexpr std::uint32_t configFlagMigration = 1;
 constexpr std::size_t splitRingHeaderSize =
     2U * sizeof(std::uint16_t); // flags followed by the producer index.
 constexpr std::uint32_t maximumVirtqueueSize = 256;
+
+/* VIRTIO_F_EVENT_IDX appends one u16 past each ring array: `used_event` after
+ * the available ring's u16 entries, which the device reads, and `avail_event`
+ * after the used ring's 8 byte elements, which the driver reads. */
+[[nodiscard]] constexpr std::size_t usedEventOffset(
+    std::uint16_t ringSize) noexcept
+{
+    return splitRingHeaderSize +
+        static_cast<std::size_t>(ringSize) * sizeof(std::uint16_t);
+}
+
+[[nodiscard]] constexpr std::size_t availEventOffset(
+    std::uint16_t ringSize) noexcept
+{
+    return splitRingHeaderSize +
+        static_cast<std::size_t>(ringSize) * sizeof(VirtqueueUsedElement);
+}
 
 } // namespace uml::gpu::protocol
