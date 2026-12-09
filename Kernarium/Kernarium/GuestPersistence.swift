@@ -104,7 +104,11 @@ final class GuestPersistence {
                 object: nil,
                 queue: .main
             ) { _ in
-                MainActor.assumeIsolated(edge)
+                if #available(iOS 17.0, *) {
+                    MainActor.assumeIsolated { edge() }
+                } else {
+                    Task { @MainActor in edge() }
+                }
             }
         }
     }
@@ -420,7 +424,11 @@ final class SystemBackgroundEffects: BackgroundEffects {
         _ action: @escaping @MainActor () -> Void
     ) -> any BackgroundCancellable {
         let timer = Timer(timeInterval: seconds, repeats: false) { _ in
-            MainActor.assumeIsolated { action() }
+            if #available(iOS 17.0, *) {
+                MainActor.assumeIsolated { action() }
+            } else {
+                Task { @MainActor in action() }
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         return Token { timer.invalidate() }

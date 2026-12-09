@@ -174,6 +174,13 @@ KERNELS = {
         "fragments": (SHARED_CONFIG, f"{MAINLINE}/config/mainline.fragment"),
         "framework": "KRuntime_6_18_4K",
     },
+    "ios16": {
+        "descriptor": f"{MAINLINE}/artifacts/accepted-4k.env",
+        "metadata": f"{MAINLINE}/patches/metadata.env",
+        "series": ("kernel/common/patches", f"{MAINLINE}/patches/series"),
+        "fragments": (SHARED_CONFIG, f"{MAINLINE}/config/mainline.fragment"),
+        "framework": "KRuntime_16_6_18_4K",
+    },
     "x86_64": {
         "descriptor": f"{MAINLINE}/slices/x86_64/artifacts/accepted-4k.env",
         "metadata": f"{MAINLINE}/slices/x86_64/patches/metadata.env",

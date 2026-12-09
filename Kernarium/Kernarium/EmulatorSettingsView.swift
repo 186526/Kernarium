@@ -10,6 +10,7 @@ struct EmulatorSettingsView: View {
 
     @State private var configuration: EmulatorConfiguration
     @State private var backgroundMode: BackgroundMode
+    @State private var previousVCPUCount: Int
 
     private let maximumVCPUCount: Int
     private let defaults: UserDefaults
@@ -53,6 +54,7 @@ struct EmulatorSettingsView: View {
         ) ? availableRootfsFilenames : [loaded.rootfsFilename] +
             availableRootfsFilenames
         _configuration = State(initialValue: loaded)
+        _previousVCPUCount = State(initialValue: loaded.vCPUCount)
         let background = BackgroundSettings(defaults: defaults)
         _backgroundMode = State(
             initialValue: background.mode(forGuest: loaded.rootfsFilename)
@@ -96,8 +98,11 @@ struct EmulatorSettingsView: View {
                         in: 1...maximumVCPUCount
                     )
                     .accessibilityIdentifier("vCPUCountStepper")
-                    .onChange(of: configuration.vCPUCount) { oldCount, _ in
-                        configuration.vCPUCountChanged(from: oldCount)
+                    .onChange(of: configuration.vCPUCount) { count in
+                        configuration.vCPUCountChanged(
+                            from: previousVCPUCount
+                        )
+                        previousVCPUCount = count
                     }
 
                     // Where no size fits (the bound is zero) the stepper has no
@@ -219,7 +224,7 @@ struct EmulatorSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                .onChange(of: configuration.rootfsFilename) { _, filename in
+                .onChange(of: configuration.rootfsFilename) { filename in
                     let background = BackgroundSettings(defaults: defaults)
                     backgroundMode = background.mode(forGuest: filename)
                 }

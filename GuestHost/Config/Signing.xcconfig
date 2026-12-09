@@ -8,4 +8,9 @@
 
 DEVELOPMENT_TEAM =
 
+// The entitlements file a product builds against. The default carries no
+// hypervisor entitlement, which a provisioning profile cannot authorize: the
+// HVF product signs after archiving instead (see GuestHost/README.md).
+KERNARIUM_ENTITLEMENTS = Kernarium/Kernarium.entitlements
+
 #include? "Signing.local.xcconfig"

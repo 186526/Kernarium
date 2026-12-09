@@ -30,10 +30,12 @@ into this application and into Andarium.
 
 ## Runtimes and runs
 
-Kernarium uses `6.18`-series runtime frameworks for Linux
-(`KRuntime_6_18_4K`) and Android (`KRuntime_Android_6_18_4K`), both with 4 KiB
-guest pages. Their names stay stable across patch releases and kernel commits,
-and each carries its kernel ELF in signed Mach-O `__TEXT` (see the
+Kernarium uses `6.18`-series runtime frameworks: `KRuntime_6_18_4K` for Linux
+and `KRuntime_Android_6_18_4K` for Android, both with 4 KiB guest pages, and
+`KRuntime_16_6_18_4K`, the Linux runtime for the iOS 16.0 deployment target,
+which carries no GPU service and no automation harness, so its GPU requests
+return `-ENODEV`. Their names stay stable across patch releases and kernel
+commits, and each carries its kernel ELF in signed Mach-O `__TEXT` (see the
 [architecture](../docs/architecture.md#memory-and-executable-code)). The
 application embeds every framework, links none at launch, and loads exactly
 one for the process lifetime. Packaging includes each runtime's dSYM in its
@@ -573,10 +575,12 @@ Simulator renders on the CPU
 
 ## Scripts
 
-Each script documents its options in `--help` or its header. Two facts the
+Each script documents its options in `--help` or its header. Three facts the
 headers do not make obvious: `package-ios-frameworks.sh` writes one shared
-output directory, so after `--runtimes android` for Andarium package the full
-set again before building Kernarium; and `audio-interrupter.py build` signs
-with the team of
+output directory, so after `--runtimes android` for Andarium or
+`--runtimes ios-16` for the iOS 16 runtime, package the full set again before
+building Kernarium; it refuses `--runtimes ios-16` together with
+`--automation` or `--android-automation`; and `audio-interrupter.py build`
+signs with the team of
 [`GuestHost/Config/Signing.local.xcconfig`](../GuestHost/README.md#signing) or
 `UML_DEVELOPMENT_TEAM`.

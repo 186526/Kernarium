@@ -18,30 +18,42 @@ struct SpacePauseOverlay: View {
     var body: some View {
         ZStack {
             Color.black.opacity(0.32).ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.title3)
-                        .foregroundStyle(Color.orange)
-                        .accessibilityHidden(true)
-                    Text(pause.title)
-                        .font(.title3.weight(.bold))
+            Group {
+                if #available(iOS 26.0, *) {
+                    card.glassEffect(.regular, in: .rect(cornerRadius: 26))
+                } else {
+                    card.background(
+                        .regularMaterial,
+                        in: RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    )
                 }
-                Text(pause.detail)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("spacePauseDetail")
-                buttons
             }
-            .padding(20)
-            .frame(maxWidth: 380)
-            .glassEffect(.regular, in: .rect(cornerRadius: 26))
             .padding(24)
         }
         .transition(.opacity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("spacePauseOverlay")
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.orange)
+                    .accessibilityHidden(true)
+                Text(pause.title)
+                    .font(.title3.weight(.bold))
+            }
+            Text(pause.detail)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("spacePauseDetail")
+            buttons
+        }
+        .padding(20)
+        .frame(maxWidth: 380)
     }
 
     @ViewBuilder

@@ -123,7 +123,11 @@ final class Interrupter {
             nextAttempt = Date()
         }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
+            if #available(iOS 17.0, *) {
+                MainActor.assumeIsolated { self?.tick() }
+            } else {
+                Task { @MainActor in self?.tick() }
+            }
         }
     }
 
@@ -230,7 +234,11 @@ final class Interrupter {
         let commands = MPRemoteCommandCenter.shared()
         commands.playCommand.isEnabled = true
         commands.playCommand.addTarget { [weak self] _ in
-            MainActor.assumeIsolated { self?.nextAttempt = Date() }
+            if #available(iOS 17.0, *) {
+                MainActor.assumeIsolated { self?.nextAttempt = Date() }
+            } else {
+                Task { @MainActor in self?.nextAttempt = Date() }
+            }
             return .success
         }
         commands.pauseCommand.isEnabled = true
@@ -256,7 +264,11 @@ final class Interrupter {
             observers.append(center.addObserver(
                 forName: Notification.Name(name), object: nil, queue: .main
             ) { [weak self] notification in
-                MainActor.assumeIsolated { self?.notified(name, notification) }
+                if #available(iOS 17.0, *) {
+                    MainActor.assumeIsolated { self?.notified(name, notification) }
+                } else {
+                    Task { @MainActor in self?.notified(name, notification) }
+                }
             })
         }
     }
@@ -286,7 +298,11 @@ final class Interrupter {
             log("event=interrupted by=other interruptions=\(interruptions)")
             if background == .invalid {
                 background = UIApplication.shared.beginBackgroundTask(withName: "interrupted") { [weak self] in
-                    MainActor.assumeIsolated { self?.releaseBackgroundTask() }
+                    if #available(iOS 17.0, *) {
+                        MainActor.assumeIsolated { self?.releaseBackgroundTask() }
+                    } else {
+                        Task { @MainActor in self?.releaseBackgroundTask() }
+                    }
                 }
             }
             // Keep running without interrupting the other application.

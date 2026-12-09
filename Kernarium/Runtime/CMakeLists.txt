@@ -1,10 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+option(UML_KERNARIUM_RUNTIME_GPU
+    "Build the Kernarium runtime with the GPU service" ON)
+set(KERNARIUM_RUNTIME_PRODUCT "" CACHE STRING
+    "Product marker in the runtime framework name (empty for the default)")
+
 if(NOT UML_APPLE_PLATFORM MATCHES "^ios" OR
-   NOT UML_BUILD_KERNEL_RUNNER OR NOT UML_BUILD_GPU OR
+   NOT UML_BUILD_KERNEL_RUNNER OR
    NOT UML_BUILD_AUDIO OR NOT UML_BUILD_NETWORK_PROVIDER)
     message(FATAL_ERROR
-        "KernariumRuntime requires the iOS runner, GPU, audio, and network")
+        "KernariumRuntime requires the iOS runner, audio, and network")
+endif()
+if(UML_KERNARIUM_RUNTIME_GPU AND NOT UML_BUILD_GPU)
+    message(FATAL_ERROR
+        "KernariumRuntime was asked for the GPU service without UML_BUILD_GPU")
 endif()
 
 if(NOT UML_ACTIVE_KERNEL_ARTIFACT_TARGET OR
@@ -29,18 +38,27 @@ else()
     message(FATAL_ERROR
         "KernariumRuntime requires the mainline-6.18 or Android 17 artifact")
 endif()
+if(NOT UML_KERNARIUM_RUNTIME_GPU AND KERNARIUM_RUNTIME_ANDROID_GUEST)
+    message(FATAL_ERROR "The Android guest runtime requires the GPU service")
+endif()
 set(KERNARIUM_KERNEL_RELEASE_COMPONENT 6_18)
 set(KERNARIUM_KERNEL_PAGE_VARIANT 4K)
 # The application matches an embedded framework by name before it dares load
 # one, so the guest flavour has to lead the identity rather than trail it: a
 # trailing marker would leave the Android framework matching the Linux
 # page-profile suffix as well.
+if(KERNARIUM_RUNTIME_PRODUCT)
+    set(_kernarium_runtime_product_segment
+        "${KERNARIUM_RUNTIME_PRODUCT}_")
+else()
+    set(_kernarium_runtime_product_segment "")
+endif()
 if(KERNARIUM_RUNTIME_ANDROID_GUEST)
     set(KERNARIUM_RUNTIME_FRAMEWORK_NAME
-        "KRuntime_Android_${KERNARIUM_KERNEL_RELEASE_COMPONENT}_${KERNARIUM_KERNEL_PAGE_VARIANT}")
+        "KRuntime_Android_${_kernarium_runtime_product_segment}${KERNARIUM_KERNEL_RELEASE_COMPONENT}_${KERNARIUM_KERNEL_PAGE_VARIANT}")
 else()
     set(KERNARIUM_RUNTIME_FRAMEWORK_NAME
-        "KRuntime_${KERNARIUM_KERNEL_RELEASE_COMPONENT}_${KERNARIUM_KERNEL_PAGE_VARIANT}")
+        "KRuntime_${_kernarium_runtime_product_segment}${KERNARIUM_KERNEL_RELEASE_COMPONENT}_${KERNARIUM_KERNEL_PAGE_VARIANT}")
 endif()
 string(REPLACE "_" "-" _kernarium_runtime_bundle_component
     "${KERNARIUM_RUNTIME_FRAMEWORK_NAME}")
@@ -64,7 +82,6 @@ add_library(KernariumRuntime SHARED
     KernariumCamera.hpp
     KernariumConsoleInput.hpp
     KernariumConsoleOutput.hpp
-    KernariumGpuHold.hpp
     KernariumGuestTimeZone.hpp
     KernariumHostFeatures.hpp
     KernariumIdentity.hpp
@@ -75,6 +92,16 @@ add_library(KernariumRuntime SHARED
     KernariumRuntime.h
     KernariumRuntime.mm)
 uml_declare_architecture_target(KernariumRuntime app)
+
+# The GPU service is a whole subsystem of its own: without it the runtime
+# carries the guest's scanout as plain memory and reports no graphics
+# statistics, so the GPU headers and library are absent rather than unused.
+if(UML_KERNARIUM_RUNTIME_GPU)
+    target_sources(KernariumRuntime PRIVATE KernariumGpuHold.hpp)
+    target_include_directories(KernariumRuntime PRIVATE
+        ${PROJECT_SOURCE_DIR}/darwin/device/gpu)
+    target_link_libraries(KernariumRuntime PRIVATE UML::GpuDevice)
+endif()
 
 # The release runtime boots only the desktop and keeps the stock ADB
 # authorization prompt. The automation runtime, which only test and benchmark
@@ -115,7 +142,6 @@ target_include_directories(KernariumRuntime
         ${PROJECT_SOURCE_DIR}/darwin/emulator/src
         ${PROJECT_SOURCE_DIR}/darwin/device/audio
         ${PROJECT_SOURCE_DIR}/darwin/device/battery
-        ${PROJECT_SOURCE_DIR}/darwin/device/gpu
         ${PROJECT_SOURCE_DIR}/darwin/device/input/virtio
         ${PROJECT_SOURCE_DIR}/darwin/device/network/slirp)
 target_link_libraries(KernariumRuntime PRIVATE
@@ -126,7 +152,6 @@ target_link_libraries(KernariumRuntime PRIVATE
     UML::AudioDevice
     UML::VideoDevice
     UML::BatteryDevice
-    UML::GpuDevice
     UML::DeviceGuestEnd
     UML::ConsoleDevice
     UML::VsockDevice
@@ -145,6 +170,7 @@ endif()
 target_compile_definitions(KernariumRuntime PRIVATE
     KERNARIUM_RUNTIME_ANDROID_GUEST=${KERNARIUM_RUNTIME_ANDROID_GUEST}
     KERNARIUM_RUNTIME_GUEST_FLAVOR=${KERNARIUM_RUNTIME_GUEST_FLAVOR}
+    KERNARIUM_RUNTIME_GPU=$<BOOL:${UML_KERNARIUM_RUNTIME_GPU}>
     UML_GPU_SOFTWARE_RENDERER=$<BOOL:${UML_GPU_SOFTWARE_RENDERER}>
     KERNARIUM_AUTOMATION_HARNESS=${_kernarium_automation_harness}
     KERNARIUM_AUTOMATION_ADB_AUTH=${_kernarium_automation_adb_auth}

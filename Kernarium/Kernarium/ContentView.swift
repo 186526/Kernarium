@@ -158,7 +158,7 @@ struct ContentView: View {
         ) { _ in
             GuestPictureInPicture.shared.refresh()
         }
-        .onChange(of: spacePause.pause != nil) { _, paused in
+        .onChange(of: spacePause.pause != nil) { paused in
             // The screen over the guest says why it is paused, and a sheet
             // or a keyboard would cover it.
             guard paused else { return }
@@ -166,7 +166,7 @@ struct ContentView: View {
             framebufferKeyboardVisible = false
             serialConsole.resignFirstResponder()
         }
-        .onChange(of: launcher.phase) { _, phase in
+        .onChange(of: launcher.phase) { phase in
             GuestPictureInPicture.shared.guestRunningChanged(phase == .running)
             // Nothing is left to type into, and the keyboard would cover
             // the notice.
@@ -178,7 +178,11 @@ struct ContentView: View {
 
     @ViewBuilder
     private var floatingButtons: some View {
-        GlassEffectContainer(spacing: FloatingControlMetrics.spacing) {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: FloatingControlMetrics.spacing) {
+                floatingButtonsContent
+            }
+        } else {
             floatingButtonsContent
         }
     }
@@ -275,12 +279,32 @@ struct ContentView: View {
         identifier: String,
         action: @escaping () -> Void
     ) -> some View {
+        let control = floatingIconControl(
+            systemName: systemName,
+            accessibilityLabel: accessibilityLabel,
+            identifier: identifier,
+            action: action
+        )
+        if #available(iOS 26.0, *) {
+            control
+                .glassEffect(.regular.interactive(), in: .circle)
+                .glassEffectID(identifier, in: floatingButtonNamespace)
+        } else {
+            control
+                .background(.regularMaterial, in: Circle())
+        }
+    }
+
+    private func floatingIconControl(
+        systemName: String,
+        accessibilityLabel: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             floatingIcon(systemName: systemName)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
-        .glassEffectID(identifier, in: floatingButtonNamespace)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityIdentifier(identifier)
     }
@@ -477,17 +501,21 @@ private struct StartShortageNotice: View {
 /// answers.
 private struct GuestRestartingBadge: View {
     var body: some View {
-        HStack(spacing: 8) {
+        let badge = HStack(spacing: 8) {
             ProgressView()
             Text("Restarting")
                 .font(.subheadline)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .glassEffect(.regular, in: .capsule)
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("guestRestartingBadge")
+        if #available(iOS 26.0, *) {
+            badge.glassEffect(.regular, in: .capsule)
+        } else {
+            badge.background(.regularMaterial, in: Capsule())
+        }
     }
 }
 
@@ -585,7 +613,7 @@ private struct GuestNoticeCard: View {
     var footer: String?
 
     var body: some View {
-        VStack(spacing: 8) {
+        let card = VStack(spacing: 8) {
             Image(systemName: systemName)
                 .font(.title)
             Text(title)
@@ -602,7 +630,14 @@ private struct GuestNoticeCard: View {
         }
         .padding(20)
         .frame(maxWidth: 320)
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        if #available(iOS 26.0, *) {
+            card.glassEffect(.regular, in: .rect(cornerRadius: 20))
+        } else {
+            card.background(
+                .regularMaterial,
+                in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+            )
+        }
     }
 }
 
@@ -988,7 +1023,7 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
             guard let restart = GuestRestartEvent(
                 event: event, restartCount: restartCount
             ) else { return }
-            MainActor.assumeIsolated {
+            Task { @MainActor in
                 EmulatorLauncher.shared.guestRestarted(restart)
             }
         }

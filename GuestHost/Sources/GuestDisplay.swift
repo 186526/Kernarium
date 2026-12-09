@@ -155,11 +155,17 @@ final class GuestDisplayViewController: UIViewController {
         sceneGeometryObservation = scene.observe(
             \.effectiveGeometry, options: [.initial, .new]
         ) { [weak self] scene, _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.perform(self.resizeHold.interactiveResizeChanged(
-                    scene.effectiveGeometry.isInteractivelyResizing
-                ))
+            let resizing = scene.effectiveGeometry.isInteractivelyResizing
+            if #available(iOS 17.0, *) {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.perform(self.resizeHold.interactiveResizeChanged(resizing))
+                }
+            } else {
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.perform(self.resizeHold.interactiveResizeChanged(resizing))
+                }
             }
         }
     }
@@ -543,7 +549,11 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             windowObserver = NotificationCenter.default.addObserver(
                 forName: UIWindow.didResignKeyNotification, object: window, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.hardwareInput?.releaseKeys() }
+                if #available(iOS 17.0, *) {
+                    MainActor.assumeIsolated { self?.hardwareInput?.releaseKeys() }
+                } else {
+                    Task { @MainActor in self?.hardwareInput?.releaseKeys() }
+                }
             }
         }
         if window == nil {
