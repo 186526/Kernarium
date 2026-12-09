@@ -386,13 +386,23 @@ mod ffi {
         pub fn hv_vcpu_get_vtimer_offset(vcpu: HvVcpu, offset: *mut u64) -> HvReturn;
     }
 
-    /// `RTLD_DEFAULT`, the handle that searches every loaded image.
-    pub const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
-
     unsafe extern "C" {
         pub fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     }
 }
+
+/// The `dlsym` handle that searches every image already loaded.
+///
+/// `libc` carries each platform's value: `(void *)-2` on Darwin, where a null
+/// handle is an ordinary `dlopen` handle that dyld rejects.
+#[cfg(any(not(hvf_backend = "stub"), test))]
+const RTLD_DEFAULT: *mut c_void = libc::RTLD_DEFAULT;
+
+/// A Darwin build must not hand dyld a null handle, which is what a value
+/// borrowed from glibc would be. This fails the Apple `check` targets rather
+/// than only a run on a Mac.
+#[cfg(all(target_vendor = "apple", any(not(hvf_backend = "stub"), test)))]
+const _: () = assert!(!RTLD_DEFAULT.is_null());
 
 /// One resolved `hv_gic_create` call.
 pub type GicCreate = unsafe extern "C" fn(*mut c_void) -> u64;
@@ -410,9 +420,9 @@ pub type VmGetMaxVcpuCount = unsafe extern "C" fn(*mut u32) -> u64;
 /// Resolves one symbol from the image that already loaded it.
 #[cfg(not(hvf_backend = "stub"))]
 fn resolve_symbol(name: &CStr) -> *mut c_void {
-    // SAFETY: the name is NUL-terminated, and `RTLD_DEFAULT` searches every
-    // image already loaded.
-    unsafe { ffi::dlsym(ffi::RTLD_DEFAULT, name.as_ptr()) }
+    // SAFETY: the name is NUL-terminated, and `RTLD_DEFAULT` is the platform's
+    // own handle for searching every loaded image.
+    unsafe { ffi::dlsym(RTLD_DEFAULT, name.as_ptr()) }
 }
 
 /// The call a name resolved to, or `None` when this library does not carry
@@ -1279,6 +1289,20 @@ mod tests {
         // `VmDestroy` declares, and no argument crosses the call.
         assert_eq!(unsafe { destroy() }, HV_SUCCESS);
         assert_eq!(DESTROYED.load(Ordering::SeqCst), 1);
+    }
+
+    /// The handle `resolve_symbol` passes to `dlsym` is the one the platform
+    /// defines, not another platform's: dyld reads a null handle as an
+    /// ordinary `dlopen` handle and rejects it, so the Darwin value is
+    /// `(void *)-2`. A change to a single value fails here on the host that
+    /// runs the suite.
+    #[test]
+    fn the_search_handle_has_the_platform_value() {
+        let value = RTLD_DEFAULT as isize;
+        #[cfg(target_vendor = "apple")]
+        assert_eq!(value, -2, "Darwin defines RTLD_DEFAULT as (void *)-2");
+        #[cfg(not(target_vendor = "apple"))]
+        assert_eq!(value, 0, "glibc defines RTLD_DEFAULT as null");
     }
 
     /// A resolved symbol is called through the cache, and a later caller gets
