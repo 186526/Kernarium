@@ -326,3 +326,18 @@ if(UML_BUILD_ANDROID17_CLI)
             UML::AndroidBoot)
     endif()
 endif()
+
+# The launcher of the HVF monitor process. It owns one listening socket per
+# device, starts the monitor with their paths, and closes them only after the
+# monitor has exited. It embeds no kernel, so it is not one of the embedded
+# applications above.
+if(UML_BUILD_HVF_VMM)
+    add_executable(uml-hvf-launcher hvf_main.cpp)
+    uml_declare_architecture_target(uml-hvf-launcher app)
+    target_link_libraries(uml-hvf-launcher PRIVATE
+        UML::VhostUserListeningTransport
+        UML::BatteryDevice
+        UML::VsockDevice)
+    set_target_properties(uml-hvf-launcher PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
+endif()
