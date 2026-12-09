@@ -170,6 +170,36 @@ The same run requires that no commit names memory past the end of a guest RAM
 that is not a whole number of chunks. The library is test support and nothing
 in the product loads it.
 
+### Hypervisor workflow
+
+`check-hvf` runs the VMM's integration tests against the real hypervisor. It
+is opt-in: an Apple silicon Mac is required, and its `hv_vm_create` must
+answer success with the public `com.apple.security.hypervisor` entitlement.
+
+```sh
+cmake --workflow --preset check-hvf
+```
+
+The workflow configures `macos-hvf`, builds `hvf-vmm-test-binaries` and runs
+the `hvf-vmm` test preset (`CMakePresets.json:637-643`). The configure preset
+inherits `macos-integration`, turns `UML_BUILD_HVF_VMM` on and selects the
+`hvf-6.18` kernel product (`:69-77`); the test preset runs the registered names
+serially, one cargo invocation at a time (`:496-511`), which
+the registration enforces with a `vmm-cargo` resource lock. Each test is a
+`#[test]` in `darwin/vmm/vmm/tests/`, dispatched by
+`tests/integration/hvf/run_vmm_test.py`.
+
+The configure needs the accepted `hvf-6.18` kernel artifact:
+`kernel/common/artifacts/KernelArtifact.cmake:5-8` stops it with `Artifact
+metadata is missing` until `kernel/hvf-6.18/artifacts/accepted-4k.env`
+exists.
+
+A host that answers `HV_UNSUPPORTED` (`0xfae9400f`) or `HV_DENIED`
+(`0xfae94007`) to `hv_vm_create` reports CTest's skip status, and a host that
+is not macOS skips before cargo runs. A run that reaches neither a libtest
+verdict nor one of those two codes, or a cargo exit that is non-zero, is a
+failure.
+
 ## Integration prerequisites and workflows
 
 Integration needs four local inputs: the accepted kernel bundle below

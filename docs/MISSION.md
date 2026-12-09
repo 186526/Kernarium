@@ -46,25 +46,29 @@ and an `arch/arm64` kernel has no CPU engine in its path.
 
 ## The HVF runtime is new
 
-The HVF mode needs four components this repository does not have.
+The monitor is `darwin/vmm/vmm/src`, divided into `machine`, `exit`, `psci`,
+`vtimer`, `gic`, `fdt`, `loader`, `virtio_mmio`, `vhost_user`, `block` and
+`net`, with `vm-fdt` providing the device tree, `hvf-sys`'s `mem` module the
+guest RAM, and `vm-memory` the views the block and net front ends reach guest
+memory through.
+Four pieces are still missing:
 
-**A virtual machine.** `hv_vm_create`, one `hv_vcpu_run` loop per vCPU, and
-the exit handling for PSCI, MMIO, WFE/WFI and the system registers. The
-reference implementations are crosvm's
-[macOS/aarch64 port](https://github.com/ericcurtin/crosvm/pull/1) and
-[libkrun's HVF backend](https://github.com/libkrun/libkrun/blob/main/src/hvf/src/lib.rs).
+- **The run loop.** `Machine::run` answers `Error::Unsupported`, so no vCPU
+  runs yet. The loop body, the stop path and the per-run interrupt injection
+  are what it needs.
+- **The in-kernel GIC.** `GicModel::KernelV3` exists, but nothing outside the
+  bindings asks the host for a GIC configuration, so `hv_gic_create` is never
+  called.
+- **The block and network wiring.** `block.rs` and `net.rs` implement and
+  test their queue service, but nothing builds a device from
+  `MachineConfig.block_images`, routes a queue notification into either
+  queue, or places the devices in the machine's `virtio,mmio` windows, so
+  neither reaches a guest request yet.
+- **The listening launcher.** Nothing starts the one listening socket per
+  device that the C++ transport accepts.
 
-**A virtio transport.** The guest kernel binds virtio-mmio or virtio-pci. No
-file under `darwin` names either, and no PCI emulation exists. The transport
-is what turns a device's used-ring notification into the interrupt the
-hypervisor injects.
-
-**A device tree.** A standard arm64 kernel takes its topology from a
-flattened device tree: memory, CPUs, the GIC, and each virtio node. No file
-under `darwin` names an FDT.
-
-**A memory model.** Guest RAM is mapped into the virtual machine with
-`hv_vm_map`, at 16 KiB granularity, the host page of every Apple product.
+Guest RAM is mapped into the virtual machine with `hv_vm_map`, at 16 KiB
+granularity, the host page of every Apple product.
 `protocol::sharedMemoryMapAlignment` in
 `darwin/device/vhost_user/vhost_user_protocol.hpp` is already that value. A
 hypervisor guest cannot be sized like a 1536 MiB UML guest on a device whose
@@ -74,22 +78,24 @@ UML guest gets.
 
 ## The HVF runtime is written in Rust
 
-The four components above are one Rust program, `hvf-vmm`. The device layer
+The monitor is one Rust workspace, `hvf-vmm`. The device layer
 stays C++, and the two meet at the standard vhost-user protocol over a Unix
 socket, never at a shared C++ type. The C symbols that cross that seam are
 the four `darwin_uml_net_*` imports and the exported `uml_hvf_vmm_*` entry
 points. All are `extern "C"` declarations in a header, not C++ types.
-`net-sys` holds the four imports and `vmm-ffi` holds the exported entry
-points, which keeps one dependency direction per crate: `vmm` depends on
-`hvf-sys` and `net-sys`, and `vmm-ffi` depends on `vmm`. The listening
-transport's call into
+The listening transport's call into
 `VhostUserServer::runConnected` is not one of them: that is a C++ member
 function, and the listener that calls it is C++ that joins the same archive.
+[`architecture.md`](architecture.md#dependency-direction) owns the crate
+edges and each crate's boundary.
 
 The VMM owns the address translation, the exit loop, the interrupt routing
-and the guest's vhost-user front-end. Two crates provide the data structures:
-[`vm-fdt`](https://github.com/rust-vmm/vm-fdt) for the device tree and
-[`vm-memory`](https://github.com/rust-vmm/vm-memory) for guest RAM. The
+and the guest's vhost-user front-end. The data structures come from
+[`vm-fdt`](https://github.com/rust-vmm/vm-fdt) for the device tree, from
+`hvf-sys`'s `mem` module for guest RAM, and from
+[`vm-memory`](https://github.com/rust-vmm/vm-memory) for the `GuestMemoryMmap`
+a front end addresses its rings in and the `VolatileSlice`, `ReadVolatile` and
+`WriteVolatile` view a block request reaches its guest buffers through. The
 vhost-user message layer is this project's own, because
 [`vhost 0.18.1`](https://github.com/rust-vmm/vhost) depends unconditionally
 on a Linux-only `EventFd` and therefore cannot compile for a Darwin target;
@@ -100,54 +106,50 @@ project's own; the iOS framework is the hand-decompiled one, not the macOS
 dylib.
 
 The guest kernel is a standard `arch/arm64` kernel built from an upstream tag
-with no patch of this project's applied. `kernel/hvf-6.18/` carries an empty
-patch series whose tree is the upstream tree, a configuration fragment, and
-the accepted artifact. The build runs on a Linux host that cross-compiles for
-`arm64`; the Darwin host-tool adaptations under `kernel/common/patches` exist
-for a macOS host and are not used. The line is `6.18`, the same line the UML
-mode builds, so one release series covers both artifacts.
+with no patch of this project's applied. `kernel/hvf-6.18/` holds its build
+entry point and artifact publisher, its configuration fragment with the two
+symbol lists beside it, and `patches/metadata.env` with a one-row
+`series.tsv`; `patches/metadata.env` records the upstream identity and the
+release (`6.18`) whose tree the family builds. The build runs on a Linux host
+that cross-compiles for `arm64`; the Darwin host-tool adaptations under
+`kernel/common/patches` exist for a macOS host and are not used.
+The accepted artifact is `artifacts/accepted-4k.env`, which the family gains
+with its first accepted build; `kernel/CMakeLists.txt:40-49` imports it
+through `UML_HVF_618_KERNEL_ARTIFACT_DIR`. The line is `6.18`, the same line
+the UML mode builds, so one release series covers both artifacts.
 
-Three crates hold `unsafe`, and each owns one boundary. `hvf-sys`
-owns the `hv_*` declarations and exposes safe `Vm`, `Vcpu` and `VcpuExit`
-types over them. It also wraps the Darwin calls the run loop makes:
-`mach_absolute_time`, `mach_timebase_info`,
-`pthread_cond_timedwait_relative_np`, the `kqueue`/`kevent` pair,
-`vm_remap` and `fcntl`. `vmm` therefore names no raw descriptor and no
-Mach or pthread entry point.
-`net-sys` owns the `darwin_uml_net_open`,
-`darwin_uml_net_irq_fd`, `darwin_uml_net_read` and `darwin_uml_net_write`
-imports. `vmm-ffi` owns the exported `uml_hvf_vmm_*` entry points. `vmm` and
-`vmm-cli` declare `#![forbid(unsafe_code)]` and reach those symbols through
-the safe wrappers the crates expose. Guest RAM is allocated with
-`GuestMemoryMmap::from_ranges`, a safe function that builds each region
-through `MmapRegionBuilder::new`; `MmapRegion::from_range` exists only under
-the `xen` feature and is not used. `cargo clippy -- -D
-clippy::undocumented_unsafe_blocks`
-requires a `// SAFETY:` line above every remaining `unsafe` block.
+Guest RAM is `hvf_sys::mem::GuestRam`: one 16 KiB-aligned anonymous
+allocation per machine, which `hvf-sys` gives one VM object on macOS. The
+`mmap` and `vm_remap` calls behind it are the `unsafe` that stays inside the
+bindings, and a block request reads and writes the guest buffers it names
+through `vm_memory::VolatileSlice`, `ReadVolatile` and `WriteVolatile`, which
+keeps it from copying through an intermediate vector.
+`cargo clippy -- -D clippy::undocumented_unsafe_blocks` requires a
+`// SAFETY:` line above every remaining `unsafe` block.
 
 The device servers are unchanged. `VhostUserServer::runConnected` already
 takes a connected descriptor, so a listening transport accepts the connection
 and hands it over, and the existing nine devices serve it. The Rust program
 holds no `VhostUserDevice` and no `uml::` type.
 
-Build and layout, as the target contract (HVF_PLAN groups A to C produce it):
+Build and layout, as the current contract
+([`architecture.md`](architecture.md#dependency-direction) owns the boundary
+and the join into the emulator archive):
 
-- The workspace is `darwin/vmm/`, one Cargo workspace whose crates keep the
-  edges `vmm -> hvf-sys`, `vmm -> net-sys` and `vmm-ffi -> vmm`. Its archive
-  product is
-  a static library merged into the emulator archive as carried objects, the
-  way `darwin/emulator/CMakeLists.txt` already carries `uml_memory_heap`.
+- `darwin/vmm/` is one Cargo workspace. Its archive product is a static
+  library that joins the emulator archive as carried objects.
   `scripts/build-xcframework.sh` builds it for `macos`, `ios` and
   `ios-simulator`, all arm64, before the archive is verified. Its binary
-  product is `vmm-cli`, the standalone VMM process that H3 launches and the
-  `check-hvf` tests run.
+  product is `vmm-cli`, the standalone VMM process that H3 launches. The
+  `check-hvf` tests are the `darwin/vmm/vmm/tests` integration targets, and
+  the runner drives each with `cargo test --test <target> -- <function>`.
 - The library exports a C ABI declared in `darwin/vmm/include/uml_hvf_vmm.h`
-  under a `uml_hvf_vmm_` prefix. `scripts/check-public-api.py` checks that
-  ABI once A7 extends it: today `:29` holds one `OWNED_PREFIX`, `:133` selects
-  which `nm` lines count as definitions by that one prefix, `:135` prefixes
-  every declared name with one `_`, and `:149` takes one `--headers`
-  directory, so A7 replaces the constant with a prefix table keyed by header
-  directory and makes the option repeatable.
+  under a `uml_hvf_vmm_` prefix. `scripts/check-public-api.py` holds both
+  exported prefixes to their headers through a table keyed by header
+  directory (`HEADER_PREFIXES`, with `DEFAULT_PREFIX` for a directory the
+  table does not name) and a repeatable `--headers`; a run reads
+  `darwin/api/include/uml` and `darwin/vmm/include` together, and
+  `scripts/build-xcframework.sh:76-78` invokes it with both.
 - The Rust workspace is covered by `cargo fmt --check`, `cargo clippy
   -- -D warnings` in `check-unit`, and `cargo test` for the parts that do not
   need a hypervisor. The VMM's own integration tests run under the `check-hvf`
