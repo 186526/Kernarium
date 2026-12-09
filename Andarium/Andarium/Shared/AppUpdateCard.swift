@@ -12,7 +12,20 @@ struct AppUpdateCard: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let notice = model.appUpdate, notice.showsCard, let offer = notice.offer {
+        // The notice is its own object, so only a view that observes it
+        // redraws when a read or the close button changes what it shows.
+        if let notice = model.appUpdate {
+            AppUpdateNoticeCard(notice: notice) { model.sheet = .appUpdate }
+        }
+    }
+}
+
+private struct AppUpdateNoticeCard: View {
+    @ObservedObject var notice: UpdateNotice
+    let openDetail: () -> Void
+
+    var body: some View {
+        if notice.showsCard, let offer = notice.offer {
             NoticeCard(
                 symbol: "arrow.down.app.fill", color: .accentColor,
                 title: UpdateWords.cardTitle,
@@ -20,7 +33,7 @@ struct AppUpdateCard: View {
                     app: notice.app.name, label: offer.label, installed: notice.app.installedLabel),
                 action: NoticeAction(
                     label: UpdateWords.cardButton, identifier: "update-notice-action",
-                    perform: { model.sheet = .appUpdate }),
+                    perform: openDetail),
                 closeLabel: UpdateWords.cardClose,
                 onClose: { withAnimation { notice.hideCard() } }
             )

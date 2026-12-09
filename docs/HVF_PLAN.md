@@ -451,12 +451,11 @@ packaging, and the source floor.
       the same two steps with the same plist. A jailbroken device is the only
       place such a signature is accepted.
       `Kernarium/Kernarium.xcodeproj/project.pbxproj` replaces the literal
-      `CODE_SIGN_ENTITLEMENTS` at `:589` and `:637` with
-      `$(KERNARIUM_ENTITLEMENTS)`. Those two settings belong to the
-      application target's configurations (`8AF5E8F3`, `8AF5E8F4`); the
-      project's own two take `GuestHost/Config/Signing.xcconfig` as their base
-      configuration (`:458`, `:526`), and a target inherits what that file
-      sets. So the file gains
+      `CODE_SIGN_ENTITLEMENTS` of the application target's two configurations
+      (`8AF5E8F3`, `8AF5E8F4`) with `$(KERNARIUM_ENTITLEMENTS)`. The
+      project's own two configurations take
+      `GuestHost/Config/Signing.xcconfig` as their base configuration, and a
+      target inherits what that file sets. So the file gains
       `KERNARIUM_ENTITLEMENTS = Kernarium/Kernarium.entitlements` beside
       `DEVELOPMENT_TEAM`, and the ignored `Signing.local.xcconfig` overrides
       it as it overrides the team. The tracked default names the existing
@@ -474,28 +473,30 @@ packaging, and the source floor.
       prints the key, the same command on a default archive prints no such
       key, and `hv_vm_create` on the device stops answering `HV_DENIED`.
 
-- [ ] K3. `Kernarium/Runtime/CMakeLists.txt:3-8` stops requiring the GPU stack
-      for a product whose platform has none. The requirement moves behind
-      `UML_KERNARIUM_RUNTIME_GPU`, defaulting ON, and the `UML::GpuDevice`
-      link at `:129` with the `Metal` and `MetalKit` frameworks at `:137-138`
-      follow it. The 16.0 runtime turns the switch OFF: KosmicKrisp needs
+- [ ] K3. The GPU requirement in `Kernarium/Runtime/CMakeLists.txt` stops
+      requiring the GPU stack for a product whose platform has none. The
+      requirement moves behind `UML_KERNARIUM_RUNTIME_GPU`, defaulting ON,
+      and the `UML::GpuDevice` link with its `Metal` and `MetalKit`
+      frameworks follow it. The 16.0 runtime turns the switch OFF:
+      KosmicKrisp needs
       Metal 4, which iPadOS 16 does not have, and `MISSION.md` states that
       this device runs a virtio-gpu whose 3-D context the host cannot create.
-      `Kernarium/scripts/embed-device-framework.sh` still embeds
-      KosmicKrisp only for a product that links it.
+      `Kernarium/scripts/package-ios-frameworks.sh` packages the switch's
+      slices, and `Kernarium/scripts/embed-device-framework.sh --from-floor
+      26` embeds KosmicKrisp for the 26.0 product alone, so this product's
+      build does not ask for a framework its package does not hold.
       The packaging script names the GPU stack in places a product without
-      one cannot run: `:196` builds `GPU_FRAMEWORKS` from `GL_FRAMEWORKS`
-      and `KosmicKrisp`; `:202` verifies the device GPU prefix; `:221`
-      requires every name in that list below it; `:368` creates the
-      KosmicKrisp XCFramework; `:398` strips its debug map; `:473` and `:530`
-      count it and Mesa into the `ios-arm64` slice and its
+      one cannot run: it builds `GPU_FRAMEWORKS` from `GL_FRAMEWORKS` and
+      `KosmicKrisp`; verifies the device GPU prefix; requires every name in
+      that list below it; creates the KosmicKrisp XCFramework; strips its
+      debug map; and counts it and Mesa into the `ios-arm64` slice and its
       software-renderer check. So the GPU list becomes a per-product input,
-      and `--runtimes` (`:81`) gains `ios-16`, which packages
-      `KRuntime_16_6_18_4K` alone and leaves those five steps out. That name
-      is a second constant, `RUNTIME_16_4K` with its own `RUNTIME_16_TREE`,
-      beside `RUNTIME_4K`: the device framework path and the XCFramework
-      derive from that pair the way the 26.0 ones derive from `RUNTIME_4K`
-      and `RUNTIME_TREE`.
+      and `--runtimes` gains `ios-16`, which packages
+      `KRuntime_16_6_18_4K` alone and leaves every GPU step out. That name
+      is a second constant, `RUNTIME_16_4K`, with its own `RUNTIME_16_TREE`,
+      beside `RUNTIME_4K` and `RUNTIME_TREE`: the device framework path and
+      the XCFramework derive from the 16.0 pair the way the 26.0 ones derive
+      from `RUNTIME_4K`.
       Xcode embeds `MesaEGL` and `MesaGallium` from an `Embed Frameworks`
       phase (`Kernarium/Kernarium.xcodeproj/project.pbxproj`) in the
       repository this plan was written against, and a package without them
@@ -547,36 +548,35 @@ packaging, and the source floor.
       The runtime source compiles without the GPU: the option reaches
       `Kernarium/Runtime/KernariumRuntime.mm` as `KERNARIUM_RUNTIME_GPU`, the
       way the guest flavour already reaches it, and at 0 these go:
-      the four `gpu/` includes at `:60-63`; the GPU globals `activeGpu`
-      (`:232`), `gpuGate` (`:255`) and `ActiveGpuRegistration` (`:1113`,
-      constructed at `:2953`); the `gpu_` boot member (`:2323`), its
-      constructor parameter (`:1745`), its `startNextConnection` call
-      (`:1798`), its `takeConnectionName` (`:2053`) and the call site that
-      passes the service (`:2913`); and the `InProcessGpuService` at `:2866`
-      with `ActiveGpuRegistration gpuRegistration` at `:2953`.
+      the four `gpu/` includes under that guard; the GPU globals `activeGpu`,
+      `gpuGate` and `ActiveGpuRegistration`; the `gpu_` boot member, its
+      constructor parameter, its `startNextConnection` call, its
+      `takeConnectionName` and the call site that passes the service; and
+      the `InProcessGpuService` construction with the
+      `ActiveGpuRegistration gpuRegistration` built from it.
       The `uml::gpu::` block in `runtimeReadStatistics` leaves
-      `gpuMemory` unset, which `kernarium::statistics::reading`
-      (`Kernarium/Runtime/KernariumStatistics.hpp:53-60`) already accepts as
-      `nullopt`. Five references survive the includes and need a branch of
-      their own: `uml::gpu::protocol::maximumEdidDimension` (`:2526-2527`,
-      outside the Android guard, whose value 4095 moves to an input-validation
-      constant of the runtime), `uml::gpu::protocol::virtioGpuDeviceId`
-      (`:2054`, with the whole GPU argument), `uml::gpu::NativeDisplay`
-      (`:2609`, inside the Android high-refresh branch, which cannot run
-      without a GPU and reports 60 Hz), `uml::gpu::GraphicsMemory` (`:3343`,
-      declared in `darwin/device/gpu/in_process_service.hpp:68`) and
-      `uml::gpu::ProcessIdentity` (`:3388`, declared in
-      `darwin/device/gpu/context_memory_ledger.hpp:35`), the last two with
+      `gpuMemory` unset, which `kernarium::statistics::reading` already
+      accepts as `nullopt` because the field defaults to `std::nullopt`.
+      Five references survive the includes and need a branch of
+      their own: `uml::gpu::protocol::maximumEdidDimension`, outside the
+      Android guard, whose value 4095 moves to an input-validation
+      constant of the runtime; `uml::gpu::protocol::virtioGpuDeviceId`,
+      with the whole GPU argument; `uml::gpu::NativeDisplay`, inside the
+      Android high-refresh branch, which cannot run without a GPU and
+      reports 60 Hz; `uml::gpu::GraphicsMemory`, declared in
+      `darwin/device/gpu/in_process_service.hpp`; and
+      `uml::gpu::ProcessIdentity`, declared in
+      `darwin/device/gpu/context_memory_ledger.hpp`, the last two with
       their whole functions, which return -ENODEV at 0.
       Two names in the `uml::gpu` namespace are not part of the GPU device
-      and stay: `virtioDeviceArgument`
-      (`darwin/device/vhost_user/in_process_vhost_user_service.hpp:103`) and
+      and stay: `virtioDeviceArgument`, declared in
+      `darwin/device/vhost_user/in_process_vhost_user_service.hpp`, and
       `InProcessVhostUserService`, both built unconditionally by
-      `darwin/CMakeLists.txt:17`. The first is called for the GPU at `:2052`
-      and for the other devices at `:2061`-`:2178`; that whole header stays,
-      so the guard covers the GPU call alone. The second declares audio,
-      video and the video encoder at `:1949-1951`, the battery at `:1953` and
-      the camera at `:1961`, so those declarations stay and only the GPU
+      `darwin/CMakeLists.txt`. The first is called once for the GPU and
+      once per other device; that whole header stays,
+      so the guard covers the GPU call alone. The second declares the
+      audio, video and video-encoder services, the battery and
+      the camera, so those declarations stay and only the GPU
       service's own construction goes.
       `KernariumGpuHold.hpp` stays, because its `Gate` template names no GPU
       type until a call site instantiates it and its other includes are
@@ -584,23 +584,22 @@ packaging, and the source floor.
       `darwin/device/vhost_user/request_gate.hpp` and
       `darwin/device/camera/background_video.hpp`, all built unconditionally.
       `darwin/CMakeLists.txt` already adds `device/gpu` only under
-      `UML_BUILD_GPU` (`:26-28`), so no GPU target is named. The entry
-      points keep their places in the table
-      (`Kernarium/Runtime/KernariumRuntime.h:1518`, `:1561`), because the
+      `UML_BUILD_GPU`, so no GPU target is named. The entry
+      points keep their places in the table, because the
       loader checks every field, and answer what they already answer with no
       guest GPU: `set_gpu_hold` and `hold_gpu_when_idle` return -1,
       `guest_display_active` returns -1, `read_graphics_memory` and
       `read_gpu_waiters` return -ENODEV. `set_frame_sink` keeps the answers
       its branches give today: a null sink returns 0, and a width or rate of
-      zero returns -EINVAL (`Kernarium/Runtime/KernariumRuntime.mm:3476-3481`,
-      stated in `Kernarium/Runtime/KernariumRuntime.h:627`). The width and
+      zero returns -EINVAL, as its declaration in
+      `Kernarium/Runtime/KernariumRuntime.h` states. The width and
       rate check returns before `uml::gpu::setFrameTap`; the null branch
-      keeps its answer but drops its `setFrameTap(nullptr, nullptr)` call
-      (`:3475`), because the symbol lives in `uml_gpu_display`
-      (`darwin/device/gpu/CMakeLists.txt:99`) and a product without the GPU
+      keeps its answer but drops its `setFrameTap(nullptr, nullptr)` call,
+      because the symbol lives in `uml_gpu_display`
+      (`darwin/device/gpu/CMakeLists.txt`) and a product without the GPU
       stack does not link it. Nothing is installed either way, so the answer
       every caller sees is unchanged. The live branch returns 0 today
-      (`:3482-3487`) and returns -ENODEV once the stack is gone, because no
+      and returns -ENODEV once the stack is gone, because no
       frame source exists to tap.
       The boot emits no `virtioDeviceArgument` for the GPU, so the guest sees
       no virtio-gpu node; the other devices' arguments come from
@@ -617,27 +616,34 @@ packaging, and the source floor.
       `KosmicKrisp` nor `MesaEGL`.
 
 - [ ] K5. The sources the 16.0 product compiles hold no API newer than 16.0.
-      `GuestHost/Core/Package.swift:13` moves to `.iOS("16.0")`;
-      `Andarium/AndariumCore/Package.swift:13` stays at `.iOS("26.0")`,
+      `GuestHost/Core/Package.swift` moves its `.iOS` platform to `16.0`;
+      `Andarium/AndariumCore/Package.swift` keeps `.iOS("26.0")`,
       because Andarium remains a 26.0 product. Four kinds of call need a
       partner on the older floor. `@Observable`
-      (`GuestHost/Core/Sources/GuestHostCore/Update/UpdateNotice.swift:19`,
-      iOS 17) becomes `ObservableObject` with `@Published`. The two-argument
-      `onChange(of:)` (`GuestHost/Sources/UpdateNoticeViews.swift:74`,
-      `Kernarium/Kernarium/EmulatorSettingsView.swift:99`, `:222`,
-      `Kernarium/Kernarium/ContentView.swift:161`, `:169`, iOS 17) takes the
-      one-argument form that exists from 14.0. `.glassEffect`
-      (`Kernarium/Kernarium/SpacePauseOverlay.swift:39`,
-      `Kernarium/Kernarium/ContentView.swift:282`, `:283`, `:487`, `:605`,
-      iOS 26) moves behind `@available(iOS 26.0, *)`, with a `Material`
-      background for the older floor; `glassEffectID` at `:283` moves with
-      it, and so does `GlassEffectContainer(spacing:)`
-      (`Kernarium/Kernarium/ContentView.swift:181`), which is the container
+      (`GuestHost/Core/Sources/GuestHostCore/Update/UpdateNotice.swift`,
+      iOS 17) becomes `ObservableObject` with `@Published`, and each view
+      that reads what a read changes holds it as an `@ObservedObject`:
+      Andarium's Home card reads `showsCard` and `offer` through an inner
+      view of its own, and the shared detail and Info section already do.
+      The two-argument `onChange(of:)` calls (iOS 17) in
+      `GuestHost/Sources/UpdateNoticeViews.swift` on `notice.offer == nil`,
+      in `Kernarium/Kernarium/EmulatorSettingsView.swift` on
+      `configuration.vCPUCount` and on `configuration.rootfsFilename`, and
+      in `Kernarium/Kernarium/ContentView.swift` on
+      `spacePause.pause != nil` and on `launcher.phase` take the
+      one-argument form that exists from 14.0. `.glassEffect` (iOS 26) on the
+      card in `Kernarium/Kernarium/SpacePauseOverlay.swift` and on the
+      floating controls and the badge in `Kernarium/Kernarium/ContentView.swift`
+      moves behind `@available(iOS 26.0, *)`, with a `Material`
+      background for the older floor; `glassEffectID` moves with
+      it, and so does `GlassEffectContainer(spacing:)` in the same file,
+      which is the container
       those effects need. `NavigationStack` stays as it is, because it exists
-      from 16.0
-      (`Kernarium/Kernarium/EmulatorSettingsView.swift:72`,
-      `GuestHost/Sources/UpdateNoticeViews.swift:157`). `presentationSizing`
-      in `GuestHost/Sources/UpdateNoticeViews.swift:165` also needs a branch,
+      from 16.0: it is the one in
+      `Kernarium/Kernarium/EmulatorSettingsView.swift`
+      and the one in `GuestHost/Sources/UpdateNoticeViews.swift`.
+      `presentationSizing` in `GuestHost/Sources/UpdateNoticeViews.swift`
+      also needs a branch,
       because it is iOS 18.0: it sits behind `@available(iOS 18.0, *)`, and
       below 18.0 the sheet takes the default sizing. The floor of that
       availability check is the release that introduced the call, not the

@@ -304,7 +304,8 @@ graphics slices for Xcode (`--sdk device|simulator`). No Simulator product is
 built for x86_64, so a generic Simulator destination needs
 `EXCLUDED_ARCHS=x86_64` on the `xcodebuild` command line. KosmicKrisp has a
 device slice only; the app targets embed it with
-`Kernarium/scripts/embed-device-framework.sh`. Both projects sign with the team
+`Kernarium/scripts/embed-device-framework.sh --from-floor 26`, which leaves it
+out of the package that exists below 26.0. Both projects sign with the team
 in the ignored `GuestHost/Config/Signing.local.xcconfig`
 ([setup](../GuestHost/README.md#signing)); without it a Simulator build works
 unsigned.

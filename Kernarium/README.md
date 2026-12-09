@@ -582,9 +582,10 @@ Simulator renders on the CPU
 
 Each script documents its options in `--help` or its header. Three facts the
 headers do not make obvious: `package-ios-frameworks.sh` writes one shared
-output directory, so after `--runtimes android` for Andarium or
-`--runtimes ios-16` for the iOS 16 runtime, package the full set again before
-building Kernarium; it refuses `--runtimes ios-16` together with
+output directory and replaces it on every run, so each product is built
+against a package made for it: `--runtimes all` for the 26.0 Linux products
+and `--runtimes ios-16` for the 16.0 product, whose runtime exists in that
+set alone. It refuses `--runtimes ios-16` together with
 `--automation` or `--android-automation` and together with `--sdk simulator`,
 because the 16.0 runtime is built for the device SDK alone; and
 `audio-interrupter.py build` signs with the team of

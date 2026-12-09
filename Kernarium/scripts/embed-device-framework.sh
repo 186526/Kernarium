@@ -5,7 +5,8 @@
 # phase of an application target that also builds for the iOS Simulator calls
 # it in place of an Embed Frameworks entry.
 #
-# usage: embed-device-framework.sh [--optional | --sdk-slice] XCFRAMEWORK
+# usage: embed-device-framework.sh [--optional | --sdk-slice]
+#                                    [--from-floor MAJOR] XCFRAMEWORK
 #
 # KosmicKrisp is the Vulkan driver of the device's GPU stack and requires
 # Metal 4, which the Simulator does not have, so its XCFramework has a device
@@ -23,6 +24,14 @@
 # build setting needs, since an Embed Frameworks entry cannot be conditioned:
 # the calling script names the framework for the product it builds. A missing
 # slice fails the build, because the product named the framework it carries.
+#
+# --from-floor MAJOR embeds the framework for a product whose
+# IPHONEOS_DEPLOYMENT_TARGET is MAJOR or later, and embeds nothing below it.
+# The packaging step keeps one output directory, so the frameworks of one
+# floor replace those of another: a framework a lower-floor product does not
+# link is not packaged beside it, and its absence there is not a packaging
+# step that did not run. At MAJOR or later the framework is required, and a
+# missing one fails the build like any other the product names.
 #
 # Xcode runs it with the target's build settings in the environment, on every
 # build. It touches the embedded framework only when the framework, or how it
@@ -51,11 +60,28 @@ fail()
 }
 
 MODE=device
-case "${1:-}" in
---optional) MODE=optional; shift ;;
---sdk-slice) MODE=sdk; shift ;;
-esac
-[ "$#" -eq 1 ] || fail "usage: embed-device-framework.sh [--optional | --sdk-slice] XCFRAMEWORK"
+FLOOR=
+USAGE="usage: embed-device-framework.sh [--optional | --sdk-slice] [--from-floor MAJOR] XCFRAMEWORK"
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--optional) MODE=optional; shift ;;
+	--sdk-slice) MODE=sdk; shift ;;
+	--from-floor)
+		# The value and the framework both stay.
+		[ "$#" -ge 3 ] || fail "$USAGE"
+		FLOOR=$2
+		shift 2
+		;;
+	-*) fail "$USAGE" ;;
+	*) break ;;
+	esac
+done
+if [ -n "$FLOOR" ]; then
+	case "$FLOOR" in
+	*[!0-9]*) fail "--from-floor takes a release number: $FLOOR" ;;
+	esac
+fi
+[ "$#" -eq 1 ] || fail "$USAGE"
 XCFRAMEWORK=$1
 NAME=$(basename -- "$XCFRAMEWORK" .xcframework)
 
@@ -98,6 +124,27 @@ linking_framework()
 }
 
 SLICE="$XCFRAMEWORK/$SLICE_NAME/$NAME.framework"
+if [ -n "$FLOOR" ]; then
+	[ -n "${IPHONEOS_DEPLOYMENT_TARGET:-}" ] ||
+		fail "--from-floor names the product's floor, and IPHONEOS_DEPLOYMENT_TARGET is not set"
+	FLOOR_PRODUCT=${IPHONEOS_DEPLOYMENT_TARGET%%.*}
+	case "$FLOOR_PRODUCT" in
+	'' | *[!0-9]*)
+		fail "IPHONEOS_DEPLOYMENT_TARGET '$IPHONEOS_DEPLOYMENT_TARGET' names no release"
+		;;
+	esac
+	if [ "$FLOOR_PRODUCT" -lt "$FLOOR" ]; then
+		# The packaging step keeps one output directory, so this product's
+		# frameworks and a higher floor's replace each other: this product does
+		# not link the framework, and its absence is the shape of its package.
+		LINKER=$(linking_framework)
+		[ -z "$LINKER" ] ||
+			fail "$LINKER links $NAME, which no package at $IPHONEOS_DEPLOYMENT_TARGET carries"
+		rm -rf -- "$DESTINATION" "$STAMP"
+		printf '%s\n' "$NAME needs iOS $FLOOR.0 and later: not embedded for $IPHONEOS_DEPLOYMENT_TARGET"
+		exit 0
+	fi
+fi
 if [ ! -d "$SLICE" ]; then
 	# --optional names a framework the packaging step may not make at all; one
 	# this product carries is a packaging step that did not run.
