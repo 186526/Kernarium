@@ -19,22 +19,19 @@ everything else has landed:
   `Verify:` command, and none of them waits for another to land first.
 
 The tests an item verifies already exist under `tests/integration/hvf/`,
-except the two the surviving items add: H1's `vmm-block-async` target and the
-run-loop test M20 registers.
+except the two the surviving items add: H1's `vmm-block-async` target and a
+run-loop test.
 
 ## A. Build integration and layer ownership
 
-The Rust objects join the `uml_emulator` archive, so no new architecture layer
-exists: `option(UML_BUILD_HVF_VMM ...)` is at `CMakeLists.txt:104`, the guard
-is at `darwin/CMakeLists.txt:33`, and `darwin/vmm/CMakeLists.txt` declares
-`uml_hvf_vmm_rust` with `uml_declare_architecture_target(... emulator)`.
-`darwin/emulator/CMakeLists.txt:59-62` carries the object into the archive and
+The build side has landed: `option(UML_BUILD_HVF_VMM ...)` is at
+`CMakeLists.txt:104`, the guard is at `darwin/CMakeLists.txt:33`, and
 `scripts/build-xcframework.sh:164` builds the slice with the switch on.
 `scripts/check-public-api.py` holds both exported prefixes to their headers
 through a directory-keyed table and a repeatable `--headers`, and
-`scripts/build-xcframework.sh:77-78` passes both roots. The layer table and
-its edge list are unchanged; [`architecture.md`](architecture.md#dependency-direction)
-states the boundary.
+`scripts/build-xcframework.sh:77-78` passes both roots.
+[`architecture.md`](architecture.md#dependency-direction) states the boundary
+and the join into the emulator archive.
 
 ## B. Hypervisor workflow and test registration
 
@@ -99,17 +96,17 @@ The bindings have landed. `darwin/vmm/hvf-sys/src/lib.rs` declares the calls
 this group listed, `build.rs:24-33` selects the macOS, iOS device or simulator
 backend from `CARGO_CFG_TARGET_OS` and `CARGO_CFG_TARGET_ABI`, and `hv.rs`
 resolves each `hv_gic_*` call through `dlsym` into a `OnceLock`.
-`hvf-sys/src/hv.rs:113` maps `HV_UNSUPPORTED` and `:128-140` maps `HV_DENIED`
-to distinct error values.
+`hvf-sys/src/hv.rs` maps `HV_UNSUPPORTED` and `HV_DENIED` to distinct error
+values in one match arm of `Error::from_return_code`.
 
 ## E. Virtual machine core
 
 The guest RAM, exit, PSCI, vTimer, GIC, loader and tree modules exist and are
 tested, and `Machine::run` (`darwin/vmm/vmm/src/machine.rs:185-187`) still
-answers `Error::Unsupported("Machine::run")`, so no run loop exists yet. Tower
-mission M20 owns that body, the stop path, the in-kernel GIC wiring E4
-describes, the per-run injection, and the `vmm-run-loop` test that replaces
-the placeholder. Until it lands, a `check-hvf` boot test cannot pass.
+answers `Error::Unsupported("Machine::run")`, so no run loop exists yet. The
+loop body, the stop path, the in-kernel GIC wiring E4 describes and the
+per-run injection are missing, and so is the `vmm-run-loop` test that replaces
+the placeholder. Until they land, a `check-hvf` boot test cannot pass.
 
 - [ ] E4. `vmm/src/gic.rs` uses the in-kernel GICv3 where the host has one:
       `hv_gic_config_create`, `hv_gic_config_set_distributor_base`,
@@ -155,7 +152,7 @@ device server's half of those two bits.
       features, so each device's `features()`
       (`vhost_user_device.hpp:90`) returns them, and `GET_FEATURES`
       (`vhost_user_server.cpp:2525`) picks them up through
-      `device_->features()`; `transportFeatures` (`:133-135`) keeps naming
+      `device_->features()`; `transportFeatures` keeps naming
       only the vhost-user protocol bit and `VIRTIO_F_VERSION_1`. The
       `GET_PROTOCOL_FEATURES` reply reads `offeredProtocolFeatures`, so the
       two tables stay separate.
@@ -277,19 +274,21 @@ answers `Error::Unsupported("BlockDevice::serve")`.
 ## I. Kernel artifact
 
 The `hvf-6.18` family has landed. `kernel_artifact.py` names its ELF role
-`hvf-arm64` at `:69-71`, lists it in `BRIDGE_FAMILIES` at `:76`, and its
-family-aware `verify_config` (`:241`, hvf branch `:260`) and
-`verify_elf_geometry` (`:368`) carry the arm64 configuration and geometry
-tables. `kernel/CMakeLists.txt:5-8` lists the product and `:39-48` imports the
+`hvf-arm64` in `ELF_ROLES`, and the family is outside `BRIDGE_FAMILIES`
+because it boots no user-mode Linux guest, so its manifest carries no `abi`
+block and `verify_elf` skips the bridge-import check. Its family-aware
+`verify_config` drops the `CONFIG_UML` symbol set and requires
+`CONFIG_ARM64_4K_PAGES`, and `verify_elf_geometry` holds the arm64 geometry.
+`kernel/CMakeLists.txt:5-8` lists the product and `:39-48` imports the
 accepted artifact through `UML_HVF_618_KERNEL_ARTIFACT_DIR`.
 `kernel/hvf-6.18/` holds nine files: `README.md`, `build/build-kernel.sh`,
 `build/publish-artifact.py`, `config/cross.env`, `config/hvf.fragment`,
 `config/hvf-forbidden-options.txt`, `config/hvf-required-builtins.txt`,
 `patches/metadata.env` and `patches/series/series.tsv`.
 
-The family carries no kernel patch. `kernel/common/patches/series.tsv` holds
-147 patches: 93 with an `arch/um/` hunk, and the rest are the Darwin devices
-and host-tool adaptations the UML product carries (`ALSA-virtio`,
+The family carries no kernel patch. The shared series is UML-only: it holds
+the `arch/um` changes plus the Darwin devices and host-tool adaptations the
+UML product carries (`ALSA-virtio`,
 `drm-virtio`, `media` virtio video, `virt_wifi`, `virtio_console`, UBD,
 mconsole, the shared-memory aperture, and
 `kbuild-make-host-ELF-tools-portable-to-Darwin.patch`), plus generic kernel
@@ -501,9 +500,10 @@ packaging, and the source floor.
       and two `KRuntime_*_4K` frameworks in one application would make it
       find two and load neither. The name is written into two checkers that
       read a packaged application, and each gains the product:
-      `scripts/check-embedded-artifacts.py:175` is the `arm64` entry of
-      `KERNELS`, and `:1164` locates the framework it verifies against the
-      accepted bundle; `tests/integration/support/kernarium.py:49` is
+      `scripts/check-embedded-artifacts.py` names it in the `arm64` entry of
+      `KERNELS`, and the check that locates each kernel framework in a
+      packaged application reads that entry;
+      `tests/integration/support/kernarium.py:49` is
       `LINUX_RUNTIME_FRAMEWORKS`, which `require_automation_app` (`:205`)
       requires in an automation application. The two other checkers name the
       Android runtime's own framework, which this product does not change:
@@ -627,6 +627,13 @@ items named beside it.
   `check-hvf` itself is not blocked: its presets are macOS presets, and any
   Apple silicon Mac answers `hv_vm_create` with the public
   `com.apple.security.hypervisor` entitlement.
+- Whether HVF traps the `ICC_*` system registers on an iPadOS 16.x device is
+  unmeasured, and so is whether `ID_AA64PFR0_EL1.GIC` reports the
+  system-register interface there. `check-hvf` runs on macOS, so a device
+  measurement is the only way to settle both: deploy the workspace's test
+  binary to the device once and record the exit class each `ICC_*` access
+  produces. A boot that never reaches `irq-gic-v3`'s probe is the signal that
+  the field reads zero, which selects the userspace `GICC` window instead.
 - The Apple SDK ships only with Xcode, whose installer requires macOS, so a
   Linux host links no Mach-O binary and runs no `check-hvf` test. The Rust
   Apple targets are a separate matter: `rustup target add` fetches each

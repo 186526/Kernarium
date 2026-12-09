@@ -79,12 +79,11 @@ stays C++, and the two meet at the standard vhost-user protocol over a Unix
 socket, never at a shared C++ type. The C symbols that cross that seam are
 the four `darwin_uml_net_*` imports and the exported `uml_hvf_vmm_*` entry
 points. All are `extern "C"` declarations in a header, not C++ types.
-`net-sys` holds the four imports and `vmm-ffi` holds the exported entry
-points, which keeps one dependency direction per crate: `vmm` depends on
-`hvf-sys` and `net-sys`, and `vmm-ffi` depends on `vmm`. The listening
-transport's call into
+The listening transport's call into
 `VhostUserServer::runConnected` is not one of them: that is a C++ member
 function, and the listener that calls it is C++ that joins the same archive.
+[`architecture.md`](architecture.md#dependency-direction) owns the crate
+edges and each crate's boundary.
 
 The VMM owns the address translation, the exit loop, the interrupt routing
 and the guest's vhost-user front-end. Two crates provide the data structures:
@@ -112,36 +111,24 @@ with its first accepted build; `kernel/CMakeLists.txt:39-48` imports it
 through `UML_HVF_618_KERNEL_ARTIFACT_DIR`. The line is `6.18`, the same line
 the UML mode builds, so one release series covers both artifacts.
 
-Three crates hold `unsafe`, and each owns one boundary. `hvf-sys`
-owns the `hv_*` declarations and exposes safe `Vm`, `Vcpu` and `VcpuExit`
-types over them. It also wraps the Darwin calls the run loop makes:
-`mach_absolute_time`, `mach_timebase_info`,
-`pthread_cond_timedwait_relative_np`, the `kqueue`/`kevent` pair,
-`vm_remap` and `fcntl`. `vmm` therefore names no raw descriptor and no
-Mach or pthread entry point.
-`net-sys` owns the `darwin_uml_net_open`,
-`darwin_uml_net_irq_fd`, `darwin_uml_net_read` and `darwin_uml_net_write`
-imports. `vmm-ffi` owns the exported `uml_hvf_vmm_*` entry points. `vmm` and
-`vmm-cli` declare `#![forbid(unsafe_code)]` and reach those symbols through
-the safe wrappers the crates expose. Guest RAM is allocated with
-`GuestMemoryMmap::from_ranges`, a safe function that builds each region
-through `MmapRegionBuilder::new`; `MmapRegion::from_range` exists only under
-the `xen` feature and is not used. `cargo clippy -- -D
-clippy::undocumented_unsafe_blocks`
-requires a `// SAFETY:` line above every remaining `unsafe` block.
+Guest RAM is allocated with `GuestMemoryMmap::from_ranges`, a safe function
+that builds each region through `MmapRegionBuilder::new`;
+`MmapRegion::from_range` exists only under the `xen` feature and is not used.
+`cargo clippy -- -D clippy::undocumented_unsafe_blocks` requires a
+`// SAFETY:` line above every remaining `unsafe` block.
 
 The device servers are unchanged. `VhostUserServer::runConnected` already
 takes a connected descriptor, so a listening transport accepts the connection
 and hands it over, and the existing nine devices serve it. The Rust program
 holds no `VhostUserDevice` and no `uml::` type.
 
-Build and layout, as the current contract:
+Build and layout, as the current contract
+([`architecture.md`](architecture.md#dependency-direction) owns the boundary
+and the join into the emulator archive):
 
-- The workspace is `darwin/vmm/`, one Cargo workspace whose crates keep the
-  edges `vmm -> hvf-sys`, `vmm -> net-sys`, `vmm-ffi -> vmm` and
-  `vmm-cli -> vmm`. Its archive product is
-  a static library merged into the emulator archive as carried objects, the
-  way `darwin/emulator/CMakeLists.txt` already carries `uml_memory_heap`.
+- `darwin/vmm/` is one Cargo workspace. Its archive product is a static
+  library merged into the emulator archive as carried objects, the way
+  `darwin/emulator/CMakeLists.txt` already carries `uml_memory_heap`.
   `scripts/build-xcframework.sh` builds it for `macos`, `ios` and
   `ios-simulator`, all arm64, before the archive is verified. Its binary
   product is `vmm-cli`, the standalone VMM process that H3 launches and the
