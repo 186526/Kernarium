@@ -4,11 +4,15 @@
 //! The packet path stays in `darwin/device/network`: this module calls the four
 //! provider entry points through `net-sys`'s safe wrappers, so it adds no
 //! second network stack. One readiness of the provider's descriptor drains it,
-//! and one interrupt covers the whole batch.
+//! and one interrupt covers the whole batch. The transmit side recycles a batch
+//! of completions the way `VhostUserServer` does: every completion appends its
+//! used-ring entry, and one notification follows the batch.
 
 use net_sys::{MacAddress, Provider};
+use vm_memory::GuestMemoryMmap;
 
 use crate::Result;
+use crate::block::{QueueLayout, Served, Used, publish_used};
 
 /// `VIRTIO_NET_F_MAC`: the device offers the guest's hardware address.
 pub const FEATURE_MAC: u64 = 1 << 5;
@@ -20,7 +24,8 @@ pub const FEATURE_VERSION_1: u64 = 1 << 32;
 /// `VIRTIO_NET_S_LINK_UP`.
 pub const STATUS_LINK_UP: u16 = 1;
 
-/// The four-byte header every virtio-net frame starts with.
+/// The twelve-byte header every virtio-net frame starts with, as
+/// `struct virtio_net_hdr` declares it under `VIRTIO_F_VERSION_1`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FrameHeader {
     /// `flags`, which the mergeable-receive feature uses.
@@ -48,62 +53,135 @@ impl FrameHeader {
 }
 
 /// The device's configuration space, which the guest reads as a byte range.
+///
+/// The layout is `struct virtio_net_config`'s prefix: `mac[6]` then a 16-bit
+/// `status` at offset 6. `max_virtqueue_pairs` (8..10) and `mtu` (10..12)
+/// follow, and the device omits them because it advertises neither
+/// `VIRTIO_NET_F_MQ` nor `VIRTIO_NET_F_MTU`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Config {
     /// The guest's hardware address.
     pub mac: MacAddress,
-    /// The link status word.
+    /// The link status word, at offset 6.
     pub status: u16,
 }
 
 impl Config {
     /// The configuration space's size.
-    pub const SIZE: usize = 14;
+    pub const SIZE: usize = 8;
+
+    /// The offset `status` occupies, which is `mac`'s length.
+    pub const STATUS_OFFSET: usize = 6;
 
     /// The bytes the guest reads.
     pub fn encode(self) -> [u8; Self::SIZE] {
         let mut bytes = [0_u8; Self::SIZE];
         bytes[0..6].copy_from_slice(&self.mac.octets());
-        bytes[12..14].copy_from_slice(&self.status.to_le_bytes());
+        bytes[Self::STATUS_OFFSET..Self::STATUS_OFFSET + 2]
+            .copy_from_slice(&self.status.to_le_bytes());
         bytes
     }
 }
 
+/// The provider's four calls, as the front end uses them.
+///
+/// The shipped slice binds this to [`net_sys::Provider`], which reaches the
+/// device layer's entry points. A host without that layer gets the provider's
+/// stub, which answers `ENOTSUP`; this module's tests bind the trait to a
+/// provider they drive, so the batch semantics are still exercised there.
+pub trait Packets {
+    /// Opens the provider and answers its MAC address and MTU.
+    fn open(&self) -> Result<(MacAddress, u32)>;
+
+    /// The descriptor that becomes readable when the provider has frames.
+    fn irq_fd(&self) -> Result<i32>;
+
+    /// Reads one whole frame, answering its length, zero when none is pending.
+    fn read(&self, buffer: &mut [u8]) -> Result<usize>;
+
+    /// Writes one whole frame.
+    fn write(&self, frame: &[u8]) -> Result<()>;
+}
+
+impl Packets for Provider {
+    fn open(&self) -> Result<(MacAddress, u32)> {
+        Ok(Provider::open(self)?)
+    }
+
+    fn irq_fd(&self) -> Result<i32> {
+        Ok(Provider::irq_fd(self)?)
+    }
+
+    fn read(&self, buffer: &mut [u8]) -> Result<usize> {
+        Ok(Provider::read(self, buffer)?)
+    }
+
+    fn write(&self, frame: &[u8]) -> Result<()> {
+        Ok(Provider::write(self, frame)?)
+    }
+}
+
 /// What one drain of the provider did.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Drain {
-    /// The frames read, and the bytes they carried.
+    /// The frames the provider answered.
     pub frames: usize,
-    /// Whether the used ring was published for the batch.
-    pub used_ring_published: bool,
+    /// The used-ring entries the drain published, in receive order.
+    pub used: Vec<Used>,
+    /// The lines the front end raised, which is one for a non-empty drain.
+    pub interrupts: u32,
+}
+
+/// What one transmit batch published.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Transmit {
+    /// The frames the provider accepted.
+    pub frames: usize,
+    /// The used-ring entries the batch published, in send order.
+    pub used: Vec<Used>,
+    /// The guest notifications the batch costs, which is one for a non-empty
+    /// batch.
+    pub notifications: u32,
 }
 
 /// The virtio-net front end.
 #[derive(Debug)]
-pub struct NetDevice {
+pub struct NetDevice<P: Packets = Provider> {
     config: Config,
-    provider: Provider,
+    provider: P,
 }
 
-impl NetDevice {
+impl NetDevice<Provider> {
     /// Opens the provider and reads the address it answers.
     pub fn open() -> Result<Self> {
-        let (mac, _mtu) = Provider.open()?;
+        let provider = Provider;
+        let (mac, _mtu) = provider.open()?;
         Ok(NetDevice {
             config: Config {
                 mac,
                 status: STATUS_LINK_UP,
             },
-            provider: Provider,
+            provider,
+        })
+    }
+}
+
+impl<P: Packets> NetDevice<P> {
+    /// A device over an already-opened provider.
+    pub fn with_provider(provider: P) -> Result<Self> {
+        let (mac, _mtu) = provider.open()?;
+        Ok(NetDevice {
+            config: Config {
+                mac,
+                status: STATUS_LINK_UP,
+            },
+            provider,
         })
     }
 
     /// A device over an already-read provider answer, which a test supplies.
-    pub fn with_config(config: Config) -> Self {
-        NetDevice {
-            config,
-            provider: Provider,
-        }
+    pub fn with_config(provider: P, config: Config) -> Self {
+        NetDevice { config, provider }
     }
 
     /// The configuration space the guest reads.
@@ -118,30 +196,110 @@ impl NetDevice {
 
     /// The descriptor that becomes readable when the provider has frames.
     pub fn irq_fd(&self) -> Result<i32> {
-        Ok(self.provider.irq_fd()?)
+        self.provider.irq_fd()
     }
 
-    /// Reads frames until the provider answers none, so one readiness of
-    /// [`NetDevice::irq_fd`] costs one interrupt rather than one per frame.
-    pub fn drain(&self, mut receive: impl FnMut(&[u8]) -> Result<()>) -> Result<Drain> {
-        let mut buffer = [0_u8; net_sys::FRAME_SIZE];
+    /// Reads frames until the provider answers none, publishes their used-ring
+    /// entries once, and raises one interrupt for the whole batch.
+    ///
+    /// A frame the provider refuses ends the drain with the error reported
+    /// rather than retried, because the next read would answer the same frame.
+    /// The frames read before it are published first, so the guest learns its
+    /// buffers returned; only the batch's interrupt is left to its caller. A
+    /// fault in the used ring is reported instead, because it is the more
+    /// urgent of the two.
+    pub fn drain(
+        &self,
+        memory: &GuestMemoryMmap<()>,
+        layout: QueueLayout,
+        receive: impl FnMut(&[u8]) -> Result<Served>,
+    ) -> Result<Drain> {
         let mut drained = Drain::default();
-        loop {
-            let length = self.provider.read(&mut buffer)?;
-            if length == 0 {
-                break;
-            }
-            let frame = buffer.get(..length).unwrap_or(&buffer);
-            receive(frame)?;
-            drained.frames += 1;
+        let outcome = self.receive_frames(&mut drained, receive);
+        publish_used(memory, layout, &drained.used)?;
+        outcome?;
+        if drained.frames > 0 {
+            drained.interrupts = 1;
         }
-        drained.used_ring_published = drained.frames > 0;
         Ok(drained)
     }
 
-    /// Writes one whole frame to the provider.
+    /// Reads frames into `drained` until the provider answers none, reporting
+    /// the first refusal. The entries collected before it stay in `drained`, so
+    /// the caller can complete the frames that did return.
+    fn receive_frames(
+        &self,
+        drained: &mut Drain,
+        mut receive: impl FnMut(&[u8]) -> Result<Served>,
+    ) -> Result<()> {
+        let mut buffer = [0_u8; net_sys::FRAME_SIZE];
+        loop {
+            let length = self.provider.read(&mut buffer)?;
+            if length == 0 {
+                return Ok(());
+            }
+            drained.used.push(receive(&buffer[..length])?.used());
+            drained.frames += 1;
+        }
+    }
+
+    /// Writes one whole frame.
     pub fn transmit(&self, frame: &[u8]) -> Result<()> {
-        Ok(self.provider.write(frame)?)
+        self.provider.write(frame)
+    }
+
+    /// Writes a batch of frames and publishes the batch's used-ring entries
+    /// once, so the guest is notified once rather than once per frame.
+    ///
+    /// Every frame starts with the `virtio_net_hdr`, which the provider must
+    /// not see; the entry's `written` counts only the payload, as the driver
+    /// expects. A frame shorter than that header is rejected before anything
+    /// reaches the provider.
+    ///
+    /// A frame the provider refuses ends the batch with the error reported,
+    /// after the frames written before it are published: the network already
+    /// accepted them, so the guest must learn their buffers returned. A fault
+    /// in the used ring is reported instead, because it is the more urgent of
+    /// the two.
+    pub fn transmit_batch(
+        &self,
+        memory: &GuestMemoryMmap<()>,
+        layout: QueueLayout,
+        frames: impl IntoIterator<Item = (u16, Vec<u8>)>,
+    ) -> Result<Transmit> {
+        let mut batch = Transmit::default();
+        let outcome = self.send_frames(&mut batch, frames);
+        publish_used(memory, layout, &batch.used)?;
+        outcome?;
+        if batch.frames > 0 {
+            batch.notifications = 1;
+        }
+        Ok(batch)
+    }
+
+    /// Writes `frames` into `batch` until one is refused, reporting that
+    /// refusal. The entries collected before it stay in `batch`, so the caller
+    /// can complete the frames the provider did accept.
+    fn send_frames(
+        &self,
+        batch: &mut Transmit,
+        frames: impl IntoIterator<Item = (u16, Vec<u8>)>,
+    ) -> Result<()> {
+        for (head, frame) in frames {
+            let payload_length = frame_payload_length(frame.len()).ok_or_else(|| {
+                crate::Error::InvalidConfiguration(format!(
+                    "the frame at head {head} is shorter than the virtio-net header"
+                ))
+            })?;
+            let payload = &frame[FrameHeader::SIZE..];
+            self.provider.write(payload)?;
+            batch.used.push(Used {
+                head,
+                written: u32::try_from(payload_length).unwrap_or(u32::MAX),
+            });
+            batch.frames += 1;
+        }
+        Ok(())
     }
 }
 
@@ -154,6 +312,18 @@ pub fn frame_payload_length(length: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::STATUS_OK;
+    use vm_memory::GuestMemoryBackend;
+
+    /// A ring layout inside the test's guest memory.
+    fn test_layout() -> QueueLayout {
+        QueueLayout {
+            descriptor: 0x1000,
+            driver: 0x2000,
+            device: 0x3000,
+            size: 8,
+        }
+    }
 
     #[test]
     fn the_configuration_space_places_the_address_and_status() {
@@ -164,8 +334,21 @@ mod tests {
         let bytes = config.encode();
         assert_eq!(bytes.len(), Config::SIZE);
         assert_eq!(&bytes[0..6], &[0x02, 0, 0, 0, 0, 1]);
-        assert_eq!(&bytes[6..12], &[0; 6]);
-        assert_eq!(&bytes[12..14], &[1, 0]);
+        assert_eq!(
+            &bytes[Config::STATUS_OFFSET..Config::STATUS_OFFSET + 2],
+            &[1, 0],
+            "status sits at offset 6, where virtio_net_config places it"
+        );
+        assert_eq!(
+            Config::STATUS_OFFSET,
+            6,
+            "virtio_net_config follows mac[6] with status"
+        );
+        assert_eq!(
+            &bytes[8..],
+            &[],
+            "the device advertises neither mtu nor max_virtqueue_pairs"
+        );
     }
 
     #[test]
@@ -187,13 +370,358 @@ mod tests {
 
     #[test]
     fn the_offered_features_name_the_address_the_status_and_the_modern_layout() {
-        let device = NetDevice::with_config(Config {
-            mac: MacAddress::new([0; 6]),
-            status: STATUS_LINK_UP,
-        });
+        let device = NetDevice::with_config(
+            Provider,
+            Config {
+                mac: MacAddress::new([0; 6]),
+                status: STATUS_LINK_UP,
+            },
+        );
         assert_eq!(
             device.features(),
             FEATURE_MAC | FEATURE_STATUS | FEATURE_VERSION_1
         );
+    }
+
+    #[test]
+    fn a_transmit_names_the_entry_point_the_stub_answers_for() {
+        let device = NetDevice::with_config(
+            Provider,
+            Config {
+                mac: MacAddress::new([0; 6]),
+                status: STATUS_LINK_UP,
+            },
+        );
+        let error = device
+            .transmit(&[0_u8; 64])
+            .expect_err("a stub provider has no network");
+        assert!(error.to_string().contains("darwin_uml_net_write"));
+    }
+
+    /// A provider the test drives, recording every frame the front end writes.
+    #[derive(Debug, Default)]
+    struct FakeProvider {
+        frames: std::sync::Mutex<Vec<Vec<u8>>>,
+        pending: std::sync::Mutex<Vec<Vec<u8>>>,
+        reads: std::sync::Mutex<usize>,
+    }
+
+    impl Packets for &FakeProvider {
+        fn open(&self) -> Result<(MacAddress, u32)> {
+            Ok((MacAddress::new([0x02, 0, 0, 0, 0, 7]), 1500))
+        }
+
+        fn irq_fd(&self) -> Result<i32> {
+            Ok(7)
+        }
+
+        fn read(&self, buffer: &mut [u8]) -> Result<usize> {
+            let mut pending = self.pending.lock().expect("the pending frames");
+            *self.reads.lock().expect("the read count") += 1;
+            if pending.is_empty() {
+                return Ok(0);
+            }
+            let frame = pending.remove(0);
+            let length = frame.len().min(buffer.len());
+            buffer[..length].copy_from_slice(&frame[..length]);
+            Ok(length)
+        }
+
+        fn write(&self, frame: &[u8]) -> Result<()> {
+            self.frames.lock().expect("the frames").push(frame.to_vec());
+            Ok(())
+        }
+    }
+
+    fn fake_device(provider: &FakeProvider) -> NetDevice<&FakeProvider> {
+        NetDevice::with_config(
+            provider,
+            Config {
+                mac: MacAddress::new([0x02, 0, 0, 0, 0, 7]),
+                status: STATUS_LINK_UP,
+            },
+        )
+    }
+
+    /// The used ring's published entries.
+    fn used_entries(memory: &GuestMemoryMmap<()>, layout: QueueLayout) -> Vec<(u16, u32)> {
+        let mut index = [0_u8; 2];
+        memory
+            .get_slice(vm_memory::GuestAddress(layout.device + 2), 2)
+            .expect("the used index")
+            .copy_to(&mut index);
+        let index = u16::from_le_bytes(index);
+        (0..index)
+            .map(|slot| {
+                let mut bytes = [0_u8; 8];
+                memory
+                    .get_slice(
+                        vm_memory::GuestAddress(
+                            layout.device + 4 + u64::from(slot % layout.size) * 8,
+                        ),
+                        8,
+                    )
+                    .expect("a used entry")
+                    .copy_to(&mut bytes);
+                (
+                    u16::from_le_bytes([bytes[0], bytes[1]]),
+                    u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_drain_reads_every_frame_and_costs_one_interrupt() {
+        let provider = FakeProvider::default();
+        provider
+            .pending
+            .lock()
+            .expect("the pending frames")
+            .extend([vec![1_u8; 64], vec![2_u8; 64], vec![3_u8; 64]]);
+        let device = fake_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+
+        let mut received = Vec::new();
+        let drained = device
+            .drain(&memory, test_layout(), |frame| {
+                received.push(frame.to_vec());
+                Ok(Served {
+                    head: received.len() as u16 - 1,
+                    written: frame.len() as u32,
+                    status: STATUS_OK,
+                })
+            })
+            .expect("the drain runs");
+
+        assert_eq!(drained.frames, 3);
+        assert_eq!(
+            drained.interrupts, 1,
+            "one interrupt covers the whole batch"
+        );
+        assert_eq!(received, [vec![1_u8; 64], vec![2_u8; 64], vec![3_u8; 64]]);
+        assert_eq!(*provider.reads.lock().expect("the read count"), 4);
+        assert_eq!(
+            used_entries(&memory, test_layout()),
+            [(0, 64), (1, 64), (2, 64)]
+        );
+    }
+
+    #[test]
+    fn a_transmit_batch_uses_the_provider_once_and_publishes_used_once() {
+        let provider = FakeProvider::default();
+        let device = fake_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+
+        let mut frame = vec![0_u8; FrameHeader::SIZE];
+        frame.extend([9_u8; 60]);
+        let mut other = vec![0_u8; FrameHeader::SIZE];
+        other.extend([8_u8; 60]);
+        let mut third = vec![0_u8; FrameHeader::SIZE];
+        third.extend([7_u8; 60]);
+        let batch = device
+            .transmit_batch(
+                &memory,
+                test_layout(),
+                vec![(0, frame), (1, other), (2, third)],
+            )
+            .expect("the batch is written");
+
+        assert_eq!(batch.frames, 3);
+        assert_eq!(batch.notifications, 1, "the batch costs one notification");
+        assert_eq!(
+            *provider.frames.lock().expect("the frames"),
+            [vec![9_u8; 60], vec![8_u8; 60], vec![7_u8; 60]],
+            "the provider sees each frame's payload without the virtio-net header"
+        );
+        assert_eq!(
+            used_entries(&memory, test_layout()),
+            [(0, 60), (1, 60), (2, 60)],
+            "the used ring counts the payload, not the header"
+        );
+    }
+
+    #[test]
+    fn a_frame_shorter_than_the_header_is_rejected_before_the_provider_sees_it() {
+        let provider = FakeProvider::default();
+        let device = fake_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+
+        let error = device
+            .transmit_batch(&memory, test_layout(), vec![(0, vec![0_u8; 11])])
+            .expect_err("a frame without the header is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("shorter than the virtio-net header")
+        );
+        assert!(
+            provider.frames.lock().expect("the frames").is_empty(),
+            "nothing reaches the provider"
+        );
+        assert_eq!(
+            used_entries(&memory, test_layout()),
+            [],
+            "the batch publishes no entry for the refused frame"
+        );
+    }
+
+    /// A provider that serves `limit` frames and then refuses the next one with
+    /// `EAGAIN`, which is what the slirp provider answers when its queue stays
+    /// full or a frame is longer than the caller's buffer.
+    #[derive(Debug)]
+    struct RefusingProvider {
+        limit: usize,
+        frames: std::sync::Mutex<Vec<Vec<u8>>>,
+        pending: std::sync::Mutex<Vec<Vec<u8>>>,
+        reads: std::sync::Mutex<usize>,
+    }
+
+    impl RefusingProvider {
+        fn new(limit: usize) -> Self {
+            RefusingProvider {
+                limit,
+                frames: std::sync::Mutex::new(Vec::new()),
+                pending: std::sync::Mutex::new(Vec::new()),
+                reads: std::sync::Mutex::new(0),
+            }
+        }
+
+        fn busy() -> crate::Error {
+            crate::Error::Io(std::io::Error::from_raw_os_error(11))
+        }
+    }
+
+    impl Packets for &RefusingProvider {
+        fn open(&self) -> Result<(MacAddress, u32)> {
+            Ok((MacAddress::new([0x02, 0, 0, 0, 0, 7]), 1500))
+        }
+
+        fn irq_fd(&self) -> Result<i32> {
+            Ok(7)
+        }
+
+        fn read(&self, buffer: &mut [u8]) -> Result<usize> {
+            let mut pending = self.pending.lock().expect("the pending frames");
+            if pending.is_empty() {
+                return Ok(0);
+            }
+            let mut reads = self.reads.lock().expect("the read count");
+            if *reads >= self.limit {
+                return Err(RefusingProvider::busy());
+            }
+            *reads += 1;
+            let frame = pending.remove(0);
+            let length = frame.len().min(buffer.len());
+            buffer[..length].copy_from_slice(&frame[..length]);
+            Ok(length)
+        }
+
+        fn write(&self, frame: &[u8]) -> Result<()> {
+            let mut frames = self.frames.lock().expect("the frames");
+            if frames.len() >= self.limit {
+                return Err(RefusingProvider::busy());
+            }
+            frames.push(frame.to_vec());
+            Ok(())
+        }
+    }
+
+    fn refusing_device(provider: &RefusingProvider) -> NetDevice<&RefusingProvider> {
+        NetDevice::with_config(
+            provider,
+            Config {
+                mac: MacAddress::new([0x02, 0, 0, 0, 0, 7]),
+                status: STATUS_LINK_UP,
+            },
+        )
+    }
+
+    #[test]
+    fn a_drain_publishes_the_frames_it_read_before_the_provider_refused() {
+        let provider = RefusingProvider::new(1);
+        provider
+            .pending
+            .lock()
+            .expect("the pending frames")
+            .extend([vec![4_u8; 64], vec![5_u8; 64]]);
+        let device = refusing_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+
+        let mut received = 0_usize;
+        let error = device
+            .drain(&memory, test_layout(), |frame| {
+                received += 1;
+                Ok(Served {
+                    head: received as u16 - 1,
+                    written: frame.len() as u32,
+                    status: STATUS_OK,
+                })
+            })
+            .expect_err("the second read is refused");
+        assert_eq!(
+            error.to_string(),
+            RefusingProvider::busy().to_string(),
+            "the provider's refusal is the error reported"
+        );
+        assert_eq!(received, 1, "the first frame reached the receive closure");
+        assert_eq!(
+            used_entries(&memory, test_layout()),
+            [(0, 64)],
+            "the frame the guest already delivered returns to it"
+        );
+    }
+
+    #[test]
+    fn a_transmit_batch_publishes_the_frames_the_network_accepted_before_it_refused() {
+        let provider = RefusingProvider::new(1);
+        let device = refusing_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+
+        let mut accepted = vec![0_u8; FrameHeader::SIZE];
+        accepted.extend([3_u8; 60]);
+        let mut refused = vec![0_u8; FrameHeader::SIZE];
+        refused.extend([2_u8; 60]);
+
+        let error = device
+            .transmit_batch(&memory, test_layout(), vec![(0, accepted), (1, refused)])
+            .expect_err("the second write is refused");
+        assert_eq!(
+            error.to_string(),
+            RefusingProvider::busy().to_string(),
+            "the provider's refusal is the error reported"
+        );
+        assert_eq!(
+            *provider.frames.lock().expect("the frames"),
+            [vec![3_u8; 60]],
+            "only the accepted frame reached the network"
+        );
+        assert_eq!(
+            used_entries(&memory, test_layout()),
+            [(0, 60)],
+            "the frame the network already accepted returns to the guest"
+        );
+    }
+
+    #[test]
+    fn a_drain_on_a_stub_provider_names_the_entry_point_it_reached() {
+        let device = NetDevice::with_config(
+            Provider,
+            Config {
+                mac: MacAddress::new([0; 6]),
+                status: STATUS_LINK_UP,
+            },
+        );
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+        let error = device
+            .drain(&memory, test_layout(), |_| Ok(Served::default()))
+            .expect_err("a stub provider has no network");
+        assert!(error.to_string().contains("darwin_uml_net_read"));
     }
 }

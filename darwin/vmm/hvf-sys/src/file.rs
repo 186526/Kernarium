@@ -9,9 +9,9 @@
 use std::fmt;
 use std::fs;
 use std::io;
+#[cfg(target_vendor = "apple")]
+use std::os::fd::AsRawFd;
 use std::path::Path;
-
-use crate::hv::Error;
 
 /// A file descriptor the monitor owns.
 #[derive(Debug)]
@@ -36,8 +36,8 @@ impl Descriptor {
     }
 
     /// Sets `FD_CLOEXEC`.
-    pub fn set_close_on_exec(&self) -> Result<(), Error> {
-        Err(Error::Unsupported { call: "fcntl" })
+    pub fn set_close_on_exec(&self) -> io::Result<()> {
+        fcntl(self.raw, libc::F_SETFD, libc::FD_CLOEXEC)
     }
 }
 
@@ -82,15 +82,13 @@ pub struct File {
 impl File {
     /// Opens a guest image read-only, with the host's cache bypassed.
     pub fn open_read_only(path: &Path) -> io::Result<Self> {
-        Ok(File::from_file(fs::File::open(path)?))
+        File::from_file(fs::File::open(path)?).with_no_cache()
     }
 
     /// Opens a guest image for reading and writing, with the host's cache
     /// bypassed.
     pub fn open_read_write(path: &Path) -> io::Result<Self> {
-        Ok(File::from_file(
-            fs::OpenOptions::new().read(true).write(true).open(path)?,
-        ))
+        File::from_file(fs::OpenOptions::new().read(true).write(true).open(path)?).with_no_cache()
     }
 
     /// Wraps an already-open file.
@@ -102,12 +100,16 @@ impl File {
     }
 
     /// Sets `F_NOCACHE` and records the call.
-    pub fn set_no_cache(&mut self) -> Result<(), Error> {
+    ///
+    /// `F_NOCACHE` is a Darwin vnode option; on another host the call is
+    /// recorded and none is issued.
+    pub fn set_no_cache(&mut self) -> io::Result<()> {
+        self.apply_no_cache()?;
         self.calls.push(RecordedCall {
             command: Command::NoCache,
             argument: Some(1),
         });
-        Err(Error::Unsupported { call: "fcntl" })
+        Ok(())
     }
 
     /// The `fcntl` calls this file has issued, oldest first.
@@ -118,6 +120,38 @@ impl File {
     /// The open file.
     pub fn as_file(&self) -> &fs::File {
         &self.file
+    }
+
+    /// The open file, for the reads and writes that move its offset.
+    pub fn as_file_mut(&mut self) -> &mut fs::File {
+        &mut self.file
+    }
+
+    fn with_no_cache(mut self) -> io::Result<Self> {
+        self.set_no_cache()?;
+        Ok(self)
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn apply_no_cache(&self) -> io::Result<()> {
+        fcntl(self.file.as_raw_fd(), libc::F_NOCACHE, 1)
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    fn apply_no_cache(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Issues one `fcntl` command with an integer argument.
+fn fcntl(descriptor: i32, command: i32, argument: i32) -> io::Result<()> {
+    // SAFETY: the caller passes a descriptor this process owns, and every
+    // command the wrapper issues takes its argument by value.
+    let answer = unsafe { libc::fcntl(descriptor, command, argument) };
+    if answer == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }
 
@@ -135,6 +169,27 @@ impl fmt::Display for Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_is_opened_with_the_cache_option_recorded_first() {
+        let directory = std::env::temp_dir();
+        let path = directory.join(format!("hvf-sys-file-{}.img", std::process::id()));
+        fs::write(&path, [0_u8; 512]).expect("a temporary image");
+
+        let no_cache = RecordedCall {
+            command: Command::NoCache,
+            argument: Some(1),
+        };
+
+        let read_only = File::open_read_only(&path).expect("a read-only image");
+        assert_eq!(read_only.recorded_calls(), [no_cache]);
+        assert_eq!(read_only.as_file().metadata().expect("metadata").len(), 512);
+
+        let read_write = File::open_read_write(&path).expect("a writable image");
+        assert_eq!(read_write.recorded_calls(), [no_cache]);
+
+        fs::remove_file(&path).expect("the temporary image is removed");
+    }
 
     #[test]
     fn a_dropped_descriptor_is_closed() {
