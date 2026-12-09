@@ -3,6 +3,7 @@
 
 #include "shared_memory_regions.hpp"
 #include "unique_descriptor.hpp"
+#include "vhost_user_protocol.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -87,6 +88,15 @@ public:
     virtual ~VhostUserDevice() = default;
 
     [[nodiscard]] virtual const char* name() const noexcept = 0;
+    /* The queue features the transport implements for every device it serves:
+     * VIRTIO_F_INDIRECT_DESC, whose descriptor table it walks, and
+     * VIRTIO_F_EVENT_IDX, whose `used_event` and `avail_event` it reads and
+     * writes. A device's features() is added to these, not replaces them. */
+    [[nodiscard]] static constexpr std::uint64_t queueFeatures() noexcept
+    {
+        return uml::gpu::protocol::virtioFeatureIndirectDesc |
+            uml::gpu::protocol::virtioFeatureEventIdx;
+    }
     [[nodiscard]] virtual std::uint64_t features() const noexcept = 0;
     [[nodiscard]] virtual std::size_t queueCount() const noexcept = 0;
     [[nodiscard]] virtual std::vector<std::uint8_t> configuration() const = 0;

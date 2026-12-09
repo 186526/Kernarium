@@ -234,7 +234,8 @@ void servesOneAcceptedConnection()
     ::close(connection);
     requireSocketPathRemoved(socketPath);
     require(features == (uml::gpu::protocol::vhostFeatureProtocol |
-                            uml::gpu::protocol::virtioFeatureVersion1),
+                            uml::gpu::protocol::virtioFeatureVersion1 |
+                            uml::virtio::VhostUserDevice::queueFeatures()),
         "the accepted connection was not served by the transport's device");
 }
 

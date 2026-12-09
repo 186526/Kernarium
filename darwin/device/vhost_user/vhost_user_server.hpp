@@ -101,6 +101,10 @@ private:
     struct Queue {
         std::uint32_t size {};
         std::uint16_t lastAvailable {};
+        /* The used index of the last notification decision, which
+         * vring_need_event() reads as the old index; re-baselined from the
+         * ring when SET_VRING_ADDR installs a resumed one. */
+        std::uint16_t notifiedUsed {};
         std::uint64_t descriptorAddress {};
         std::uint64_t availableAddress {};
         std::uint64_t usedAddress {};
@@ -283,6 +287,14 @@ private:
         std::span<const std::uint8_t> response);
     void notifyQueue(std::uint32_t index);
     void signalQueue(std::uint32_t index);
+    /* The bytes of a ring the server translates, which grow by the u16 event
+     * index VIRTIO_F_EVENT_IDX appends once it is negotiated. */
+    [[nodiscard]] std::size_t availableRingExtent(
+        const Queue& queue) const noexcept;
+    [[nodiscard]] std::size_t usedRingExtent(const Queue& queue) const noexcept;
+    /* Whether the queue's used and available rings reach the event index the
+     * negotiated features give them. */
+    [[nodiscard]] bool eventIndexNegotiated() const noexcept;
     /* Waits for the front-end's acknowledgement of the backend request
      * `request` while still answering every front-end request whose reply
      * it awaits without reading the backend channel; other requests are

@@ -504,6 +504,15 @@ void requireNoDescriptors(
     requireDescriptorCount(message, 0, request);
 }
 
+/* vring_need_event(): whether the index `newer` an event index `event` names
+ * has been passed since `older`, in the half-range comparison the ring's own
+ * indices use. An event index equal to `newer` asks for no notification. */
+bool needEvent(std::uint16_t event, std::uint16_t newer, std::uint16_t older)
+{
+    return static_cast<std::uint16_t>(newer - event - 1U) <
+        static_cast<std::uint16_t>(newer - older);
+}
+
 } // namespace
 
 #if UML_VHOST_USER_WAIT_TESTING
@@ -964,8 +973,62 @@ VhostUserServer::descriptorChain(const Queue& queue, std::uint16_t head)
         throw std::runtime_error("virtqueue descriptor table is unmapped");
 
     std::vector<DescriptorSegment> segments;
-    std::uint16_t index = head;
     bool sawWritable = false;
+    /* Appends the buffer `descriptor` names. A driver may not put a writable
+     * descriptor before a readable one, and every buffer lies wholly inside
+     * guest memory, whether a ring or an indirect table names it. */
+    const auto appendBuffer =
+        [&](const protocol::VirtqueueDescriptor& descriptor) {
+            const bool writable =
+                (descriptor.flags & protocol::descriptorWrite) != 0;
+            if (!writable && sawWritable) {
+                throw std::runtime_error(
+                    "device-readable descriptor follows a writable descriptor");
+            }
+            sawWritable = sawWritable || writable;
+            if (translate(descriptor.address, descriptor.length, false) ==
+                nullptr) {
+                throw std::runtime_error(
+                    "virtqueue buffer is outside guest memory");
+            }
+            segments.push_back({
+                .address = descriptor.address,
+                .length = descriptor.length,
+                .writable = writable,
+            });
+        };
+    /* Walks the descriptors of one table, from `first` along their next
+     * links, until a descriptor ends the chain. A table's own descriptors
+     * carry only the next and write flags: VIRTQ_DESC_F_INDIRECT names no
+     * buffer and may not be nested. */
+    const auto walkTable =
+        [&](const std::uint8_t* table, std::uint16_t count, std::uint16_t first) {
+            std::uint16_t index = first;
+            for (std::uint32_t visited = 0; visited < count; ++visited) {
+                const auto descriptor =
+                    loadUnaligned<protocol::VirtqueueDescriptor>(
+                        table +
+                        static_cast<std::size_t>(index) *
+                            sizeof(protocol::VirtqueueDescriptor));
+                constexpr std::uint16_t tableDescriptorFlags =
+                    protocol::descriptorNext | protocol::descriptorWrite;
+                if ((descriptor.flags & ~tableDescriptorFlags) != 0) {
+                    throw std::runtime_error(
+                        "virtqueue descriptor in a table has reserved flags");
+                }
+                appendBuffer(descriptor);
+                if ((descriptor.flags & protocol::descriptorNext) == 0)
+                    return;
+                index = descriptor.next;
+                if (index >= count) {
+                    throw std::runtime_error(
+                        "virtqueue next index is outside its table");
+                }
+            }
+            throw std::runtime_error("virtqueue descriptor cycle");
+        };
+
+    std::uint16_t index = head;
     for (std::uint32_t visited = 0; visited < queue.size; ++visited) {
         const auto descriptor =
             loadUnaligned<protocol::VirtqueueDescriptor>(
@@ -978,22 +1041,33 @@ VhostUserServer::descriptorChain(const Queue& queue, std::uint16_t head)
             protocol::descriptorIndirect;
         if ((descriptor.flags & ~knownDescriptorFlags) != 0)
             throw std::runtime_error("virtqueue descriptor has reserved flags");
-        if ((descriptor.flags & protocol::descriptorIndirect) != 0)
-            throw std::runtime_error("indirect descriptors were not negotiated");
-        const bool writable =
-            (descriptor.flags & protocol::descriptorWrite) != 0;
-        if (!writable && sawWritable) {
-            throw std::runtime_error(
-                "device-readable descriptor follows a writable descriptor");
+        if ((descriptor.flags & protocol::descriptorIndirect) != 0) {
+            /* The table the descriptor names holds a whole chain of its own,
+             * and its own length bounds how many entries it holds: 16 bytes
+             * each, at least one, and no more than the ring's size. */
+            constexpr std::size_t descriptorSize =
+                sizeof(protocol::VirtqueueDescriptor);
+            /* The referring descriptor names no buffer of its own, so
+             * VIRTIO_F_INDIRECT_DESC 2.7.5.3.2 makes the device ignore its
+             * F_WRITE; only a chained table is malformed. */
+            if ((descriptor.flags & protocol::descriptorNext) != 0 ||
+                descriptor.length == 0 ||
+                descriptor.length % descriptorSize != 0 ||
+                descriptor.length / descriptorSize > queue.size) {
+                throw std::runtime_error("invalid indirect descriptor table");
+            }
+            auto* table = translate(descriptor.address, descriptor.length, false);
+            if (table == nullptr) {
+                throw std::runtime_error(
+                    "indirect descriptor table is outside guest memory");
+            }
+            walkTable(
+                table,
+                static_cast<std::uint16_t>(descriptor.length / descriptorSize),
+                0);
+            return segments;
         }
-        sawWritable = sawWritable || writable;
-        if (translate(descriptor.address, descriptor.length, false) == nullptr)
-            throw std::runtime_error("virtqueue buffer is outside guest memory");
-        segments.push_back({
-            .address = descriptor.address,
-            .length = descriptor.length,
-            .writable = writable,
-        });
+        appendBuffer(descriptor);
         if ((descriptor.flags & protocol::descriptorNext) == 0)
             return segments;
         index = descriptor.next;
@@ -1383,11 +1457,7 @@ void VhostUserServer::completeRequest(
         throw std::runtime_error("incomplete virtio response write");
 
     auto* used = translate(
-        queue.usedAddress,
-        protocol::splitRingHeaderSize +
-            static_cast<std::size_t>(queue.size) *
-                sizeof(protocol::VirtqueueUsedElement),
-        true);
+        queue.usedAddress, usedRingExtent(queue), true);
     if (used == nullptr ||
         reinterpret_cast<std::uintptr_t>(used) % alignof(std::uint16_t) != 0) {
         throw std::runtime_error("virtqueue used ring is unavailable");
@@ -1412,12 +1482,15 @@ void VhostUserServer::notifyQueue(std::uint32_t index)
 {
     if (index >= queues_.size())
         throw std::runtime_error("invalid virtqueue notification index");
-    const auto& queue = queues_[index];
+    auto& queue = queues_[index];
+    /* The used entry this call publishes must be visible before the decision
+     * below samples what the driver published; paired with the barrier the
+     * driver executes when it enables interrupts. vhost_notify() takes this
+     * full barrier as its first statement, and suppressKicks() fences the
+     * same handshake from the other side. */
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     auto* available = translate(
-        queue.availableAddress,
-        protocol::splitRingHeaderSize +
-            static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
-        true);
+        queue.availableAddress, availableRingExtent(queue), true);
     if (available == nullptr ||
         reinterpret_cast<std::uintptr_t>(available) %
                 alignof(std::uint16_t) !=
@@ -1429,8 +1502,33 @@ void VhostUserServer::notifyQueue(std::uint32_t index)
         loadSharedRingValue(available, std::memory_order_acquire);
     if ((flags & ~protocol::availableSuppressInterrupt) != 0)
         throw std::runtime_error("virtqueue available ring has reserved flags");
-    if ((flags & protocol::availableSuppressInterrupt) == 0)
+    if ((flags & protocol::availableSuppressInterrupt) != 0)
+        return;
+    if (!eventIndexNegotiated()) {
         signalQueue(index);
+        return;
+    }
+    /* VIRTIO_F_EVENT_IDX sharpens the flag word above with `used_event`, one
+     * u16 past the available ring's entries: the notification is the used
+     * index this call publishes, and it goes out only when vring_need_event()
+     * says it passed the driven one since the index last notified from. The
+     * flag at offset 0 still suppresses on its own. */
+    auto* used = translate(queue.usedAddress, usedRingExtent(queue), true);
+    if (used == nullptr ||
+        reinterpret_cast<std::uintptr_t>(used) % alignof(std::uint16_t) != 0) {
+        throw std::runtime_error("virtqueue used ring is unavailable");
+    }
+    const auto usedEvent = loadSharedRingValue(
+        available +
+            protocol::usedEventOffset(
+                static_cast<std::uint16_t>(queue.size)),
+        std::memory_order_acquire);
+    const auto usedIndex = loadSharedRingValue(
+        used + sizeof(std::uint16_t), std::memory_order_acquire);
+    if (!needEvent(usedEvent, usedIndex, queue.notifiedUsed))
+        return;
+    queue.notifiedUsed = usedIndex;
+    signalQueue(index);
 }
 
 void VhostUserServer::drainQueueCompletions()
@@ -1682,10 +1780,7 @@ std::size_t VhostUserServer::waitingBuffers(std::uint32_t index)
     if (!queue.started || queue.size == 0)
         return 0;
     const auto* available = translate(
-        queue.availableAddress,
-        protocol::splitRingHeaderSize +
-            static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
-        true);
+        queue.availableAddress, availableRingExtent(queue), true);
     if (available == nullptr ||
         reinterpret_cast<std::uintptr_t>(available) %
                 alignof(std::uint16_t) != 0) {
@@ -1707,10 +1802,7 @@ std::string VhostUserServer::describeWaiting(
         return {};
     const auto& queue = queues_[index];
     const auto* available = translate(
-        queue.availableAddress,
-        protocol::splitRingHeaderSize +
-            static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
-        true);
+        queue.availableAddress, availableRingExtent(queue), true);
     if (available == nullptr)
         return {};
     std::string line;
@@ -2147,16 +2239,8 @@ void VhostUserServer::processQueue(std::uint32_t index)
         return;
 
     auto* available = translate(
-        queue.availableAddress,
-        protocol::splitRingHeaderSize +
-            static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
-        true);
-    auto* used = translate(
-        queue.usedAddress,
-        protocol::splitRingHeaderSize +
-            static_cast<std::size_t>(queue.size) *
-                sizeof(protocol::VirtqueueUsedElement),
-        true);
+        queue.availableAddress, availableRingExtent(queue), true);
+    auto* used = translate(queue.usedAddress, usedRingExtent(queue), true);
     if (available == nullptr || used == nullptr)
         throw std::runtime_error("virtqueue rings are outside guest memory");
     if (reinterpret_cast<std::uintptr_t>(available) %
@@ -2447,6 +2531,28 @@ void VhostUserServer::processQueue(std::uint32_t index)
         notifyQueue(index);
 }
 
+std::size_t VhostUserServer::availableRingExtent(
+    const Queue& queue) const noexcept
+{
+    return protocol::splitRingHeaderSize +
+        static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t) +
+        (eventIndexNegotiated() ? sizeof(std::uint16_t) : 0U);
+}
+
+std::size_t VhostUserServer::usedRingExtent(
+    const Queue& queue) const noexcept
+{
+    return protocol::splitRingHeaderSize +
+        static_cast<std::size_t>(queue.size) *
+            sizeof(protocol::VirtqueueUsedElement) +
+        (eventIndexNegotiated() ? sizeof(std::uint16_t) : 0U);
+}
+
+bool VhostUserServer::eventIndexNegotiated() const noexcept
+{
+    return (negotiatedFeatures_ & protocol::virtioFeatureEventIdx) != 0;
+}
+
 void VhostUserServer::suppressKicks(
     std::uint32_t index,
     bool suppress) noexcept
@@ -2456,11 +2562,37 @@ void VhostUserServer::suppressKicks(
     const auto& queue = queues_[index];
     if (queue.size == 0)
         return;
-    auto* used = translate(
-        queue.usedAddress, protocol::splitRingHeaderSize, true);
+    auto* used = translate(queue.usedAddress, usedRingExtent(queue), true);
     if (used == nullptr ||
         reinterpret_cast<std::uintptr_t>(used) % alignof(std::uint16_t) != 0)
         return;
+    if (eventIndexNegotiated()) {
+        /* VIRTIO_F_EVENT_IDX keeps the used ring's own flag word out of the
+         * decision: the driver reads `avail_event` in the ring's tail, which
+         * names the available index it wants a kick at. Suppressing, the
+         * server drives it to the last index it took, so the next buffer the
+         * guest publishes is one it must be told of; releasing, it drives it
+         * to the index now published, so a buffer already there brings none. */
+        auto* available = translate(
+            queue.availableAddress, availableRingExtent(queue), true);
+        if (available == nullptr ||
+            reinterpret_cast<std::uintptr_t>(available) %
+                    alignof(std::uint16_t) !=
+                0)
+            return;
+        const auto availableIndex = loadSharedRingValue(
+            available + sizeof(std::uint16_t), std::memory_order_acquire);
+        storeSharedRingValue(
+            used + protocol::availEventOffset(
+                       static_cast<std::uint16_t>(queue.size)),
+            suppress ? queue.lastAvailable : availableIndex,
+            std::memory_order_release);
+        /* The guest publishes a buffer and then reads this one; the server
+         * writes it and then reads the published index. */
+        if (!suppress)
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+        return;
+    }
     storeSharedRingValue(
         used,
         suppress ? protocol::usedSuppressNotification : std::uint16_t {0},
@@ -2523,7 +2655,8 @@ void VhostUserServer::handleMessage(
     const auto request =
         static_cast<protocol::VhostRequest>(message.header.request);
     const std::uint64_t offeredFeatures =
-        transportFeatures | device_->features();
+        transportFeatures | uml::virtio::VhostUserDevice::queueFeatures() |
+        device_->features();
     const auto sharedMemoryRegion = device_->sharedMemoryRegion();
     if (sharedMemoryRegion && sharedMemoryRegion->size == 0) {
         throw std::runtime_error("invalid shared-memory region declaration");
@@ -2788,6 +2921,19 @@ void VhostUserServer::handleMessage(
         queue.descriptorAddress = address.descriptor;
         queue.availableAddress = address.available;
         queue.usedAddress = address.used;
+        /* A resumed front end restores the used ring with the index the last
+         * connection published. VIRTIO_F_EVENT_IDX compares against that
+         * index, and vhost-user's VringState carries only the available one,
+         * so the baseline is taken from the ring the address names. The
+         * previous value stands when that ring is not mapped yet. */
+        if (eventIndexNegotiated()) {
+            auto* used = translate(
+                queue.usedAddress, usedRingExtent(queue), true);
+            if (used != nullptr) {
+                queue.notifiedUsed = loadSharedRingValue(
+                    used + sizeof(std::uint16_t), std::memory_order_acquire);
+            }
+        }
         break;
     }
     case protocol::VhostRequest::setVringEnable: {

@@ -72,3 +72,18 @@ uml_add_unit_test(NAME vhost-user-listening-transport
     COMMAND uml_vhost_user_listening_transport_tests
     TIMEOUT 120
     LABELS vhost-user)
+
+# The two queue features the transport implements for every device: the offered
+# feature tables, the strides of the event index tails, a notification the
+# queue's `used_event` withholds, the `avail_event` a suppressed queue records,
+# and an indirect descriptor table reaching the buffers a direct chain names.
+add_executable(uml_vhost_user_queue_features_tests queue_features_tests.cpp)
+target_include_directories(uml_vhost_user_queue_features_tests BEFORE PRIVATE
+    ${PROJECT_SOURCE_DIR}/tests/unit/gpu
+    ${PROJECT_SOURCE_DIR}/darwin/device/gpu)
+target_link_libraries(uml_vhost_user_queue_features_tests PRIVATE
+    UML::VhostUserTransport)
+uml_add_unit_test(NAME vhost-user-queue-features
+    COMMAND uml_vhost_user_queue_features_tests
+    TIMEOUT 120
+    LABELS vhost-user)
