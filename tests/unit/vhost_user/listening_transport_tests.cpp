@@ -337,8 +337,8 @@ void stopWithoutConnection()
         finished->set_value();
     }};
 
-    /* bind() has returned; bind, chmod and listen are fast syscalls, so a stop
-     * set here is observed by the poll loop immediately; no client connects. */
+    /* bind() has returned; the loop re-reads the stop flag each iteration, so a
+     * stop set here is seen within one 100 ms poll interval; no client connects. */
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     for (;;) {
         if (failed.load(std::memory_order_acquire)) {
