@@ -58,8 +58,18 @@ final class SceneCoverageView: UIView {
         guard let scene = window?.windowScene else { return }
         observation = scene.observe(
             \.effectiveGeometry, options: [.initial, .new]
-        ) { [weak self] scene, _ in
-            MainActor.assumeIsolated { self?.update(from: scene) }
+        ) { [weak self] _, _ in
+            if #available(iOS 17.0, *) {
+                MainActor.assumeIsolated {
+                    guard let scene = self?.window?.windowScene else { return }
+                    self?.update(from: scene)
+                }
+            } else {
+                Task { @MainActor in
+                    guard let scene = self?.window?.windowScene else { return }
+                    self?.update(from: scene)
+                }
+            }
         }
     }
 

@@ -33,6 +33,13 @@
 # conflicts with it). The output directory is shared: Kernarium needs the
 # default full set, so package that again before building Kernarium.
 #
+# --runtimes ios-16 packages the iOS 16.0 runtime alone, for an application
+# whose deployment target is 16.0. That runtime carries no GPU stack and no
+# AOT artifact, and --automation and --android-automation conflict with it.
+# HostBattery and HostVideoEncoder come from the same 16.0 build trees. It is a
+# device build alone: the 16.0 framework has one slice, so --sdk simulator
+# conflicts with it.
+#
 # No packaged framework keeps the linker's debug map: it names the object files
 # of the build host (N_OSO stabs, absolute paths of the checkout and the
 # dependency trees) and would ship in the application. Each framework's dSYM,
@@ -78,7 +85,7 @@ ANDROID_AUTOMATION=0
 JIT_MEASUREMENT=0
 RUNTIMES=all
 SDKS=
-USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--jit-measurement] [--runtimes all|android]"
+USAGE="usage: package-ios-frameworks.sh [--sdk device|simulator]... [--automation] [--android-automation] [--jit-measurement] [--runtimes all|android|ios-16]"
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--sdk)
@@ -111,7 +118,13 @@ android)
 	[ "$AUTOMATION" -eq 0 ] ||
 		fail "--automation packages the Linux runtime; it conflicts with --runtimes android"
 	;;
-*) fail "--runtimes takes all or android: $RUNTIMES" ;;
+ios-16)
+	[ "$AUTOMATION" -eq 0 ] ||
+		fail "--automation packages the ARMv9-4K runtime; it conflicts with --runtimes ios-16"
+	[ "$ANDROID_AUTOMATION" -eq 0 ] ||
+		fail "--android-automation packages automation arguments; it conflicts with --runtimes ios-16"
+	;;
+*) fail "--runtimes takes all, android or ios-16: $RUNTIMES" ;;
 esac
 
 find_tool()
@@ -137,6 +150,12 @@ has_sdk()
 	return 1
 }
 
+# The 16.0 product is built for the device SDK alone (CMakePresets.json's
+# kernarium-ios-16 preset), so it has no Simulator slice to package.
+if [ "$RUNTIMES" = ios-16 ] && has_sdk simulator; then
+	fail "--runtimes ios-16 packages the device slice alone: the iOS 16.0 runtime has no Simulator build"
+fi
+
 find_tool XCODEBUILD xcodebuild
 find_tool CMAKE cmake
 find_tool OTOOL otool
@@ -153,6 +172,10 @@ RUNTIME_4K="KRuntime_6_18_4K"
 # updates do not invalidate an existing guest bundle.
 RUNTIME_ANDROID_4K="KRuntime_Android_6_18_4K"
 
+# The iOS 16.0 deployment-target runtime carries no GPU stack.
+RUNTIME_16_4K="KRuntime_16_6_18_4K"
+RUNTIME_16_TREE=kernarium-runtime-ios-16-device
+
 RUNTIME_TREE=kernarium-runtime-ios-device
 [ "$AUTOMATION" -eq 0 ] || RUNTIME_TREE=kernarium-runtime-ios-device-automation
 ANDROID_TREE=kernarium-runtime-ios-device-android-4k
@@ -160,6 +183,7 @@ ANDROID_TREE=kernarium-runtime-ios-device-android-4k
 	ANDROID_TREE=kernarium-runtime-ios-device-android-4k-automation
 DEVICE_RUNTIME_4K="$ROOT_DIR/.build/$RUNTIME_TREE/Kernarium/Runtime/$RUNTIME_4K.framework"
 DEVICE_RUNTIME_ANDROID="$ROOT_DIR/.build/$ANDROID_TREE/Kernarium/Runtime/$RUNTIME_ANDROID_4K.framework"
+DEVICE_RUNTIME_16="$ROOT_DIR/.build/$RUNTIME_16_TREE/Kernarium/Runtime/$RUNTIME_16_4K.framework"
 # KERNARIUM_DEVICE_GPU_PREFIX and KERNARIUM_SIMULATOR_GPU_PREFIX name a GPU
 # prefix other than the default one, for a build that holds its own.
 DEVICE_GPU_PREFIX=${KERNARIUM_DEVICE_GPU_PREFIX:-"$ROOT_DIR/.build/dependencies/apple-gpu-vulkan-experiment/ios-device-arm64"}
@@ -176,14 +200,19 @@ SIMULATOR_RUNTIME_4K="$ROOT_DIR/.build/$SIMULATOR_RUNTIME_TREE/Kernarium/Runtime
 SIMULATOR_RUNTIME_ANDROID="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE/Kernarium/Runtime/$RUNTIME_ANDROID_4K.framework"
 SIMULATOR_GPU_PREFIX=${KERNARIUM_SIMULATOR_GPU_PREFIX:-"$ROOT_DIR/.build/dependencies/apple-gpu-vulkan-experiment/ios-simulator-arm64"}
 SIMULATOR_GPU="$SIMULATOR_GPU_PREFIX/Frameworks"
-HOST_BATTERY="$ROOT_DIR/.build/$ANDROID_TREE/darwin/platform/libuml_host_battery.a"
-HOST_BATTERY_HEADER="$ROOT_DIR/darwin/platform/host_battery.hpp"
 ANDROID_RUNTIME_TREE="$ROOT_DIR/.build/$ANDROID_TREE"
-HOST_VIDEO_ENCODER="$ANDROID_RUNTIME_TREE/darwin/platform/libuml_video_encoder.a"
-HOST_VIDEO_ENCODER_HEADERS="$ROOT_DIR/darwin/platform/video_encoder.hpp $ROOT_DIR/darwin/platform/video_decoder.hpp"
-SIMULATOR_HOST_BATTERY="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE/darwin/platform/libuml_host_battery.a"
 SIMULATOR_ANDROID_RUNTIME_TREE="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE"
-SIMULATOR_HOST_VIDEO_ENCODER="$SIMULATOR_ANDROID_RUNTIME_TREE/darwin/platform/libuml_video_encoder.a"
+SUPPORT_DEVICE_RUNTIME_TREE="$ANDROID_RUNTIME_TREE"
+SUPPORT_SIMULATOR_RUNTIME_TREE="$SIMULATOR_ANDROID_RUNTIME_TREE"
+if [ "$RUNTIMES" = ios-16 ]; then
+	SUPPORT_DEVICE_RUNTIME_TREE="$ROOT_DIR/.build/$RUNTIME_16_TREE"
+fi
+HOST_BATTERY="$SUPPORT_DEVICE_RUNTIME_TREE/darwin/platform/libuml_host_battery.a"
+HOST_BATTERY_HEADER="$ROOT_DIR/darwin/platform/host_battery.hpp"
+HOST_VIDEO_ENCODER="$SUPPORT_DEVICE_RUNTIME_TREE/darwin/platform/libuml_video_encoder.a"
+HOST_VIDEO_ENCODER_HEADERS="$ROOT_DIR/darwin/platform/video_encoder.hpp $ROOT_DIR/darwin/platform/video_decoder.hpp"
+SIMULATOR_HOST_BATTERY="$SUPPORT_SIMULATOR_RUNTIME_TREE/darwin/platform/libuml_host_battery.a"
+SIMULATOR_HOST_VIDEO_ENCODER="$SUPPORT_SIMULATOR_RUNTIME_TREE/darwin/platform/libuml_video_encoder.a"
 # The ahead-of-time framework of each Android runtime tree.
 AOT_FRAMEWORK=UmlArm64Aot
 DEVICE_AOT="$ANDROID_RUNTIME_TREE/lib/$AOT_FRAMEWORK.framework"
@@ -194,28 +223,38 @@ SIMULATOR_AOT="$SIMULATOR_ANDROID_RUNTIME_TREE/lib/$AOT_FRAMEWORK.framework"
 # has none.
 GL_FRAMEWORKS="MesaEGL MesaGallium"
 GPU_FRAMEWORKS="$GL_FRAMEWORKS KosmicKrisp"
+# The iOS 16.0 runtime carries no GPU stack.
+if [ "$RUNTIMES" = ios-16 ]; then
+	GL_FRAMEWORKS=
+	GPU_FRAMEWORKS=
+fi
 
 # Packaging is an independent trust boundary: revalidate the complete source,
 # contract, provenance, binary-platform, and provider-negative policy before
 # consuming a GPU prefix.
-if has_sdk device; then
+if [ -n "$GPU_FRAMEWORKS" ] && has_sdk device; then
 	"$ROOT_DIR/dependencies/build-apple-gpu.sh" --platform ios \
 		--prefix "$DEVICE_GPU_PREFIX" --verify-only
 fi
-if has_sdk simulator; then
+if [ -n "$GPU_FRAMEWORKS" ] && has_sdk simulator; then
 	"$ROOT_DIR/dependencies/build-apple-gpu.sh" --platform ios-simulator \
 		--prefix "$SIMULATOR_GPU_PREFIX" --verify-only
 fi
 
 if has_sdk device; then
-	[ -d "$DEVICE_RUNTIME_ANDROID" ] ||
-		fail "missing framework slice: $DEVICE_RUNTIME_ANDROID"
-	[ "$RUNTIMES" = android ] || [ -d "$DEVICE_RUNTIME_4K" ] ||
-		fail "missing framework slice: $DEVICE_RUNTIME_4K"
+	if [ "$RUNTIMES" = ios-16 ]; then
+		[ -d "$DEVICE_RUNTIME_16" ] ||
+			fail "missing framework slice: $DEVICE_RUNTIME_16"
+	else
+		[ -d "$DEVICE_RUNTIME_ANDROID" ] ||
+			fail "missing framework slice: $DEVICE_RUNTIME_ANDROID"
+		[ "$RUNTIMES" = android ] || [ -d "$DEVICE_RUNTIME_4K" ] ||
+			fail "missing framework slice: $DEVICE_RUNTIME_4K"
+	fi
 	[ -f "$HOST_BATTERY" ] || fail "missing host battery archive: $HOST_BATTERY"
 	# The encoder archive is a static library of the runtime tree; it is built
 	# here when the runtime itself has not linked it yet.
-	"$CMAKE" --build "$ANDROID_RUNTIME_TREE" --target uml_video_encoder ||
+	"$CMAKE" --build "$SUPPORT_DEVICE_RUNTIME_TREE" --target uml_video_encoder ||
 		fail "could not build the host video encoder archive"
 	[ -f "$HOST_VIDEO_ENCODER" ] || fail "missing host video encoder archive: $HOST_VIDEO_ENCODER"
 	for framework in $GPU_FRAMEWORKS; do
@@ -234,7 +273,7 @@ if has_sdk simulator; then
 	done
 	[ -f "$SIMULATOR_HOST_BATTERY" ] ||
 		fail "missing host battery archive: $SIMULATOR_HOST_BATTERY"
-	"$CMAKE" --build "$SIMULATOR_ANDROID_RUNTIME_TREE" --target uml_video_encoder ||
+	"$CMAKE" --build "$SUPPORT_SIMULATOR_RUNTIME_TREE" --target uml_video_encoder ||
 		fail "could not build the host video encoder archive"
 	[ -f "$SIMULATOR_HOST_VIDEO_ENCODER" ] ||
 		fail "missing host video encoder archive: $SIMULATOR_HOST_VIDEO_ENCODER"
@@ -247,22 +286,25 @@ links_aot()
 }
 AOT_DEVICE=0
 AOT_SIMULATOR=0
-if has_sdk device; then
-	if links_aot "$DEVICE_RUNTIME_ANDROID/$RUNTIME_ANDROID_4K"; then
-		AOT_DEVICE=1
-		[ -d "$DEVICE_AOT" ] || fail "missing framework slice: $DEVICE_AOT"
+# The iOS 16.0 runtime links neither the Android nor the ahead-of-time framework.
+if [ "$RUNTIMES" != ios-16 ]; then
+	if has_sdk device; then
+		if links_aot "$DEVICE_RUNTIME_ANDROID/$RUNTIME_ANDROID_4K"; then
+			AOT_DEVICE=1
+			[ -d "$DEVICE_AOT" ] || fail "missing framework slice: $DEVICE_AOT"
+		fi
+		if [ "$RUNTIMES" = all ] && links_aot "$DEVICE_RUNTIME_4K/$RUNTIME_4K"; then
+			fail "$RUNTIME_4K links the ahead-of-time framework, which only the Android runtime may"
+		fi
 	fi
-	if [ "$RUNTIMES" = all ] && links_aot "$DEVICE_RUNTIME_4K/$RUNTIME_4K"; then
-		fail "$RUNTIME_4K links the ahead-of-time framework, which only the Android runtime may"
-	fi
-fi
-if has_sdk simulator; then
-	if links_aot "$SIMULATOR_RUNTIME_ANDROID/$RUNTIME_ANDROID_4K"; then
-		AOT_SIMULATOR=1
-		[ -d "$SIMULATOR_AOT" ] || fail "missing framework slice: $SIMULATOR_AOT"
-	fi
-	if [ "$RUNTIMES" = all ] && links_aot "$SIMULATOR_RUNTIME_4K/$RUNTIME_4K"; then
-		fail "$RUNTIME_4K links the ahead-of-time framework, which only the Android runtime may"
+	if has_sdk simulator; then
+		if links_aot "$SIMULATOR_RUNTIME_ANDROID/$RUNTIME_ANDROID_4K"; then
+			AOT_SIMULATOR=1
+			[ -d "$SIMULATOR_AOT" ] || fail "missing framework slice: $SIMULATOR_AOT"
+		fi
+		if [ "$RUNTIMES" = all ] && links_aot "$SIMULATOR_RUNTIME_4K/$RUNTIME_4K"; then
+			fail "$RUNTIME_4K links the ahead-of-time framework, which only the Android runtime may"
+		fi
 	fi
 fi
 AOT_FRAMEWORKS=
@@ -326,18 +368,33 @@ simulator_slice()
 PACKAGED_SLICES=
 has_sdk device && PACKAGED_SLICES="$PACKAGED_SLICES ios-arm64:2"
 has_sdk simulator && PACKAGED_SLICES="$PACKAGED_SLICES ios-arm64-simulator:7"
-RUNTIME_FRAMEWORKS="$RUNTIME_ANDROID_4K"
-if [ "$RUNTIMES" = all ]; then
+case "$RUNTIMES" in
+all)
 	RUNTIME_FRAMEWORKS="$RUNTIME_4K $RUNTIME_ANDROID_4K"
 	create_xcframework "$RUNTIME_4K" \
 		"$(device_slice "$DEVICE_RUNTIME_4K")" \
 		"$(simulator_slice "$SIMULATOR_RUNTIME_4K")" \
 		"$DEVICE_RUNTIME_4K.dSYM" "$SIMULATOR_RUNTIME_4K.dSYM"
-fi
-create_xcframework "$RUNTIME_ANDROID_4K" \
-	"$(device_slice "$DEVICE_RUNTIME_ANDROID")" \
-	"$(simulator_slice "$SIMULATOR_RUNTIME_ANDROID")" \
-	"$DEVICE_RUNTIME_ANDROID.dSYM" "$SIMULATOR_RUNTIME_ANDROID.dSYM"
+	create_xcframework "$RUNTIME_ANDROID_4K" \
+		"$(device_slice "$DEVICE_RUNTIME_ANDROID")" \
+		"$(simulator_slice "$SIMULATOR_RUNTIME_ANDROID")" \
+		"$DEVICE_RUNTIME_ANDROID.dSYM" "$SIMULATOR_RUNTIME_ANDROID.dSYM"
+	;;
+android)
+	RUNTIME_FRAMEWORKS="$RUNTIME_ANDROID_4K"
+	create_xcframework "$RUNTIME_ANDROID_4K" \
+		"$(device_slice "$DEVICE_RUNTIME_ANDROID")" \
+		"$(simulator_slice "$SIMULATOR_RUNTIME_ANDROID")" \
+		"$DEVICE_RUNTIME_ANDROID.dSYM" "$SIMULATOR_RUNTIME_ANDROID.dSYM"
+	;;
+ios-16)
+	RUNTIME_FRAMEWORKS="$RUNTIME_16_4K"
+	create_xcframework "$RUNTIME_16_4K" \
+		"$(device_slice "$DEVICE_RUNTIME_16")" \
+		"" \
+		"$DEVICE_RUNTIME_16.dSYM" ""
+	;;
+esac
 if [ -n "$AOT_FRAMEWORKS" ]; then
 	# The framework holds no debug information, so its dSYM is the binary's
 	# identity alone, which an archive's symbol collection expects.
@@ -364,7 +421,7 @@ for framework in $GL_FRAMEWORKS; do
 		"$SIMULATOR_GPU_PREFIX/dSYMs/$framework.framework.dSYM"
 done
 # KosmicKrisp needs Metal 4, so it has a device slice alone.
-if has_sdk device; then
+if [ -n "$GPU_FRAMEWORKS" ] && has_sdk device; then
 	create_xcframework KosmicKrisp "$DEVICE_GPU/KosmicKrisp.framework" "" \
 		"$DEVICE_GPU_PREFIX/dSYMs/KosmicKrisp.framework.dSYM" ""
 fi
@@ -394,7 +451,7 @@ strip_debug_maps()
 	done
 }
 strip_debug_maps $RUNTIME_FRAMEWORKS $GL_FRAMEWORKS $AOT_FRAMEWORKS
-if has_sdk device; then
+if [ -n "$GPU_FRAMEWORKS" ] && has_sdk device; then
 	strip_debug_maps KosmicKrisp
 fi
 # A runtime's dSYM names the kernel's functions at their place in the carrier
@@ -533,7 +590,7 @@ if has_sdk device; then
 			fail "a device slice of $framework carries the software renderer"
 	done
 fi
-if has_sdk simulator; then
+if [ -n "$GL_FRAMEWORKS" ] && has_sdk simulator; then
 	"$PYTHON" -B "$ROOT_DIR/scripts/check-software-renderer.py" --present \
 		"$STAGE/MesaGallium.xcframework/ios-arm64-simulator" ||
 		fail "the Simulator's MesaGallium does not carry the software renderer"
@@ -557,13 +614,19 @@ for slice_platform in $PACKAGED_SLICES; do
 		fi
 	fi
 
-	binary="$STAGE/$RUNTIME_ANDROID_4K.xcframework/$slice/$RUNTIME_ANDROID_4K.framework/$RUNTIME_ANDROID_4K"
-	if LC_ALL=C grep -a -q KERNARIUM_ANDROID_ADB_AUTH "$binary"; then
-		[ "$ANDROID_AUTOMATION" -eq 1 ] ||
-			fail "$RUNTIME_ANDROID_4K is an automation runtime; package it with --android-automation"
+	if [ "$RUNTIMES" = ios-16 ]; then
+		binary="$STAGE/$RUNTIME_16_4K.xcframework/$slice/$RUNTIME_16_4K.framework/$RUNTIME_16_4K"
+		LC_ALL=C grep -a -q KERNARIUM_BOOT_PAYLOAD "$binary" &&
+			fail "$RUNTIME_16_4K is an automation runtime; the iOS 16.0 runtime has only a release variant"
 	else
-		[ "$ANDROID_AUTOMATION" -eq 0 ] ||
-			fail "$RUNTIME_ANDROID_4K is a release runtime; build the $preset-android-automation preset"
+		binary="$STAGE/$RUNTIME_ANDROID_4K.xcframework/$slice/$RUNTIME_ANDROID_4K.framework/$RUNTIME_ANDROID_4K"
+		if LC_ALL=C grep -a -q KERNARIUM_ANDROID_ADB_AUTH "$binary"; then
+			[ "$ANDROID_AUTOMATION" -eq 1 ] ||
+				fail "$RUNTIME_ANDROID_4K is an automation runtime; package it with --android-automation"
+		else
+			[ "$ANDROID_AUTOMATION" -eq 0 ] ||
+				fail "$RUNTIME_ANDROID_4K is a release runtime; build the $preset-android-automation preset"
+		fi
 	fi
 done
 
@@ -633,6 +696,8 @@ case $publish in
 esac
 if [ "$RUNTIMES" = android ]; then
 	printf '%s\n' "published Android runtime XCFrameworks: $OUTPUT"
+elif [ "$RUNTIMES" = ios-16 ]; then
+	printf '%s\n' "published iOS 16.0 runtime XCFrameworks: $OUTPUT"
 elif [ "$AUTOMATION" -eq 1 ] || [ "$ANDROID_AUTOMATION" -eq 1 ]; then
 	printf '%s\n' "published Kernarium automation XCFrameworks: $OUTPUT"
 else

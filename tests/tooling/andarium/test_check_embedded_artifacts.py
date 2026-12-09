@@ -52,11 +52,16 @@ RELEASE_ID = "20261201-los24-r99"
 # the release binds to as well as to the manifest's digest.
 AOT_SYSTEM_SHA256 = "bb" * 32
 KERNEL_ID = "20261201-6.18.99-ks99"
+# The 16.0 product's bundle is the mainline 4K one, accepted under its own id.
+IOS16_KERNEL_ID = "20261201-6.18.99-mainline"
 KERNEL_RELEASE = "6.18.99-gfeedface0000"
 DISK = b"disk-bytes" * 100
 TREE = "a" * 40
 OTHER_TREE = "b" * 40
 FRAMEWORK = "KRuntime_Android_6_18_4K"
+# The 16.0 product packages the same mainline 4K bundle under its own name.
+IOS16_FRAMEWORK = "KRuntime_16_6_18_4K"
+IOS16_DESCRIPTOR = "kernel/mainline-6.18/artifacts/accepted-4k.env"
 LIST = release_inputs.LIST_RELATIVE
 DESCRIPTOR = "android/lineage-24/metadata/accepted-release.env"
 KERNEL_DESCRIPTOR = "kernel/mainline-6.18/artifacts/accepted-android-4k.env"
@@ -180,6 +185,7 @@ class Fixture:
         write(self.repo, "kernel/mainline-6.18/patches/series/0001-two.patch", "two\n")
         write(self.repo, METADATA, f"UML_KERNEL_FINAL_TREE='{TREE}'\n")
         write(self.repo, "kernel/common/config/darwin-uml.fragment", "CONFIG_UML=y\nCONFIG_MODULES=n\n")
+        write(self.repo, "kernel/mainline-6.18/config/mainline.fragment", "# mainline\nCONFIG_UML=y\n")
         write(self.repo, "kernel/mainline-6.18/config/android.fragment", "# android\nCONFIG_BINDER=y\n# CONFIG_NFS_FS is not set\n")
         write(self.repo, "kernel/mainline-6.18/config/android-required-builtins.txt", "CONFIG_BINDER\n")
         write(self.repo, "kernel/mainline-6.18/config/android-forbidden-options.txt", "CONFIG_NFS_FS\n")
@@ -211,6 +217,13 @@ class Fixture:
         write(
             self.repo, KERNEL_DESCRIPTOR,
             f"UML_KERNEL_ARTIFACT_RELEASE_ID='{KERNEL_ID}'\n"
+            f"UML_KERNEL_ARTIFACT_RELEASE='{KERNEL_RELEASE}'\n"
+            f"UML_KERNEL_ARTIFACT_FINAL_TREE='{kernel_tree}'\n")
+        # The 16.0 product's bundle is the mainline 4K one, so its descriptor
+        # accepts the same release at the same tree under its own release id.
+        write(
+            self.repo, IOS16_DESCRIPTOR,
+            f"UML_KERNEL_ARTIFACT_RELEASE_ID='{IOS16_KERNEL_ID}'\n"
             f"UML_KERNEL_ARTIFACT_RELEASE='{KERNEL_RELEASE}'\n"
             f"UML_KERNEL_ARTIFACT_FINAL_TREE='{kernel_tree}'\n")
         git(self.repo, "add", "-A")
@@ -303,13 +316,17 @@ class Fixture:
                 path.write_bytes(payload)
         return staged
 
-    def package(self, release: str = KERNEL_RELEASE, config: str = CONFIG, **builders: str) -> Path:
+    def package(
+        self, release: str = KERNEL_RELEASE, config: str = CONFIG,
+        framework_name: str = FRAMEWORK, **builders: str,
+    ) -> Path:
         app = self.root / "Andarium.app"
         shutil.rmtree(app, ignore_errors=True)
         shutil.copytree(self.repo / ".build/andarium-system", app / "andarium-system")
-        framework = app / "Frameworks" / f"{FRAMEWORK}.framework"
+        framework = app / "Frameworks" / f"{framework_name}.framework"
         framework.mkdir(parents=True)
-        (framework / FRAMEWORK).write_bytes(macho({"__uml_elf": kernel_image(release, config, **builders)}))
+        (framework / framework_name).write_bytes(
+            macho({"__uml_elf": kernel_image(release, config, **builders)}))
         self.write_info(app)
         return app
 
@@ -326,11 +343,16 @@ class Fixture:
         if not executable.exists():
             executable.write_bytes(application_executable.executable())
 
-    def run(self, *arguments: str, decision: str | None = None, app: bool = True, python: str = sys.executable):
+    def run(
+        self, *arguments: str, decision: str | None = None, app: bool = True,
+        python: str = sys.executable, kernels: tuple[str, ...] = ("android",),
+    ):
         environment = {key: value for key, value in os.environ.items() if key != "PENDING_INPUTS_DECISION"}
         if decision is not None:
             environment["PENDING_INPUTS_DECISION"] = decision
-        command = [python, "-B", str(SCRIPT), "--repository", str(self.repo), "--android-release", "--kernel", "android"]
+        command = [python, "-B", str(SCRIPT), "--repository", str(self.repo), "--android-release"]
+        for name in kernels:
+            command += ["--kernel", name]
         if app:
             command += ["--app", str(self.app)]
         return subprocess.run(
@@ -880,6 +902,27 @@ class CheckTests(unittest.TestCase):
     def test_a_missing_runtime_framework_fails(self) -> None:
         shutil.rmtree(self.fixture.app / "Frameworks")
         self.fails(self.fixture.run(decision=KERNEL_ID), f"embeds no {FRAMEWORK}")
+
+    def test_the_16_0_product_checks_its_own_runtime_framework(self) -> None:
+        # Its bundle is the mainline 4K kernel under a framework name of its own,
+        # so the Android runtime the application does not ship is another check.
+        self.fixture.app = self.fixture.package(framework_name=IOS16_FRAMEWORK)
+        result = self.fixture.run(kernels=("ios16",))
+        self.passes(result)
+        self.assertIn(IOS16_KERNEL_ID, result.stdout)
+        shutil.rmtree(self.fixture.app / "Frameworks")
+        self.fails(self.fixture.run(kernels=("ios16",)), f"embeds no {IOS16_FRAMEWORK}")
+
+    def test_the_16_0_runtime_must_not_link_the_aot_framework(self) -> None:
+        # The 16.0 product is the Linux product, which takes no AOT artifact, so
+        # its one runtime links no UmlArm64Aot.framework.
+        self.fixture.app = self.fixture.package(framework_name=IOS16_FRAMEWORK)
+        (self.fixture.app / "Frameworks" / f"{IOS16_FRAMEWORK}.framework" / IOS16_FRAMEWORK).write_bytes(
+            macho({"__uml_elf": kernel_image()},
+                  ((LC_LOAD_DYLIB, "@rpath/UmlArm64Aot.framework/UmlArm64Aot"),)))
+        self.fails(
+            self.fixture.run(kernels=("ios16",)),
+            f"{IOS16_FRAMEWORK} links UmlArm64Aot.framework, which the 16.0 product does not carry")
 
     def test_a_packaged_kernel_configuration_behind_its_fragments_is_pending(self) -> None:
         stale = CONFIG.replace("CONFIG_BINDER=y", "# CONFIG_BINDER is not set")

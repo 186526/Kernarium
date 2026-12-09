@@ -113,6 +113,13 @@ class DeviceFrameworkEmbedTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
+    def embed_from_floor(self, floor, framework, deployment, **overrides):
+        # Unsigned: these tests read the copy, and a build of the product
+        # signs it the same way whether the floor admits it or not.
+        environment = {**self.environment, "CODE_SIGNING_ALLOWED": "NO",
+                       "IPHONEOS_DEPLOYMENT_TARGET": deployment, **overrides}
+        return run([str(EMBED), "--from-floor", str(floor), str(framework)], env=environment)
+
     def embed_runtime(self, library):
         """An embedded runtime framework, as the Embed Frameworks phase leaves it."""
         runtime = self.app / "Frameworks/Runtime.framework"
@@ -196,6 +203,57 @@ class DeviceFrameworkEmbedTests(unittest.TestCase):
         result = run([str(EMBED), str(self.framework)], env=self.environment)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("has no device slice", result.stderr)
+
+    def test_a_product_below_the_floor_embeds_nothing_and_clears_a_stale_copy(self):
+        # One output directory holds one product's frameworks at a time: the
+        # 16.0 product's package has no KosmicKrisp, so its build must not
+        # ask for it. A copy an earlier 26.0 build left goes.
+        self.embed(CODE_SIGNING_ALLOWED="NO")
+        self.assertTrue(self.embedded.exists())
+        result = self.embed_from_floor(26, self.framework, "16.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("needs iOS 26.0 and later", result.stdout)
+        self.assertIn("not embedded for 16.0", result.stdout)
+        self.assertFalse(self.embedded.exists())
+
+    def test_a_product_at_or_above_the_floor_embeds_the_framework(self):
+        for deployment in ("26.0", "26.1", "27.0"):
+            result = self.embed_from_floor(26, self.framework, deployment)
+            self.assertEqual(result.returncode, 0, f"{deployment}: {result.stderr}")
+            self.assertNotIn("needs iOS", result.stdout, deployment)
+            self.assertTrue(self.embedded.exists(), deployment)
+
+    def test_a_product_at_the_floor_fails_without_the_framework(self):
+        # The 26.0 product links KosmicKrisp: a missing package is a packaging
+        # step that did not run, not a product that does not carry it.
+        shutil.rmtree(self.framework)
+        result = self.embed_from_floor(26, self.framework, "26.0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("has no ios-arm64 slice", result.stderr)
+
+    def test_a_product_below_the_floor_still_fails_when_a_runtime_links_the_framework(self):
+        # The gate is a floor, not an independent answer: a product whose
+        # embedded runtime names the framework cannot launch without it, so a
+        # linked framework below the floor stops the build instead of being
+        # left out.
+        self.embed_runtime("Runtime")
+        result = self.embed_from_floor(26, self.framework, "16.0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Runtime links Driver", result.stderr)
+
+    def test_a_floor_needs_the_deployment_target_and_a_release_number(self):
+        for arguments, deployment in (
+            (["--from-floor", "26"], None),
+            (["--from-floor", "banana"], "26.0"),
+            (["--from-floor"], "26.0"),
+        ):
+            environment = {**self.environment}
+            environment.pop("IPHONEOS_DEPLOYMENT_TARGET", None)
+            if deployment is not None:
+                environment["IPHONEOS_DEPLOYMENT_TARGET"] = deployment
+            result = run([str(EMBED), *arguments, str(self.framework)], env=environment)
+            self.assertNotEqual(result.returncode, 0, arguments)
+            self.assertIn("embed-device-framework.sh:", result.stderr)
 
     def sign_application(self):
         """What Xcode does when it signs the application."""

@@ -72,8 +72,14 @@ final class SerialConsoleController: ObservableObject {
         // guest wrote it; anything else is a broken contract, not a race.
         kernarium_runtime_loader_set_console_output_handler {
             @Sendable [weak self] data in
-            MainActor.assumeIsolated {
-                self?.receive(data)
+            if #available(iOS 17.0, *) {
+                MainActor.assumeIsolated {
+                    self?.receive(data)
+                }
+            } else {
+                Task { @MainActor in
+                    self?.receive(data)
+                }
             }
         }
     }

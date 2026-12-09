@@ -30,13 +30,20 @@ into this application and into Andarium.
 
 ## Runtimes and runs
 
-Kernarium uses `6.18`-series runtime frameworks for Linux
-(`KRuntime_6_18_4K`) and Android (`KRuntime_Android_6_18_4K`), both with 4 KiB
-guest pages. Their names stay stable across patch releases and kernel commits,
-and each carries its kernel ELF in signed Mach-O `__TEXT` (see the
-[architecture](../docs/architecture.md#memory-and-executable-code)). The
-application embeds every framework, links none at launch, and loads exactly
-one for the process lifetime. Packaging includes each runtime's dSYM in its
+Kernarium uses `6.18`-series runtime frameworks: `KRuntime_6_18_4K` for Linux
+and `KRuntime_Android_6_18_4K` for Android, both with 4 KiB guest pages, and
+`KRuntime_16_6_18_4K`, the Linux runtime for the iOS 16.0 deployment target,
+which carries no GPU service and no automation harness, so its GPU calls
+answer what a product without a GPU stack answers (a hold `-1`, a null frame
+sink `0`, a frame source or graphics-memory read `-ENODEV`). Their names
+stay stable across patch releases and kernel commits, and each carries its
+kernel ELF in signed Mach-O `__TEXT` (see the
+[architecture](../docs/architecture.md#memory-and-executable-code)). A 26.0
+build embeds the Linux and Android frameworks and links none at launch; the
+16.0 build embeds its one framework. `Kernarium/scripts/embed-runtime-frameworks.sh`
+picks the set from the deployment floor the build passes, and the loader picks
+the one framework it opens from the same floor, so an application never asks
+for a runtime it does not carry. Packaging includes each runtime's dSYM in its
 XCFramework and then strips the framework binary with `strip -S`, which drops
 the linker's debug map (it names the build host's directories) and keeps the
 UUID the dSYM matches. The dSYM alone also names the kernel's functions, at
@@ -573,10 +580,14 @@ Simulator renders on the CPU
 
 ## Scripts
 
-Each script documents its options in `--help` or its header. Two facts the
+Each script documents its options in `--help` or its header. Three facts the
 headers do not make obvious: `package-ios-frameworks.sh` writes one shared
-output directory, so after `--runtimes android` for Andarium package the full
-set again before building Kernarium; and `audio-interrupter.py build` signs
-with the team of
+output directory and replaces it on every run, so each product is built
+against a package made for it: `--runtimes all` for the 26.0 Linux products
+and `--runtimes ios-16` for the 16.0 product, whose runtime exists in that
+set alone. It refuses `--runtimes ios-16` together with
+`--automation` or `--android-automation` and together with `--sdk simulator`,
+because the 16.0 runtime is built for the device SDK alone; and
+`audio-interrupter.py build` signs with the team of
 [`GuestHost/Config/Signing.local.xcconfig`](../GuestHost/README.md#signing) or
 `UML_DEVELOPMENT_TEAM`.

@@ -11,7 +11,9 @@
 #include "KernariumConsoleOutput.hpp"
 #include "KernariumDisplayEdges.hpp"
 #include "KernariumEngine.hpp"
+#if KERNARIUM_RUNTIME_GPU
 #include "KernariumGpuHold.hpp"
+#endif
 #include "KernariumGuestTimeZone.hpp"
 #include "KernariumHostFeatures.hpp"
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
@@ -57,10 +59,12 @@
 #include "console/protocol.hpp"
 #include "gnss/in_process_service.hpp"
 #include "gnss/protocol.hpp"
+#if KERNARIUM_RUNTIME_GPU
 #include "gpu/frame_tap.hpp"
 #include "gpu/in_process_service.hpp"
 #include "gpu/native_display.hpp"
 #include "gpu/protocol.hpp"
+#endif
 #include "input/virtio/hardware_input.hpp"
 #include "input/virtio/hardware_input_run.hpp"
 #include "input/virtio/registration_summary.hpp"
@@ -226,6 +230,7 @@ void* inputStatusContext;
  * same mutex, so the order the application hears them is the order they
  * happened in. */
 uml::input::virtio::RegistrationSummary inputRegistrations;
+#if KERNARIUM_RUNTIME_GPU
 /* The GPU service of the guest that runs, which the application's GPU hold
  * applies to. */
 std::mutex activeGpuMutex;
@@ -233,6 +238,7 @@ uml::gpu::InProcessGpuService* activeGpu;
 /* Longest a hold waits for a GPU request already running. The application
  * holds inside didEnterBackground, which iOS gives about five seconds. */
 constexpr std::chrono::milliseconds gpuHoldBudget {1000};
+#endif
 /* Process lifetime, like the input callers it serves: the application's
  * terminal can still write while the process exits. */
 kernarium::console::InputRegistry& consoleInputs =
@@ -249,6 +255,7 @@ kernarium::vcpu::QosRaise& vcpuQosRaise = *new kernarium::vcpu::QosRaise;
 /* The run holds a callback that closes the raise when the guest reports its
  * shutdown (`VcpuQosForRun`); a boot opens the raise only while it does. */
 std::atomic_bool vcpuQosGuestEndHooked;
+#if KERNARIUM_RUNTIME_GPU
 /* The GPU hold the application last asked for (the lifecycle knows whether it
  * is asked for), applied to the guest's GPU service while a guest runs. A hold
  * asked for before the guest's GPU exists takes effect when it does. */
@@ -256,6 +263,7 @@ kernarium::gpu_hold::Gate<uml::gpu::InProcessGpuService>& gpuGate =
     *new kernarium::gpu_hold::Gate<uml::gpu::InProcessGpuService>(
         activeGpuMutex, activeGpu, lifecycle,
         kernarium::gpu_hold::Timing {gpuHoldBudget});
+#endif
 /* The one receiver of restart events, and the page-cache trimming the
  * application last asked for. The restarted guest's console is asked for the
  * latter to see whether it answers, so the question can never undo what the
@@ -1110,6 +1118,7 @@ public:
         const ActiveHardwareInputRegistration&) = delete;
 };
 
+#if KERNARIUM_RUNTIME_GPU
 class ActiveGpuRegistration final {
 public:
     explicit ActiveGpuRegistration(uml::gpu::InProcessGpuService& gpu)
@@ -1134,6 +1143,7 @@ public:
     ActiveGpuRegistration(const ActiveGpuRegistration&) = delete;
     ActiveGpuRegistration& operator=(const ActiveGpuRegistration&) = delete;
 };
+#endif
 
 class ConsoleBridge final {
 public:
@@ -1742,11 +1752,15 @@ class RestartableGuest final : public kernarium::restart::Machine {
 public:
     RestartableGuest(
         GuestRequest request,
+#if KERNARIUM_RUNTIME_GPU
         uml::gpu::InProcessGpuService& gpu,
+#endif
         std::shared_ptr<uml::virtio::SharedMemoryRegions> sharedMemoryRegions,
         AppNetwork& network)
         : request_(std::move(request))
+#if KERNARIUM_RUNTIME_GPU
         , gpu_(gpu)
+#endif
         , sharedMemoryRegions_(std::move(sharedMemoryRegions))
         , network_(network)
     {
@@ -1791,11 +1805,13 @@ public:
              * restart in place may have chosen recovery's. */
             uml::runtime::set_session_boot_ramdisk(bootRamdisk(androidBoot_));
 #endif
+#if KERNARIUM_RUNTIME_GPU
             /* Ends the old guest's connection, which resets its device and
              * its renderer, and opens the next one. The hold on the request
              * gate carries over, which is why the loop waited for it. */
             if (restarts != 0)
                 gpu_.startNextConnection();
+#endif
             boot_ = buildBoot();
             return true;
         } catch (const std::exception& error) {
@@ -2049,9 +2065,11 @@ private:
         arguments.emplace_back(boot->console->kernelArgument());
         arguments.emplace_back("ubd1=" + request_.overlayPath);
 #endif
+#if KERNARIUM_RUNTIME_GPU
         arguments.emplace_back(uml::gpu::virtioDeviceArgument(
             gpu_.takeConnectionName(),
             uml::gpu::protocol::virtioGpuDeviceId));
+#endif
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
         /* Android's vendor policy labels the battery's sysfs path by its
          * position among the Virtio devices
@@ -2320,7 +2338,9 @@ private:
 #endif
 
     const GuestRequest request_;
+#if KERNARIUM_RUNTIME_GPU
     uml::gpu::InProcessGpuService& gpu_;
+#endif
     const std::shared_ptr<uml::virtio::SharedMemoryRegions>
         sharedMemoryRegions_;
     AppNetwork& network_;
@@ -2522,9 +2542,16 @@ int runtimeRun(
         const uint32_t dotsPerInch = boot->dots_per_inch;
         const uint32_t guestMemoryMiB = boot->guest_memory_mib;
         const uint32_t guestProcessorCount = boot->guest_processor_count;
+#if KERNARIUM_RUNTIME_GPU
+        constexpr std::uint32_t maximumEdidDimension =
+            uml::gpu::protocol::maximumEdidDimension;
+#else
+        /* The GPU protocol's EDID limit, which this product does not link. */
+        constexpr std::uint32_t maximumEdidDimension = 4095;
+#endif
         if (width == 0 || height == 0 ||
-            width > uml::gpu::protocol::maximumEdidDimension ||
-            height > uml::gpu::protocol::maximumEdidDimension ||
+            width > maximumEdidDimension ||
+            height > maximumEdidDimension ||
             dotsPerInch == 0) {
             std::fputs("Kernarium: invalid display geometry\n", stderr);
             return -UML_EMULATOR_INVALID_ARGUMENT;
@@ -2558,7 +2585,9 @@ int runtimeRun(
             return -UML_EMULATOR_INVALID_ARGUMENT;
         }
         GuestRequest request;
+#if KERNARIUM_RUNTIME_GPU
         std::uint32_t grantedRefreshRate = 60;
+#endif
         request.adbPublicKey = std::move(adbPublicKey);
         request.timeZone = std::move(timeZone);
         if (boot->struct_size >= bootSizeBeforeJit &&
@@ -2596,6 +2625,7 @@ int runtimeRun(
                     "Kernarium: ignoring unknown host features 0x%x\n",
                     unknown);
             request.hostFeatures = boot->android_host_features & ~unknown;
+#if KERNARIUM_RUNTIME_GPU
             /* The one 120 Hz mode is granted here, once: to a run on an iPhone
              * or iPad whose boot view's own screen shows 100 frames a second
              * or more, for a display size whose EDID can state 120 Hz. The
@@ -2617,6 +2647,11 @@ int runtimeRun(
                         ~KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH;
                 }
             }
+#else
+            /* This product carries the 60 Hz display only, so the request
+             * keeps no high-refresh mode for the guest to look for. */
+            request.hostFeatures &= ~KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH;
+#endif
         }
         request.aotDisabled = kernarium::aot::aotDisabled(*boot);
         /* The shape of the screen's edges the run's first boot is told. A
@@ -2861,6 +2896,7 @@ int runtimeRun(
                     static_cast<unsigned long long>(cameraReserve >> 20),
                     static_cast<unsigned long long>(deviceMemoryLimit >> 20));
 #endif
+#if KERNARIUM_RUNTIME_GPU
             /* The display outlives the guest: the GPU service keeps the view and
              * the frame mirror, and hands each boot its own connection. */
             uml::gpu::InProcessGpuService gpuService(
@@ -2875,6 +2911,7 @@ int runtimeRun(
                     .sharedMemoryRegions = sharedMemoryRegions,
                     .deviceMemoryLimit = deviceMemoryLimit,
                 });
+#endif
             /* Discovery of the hardware encoder takes test encodes, so it starts
              * now and the capability check at each boot finds it done or nearly. */
             uml::platform::prepareVideoEncodeCapabilities();
@@ -2910,7 +2947,9 @@ int runtimeRun(
             /* Every boot's device services end before guest RAM is released. */
             RestartableGuest guest {
                 std::move(request),
+#if KERNARIUM_RUNTIME_GPU
                 gpuService,
+#endif
                 sharedMemoryRegions,
                 network};
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
@@ -2950,7 +2989,9 @@ int runtimeRun(
                  * flushes what the last guest left open, a hold is applied to the
                  * next guest's GPU, and a stop reaches the loop. */
                 ActiveEmulatorRegistration registration {emulator.get()};
+#if KERNARIUM_RUNTIME_GPU
                 ActiveGpuRegistration gpuRegistration {gpuService};
+#endif
                 const VcpuQosForRun qosForRun;
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
                 const ActiveHardwareInputRun hardwareInputRequests;
@@ -3219,6 +3260,7 @@ int runtimeSetNetworkNotice(int notice)
 
 int runtimeSetGpuHold(int held)
 {
+#if KERNARIUM_RUNTIME_GPU
 #if KERNARIUM_RUNTIME_ANDROID_GUEST
     /* A camera video that runs as the application leaves the foreground ends
      * first, and the guest has stopped it before the hold lands: a guest that
@@ -3233,8 +3275,13 @@ int runtimeSetGpuHold(int held)
 #else
     return gpuGate.set(held, nullptr, [](const std::string&) {});
 #endif
+#else
+    (void)held;
+    return -1;
+#endif
 }
 
+#if KERNARIUM_RUNTIME_GPU
 static_assert(
     KERNARIUM_RUNTIME_GPU_IDLE_NO_GUEST ==
         static_cast<int>(kernarium::gpu_hold::IdleOutcome::noGuest) &&
@@ -3244,6 +3291,7 @@ static_assert(
         static_cast<int>(kernarium::gpu_hold::IdleOutcome::limit) &&
     KERNARIUM_RUNTIME_GPU_IDLE_ALREADY_HELD ==
         static_cast<int>(kernarium::gpu_hold::IdleOutcome::alreadyHeld));
+#endif
 
 int runtimeHoldGpuWhenIdle(
     std::uint32_t quietMs,
@@ -3252,6 +3300,7 @@ int runtimeHoldGpuWhenIdle(
 {
     if (report != nullptr && report->struct_size < sizeof(*report))
         return -EINVAL;
+#if KERNARIUM_RUNTIME_GPU
     namespace gpu_hold = kernarium::gpu_hold;
     gpu_hold::IdleReport idle;
     const std::chrono::milliseconds quiet {quietMs};
@@ -3274,15 +3323,24 @@ int runtimeHoldGpuWhenIdle(
         report->waited_ms = gpu_hold::reportedMilliseconds(idle.waited);
     }
     return result;
+#else
+    (void)quietMs;
+    (void)limitMs;
+    return -1;
+#endif
 }
 
 int runtimeGuestDisplayActive()
 {
+#if KERNARIUM_RUNTIME_GPU
     std::lock_guard lock(activeGpuMutex);
     if (activeGpu == nullptr)
         return -1;
     const auto active = activeGpu->guestScanoutActive();
     return active.has_value() ? (*active ? 1 : 0) : -1;
+#else
+    return -1;
+#endif
 }
 
 int runtimeReadStatistics(kernarium_runtime_statistics* statistics)
@@ -3306,6 +3364,7 @@ int runtimeReadStatistics(kernarium_runtime_statistics* statistics)
     std::optional<bool> scanout;
     std::optional<std::uint64_t> memoryRefusals;
     std::optional<kernarium::statistics::GpuMemoryFigures> gpuMemory;
+#if KERNARIUM_RUNTIME_GPU
     {
         std::lock_guard lock(activeGpuMutex);
         if (activeGpu != nullptr) {
@@ -3325,6 +3384,7 @@ int runtimeReadStatistics(kernarium_runtime_statistics* statistics)
                 };
         }
     }
+#endif
     *statistics = kernarium::statistics::reading(
         guest,
         display,
@@ -3340,6 +3400,7 @@ int runtimeReadGraphicsMemory(kernarium_runtime_graphics_memory* memory)
 {
     if (memory == nullptr || memory->struct_size < sizeof(*memory))
         return -EINVAL;
+#if KERNARIUM_RUNTIME_GPU
     std::optional<uml::gpu::GraphicsMemory> figures;
     std::optional<std::uint64_t> refusals;
     {
@@ -3379,12 +3440,16 @@ int runtimeReadGraphicsMemory(kernarium_runtime_graphics_memory* memory)
         .holders = std::span {holders.data(), count},
     });
     return 0;
+#else
+    return -ENODEV;
+#endif
 }
 
 int runtimeReadGpuWaiters(kernarium_runtime_gpu_waiters* waiters)
 {
     if (waiters == nullptr || waiters->struct_size < sizeof(*waiters))
         return -EINVAL;
+#if KERNARIUM_RUNTIME_GPU
     std::array<uml::gpu::ProcessIdentity, KERNARIUM_RUNTIME_GPU_WAITERS> found;
     std::size_t count = 0;
     bool held = false;
@@ -3411,6 +3476,9 @@ int runtimeReadGpuWaiters(kernarium_runtime_gpu_waiters* waiters)
     *waiters = kernarium::statistics::gpuWaitersReading(
         held, std::span {figures.data(), count});
     return 0;
+#else
+    return -ENODEV;
+#endif
 }
 
 int runtimeReadGuestMemory(kernarium_runtime_guest_memory* memory)
@@ -3418,11 +3486,13 @@ int runtimeReadGuestMemory(kernarium_runtime_guest_memory* memory)
     if (memory == nullptr || memory->struct_size < sizeof(*memory))
         return -EINVAL;
     std::optional<bool> scanout;
+#if KERNARIUM_RUNTIME_GPU
     {
         std::lock_guard lock(activeGpuMutex);
         if (activeGpu != nullptr)
             scanout = activeGpu->guestScanoutActive();
     }
+#endif
     /* A quiesce holds the lifecycle mutex for seconds, and a request would
      * end the suspend it makes, so a busy mutex is not waited for. */
     std::unique_lock lock(emulatorLifecycleMutex, std::try_to_lock);
@@ -3473,6 +3543,7 @@ int runtimeSetFrameSink(
     std::uint32_t maximumWidth,
     std::uint32_t framesPerSecond)
 {
+#if KERNARIUM_RUNTIME_GPU
     if (sink == nullptr) {
         uml::gpu::setFrameTap(nullptr, nullptr);
         return 0;
@@ -3484,6 +3555,15 @@ int runtimeSetFrameSink(
         context,
         {.maximumWidth = maximumWidth, .framesPerSecond = framesPerSecond});
     return 0;
+#else
+    (void)context;
+    /* A null sink is the mirror stopped, and the same answer without a GPU. */
+    if (sink == nullptr)
+        return 0;
+    if (maximumWidth == 0 || framesPerSecond == 0)
+        return -EINVAL;
+    return -ENODEV;
+#endif
 }
 
 void runtimeSetConsoleOutputCallback(
@@ -3778,6 +3858,7 @@ int runtimeSendPointer(
         if (x > KERNARIUM_RUNTIME_TOUCH_MAXIMUM ||
             y > KERNARIUM_RUNTIME_TOUCH_MAXIMUM)
             return -EINVAL;
+#if KERNARIUM_RUNTIME_GPU
         /* The position is relative to the guest's display, which only the GPU
          * service knows; a guest without one has nothing to point at. */
         std::lock_guard lock(activeGpuMutex);
@@ -3787,6 +3868,7 @@ int runtimeSendPointer(
                 height = mode->height;
             }
         }
+#endif
     }
     if (input->pointer(
             x, y, buttons & uml::input::virtio::buttonMask, inRange != 0,

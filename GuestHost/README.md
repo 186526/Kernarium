@@ -142,6 +142,18 @@ copy to build for a device.
 `UML_DEVELOPMENT_TEAM`). The team is never tracked: the
 `repository-environment-portability` test fails on a literal one.
 
+`KERNARIUM_ENTITLEMENTS` names the entitlements file the Kernarium product
+builds against. It defaults to `Kernarium/Kernarium.entitlements`; the ignored
+`Config/Signing.local.xcconfig` overrides it beside the team.
+
+The HVF product builds against `Kernarium/Kernarium-HVF.entitlements` and is
+not signed by its archive or build step. That step runs with
+`CODE_SIGNING_ALLOWED=NO`, an empty `CODE_SIGN_IDENTITY` and
+`IPHONEOS_DEPLOYMENT_TARGET=16.0`, and the expanded application is signed
+afterwards with `codesign -s - --entitlements
+Kernarium/Kernarium/Kernarium-HVF.entitlements`. A provisioning profile cannot
+authorise a private entitlement.
+
 ## Rules
 
 The display forwards up to ten simultaneous UIKit contacts through the runtime
