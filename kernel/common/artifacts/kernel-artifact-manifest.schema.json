@@ -15,7 +15,6 @@
     "page_size",
     "elf_role",
     "source",
-    "abi",
     "inventory"
   ],
   "properties": {
@@ -34,6 +33,7 @@
   },
   "oneOf": [
     {
+      "required": ["abi"],
       "properties": {
         "family": { "const": "mainline-6.18" },
         "slice": { "const": "arm64" },
@@ -41,6 +41,7 @@
       }
     },
     {
+      "required": ["abi"],
       "properties": {
         "family": { "const": "mainline-6.18" },
         "slice": { "const": "x86_64" },
@@ -48,6 +49,7 @@
       }
     },
     {
+      "required": ["abi"],
       "properties": {
         "family": { "const": "android-6.18" },
         "slice": { "const": "arm64" },
@@ -55,6 +57,7 @@
       }
     },
     {
+      "not": { "required": ["abi"] },
       "properties": {
         "family": { "const": "hvf-6.18" },
         "slice": { "const": "arm64" },

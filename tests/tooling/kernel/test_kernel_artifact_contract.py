@@ -30,6 +30,9 @@ ELF_ROLES = {
     "android-6.18": "darwin-uml",
     "hvf-6.18": "hvf-arm64",
 }
+# Only the families that boot a Darwin user-mode Linux guest carry the bridge
+# ABI identity in their manifest.
+BRIDGE_FAMILIES = {"mainline-6.18", "android-6.18"}
 
 
 def require(condition: bool, message: str) -> None:
@@ -54,7 +57,7 @@ def manifest(
     page_size: int,
 ) -> dict:
     release_id = "contract-test"
-    return {
+    value = {
         "schema_version": module.SCHEMA_VERSION,
         "release_id": release_id,
         "directory_name": (
@@ -73,10 +76,6 @@ def manifest(
             "base_tree": "1" * 40,
             "final_tree": "2" * 40,
         },
-        "abi": {
-            "version": 1,
-            "fingerprint": "0x0000000000000001",
-        },
         "inventory": [
             {
                 "path": path,
@@ -87,6 +86,12 @@ def manifest(
             for path, (role, file_format) in sorted(module.PAYLOAD_SPECS.items())
         ],
     }
+    if family in BRIDGE_FAMILIES:
+        value["abi"] = {
+            "version": 1,
+            "fingerprint": "0x0000000000000001",
+        }
+    return value
 
 
 def require_accepted(
@@ -130,6 +135,22 @@ def schema_identities(path: Path) -> set[tuple[str, str, int]]:
             (properties["family"]["const"], properties["slice"]["const"], page_size)
         )
     return identities
+
+
+def schema_abi_families(path: Path) -> dict[str, bool]:
+    """Each identity branch states whether it requires the bridge ABI object."""
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    required: dict[str, bool] = {}
+    for branch in schema["oneOf"]:
+        family = branch["properties"]["family"]["const"]
+        demands_abi = "abi" in branch.get("required", [])
+        forbids_abi = branch.get("not") == {"required": ["abi"]}
+        require(
+            demands_abi != forbids_abi,
+            f"the schema branch for {family} does not decide the ABI object",
+        )
+        required[family] = demands_abi
+    return required
 
 
 def config_values(kernel_slice: str, family: str = "mainline-6.18") -> dict[str, str]:
@@ -810,6 +831,68 @@ def verify_descriptor_contract(module: ModuleType, root: Path) -> None:
     )
 
 
+def verify_bridge_abi_contract(module: ModuleType, root: Path) -> None:
+    """A bridge ABI identity belongs to the families that boot a UML guest."""
+    for family in sorted(BRIDGE_FAMILIES):
+        value = manifest(module, family, "arm64", 4096)
+        del value["abi"]
+        try:
+            module.validate_manifest(value)
+        except SystemExit as error:
+            require(
+                "bridge ABI identity is missing" in str(error),
+                f"a bridge manifest without its ABI was rejected oddly: {error}",
+            )
+        else:
+            raise AssertionError(f"{family} accepted a manifest without its ABI")
+
+    hvf = manifest(module, "hvf-6.18", "arm64", 4096)
+    hvf["abi"] = {"version": 1, "fingerprint": "0x0000000000000001"}
+    try:
+        module.validate_manifest(hvf)
+    except SystemExit as error:
+        require(
+            "a non-bridge family carries a bridge ABI identity" in str(error),
+            f"an hvf manifest with an ABI was rejected oddly: {error}",
+        )
+    else:
+        raise AssertionError("an hvf manifest carried a bridge ABI identity")
+
+    # Compatible verification of the bridge-less family needs no ABI file.
+    module.verify_compatible_identity(
+        manifest(module, "hvf-6.18", "arm64", 4096), None, "hvf-6.18", "arm64", "6.18"
+    )
+
+    verifier = Path(module.__file__).resolve().parent / "verify-kernel-artifact.py"
+    for family, diagnostic in (
+        ("hvf-6.18", "artifact tree differs from its fixed contract"),
+        ("mainline-6.18", "carries a bridge ABI identity but none was given"),
+    ):
+        value = manifest(module, family, "arm64", 4096)
+        parent = root / f"{family}-without-abi"
+        parent.mkdir()
+        bundle = parent / value["directory_name"]
+        bundle.mkdir()
+        (bundle / "kernel-artifact.json").write_text(
+            json.dumps(value), encoding="utf-8"
+        )
+        result = subprocess.run(
+            [
+                sys.executable, "-B", str(verifier),
+                "--artifact", str(bundle), "--common-root", str(root),
+                "--compatible", "--expected-family", family,
+                "--expected-slice", "arm64", "--expected-release-series", "6.18",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        require(
+            result.returncode != 0 and diagnostic in result.stderr,
+            f"the verifier handled {family} without ABI metadata oddly: {result}",
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact-module", type=Path, required=True)
@@ -820,6 +903,11 @@ def main() -> int:
     require(
         schema_identities(arguments.schema.resolve()) == SUPPORTED_IDENTITIES,
         "artifact JSON schema exposes the wrong identity matrix",
+    )
+    require(
+        schema_abi_families(arguments.schema.resolve())
+        == {family: family in BRIDGE_FAMILIES for family in module.ELF_ROLES},
+        "artifact JSON schema disagrees about which families carry the bridge ABI",
     )
     for identity in SUPPORTED_IDENTITIES:
         require_accepted(module, *identity)
@@ -871,6 +959,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="uml-kernel-config-contract-") as raw:
         root = Path(raw)
         verify_bundle_page_size_contract(module, root)
+        verify_bridge_abi_contract(module, root)
         verify_descriptor_contract(module, root)
         for kernel_slice in ("arm64", "x86_64"):
             expected = config_values(kernel_slice)

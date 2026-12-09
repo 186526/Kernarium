@@ -43,14 +43,19 @@ compact runtime bundle with DWARF stripped, and writes the artifact under the
 ```sh
 python3 -B kernel/common/artifacts/verify-kernel-artifact.py \
   --artifact /case-sensitive/artifacts/<directory> \
-  --common-root kernel/common --kernel-metadata kernel/hvf-6.18/patches/metadata.env \
-  --abi-metadata kernel/common/abi/identity.env
+  --common-root kernel/common \
+  --kernel-metadata kernel/hvf-6.18/patches/metadata.env
 ```
+
+The family boots a standard arm64 image rather than a Darwin UML guest, so its
+manifest carries no bridge ABI identity and verification reads no ABI
+metadata.
 
 ## Accepted artifact
 
 `artifacts/accepted-4k.env` records the accepted publication in the shape
 [`../mainline-6.18/artifacts/accepted-4k.env`](../mainline-6.18/artifacts/accepted-4k.env)
-uses and exists only once a build is accepted. `kernel/CMakeLists.txt` selects
-it through `UML_HVF_618_KERNEL_ARTIFACT_DIR` when
-`UML_KERNEL_PRODUCT=hvf-6.18`, which the VMM binary uses.
+uses, minus its two bridge ABI fields, and exists only once a build is
+accepted. `kernel/CMakeLists.txt` selects it through
+`UML_HVF_618_KERNEL_ARTIFACT_DIR` when `UML_KERNEL_PRODUCT=hvf-6.18`, which the
+VMM binary uses.

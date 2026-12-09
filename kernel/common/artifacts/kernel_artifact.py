@@ -50,7 +50,6 @@ TOP_LEVEL_KEYS = {
     "page_size",
     "elf_role",
     "source",
-    "abi",
     "inventory",
 }
 SOURCE_KEYS = {
@@ -71,6 +70,10 @@ ELF_ROLES = {
     "android-6.18": "darwin-uml",
     "hvf-6.18": "hvf-arm64",
 }
+
+# Only a family that boots a Darwin user-mode Linux guest links against the
+# bridge, so only those manifests carry its ABI identity.
+BRIDGE_FAMILIES = {"mainline-6.18", "android-6.18"}
 
 PAYLOAD_SPECS = {
     "kernel/System.map": ("kernel-symbol-map", "utf8-text"),
@@ -105,7 +108,14 @@ DWARF_SECTION_PREFIXES = (".debug_", ".zdebug_")
 
 
 def validate_manifest(value: object) -> dict:
-    manifest = require_exact_keys(value, TOP_LEVEL_KEYS, "artifact manifest")
+    # A family that boots a UML guest carries the bridge ABI object; every
+    # other family's manifest omits it.
+    if isinstance(value, dict) and "abi" in value:
+        manifest = require_exact_keys(
+            value, TOP_LEVEL_KEYS | {"abi"}, "artifact manifest"
+        )
+    else:
+        manifest = require_exact_keys(value, TOP_LEVEL_KEYS, "artifact manifest")
     if manifest["schema_version"] != SCHEMA_VERSION:
         fail("artifact manifest schema version is unsupported")
     release_id = require_string(manifest["release_id"], "release ID")
@@ -147,11 +157,18 @@ def validate_manifest(value: object) -> dict:
     for key in ("base_commit", "base_tree", "final_tree"):
         require_hex(source[key], 40, f"source.{key}")
 
-    abi = require_exact_keys(manifest["abi"], ABI_KEYS, "abi")
-    require_integer(abi["version"], "abi.version", minimum=1)
-    fingerprint = require_string(abi["fingerprint"], "abi.fingerprint")
-    if ABI_FINGERPRINT_RE.fullmatch(fingerprint) is None:
-        fail("ABI fingerprint has an unsafe format")
+    if ("abi" in manifest) != (family in BRIDGE_FAMILIES):
+        fail(
+            "bridge ABI identity is missing"
+            if family in BRIDGE_FAMILIES
+            else "a non-bridge family carries a bridge ABI identity"
+        )
+    if "abi" in manifest:
+        abi = require_exact_keys(manifest["abi"], ABI_KEYS, "abi")
+        require_integer(abi["version"], "abi.version", minimum=1)
+        fingerprint = require_string(abi["fingerprint"], "abi.fingerprint")
+        if ABI_FINGERPRINT_RE.fullmatch(fingerprint) is None:
+            fail("ABI fingerprint has an unsafe format")
 
     inventory = manifest["inventory"]
     if not isinstance(inventory, list):
@@ -456,7 +473,7 @@ def tracked_line(kernel_metadata_path: Path) -> dict[str, str]:
 def verify_tracked_identity(
     manifest: dict,
     kernel_metadata_path: Path,
-    abi_metadata_path: Path,
+    abi_metadata_path: Path | None,
 ) -> None:
     kernel = tracked_line(kernel_metadata_path)
     expected_source = {
@@ -472,7 +489,11 @@ def verify_tracked_identity(
     verify_abi_identity(manifest, abi_metadata_path)
 
 
-def verify_abi_identity(manifest: dict, abi_metadata_path: Path) -> None:
+def verify_abi_identity(manifest: dict, abi_metadata_path: Path | None) -> None:
+    if "abi" not in manifest:
+        return
+    if abi_metadata_path is None:
+        fail("the artifact carries a bridge ABI identity but none was given")
     abi = parse_env(abi_metadata_path)
     expected_abi = {
         "version": int(abi["DARWIN_UML_ABI_VERSION"]),
@@ -500,9 +521,10 @@ def verify_descriptor(manifest: dict, descriptor_path: Path) -> None:
         "RELEASE": manifest["release"],
         "PAGE_SIZE": manifest["page_size"],
         "FINAL_TREE": manifest["source"]["final_tree"],
-        "ABI_VERSION": manifest["abi"]["version"],
-        "ABI_FINGERPRINT": manifest["abi"]["fingerprint"],
     }
+    if "abi" in manifest:
+        expected["ABI_VERSION"] = manifest["abi"]["version"]
+        expected["ABI_FINGERPRINT"] = manifest["abi"]["fingerprint"]
     descriptor = parse_env(descriptor_path)
     expected = {f"UML_KERNEL_ARTIFACT_{key}": str(value) for key, value in expected.items()}
     if set(descriptor) != set(expected):
@@ -521,7 +543,7 @@ def verify_descriptor(manifest: dict, descriptor_path: Path) -> None:
 
 def verify_compatible_identity(
     manifest: dict,
-    abi_metadata_path: Path,
+    abi_metadata_path: Path | None,
     expected_family: str,
     expected_slice: str,
     expected_release_series: str,
@@ -588,7 +610,7 @@ def verify_artifact(
     artifact_root: Path,
     common_root: Path,
     kernel_metadata_path: Path,
-    abi_metadata_path: Path,
+    abi_metadata_path: Path | None,
 ) -> dict:
     return _verify_bundle(
         artifact_root,
@@ -602,7 +624,7 @@ def verify_artifact(
 def verify_compatible_artifact(
     artifact_root: Path,
     common_root: Path,
-    abi_metadata_path: Path,
+    abi_metadata_path: Path | None,
     expected_family: str,
     expected_slice: str,
     expected_release_series: str,
@@ -659,8 +681,9 @@ def publish_artifact(
         return result.stdout.strip()
 
     metadata = tracked_line(metadata_path)
-    abi_metadata_path = common_root / "abi/identity.env"
-    abi = parse_env(abi_metadata_path)
+    bridge_abi = family in BRIDGE_FAMILIES
+    abi_metadata_path = common_root / "abi/identity.env" if bridge_abi else None
+    abi = parse_env(abi_metadata_path) if abi_metadata_path is not None else {}
     if git("status", "--porcelain=v1", "--untracked-files=all"):
         fail_publish(f"{source_label} worktree is dirty")
     if git("rev-parse", "HEAD^{tree}") != metadata["UML_KERNEL_FINAL_TREE"]:
@@ -770,12 +793,13 @@ def publish_artifact(
                 "base_tree": metadata["UML_KERNEL_UPSTREAM_TREE"],
                 "final_tree": metadata["UML_KERNEL_FINAL_TREE"],
             },
-            "abi": {
-                "version": int(abi["DARWIN_UML_ABI_VERSION"]),
-                "fingerprint": abi["DARWIN_UML_ABI_FINGERPRINT"],
-            },
             "inventory": inventory,
         }
+        if bridge_abi:
+            manifest["abi"] = {
+                "version": int(abi["DARWIN_UML_ABI_VERSION"]),
+                "fingerprint": abi["DARWIN_UML_ABI_FINGERPRINT"],
+            }
         (staging / "kernel-artifact.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
