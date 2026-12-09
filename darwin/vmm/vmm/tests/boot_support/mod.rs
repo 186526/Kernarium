@@ -224,6 +224,35 @@ impl ParsedTree {
             .collect()
     }
 
+    fn u32(&self, path: &str, name: &str) -> u32 {
+        let cells = self.cells(path, name);
+        assert_eq!(cells.len(), 1, "{path}'s {name} is one cell");
+        cells[0]
+    }
+
+    /// The path of `path`'s parent, which is `/` for a child of the root.
+    fn parent(&self, path: &str) -> String {
+        match path.rfind('/') {
+            Some(0) | None => String::from("/"),
+            Some(index) => path[..index].to_owned(),
+        }
+    }
+
+    /// The node `path`'s `interrupts` resolve against: the node whose `phandle`
+    /// the `interrupt-parent` cell names.
+    fn interrupt_parent_of(&self, path: &str) -> String {
+        let phandle = self.u32(path, "interrupt-parent");
+        self.nodes
+            .iter()
+            .find(|(_, properties)| {
+                properties.iter().any(|(name, value)| {
+                    name == "phandle" && value.as_slice() == phandle.to_be_bytes()
+                })
+            })
+            .map(|(controller, _)| controller.clone())
+            .unwrap_or_else(|| panic!("{path}'s interrupt-parent {phandle} names no node"))
+    }
+
     fn child_names(&self, parent: &str) -> Vec<String> {
         let prefix = match parent.trim_end_matches('/') {
             "" => String::from("/"),
@@ -426,12 +455,25 @@ pub fn check_tree_variants() {
     assert_eq!(v3.cells("/intc", "#interrupt-cells"), vec![3]);
     assert!(v3.prop("/intc", "interrupt-controller").is_some());
     assert_eq!(v3.cells("/intc", "interrupts"), vec![1, 9, 4]);
+    assert_eq!(v3.string("/timer", "compatible"), "arm,armv8-timer");
+    assert_eq!(
+        v3.cells("/timer", "interrupts"),
+        vec![13, 1, 4, 14, 1, 4, 11, 1, 4, 10, 1, 4],
+        "the secure, physical, virtual and hypervisor PPI"
+    );
+    assert!(v3.prop("/timer", "always-on").is_some());
+    assert_eq!(v3.cells("/cpus", "#address-cells"), vec![1]);
     assert_eq!(v3.child_names("/cpus").len(), 2);
     for index in 0..2u32 {
         let cpu = format!("/cpus/cpu@{index}");
         assert_eq!(v3.string(&cpu, "device_type"), "cpu");
         assert_eq!(v3.string(&cpu, "compatible"), "arm,armv8");
-        assert_eq!(v3.double_cells(&cpu, "reg"), vec![u64::from(index)]);
+        assert_eq!(v3.parent(&cpu), "/cpus", "the CPU's cells come from /cpus");
+        assert_eq!(
+            v3.cells(&cpu, "reg"),
+            vec![index],
+            "`/cpus` states one address cell, so `reg` is four bytes"
+        );
         assert_eq!(v3.string(&cpu, "enable-method"), "psci");
     }
     assert_eq!(
@@ -473,6 +515,27 @@ pub fn check_tree_variants() {
             .count(),
         2
     );
+
+    // Every node that carries `interrupts` names a parent, and that parent is
+    // an interrupt controller stating how many cells its specifiers take.
+    for path in [
+        "/intc",
+        "/timer",
+        "/virtio_mmio@a000000",
+        "/virtio_mmio@a000200",
+    ] {
+        let controller = v3.interrupt_parent_of(path);
+        assert_eq!(controller, "/intc", "{path}'s parent is the GIC node");
+        assert!(
+            v3.prop(&controller, "interrupt-controller").is_some(),
+            "{controller} is an interrupt controller"
+        );
+        assert_eq!(
+            v3.cells(&controller, "#interrupt-cells"),
+            vec![3],
+            "{controller} states the cell count {path}'s specifiers use"
+        );
+    }
 
     let v2 =
         ParsedTree::parse(&fdt::write(&description(GicModel::UserspaceV2)).expect("a v2 tree"));

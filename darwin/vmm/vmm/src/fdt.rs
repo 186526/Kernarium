@@ -281,7 +281,7 @@ pub fn write(description: &Description) -> Result<Vec<u8>> {
             .property_string("compatible", "arm,armv8")
             .map_err(tree_error)?;
         writer
-            .property_array_u64("reg", &[u64::from(index)])
+            .property_array_u32("reg", &[index])
             .map_err(tree_error)?;
         writer
             .property_string("enable-method", "psci")
@@ -307,6 +307,11 @@ pub fn write(description: &Description) -> Result<Vec<u8>> {
     writer
         .property_u32("#interrupt-cells", 3)
         .map_err(tree_error)?;
+    // A node that carries `interrupts` names its parent, and the parent may be
+    // the node itself: `of_irq_parse_raw` drops a parent that is its own child.
+    writer
+        .property_u32("interrupt-parent", GIC_PHANDLE)
+        .map_err(tree_error)?;
     writer.end_node(intc).map_err(tree_error)?;
 
     let timer = writer.begin_node("timer").map_err(tree_error)?;
@@ -315,6 +320,9 @@ pub fn write(description: &Description) -> Result<Vec<u8>> {
         .map_err(tree_error)?;
     writer
         .property_array_u32("interrupts", &[13, 1, 4, 14, 1, 4, 11, 1, 4, 10, 1, 4])
+        .map_err(tree_error)?;
+    writer
+        .property_u32("interrupt-parent", GIC_PHANDLE)
         .map_err(tree_error)?;
     writer.property_null("always-on").map_err(tree_error)?;
     writer.end_node(timer).map_err(tree_error)?;
