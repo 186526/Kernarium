@@ -22,6 +22,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <poll.h>
 #include <span>
 #include <string>
 #include <string_view>
@@ -85,21 +86,92 @@ void requireSocketPathRemoved(const std::filesystem::path& path)
         "the transport left its socket path behind");
 }
 
+/* Ends the case without unwinding: a thread it started reads the case's frame,
+ * so once a bound passes the frame cannot be unwound from under it. */
+[[noreturn]] void endCase(std::string_view what)
+{
+    std::fwrite(what.data(), 1, what.size(), stderr);
+    std::fputc('\n', stderr);
+    std::_Exit(1);
+}
+
 /* Waits `limit` for the thread serving `transport` to return, and ends the
- * case instead of hanging when the listener never observes the stop. The
- * thread reads the case's frame, so once the bound passes the frame cannot be
- * unwound from under it and the process ends instead. */
+ * case instead of hanging when the listener never observes the stop. */
 void joinWithin(std::thread& serving,
     std::future<void>& finished,
     std::chrono::milliseconds limit,
     std::string_view what)
 {
-    if (finished.wait_for(limit) != std::future_status::ready) {
-        std::fwrite(what.data(), 1, what.size(), stderr);
-        std::fputc('\n', stderr);
-        std::_Exit(1);
-    }
+    if (finished.wait_for(limit) != std::future_status::ready)
+        endCase(what);
     serving.join();
+}
+
+/* Waits at most `limit` for `descriptor` to become readable, and ends the case
+ * when it does not. */
+void requireReadableWithin(int descriptor,
+    std::chrono::milliseconds limit,
+    std::string_view what)
+{
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    pollfd waiting {.fd = descriptor, .events = POLLIN, .revents = 0};
+    for (;;) {
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (remaining <= 0ms)
+            endCase(what);
+        const int ready =
+            ::poll(&waiting, 1, static_cast<int>(remaining.count()));
+        if (ready > 0)
+            return;
+        if (ready < 0 && errno != EINTR)
+            endCase(what);
+    }
+}
+
+/* Reads `size` bytes within `limit`, ending the case when they do not
+ * arrive. */
+void readExactWithin(int descriptor,
+    void* destination,
+    std::size_t size,
+    std::chrono::milliseconds limit,
+    std::string_view what)
+{
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    auto* bytes = static_cast<std::uint8_t*>(destination);
+    while (size != 0) {
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        requireReadableWithin(descriptor, remaining, what);
+        const auto count = ::read(descriptor, bytes, size);
+        if (count <= 0)
+            endCase(what);
+        bytes += count;
+        size -= static_cast<std::size_t>(count);
+    }
+}
+
+/* Reads the feature reply within `limit`, so a server that never answers ends
+ * the case instead of leaving the process blocked in a read. */
+[[nodiscard]] std::uint64_t getFeaturesWithin(int connection,
+    std::chrono::milliseconds limit,
+    std::string_view what)
+{
+    sendRequest(connection, uml::gpu::protocol::VhostRequest::getFeatures, {}, {},
+        false);
+    uml::gpu::protocol::VhostHeader header {};
+    std::uint64_t features = 0;
+    readExactWithin(connection, &header, sizeof(header), limit, what);
+    readExactWithin(connection, &features, sizeof(features), limit, what);
+    require(header.request == static_cast<std::uint32_t>(
+                                 uml::gpu::protocol::VhostRequest::getFeatures));
+    require(header.flags ==
+        (uml::gpu::protocol::vhostUserVersion |
+            uml::gpu::protocol::vhostUserReply));
+    require(header.size == sizeof(features));
+    return features;
 }
 
 void servesOneAcceptedConnection()
@@ -148,7 +220,8 @@ void servesOneAcceptedConnection()
 
     /* Read the reply while the server still serves the connection; it carries
      * the transport's feature set, so it shows this device answered. */
-    const std::uint64_t features = getFeatures(connection);
+    const std::uint64_t features = getFeaturesWithin(connection, 5000ms,
+        "the served connection never answered the feature request");
 
     stop = true;
     joinWithin(serving, done, 2000ms, "the listening transport did not stop");
@@ -183,12 +256,15 @@ void stopEndsTheListener()
 
     std::atomic_bool stop {};
     std::atomic_bool failed {};
+    std::atomic_bool servingConnection {};
     std::exception_ptr failure;
     auto finished = std::make_shared<std::promise<void>>();
     std::future<void> done = finished->get_future();
     std::thread serving {[&, finished] {
         try {
-            transport.run(stop);
+            transport.run(stop, [&servingConnection] {
+                servingConnection.store(true, std::memory_order_release);
+            });
         } catch (...) {
             failure = std::current_exception();
             failed.store(true, std::memory_order_release);
@@ -196,14 +272,37 @@ void stopEndsTheListener()
         finished->set_value();
     }};
 
-    std::this_thread::sleep_for(200ms);
+    /* Serve one connection for real, then stop: the listener only ends after
+     * the stop, not before its first poll. */
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto requireListening = [&] {
+        if (failed.load(std::memory_order_acquire)) {
+            serving.join();
+            std::rethrow_exception(failure);
+        }
+        require(std::chrono::steady_clock::now() < deadline,
+            "the listening transport never served a connection");
+    };
+    int connection = -1;
+    while (connection < 0) {
+        requireListening();
+        connection = connectTo(socketPath);
+        if (connection < 0)
+            std::this_thread::sleep_for(10ms);
+    }
+    while (!servingConnection.load(std::memory_order_acquire)) {
+        requireListening();
+        std::this_thread::sleep_for(1ms);
+    }
+
+    ::close(connection);
     stop = true;
     joinWithin(serving, done, 2000ms,
         "a stop did not end the listener within two seconds");
     if (failure)
         std::rethrow_exception(failure);
-    require(devicesCreated.load() == 0,
-        "the transport built a device with no connection");
+    require(devicesCreated.load() == 1,
+        "the transport did not build one device for the served connection");
     requireSocketPathRemoved(socketPath);
 }
 
