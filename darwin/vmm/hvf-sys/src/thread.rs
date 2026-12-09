@@ -3,9 +3,10 @@
 //!
 //! A vCPU runs on its own OS thread, and the scheduler treats that thread by
 //! two values: its name, which the runtime keys on, and its QoS class, which
-//! is the one scheduling input the mode uses. Both are set on the thread
-//! attribute the thread is created with, so they hold from the thread's first
-//! instruction.
+//! is the one scheduling input the mode uses. [`spawn_vcpu`] applies both
+//! through the thread attribute the thread is created with, so they hold from
+//! the thread's first instruction; [`ThreadAttributes::apply`] sets them on a
+//! thread that is already running.
 
 use std::fmt;
 
@@ -186,10 +187,10 @@ impl ThreadAttributes {
 
     /// Applies these attributes to the thread that calls this.
     ///
-    /// A thread's class is fixed when it is created, so the call that changes
-    /// a live thread's class is the one used here. A caller that wants the
-    /// class to hold from the first instruction uses [`spawn_vcpu`], which
-    /// sets it on the thread attribute instead.
+    /// `pthread_set_qos_class_self_np` changes the class of the thread that is
+    /// already running, so the class holds from this call onwards. A caller
+    /// that wants it from the first instruction uses [`spawn_vcpu`], which
+    /// sets the class on the thread attribute the thread is created with.
     pub fn apply(&self) -> Result<(), Error> {
         #[cfg(target_vendor = "apple")]
         {
@@ -228,14 +229,15 @@ impl ThreadAttributes {
 
 /// A thread that runs a vCPU.
 ///
-/// It owns the thread it names and joins it when the value is consumed, so a
-/// caller that drops every carrier before its VM releases the threads before
-/// the VM they run in.
+/// It owns the thread it names. [`join`](CarrierThread::join) waits for it and
+/// reports why the call failed; dropping the value joins it as well, ignoring
+/// a failure, so a caller that drops every carrier before its VM releases the
+/// threads before the VM they run in. Both paths block until the body returns.
 pub struct CarrierThread {
     #[cfg(target_vendor = "apple")]
-    thread: libc::pthread_t,
+    thread: Option<libc::pthread_t>,
     #[cfg(not(target_vendor = "apple"))]
-    thread: std::thread::JoinHandle<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl CarrierThread {
@@ -243,12 +245,16 @@ impl CarrierThread {
     ///
     /// The body runs once, so a second caller cannot exist: the value is
     /// consumed.
-    pub fn join(self) -> Result<(), Error> {
+    pub fn join(mut self) -> Result<(), Error> {
         #[cfg(target_vendor = "apple")]
         {
+            let thread = self
+                .thread
+                .take()
+                .expect("a carrier thread is joined at most once");
             // SAFETY: the handle names a thread this value created and has not
             // joined, and the value owns it.
-            let result = unsafe { libc::pthread_join(self.thread, ptr::null_mut()) };
+            let result = unsafe { libc::pthread_join(thread, ptr::null_mut()) };
             if result != 0 {
                 return Err(Error::Failed {
                     call: "pthread_join",
@@ -259,10 +265,35 @@ impl CarrierThread {
         }
         #[cfg(not(target_vendor = "apple"))]
         {
-            self.thread.join().map_err(|_| Error::Failed {
-                call: "pthread_join",
-                code: 0,
-            })
+            self.thread
+                .take()
+                .expect("a carrier thread is joined at most once")
+                .join()
+                .map_err(|_| Error::Failed {
+                    call: "pthread_join",
+                    code: 0,
+                })
+        }
+    }
+}
+
+impl Drop for CarrierThread {
+    /// Joins the thread this value still owns, so dropping a carrier never
+    /// leaves it running past the value that names it.
+    fn drop(&mut self) {
+        #[cfg(target_vendor = "apple")]
+        {
+            if let Some(thread) = self.thread.take() {
+                // SAFETY: the handle names a thread this value created and has
+                // not joined, and the value owns it.
+                let _ = unsafe { libc::pthread_join(thread, ptr::null_mut()) };
+            }
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        {
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -347,7 +378,9 @@ pub fn spawn_vcpu(
                 code: result as u64,
             });
         }
-        Ok(CarrierThread { thread })
+        Ok(CarrierThread {
+            thread: Some(thread),
+        })
     }
     #[cfg(not(target_vendor = "apple"))]
     {
@@ -358,7 +391,9 @@ pub fn spawn_vcpu(
                 call: "pthread_create",
                 code: error.raw_os_error().unwrap_or(0) as u64,
             })?;
-        Ok(CarrierThread { thread })
+        Ok(CarrierThread {
+            thread: Some(thread),
+        })
     }
 }
 
@@ -461,6 +496,25 @@ mod tests {
         assert_eq!(
             receiver.recv().expect("the body reports its name"),
             Ok(vcpu_thread_name(0))
+        );
+    }
+
+    #[test]
+    fn dropping_a_carrier_waits_for_its_body() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let finished = Arc::new(AtomicBool::new(false));
+        let body_flag = Arc::clone(&finished);
+        let carrier = spawn_vcpu(0, move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            body_flag.store(true, Ordering::SeqCst);
+        })
+        .expect("a carrier thread is creatable");
+        drop(carrier);
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "dropping the carrier returned before its body finished"
         );
     }
 

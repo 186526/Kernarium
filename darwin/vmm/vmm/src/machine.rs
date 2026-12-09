@@ -131,8 +131,11 @@ impl Machine {
                 config.vcpu_count
             )));
         }
-        let vm = Vm::create().map_err(Error::Hypervisor)?;
+        // `ram` is declared first so that a return from here tears the VM down
+        // before it unmaps the pages the VM still has stage-2 mappings for.
+        // Locals drop in reverse declaration order, so the VM goes first.
         let ram = GuestRam::allocate(config.guest_ram_bytes).map_err(Error::Hypervisor)?;
+        let vm = Vm::create().map_err(Error::Hypervisor)?;
         let regions = [GuestRamRegion {
             guest_address: GUEST_RAM_BASE,
             host_address: ram.host_address(),
@@ -215,6 +218,10 @@ where
 /// fill, which is the `.bss` it declares in its headers. The loader writes the
 /// file's bytes and leaves the rest as the allocation left it, so these are
 /// the ranges a caller may report rather than write.
+///
+/// This is the range formula only. The copy and zero step that consumes it
+/// belongs to M10's `loader.rs`, which does not carry one on this branch, so
+/// the tests below pin the formula and not what the loader writes.
 #[cfg(test)]
 pub fn zeroing_ranges(layout: &Layout) -> Vec<Range<u64>> {
     layout

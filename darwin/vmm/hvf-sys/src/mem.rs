@@ -16,12 +16,14 @@ use crate::hv::Error;
 /// The alignment `hv_vm_map` requires of a mapping: the host page size.
 pub const HOST_PAGE_SIZE: usize = 16 * 1024;
 
-/// The host page size this build maps at.
+/// The host page size of the two arm64 products.
 ///
-/// On an Apple host this is the live page size, 16 KiB on an arm64 device and
-/// 4 KiB on an Intel Mac. Every other host only builds this crate for its
-/// lint and unit-test checks and maps nothing, so it reports the 4 KiB page
-/// size of the one guest profile.
+/// The mapping uses the fixed constant [`HOST_PAGE_SIZE`], 16 KiB, which is
+/// the page size of both arm64 products: macOS on Apple silicon and iOS. This
+/// function reports the live value instead, which is that same 16 KiB on
+/// those two products and 4 KiB on an Intel Mac. Every other host only builds
+/// this crate for its lint and unit-test checks and maps nothing, so it
+/// reports the 4 KiB page size of the one guest profile.
 pub fn host_page_size() -> Result<usize, Error> {
     #[cfg(target_vendor = "apple")]
     {
@@ -214,8 +216,10 @@ impl GuestRam {
             address: aligned,
             length,
         };
-        // SAFETY: the aligned range lies inside the mapping above, is
-        // writable, and no other live slice aliases it.
+        // SAFETY: the aligned range lies inside the mapping above and is
+        // writable. `give_one_vm_object` remaps exactly this range as a second
+        // alias and releases that alias without reading through it, so no
+        // other live slice reads or writes these bytes while `range` is held.
         let range = unsafe { slice::from_raw_parts_mut(ram.address, ram.length) };
         give_one_vm_object(range)?;
         Ok(ram)
