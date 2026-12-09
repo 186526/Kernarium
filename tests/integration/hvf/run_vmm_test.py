@@ -21,9 +21,10 @@ CTest's skip status: hv_vm_create answering HV_UNSUPPORTED (0xfae9400f) or
 HV_DENIED (0xfae94007). A build error, a missing target and an aborted run are
 failures too, because the harness never reported. A test body that finds
 hv_vm_create answering one of those codes must therefore report the code and
-leave the process with status 0 before the harness prints its verdict; a body
-that returns or panics instead prints "test result: FAILED" and is treated as
-the failure it is. On a host that is not macOS the runner skips without
+leave the process with status 0 before the harness prints its verdict. A body
+that panics prints "test result: FAILED" and is treated as the failure it is,
+while a body that simply returns is a passing test and therefore cannot report
+an unavailable host. On a host that is not macOS the runner skips without
 invoking cargo, so the Apple-only tests report skipped rather than failed where
 the SDK cannot build them at all. The target directory comes from
 CARGO_TARGET_DIR, which the CMake registration points at the build tree, so a
