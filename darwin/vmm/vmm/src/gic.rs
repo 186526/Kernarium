@@ -234,14 +234,16 @@ impl IccRegister {
         IccRegister::Sgi1rEl1,
     ];
 
-    /// The register's `op0`, `op1`, `CRn`, `CRm` and `op2` fields.
+    /// The register's `op0`, `op1`, `CRn`, `CRm` and `op2` fields, as
+    /// `arch/arm64/include/asm/sysreg.h` encodes them: `ICC_AP1R0_EL1` is
+    /// `sys_reg(3, 0, 12, 9, 0)`, and `(3, 0, 12, 12, 2)` is `ICC_HPPIR1_EL1`.
     fn fields(self) -> (u8, u8, u8, u8, u8) {
         match self {
             IccRegister::SreEl1 => (3, 0, 12, 12, 5),
             IccRegister::CtlrEl1 => (3, 0, 12, 12, 4),
             IccRegister::PmrEl1 => (3, 0, 4, 6, 0),
             IccRegister::Bpr1El1 => (3, 0, 12, 12, 3),
-            IccRegister::Ap1r0El1 => (3, 0, 12, 12, 2),
+            IccRegister::Ap1r0El1 => (3, 0, 12, 9, 0),
             IccRegister::Igrpen1El1 => (3, 0, 12, 12, 7),
             IccRegister::Iar1El1 => (3, 0, 12, 12, 0),
             IccRegister::Eoir1El1 => (3, 0, 12, 12, 1),
@@ -1026,7 +1028,7 @@ impl Gic {
                     .get(word)
                     .map_or(0, |config| (config >> shift) as u8)
             }
-            0x6000..=0x7fdf => {
+            0x6000..=0x7fe7 => {
                 let entry = (offset - IROUTER_BASE) as usize / 8;
                 if entry < PRIVATE_COUNT {
                     return 0;
@@ -1100,7 +1102,7 @@ impl Gic {
                     *config = (*config & !(0xff << shift)) | (u32::from(value) << shift);
                 }
             }
-            0x6000..=0x7fdf => {
+            0x6000..=0x7fe7 => {
                 let entry = (offset - IROUTER_BASE) as usize / 8;
                 if entry < PRIVATE_COUNT {
                     return;
@@ -1417,7 +1419,7 @@ fn scatter(width: usize, value: u64, mut store: impl FnMut(usize, u8)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fdt::{Description, MmioWindow, Node};
+    use crate::fdt::{Description, DeviceTable, MmioWindow, Node};
 
     fn userspace_v3(vcpu_count: u32) -> Gic {
         let mut gic =
@@ -1519,17 +1521,21 @@ mod tests {
         for model in [GicModel::UserspaceV3, GicModel::UserspaceV2] {
             let description = Description {
                 ram_size: 2 << 30,
-                vcpu_count: 1,
+                vcpu_count: MAX_VCPUS,
                 gic_model: model,
                 boot_arguments: String::new(),
-                devices: Vec::new(),
+                initrd: None,
+                devices: DeviceTable::default(),
             };
             let regions = description.interrupt_controller_regions();
             assert_eq!(regions[0], DISTRIBUTOR_BASE, "{model:?} distributor");
             match model {
                 GicModel::UserspaceV3 => {
                     assert_eq!(regions[2], REDISTRIBUTOR_BASE);
-                    assert_eq!(regions[3], REDISTRIBUTOR_STRIDE * 7 + 0x1_0000);
+                    assert_eq!(
+                        regions[3],
+                        REDISTRIBUTOR_STRIDE * u64::from(description.vcpu_count)
+                    );
                 }
                 _ => assert_eq!(regions[2], CPU_INTERFACE_BASE),
             }
@@ -1566,6 +1572,96 @@ mod tests {
                 .unwrap_or_else(|| panic!("{register:?} decodes"));
             assert_eq!(trap.register, register);
         }
+    }
+
+    /// The `ISS` a trapped access to `op0:op1:CRn:CRm:op2` carries, built
+    /// here from the architecture's field layout rather than from the model.
+    fn encoded(op0: u8, op1: u8, crn: u8, crm: u8, op2: u8) -> u64 {
+        (u64::from(op0) << 20)
+            | (u64::from(op2) << 17)
+            | (u64::from(op1) << 14)
+            | (u64::from(crn) << 10)
+            | (u64::from(crm) << 1)
+    }
+
+    /// One row of the architectural encoding table: the register, and the
+    /// `op0`, `op1`, `CRn`, `CRm` and `op2` `sysreg.h` encodes it with.
+    struct ArchitecturalEncoding {
+        register: IccRegister,
+        fields: (u8, u8, u8, u8, u8),
+    }
+
+    #[test]
+    fn every_trapped_register_holds_its_architectural_encoding() {
+        // `arch/arm64/include/asm/sysreg.h` defines `SYS_ICC_AP1Rn_EL1(n)` as
+        // `sys_reg(3, 0, 12, 9, n)`, so `ICC_AP1R0_EL1` is `(3, 0, 12, 9, 0)`
+        // and `(3, 0, 12, 12, 2)` is `ICC_HPPIR1_EL1`. Each row restates one
+        // line of that header, so a register named against the wrong line
+        // fails here rather than passing a round trip through its own field.
+        let architectural = [
+            ArchitecturalEncoding {
+                register: IccRegister::SreEl1,
+                fields: (3, 0, 12, 12, 5),
+            },
+            ArchitecturalEncoding {
+                register: IccRegister::CtlrEl1,
+                fields: (3, 0, 12, 12, 4),
+            },
+            ArchitecturalEncoding {
+                register: IccRegister::PmrEl1,
+                fields: (3, 0, 4, 6, 0),
+            },
+            ArchitecturalEncoding {
+                register: IccRegister::Bpr1El1,
+                fields: (3, 0, 12, 12, 3),
+            },
+            ArchitecturalEncoding {
+                register: IccRegister::Ap1r0El1,
+                fields: (3, 0, 12, 9, 0),
+            },
+            ArchitecturalEncoding {
+                register: IccRegister::Igrpen1El1,
+                fields: (3, 0, 12, 12, 7),
+            },
+            ArchitecturalEncoding {
+                register: IccRegister::Iar1El1,
+                fields: (3, 0, 12, 12, 0),
+            },
+            ArchitecturalEncoding {
+                register: IccRegister::Eoir1El1,
+                fields: (3, 0, 12, 12, 1),
+            },
+            ArchitecturalEncoding {
+                register: IccRegister::DirEl1,
+                fields: (3, 0, 12, 11, 1),
+            },
+            ArchitecturalEncoding {
+                register: IccRegister::RprEl1,
+                fields: (3, 0, 12, 11, 3),
+            },
+            ArchitecturalEncoding {
+                register: IccRegister::Sgi1rEl1,
+                fields: (3, 0, 12, 11, 5),
+            },
+        ];
+        for row in architectural {
+            let register = row.register;
+            let fields = row.fields;
+            assert_eq!(register.fields(), fields, "{register:?}'s encoding");
+            let (op0, op1, crn, crm, op2) = fields;
+            let trap = SystemRegisterTrap::decode(
+                (EC_SYSTEMREGISTERTRAP << 26) | encoded(op0, op1, crn, crm, op2),
+            )
+            .unwrap_or_else(|| panic!("{register:?}'s architectural syndrome decodes"));
+            assert_eq!(trap.register, register);
+        }
+        // `ICC_HPPIR1_EL1` is not in the trap set, so its syndrome names no
+        // CPU interface register. A model that answered it would serve a
+        // guest read from `ICC_AP1R0_EL1`'s field.
+        assert!(
+            SystemRegisterTrap::decode((EC_SYSTEMREGISTERTRAP << 26) | encoded(3, 0, 12, 12, 2))
+                .is_none()
+        );
     }
 
     #[test]
@@ -1624,6 +1720,32 @@ mod tests {
         );
         write_system(&mut gic, 0, IccRegister::Eoir1El1, 48);
         assert_eq!(read_system(&mut gic, 0, IccRegister::Iar1El1), 49);
+    }
+
+    #[test]
+    fn the_ap1r0_write_the_kernel_issues_is_served() {
+        // `gic_get_pribits()` reads 5 bits from a zero `ICC_CTLR_EL1`, so
+        // `gic_cpu_sys_reg_init` writes `ICC_AP1R0_EL1` on every CPU. The
+        // syndrome is built from the architectural encoding, not the model's,
+        // so a register named against another line falls through here.
+        let syndrome = (EC_SYSTEMREGISTERTRAP << 26) | encoded(3, 0, 12, 9, 0);
+        let trap = SystemRegisterTrap::decode(syndrome).expect("an AP1R0 write");
+        assert_eq!(trap.register, IccRegister::Ap1r0El1);
+        assert!(!trap.is_read);
+
+        let mut gic = userspace_v3(1);
+        write_system(&mut gic, 0, trap.register, 0xffff_ffff);
+        assert_eq!(
+            read_system(&mut gic, 0, IccRegister::Ap1r0El1),
+            u64::from(u32::MAX),
+            "the write reached the register the guest named"
+        );
+        // A guest read of `ICC_HPPIR1_EL1` is not in the trap set, so it is
+        // never answered from the AP1R0 field.
+        assert!(
+            SystemRegisterTrap::decode((EC_SYSTEMREGISTERTRAP << 26) | encoded(3, 0, 12, 12, 2))
+                .is_none()
+        );
     }
 
     #[test]
@@ -1919,10 +2041,12 @@ mod tests {
             vcpu_count: 1,
             gic_model: GicModel::UserspaceV3,
             boot_arguments: String::new(),
-            devices: vec![tree_device("block", 0x0a00_0000, 48)],
+            initrd: None,
+            devices: DeviceTable::new(vec![tree_device("block", 0x0a00_0000, 48)])
+                .expect("one device"),
         };
         let mut gic = userspace_v3(1);
-        for node in &description.devices {
+        for node in description.devices.nodes() {
             // The tree writes `interrupts = <0 INTID-32 4>`, so the cell is the
             // SPI index, and the model's `SpiLine` holds the raw INTID.
             let spi_index = node.window.interrupt - FIRST_SPI;
