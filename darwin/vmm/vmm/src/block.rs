@@ -1932,4 +1932,135 @@ mod tests {
         assert_eq!(completion.served[0].status, STATUS_OK);
         assert_eq!(used_entries(&memory), [(0, 1)]);
     }
+
+    /// A GET_ID completion writes the image's serial number into a
+    /// device-writable buffer and counts the header plus the name.
+    #[test]
+    fn a_get_id_request_writes_the_serial_number_and_completes() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("serial.img");
+        std::fs::write(&path, [0_u8; 4096]).expect("the image");
+        let mut device = BlockDevice::new(one_image(&path, true)).expect("the device opens");
+        let serial = b"serial.img";
+
+        let memory = guest_memory();
+        let (data_at, status_at) = publish_request(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::GetId,
+                sector: 0,
+            },
+            u32::try_from(serial.len()).expect("the name fits"),
+            true,
+        );
+        write_guest(&memory, data_at, &[0xff_u8; 16]);
+        let served = serve_once(&mut device, &memory);
+        assert_eq!(served.status, STATUS_OK);
+        assert_eq!(
+            &read_guest(&memory, data_at, serial.len()),
+            serial,
+            "the serial number lands in the guest's buffer"
+        );
+        assert_eq!(
+            used_entries(&memory),
+            [(0, u32::try_from(serial.len() + 1).expect("the entry fits"))],
+            "the completion counts the header and the name"
+        );
+        assert_eq!(read_guest(&memory, status_at, 1), [STATUS_OK]);
+    }
+
+    /// GET_ID writes the guest's buffer, so a chain that posts it as
+    /// device-readable is refused and its bytes stay where they were.
+    #[test]
+    fn a_get_id_into_a_device_readable_buffer_is_refused() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("serial.img");
+        std::fs::write(&path, [0_u8; 4096]).expect("the image");
+        let mut device = BlockDevice::new(one_image(&path, true)).expect("the device opens");
+
+        let memory = guest_memory();
+        let (data_at, status_at) = publish_request(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::GetId,
+                sector: 0,
+            },
+            16,
+            false,
+        );
+        write_guest(&memory, data_at, &[0xff_u8; 16]);
+        let served = serve_once(&mut device, &memory);
+        assert_eq!(served.status, STATUS_IO_ERROR);
+        assert_eq!(
+            read_guest(&memory, data_at, 16),
+            [0xff_u8; 16],
+            "the device-readable buffer keeps its bytes"
+        );
+        assert_eq!(read_guest(&memory, status_at, 1), [STATUS_IO_ERROR]);
+    }
+
+    #[test]
+    fn a_job_whose_available_ring_faults_leaves_the_available_index_where_it_began() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("available-fault.img");
+        std::fs::write(&path, [0_u8; 4096]).expect("the image");
+        let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
+        device.start_queue(layout()).expect("the worker starts");
+        let queue = device.queue().expect("the queue");
+
+        // Guest memory that ends inside the available ring, so slot 0 is
+        // readable and slot 1 is not. Its index claims two chains, so the
+        // fault ends the job after the first one was already served.
+        let memory = GuestMemoryMmap::from_ranges(&[
+            (GuestAddress(0), 0x2_0006),
+            (GuestAddress(0x10_0000), 0x1000),
+        ])
+        .expect("guest memory");
+        place_chain(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Flush,
+                sector: 0,
+            },
+            0,
+            false,
+            0,
+            0x10_0000,
+            status_of(0x10_0000),
+        );
+        write_guest(&memory, layout().driver + 2, &2_u16.to_le_bytes());
+        write_guest(&memory, layout().driver + 4, &0_u16.to_le_bytes());
+        queue.kick(memory.clone()).expect("the readiness is queued");
+        let failed = queue
+            .wait_for(1, Duration::from_secs(10))
+            .expect("the worker reports")
+            .remove(0);
+        assert!(failed.served.is_empty(), "the job ends on a ring fault");
+        assert_eq!(queue.flush_count(), 0, "no used entry was published");
+
+        // The same readiness on memory that can hold the whole ring: the chain
+        // runs, which only happens when `last` never advanced past it.
+        let memory = guest_memory();
+        place_chain(
+            &memory,
+            RequestHeader {
+                request_type: RequestType::Flush,
+                sector: 0,
+            },
+            0,
+            false,
+            0,
+            0x10_0000,
+            status_of(0x10_0000),
+        );
+        publish_heads(&memory, &[0]);
+        queue.kick(memory.clone()).expect("the readiness is queued");
+        let completion = queue
+            .wait_for(1, Duration::from_secs(10))
+            .expect("the worker reports")
+            .remove(0);
+        assert_eq!(completion.served.len(), 1);
+        assert_eq!(completion.served[0].status, STATUS_OK);
+        assert_eq!(used_entries(&memory), [(0, 1)]);
+    }
 }
