@@ -126,8 +126,14 @@ arrives with it. Until they land, a `check-hvf` boot test cannot pass.
       asks `hv_gic_create` at startup rather than testing an SDK version.
       `GicModel::KernelV3` exists, but no caller outside `hvf-sys` asks the
       host for a configuration, which is what this item adds.
+      The item also lands the run loop: `Machine::run` runs each vCPU's exits
+      to the end the guest asked for, and `darwin/vmm/vmm/tests/run_loop.rs`
+      registers as the `vmm-run-loop` check in
+      `tests/integration/hvf/CMakeLists.txt` and `run_vmm_test.py`'s
+      `CHECKS`.
       Verify: the `check-hvf` test `vmm-gic-injection` on a host whose
-      `hv_gic_create` answers success.
+      `hv_gic_create` answers success, and the `check-hvf` test
+      `vmm-run-loop` this item registers.
 
 - [ ] E7. `vmm/src/machine.rs` creates each vCPU thread with
       `pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INTERACTIVE,
@@ -260,9 +266,9 @@ in the machine's `virtio,mmio` windows.
       The transmit side recycles completions in a batch as well, in the
       shape `VhostUserServer` already uses: each completion appends its
       used-ring entry the way `completeRequest` does
-      (`vhost_user_server.cpp:1397-1409`), and one notification per batch
+      (`vhost_user_server.cpp:1459-1478`), and one notification per batch
       follows the `notifyQueue`-once-per-`processQueue` pattern
-      (`:2446-2453`), so a batch of transmits costs one guest notification
+      (`:2530-2531`), so a batch of transmits costs one guest notification
       rather than one each. `net.rs` repeats that shape on its own exit
       path; it does not run inside the C++ server.
       Verify: a machine that carries a net window routes one readiness into
@@ -342,7 +348,7 @@ they describe.
 
 - [ ] J1. The front end already passes a notification descriptor it created
       for each queue in `SET_VRING_KICK` and `SET_VRING_CALL`
-      (`vmm/src/vhost_user/frontend.rs:861-884`), and the tests
+      (`vmm/src/vhost_user/frontend.rs:857-879`), and the tests
       `vmm-vhost-user-kick` and `vmm-vhost-user-call` exist. What is missing
       is the `hvf-sys` side and the thread that drains it:
       `hvf-sys/src/event.rs:59-79` answers `Unsupported{"kqueue"}` and
@@ -353,15 +359,16 @@ they describe.
       `eventfd(2)`, and a socketpair is what `VhostUserServer` can read and
       write the same way.
       `VhostUserServer::configureKick`
-      (`darwin/device/vhost_user/vhost_user_server.cpp:864-889`) stores that
-      descriptor, `:3034` puts it in the poll set, and `:891-920` drains it
-      by looping `read` until `EAGAIN`, so a burst on a socketpair coalesces
-      into one `processQueue` instead of one per datagram. Without the
-      descriptor the server sets `queue.polling` and `mainPollTimeout`
-      (`:1107-1115`) returns 1 ms, so the VMM pays a round trip per kick and
-      the device wakes a thousand times a second while idle.
+      (`darwin/device/vhost_user/vhost_user_server.cpp:873-898`) stores that
+      descriptor, `:3180` puts it in the poll set, and `drainKick`
+      (`:900-929`) drains it by looping `read` until `EAGAIN`, so a burst on
+      a socketpair coalesces into one `processQueue` instead of one per
+      datagram. Without the descriptor the server sets `queue.polling` and
+      `mainPollTimeout` (`:1181-1189`) returns 1 ms, so the VMM pays a round
+      trip per kick and the device wakes a thousand times a second while
+      idle.
       `SET_VRING_CALL` is the same choice for the used-ring notification: a
-      descriptor at `:2844-2869` makes `signalQueue` (`:1006-1055`) write
+      descriptor at `:2990-3016` makes `signalQueue` (`:1080-1129`) write
       eight bytes, and the no-descriptor form sets `callPolling` and returns
       without notifying. Both descriptors are `O_NONBLOCK` on the VMM side,
       and a write that answers `EAGAIN` is dropped rather than retried: the
