@@ -7,12 +7,16 @@
 //! call the selected backend does not carry answers
 //! [`Error::Unsupported`], which is the value `HV_UNSUPPORTED` carries.
 //!
-//! The `hv_gic_*` calls are macOS 15.0 API and are absent from the decompiled
-//! iOS library, so they are resolved through `dlsym` instead of declared
-//! `extern "C"`. A declaration would become a link-time requirement on the
-//! iOS target and would make `dyld` refuse to load the binary on a macOS host
-//! older than 15.0, before any probe could run. Each resolved address is kept
-//! in a [`OnceLock`], so a host that answers null once is asked once.
+//! Two kinds of call are absent from one library or the other, so neither is
+//! declared `extern "C"`: a declaration is a link-time requirement on every
+//! target that builds the crate. The `hv_gic_*` calls are macOS 15.0 API that
+//! the decompiled iOS library does not carry, and `hv_vm_destroy` and
+//! `hv_vm_get_max_vcpu_count` are the reverse, because the pinned decompiled
+//! library defines neither. Both kinds are resolved through `dlsym` instead: a
+//! declaration would keep the iOS slice from linking, and would make `dyld`
+//! refuse to load the binary on a macOS host older than 15.0, before any probe
+//! could run. Each resolved address is kept in a [`OnceLock`], so a host that
+//! answers null once is asked once.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
@@ -335,11 +339,12 @@ pub struct GuestRamRegion {
 
 #[cfg(not(hvf_backend = "stub"))]
 mod ffi {
-    //! The C declarations, one per call the backend carries.
+    //! The C declarations, one per call both libraries carry.
     //!
-    //! `hv_gic_*` is deliberately absent: it is macOS 15.0 API, so a
-    //! declaration here would be a link-time requirement on a host that does
-    //! not carry it.
+    //! `hv_gic_*`, `hv_vm_destroy` and `hv_vm_get_max_vcpu_count` are
+    //! deliberately absent and resolved through `dlsym` instead: a
+    //! declaration here would be a link-time requirement on a host or a
+    //! library that does not carry it.
 
     use std::ffi::{c_char, c_void};
 
@@ -352,7 +357,6 @@ mod ffi {
 
     unsafe extern "C" {
         pub fn hv_vm_create(config: *mut c_void) -> HvReturn;
-        pub fn hv_vm_destroy() -> HvReturn;
         pub fn hv_vm_map(
             address: *mut c_void,
             ipa: HvIpa,
@@ -360,7 +364,6 @@ mod ffi {
             flags: HvMemoryFlags,
         ) -> HvReturn;
         pub fn hv_vm_unmap(ipa: HvIpa, size: usize) -> HvReturn;
-        pub fn hv_vm_get_max_vcpu_count(count: *mut u32) -> HvReturn;
 
         pub fn hv_vcpu_create(
             vcpu: *mut HvVcpu,
@@ -399,6 +402,59 @@ pub type GicConfigCreate = unsafe extern "C" fn() -> *mut c_void;
 pub type GicConfigSetBase = unsafe extern "C" fn(*mut c_void, u64) -> u64;
 /// One resolved `hv_gic_set_spi` call.
 pub type GicSetSpi = unsafe extern "C" fn(u32, bool) -> u64;
+/// One resolved `hv_vm_destroy` call.
+pub type VmDestroy = unsafe extern "C" fn() -> u64;
+/// One resolved `hv_vm_get_max_vcpu_count` call.
+pub type VmGetMaxVcpuCount = unsafe extern "C" fn(*mut u32) -> u64;
+
+/// Resolves one symbol from the image that already loaded it.
+#[cfg(not(hvf_backend = "stub"))]
+fn resolve_symbol(name: &CStr) -> *mut c_void {
+    // SAFETY: the name is NUL-terminated, and `RTLD_DEFAULT` searches every
+    // image already loaded.
+    unsafe { ffi::dlsym(ffi::RTLD_DEFAULT, name.as_ptr()) }
+}
+
+/// The call a name resolved to, or `None` when this library does not carry
+/// it.
+#[cfg(any(not(hvf_backend = "stub"), test))]
+fn resolve_call<T: Copy>(resolve: impl Fn(&CStr) -> *mut c_void, name: &'static CStr) -> Option<T> {
+    let address = resolve(name);
+    if address.is_null() {
+        return None;
+    }
+    // SAFETY: a function pointer has the size of a data pointer on every
+    // target this crate builds for, and `T` is the signature the symbol
+    // declares.
+    Some(unsafe { std::mem::transmute_copy(&address) })
+}
+
+/// One call that only some libraries carry, resolved once per process.
+///
+/// The cache keeps a null answer, so a library that does not carry the call is
+/// asked once and every later caller reads [`Error::Unsupported`] without
+/// reaching `dlsym`. The resolver is a parameter so a build without the
+/// library still exercises the null answer and the cache.
+#[cfg(any(not(hvf_backend = "stub"), test))]
+fn cached_call<'cache, T: Copy>(
+    cache: &'cache OnceLock<Option<T>>,
+    resolve: impl Fn(&CStr) -> *mut c_void,
+    name: &'static CStr,
+    call: &'static str,
+) -> Result<&'cache T, Error> {
+    match cache.get_or_init(|| resolve_call(resolve, name)) {
+        Some(resolved) => Ok(resolved),
+        None => Err(Error::Unsupported { call }),
+    }
+}
+
+/// The process-wide answer for `hv_vm_destroy`.
+#[cfg(not(hvf_backend = "stub"))]
+static VM_DESTROY: OnceLock<Option<VmDestroy>> = OnceLock::new();
+
+/// The process-wide answer for `hv_vm_get_max_vcpu_count`.
+#[cfg(not(hvf_backend = "stub"))]
+static MAX_VCPU_COUNT: OnceLock<Option<VmGetMaxVcpuCount>> = OnceLock::new();
 
 use std::marker::PhantomData;
 
@@ -496,11 +552,7 @@ impl GicCalls {
     /// controller path, so the first null answer is cached and reported as
     /// [`Error::Unsupported`] for every later caller.
     fn get() -> Result<&'static GicCalls, Error> {
-        cached_gic_calls(&GIC_CALLS, |name| {
-            // SAFETY: the name is NUL-terminated, and `RTLD_DEFAULT` searches
-            // every image already loaded.
-            unsafe { ffi::dlsym(ffi::RTLD_DEFAULT, name.as_ptr()) }
-        })
+        cached_gic_calls(&GIC_CALLS, resolve_symbol)
     }
 }
 
@@ -531,40 +583,15 @@ fn cached_gic_calls(
 /// so a host that carries only some of them is asked no further.
 #[cfg(any(not(hvf_backend = "stub"), test))]
 fn resolve_all_gic_calls(resolve: impl Fn(&CStr) -> *mut c_void) -> Option<GicCalls> {
-    /// Answers the address the resolver gave, or `None` when it is null.
-    fn present(address: *mut c_void) -> Option<*mut c_void> {
-        (!address.is_null()).then_some(address)
-    }
-
-    /// Reinterprets a resolved symbol as the call it names.
-    ///
-    /// # Safety
-    ///
-    /// `address` must be the address of a function with the signature `T`
-    /// names, which is what the symbol's own declaration guarantees.
-    unsafe fn cast<T: Copy>(address: *mut c_void) -> T {
-        // SAFETY: a function pointer has the size of a data pointer on every
-        // target this crate builds for, and the caller guarantees that the
-        // address is that function.
-        unsafe { std::mem::transmute_copy(&address) }
-    }
-
-    let create = present(resolve(c"hv_gic_create"))?;
-    let config_create = present(resolve(c"hv_gic_config_create"))?;
-    let set_distributor_base = present(resolve(c"hv_gic_config_set_distributor_base"))?;
-    let set_redistributor_base = present(resolve(c"hv_gic_config_set_redistributor_base"))?;
-    let set_spi = present(resolve(c"hv_gic_set_spi"))?;
     Some(GicCalls {
-        // SAFETY: each name is the C call the target type declares.
-        config_create: unsafe { cast(config_create) },
-        // SAFETY: as above.
-        config_set_distributor_base: unsafe { cast(set_distributor_base) },
-        // SAFETY: as above.
-        config_set_redistributor_base: unsafe { cast(set_redistributor_base) },
-        // SAFETY: as above.
-        create: unsafe { cast(create) },
-        // SAFETY: as above.
-        set_spi: unsafe { cast(set_spi) },
+        create: resolve_call(&resolve, c"hv_gic_create")?,
+        config_create: resolve_call(&resolve, c"hv_gic_config_create")?,
+        config_set_distributor_base: resolve_call(&resolve, c"hv_gic_config_set_distributor_base")?,
+        config_set_redistributor_base: resolve_call(
+            &resolve,
+            c"hv_gic_config_set_redistributor_base",
+        )?,
+        set_spi: resolve_call(&resolve, c"hv_gic_set_spi")?,
     })
 }
 
@@ -709,10 +736,16 @@ impl Vm {
     pub fn max_vcpu_count() -> Result<u32, Error> {
         #[cfg(not(hvf_backend = "stub"))]
         {
+            let call = cached_call(
+                &MAX_VCPU_COUNT,
+                resolve_symbol,
+                c"hv_vm_get_max_vcpu_count",
+                "hv_vm_get_max_vcpu_count",
+            )?;
             let mut count = 0;
             // SAFETY: the callee writes one `u32` through the pointer, which
             // is a live local for the call.
-            let code = unsafe { ffi::hv_vm_get_max_vcpu_count(&mut count) };
+            let code = unsafe { call(&mut count) };
             check("hv_vm_get_max_vcpu_count", code)?;
             Ok(count)
         }
@@ -755,8 +788,17 @@ impl Drop for Vm {
     fn drop(&mut self) {
         #[cfg(not(hvf_backend = "stub"))]
         {
-            // SAFETY: the process holds one VM, and this value owns it.
-            check("hv_vm_destroy", unsafe { ffi::hv_vm_destroy() }).ok();
+            // A library that does not carry the call has already been asked
+            // once, and nothing more can be done for the VM it leaves behind.
+            if let Ok(destroy) = cached_call(
+                &VM_DESTROY,
+                resolve_symbol,
+                c"hv_vm_destroy",
+                "hv_vm_destroy",
+            ) {
+                // SAFETY: the process holds one VM, and this value owns it.
+                check("hv_vm_destroy", unsafe { destroy() }).ok();
+            }
         }
     }
 }
@@ -1172,6 +1214,71 @@ mod tests {
         });
         assert!(second.is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// A call that only some libraries carry answers [`Error::Unsupported`]
+    /// when the resolver finds nothing, and the null answer is cached: the
+    /// resolver is asked once, not once per caller.
+    #[test]
+    fn an_absent_vm_call_is_cached_as_unsupported() {
+        let cache = OnceLock::new();
+        let asked = AtomicUsize::new(0);
+        let first: Result<&VmDestroy, Error> = cached_call(
+            &cache,
+            |_| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                std::ptr::null_mut()
+            },
+            c"hv_vm_destroy",
+            "hv_vm_destroy",
+        );
+        assert!(matches!(
+            first,
+            Err(Error::Unsupported {
+                call: "hv_vm_destroy"
+            })
+        ));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        let second: Result<&VmDestroy, Error> = cached_call(
+            &cache,
+            |_| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                std::ptr::null_mut()
+            },
+            c"hv_vm_destroy",
+            "hv_vm_destroy",
+        );
+        assert!(second.is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// A call the library does carry runs through the cache, which is what
+    /// keeps [`Drop for Vm`] effective on a host that destroys the VM.
+    #[test]
+    fn a_present_vm_call_runs_through_the_cache() {
+        static DESTROYED: AtomicUsize = AtomicUsize::new(0);
+
+        unsafe extern "C" fn answer_destroy() -> u64 {
+            DESTROYED.fetch_add(1, Ordering::SeqCst);
+            HV_SUCCESS
+        }
+
+        let cache = OnceLock::new();
+        let destroy: &VmDestroy = cached_call(
+            &cache,
+            |name| match name.to_bytes() {
+                b"hv_vm_destroy" => answer_destroy as *mut c_void,
+                _ => std::ptr::null_mut(),
+            },
+            c"hv_vm_destroy",
+            "hv_vm_destroy",
+        )
+        .expect("the symbol resolved");
+        // SAFETY: the resolver answered the function above, whose signature
+        // `VmDestroy` declares, and no argument crosses the call.
+        assert_eq!(unsafe { destroy() }, HV_SUCCESS);
+        assert_eq!(DESTROYED.load(Ordering::SeqCst), 1);
     }
 
     /// A resolved symbol is called through the cache, and a later caller gets

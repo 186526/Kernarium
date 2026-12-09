@@ -144,8 +144,25 @@ if [ "$triple" = aarch64-apple-ios ]; then
 	# turn into a silent exit; the empty answer is the case below reports.
 	hypervisor_library=$(find "$hypervisor_source" -name libHypervisor.a -type f -print 2>/dev/null |
 		head -n 1 || true)
-	[ -n "$hypervisor_library" ] ||
-		fail "$hypervisor_source holds no libHypervisor.a; run dependencies/prepare.sh --product hvf-vmm to materialize the checkout, then build the archive in the checkout with 'xcrun -sdk iphoneos clang -c -fmodules -Os -g -target arm64-apple-ios14 -DUSE_EXTERNAL_HV_TRAP -DOLDSTRUCT_IOS141 -Ifixed_hv_headers hv.m userclient_hv_trap.m' and 'xcrun libtool -static -o libHypervisor.a hv.o userclient_hv_trap.o'"
+	if [ -z "$hypervisor_library" ]; then
+		{
+			printf '%s\n' \
+				"darwin/vmm/build.sh: $hypervisor_source holds no libHypervisor.a" \
+				"Run dependencies/prepare.sh --product hvf-vmm to materialize the checkout," \
+				"then build the archive in it on an Apple host, from its own directory." \
+				"Its ios_build_lib.sh produces a shared Hypervisor, so the static" \
+				"archive is one extra step:" \
+				"  1. ./make_fixed_headers.sh  (needs the macOS SDK; it rewrites the" \
+				"     Hypervisor.framework headers into fixed_hv_headers/Hypervisor/)" \
+				"  2. xcrun -sdk iphoneos clang -c -fmodules -Os -g -target arm64-apple-ios14 \\" \
+				"       -DUSE_EXTERNAL_HV_TRAP -Ifixed_hv_headers \\" \
+				"       -Ifixed_hv_headers/Hypervisor hv.c userclient_hv_trap.m" \
+				"  3. xcrun libtool -static -o libHypervisor.a hv.o userclient_hv_trap.o" \
+				"The emulator's final link then needs -framework IOKit, because" \
+				"userclient_hv_trap.m calls IOConnectTrap6."
+		} >&2
+		exit 1
+	fi
 	HVF_SYS_IOS_LIBRARY_DIR=$(dirname -- "$hypervisor_library")
 	export HVF_SYS_IOS_LIBRARY_DIR
 fi
