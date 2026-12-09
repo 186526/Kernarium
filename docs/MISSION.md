@@ -59,9 +59,11 @@ Four pieces are still missing:
 - **The in-kernel GIC.** `GicModel::KernelV3` exists, but nothing outside the
   bindings asks the host for a GIC configuration, so `hv_gic_create` is never
   called.
-- **The block and network request service.** `block.rs` answers
-  `Error::Unsupported("BlockDevice::serve")` and `net.rs` has no queue
-  service, so neither virtio device serves a guest request.
+- **The block and network wiring.** `block.rs` and `net.rs` implement and
+  test their queue service, but nothing builds a device from
+  `MachineConfig.block_images`, routes a queue notification into either
+  queue, or places the devices in the machine's `virtio,mmio` windows, so
+  neither reaches a guest request yet.
 - **The listening launcher.** Nothing starts the one listening socket per
   device that the C++ transport accepts.
 

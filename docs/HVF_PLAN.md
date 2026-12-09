@@ -18,9 +18,11 @@ everything else has landed:
 - The other items are independent. Each names the file it changes and its own
   `Verify:` command, and none of them waits for another to land first.
 
-The tests an item verifies already exist under `tests/integration/hvf/`,
-except H1's `vmm-block-async` target, which its item adds, and E4's run loop,
-which lands with the `vmm-run-loop` test.
+The tests and `check-hvf` names an item verifies already exist, except
+three: E4 registers `vmm-run-loop` in `tests/integration/hvf/CMakeLists.txt`
+and `run_vmm_test.py`'s `CHECKS`, H3 adds a tooling test that starts the
+launcher against a fake VMM, and J1 adds the `EventQueue` unit test that
+waits on two descriptors.
 
 ## A. Build integration and layer ownership
 
@@ -98,7 +100,8 @@ this group listed, `build.rs:24-33` selects the macOS, iOS device or simulator
 backend from `CARGO_CFG_TARGET_OS` and `CARGO_CFG_TARGET_ABI`, and `hv.rs`
 resolves each `hv_gic_*` call through `dlsym` into a `OnceLock`.
 `hvf-sys/src/hv.rs` maps `HV_UNSUPPORTED` and `HV_DENIED` to distinct error
-values in one match arm of `Error::from_return_code`.
+values in two arms of the one `match` in `Error::from_return_code`
+(`:111-117`).
 
 ## E. Virtual machine core
 
@@ -178,19 +181,23 @@ grows each ring extent by one `u16` only when the feature is negotiated
 
 Neither device is on the vhost-user seam. A standard arm64 kernel binds
 virtio-blk and virtio-net, so both are front ends inside the VMM. Both files
-exist with their seams in place — `block.rs` holds the image list and the
-feature bits, `net.rs` holds `open`, `config`, `features`, `irq_fd`,
-`drain` and `transmit` — and neither serves a request yet: `block.rs:150-156`
-answers `Error::Unsupported("BlockDevice::serve")`.
+implement and test their queue service — `block.rs` serves a readiness through
+`serve_job` (`:515`) from the worker `start_queue` (`:941`) starts, and
+`net.rs` drains and transmits a batch in `drain` (`:211`) and
+`transmit_batch` (`:264`) — and neither reaches a guest yet: nothing
+constructs a `BlockDevice` from `MachineConfig.block_images`
+(`machine.rs:46`), nothing constructs a `NetDevice` at all, no exit path
+routes a queue notification into either queue, and nothing places the devices
+in the machine's `virtio,mmio` windows.
 
 - [ ] H1. `vmm/src/block.rs` serves one read-only raw image and one writable
       raw image over virtio-blk, with the flush and read-only feature bits the
       kernel asks for, and no GPT or partition parsing: the guest reads its
       own partition table.
-      The `vmm-block-async` name is already registered in
-      `tests/integration/hvf/CMakeLists.txt` and `CMakePresets.json:503`;
-      this item adds the `block_net` cargo target it runs, so that entry fails
-      on a Mac host until the item lands.
+      The `vmm-block-async` name is registered in
+      `tests/integration/hvf/CMakeLists.txt`, `run_vmm_test.py`'s `CHECKS`
+      and `CMakePresets.json:503`, and runs the existing `block_net` target
+      (`darwin/vmm/vmm/tests/block_net.rs`).
       A request's I/O and its `fsync` run on a worker thread the queue owns,
       and the vCPU thread returns from the exit that queued the request
       without waiting for either, because a flush that blocks the run loop
@@ -214,12 +221,15 @@ answers `Error::Unsupported("BlockDevice::serve")`.
       `F_NOCACHE` is a vnode flag, so `fcntl(fd, F_GETFL)` does not read it
       back; the wrapper records every `fcntl` it issues so the test can
       assert the call.
-      Verify: `cargo test -p vmm` completes a read and a write request through
-      a used ring the test fills, asserts both through `ReadVolatile` and
-      `WriteVolatile` accessors, and asserts the recorded call set on each
-      descriptor begins with `F_NOCACHE` with value 1; the `check-hvf` test
-      `vmm-block-async` asserts the vCPU thread leaves the exit before the
-      worker's `fsync` returns.
+      The device is not reachable from a guest until the machine builds it
+      from `MachineConfig.block_images` and maps its window, which is this
+      item's work; the queue service above it exists and is tested.
+      Verify: a machine built from a `MachineConfig` that names two images
+      exposes one block window, and a test places a read and a write behind it
+      and reads the results back through `VolatileSlice`; the recorded call
+      set on each descriptor begins with `F_NOCACHE` with value 1, and the
+      `check-hvf` test `vmm-block-async` asserts the vCPU thread leaves the
+      exit before the worker's `fsync` returns.
 
 - [ ] H2. `vmm/src/net.rs` serves virtio-net and calls the four C entry points
       `darwin/device/network/device.cpp:19-56` exports
@@ -229,9 +239,10 @@ answers `Error::Unsupported("BlockDevice::serve")`.
       stack. The wrappers are where the `unsafe` lives, so `vmm` keeps
       `#![forbid(unsafe_code)]`, and `vmm -> net-sys` is the only edge into
       the device layer, which is what keeps `vmm` out of a cycle with
-      `vmm-ffi`. `NetDevice` already holds the descriptors and the four calls
-      through `open`, `irq_fd`, `drain` and `transmit`; the queue service
-      described here is what it lacks.
+      `vmm-ffi`. `NetDevice` holds the descriptors and the four calls through
+      `open`, `irq_fd`, `drain` and `transmit_batch`; what it lacks is the
+      machine-side construction and the exit path that routes a queue
+      readiness into `drain` and `transmit_batch`.
       One readiness of `darwin_uml_net_irq_fd` drains the provider: the loop
       calls `darwin_uml_net_read` until it answers zero, fills every
       available descriptor the guest posted, and injects one interrupt for
@@ -253,10 +264,12 @@ answers `Error::Unsupported("BlockDevice::serve")`.
       (`:2446-2453`), so a batch of transmits costs one guest notification
       rather than one each. `net.rs` repeats that shape on its own exit
       path; it does not run inside the C++ server.
-      Verify: `cargo test -p vmm` with stubbed entry points observes a
-      transmit reaching `darwin_uml_net_write`, observes a receive interrupt
-      injected once for several packets drained in one readiness, and
-      observes the used ring published once for a batch of transmits.
+      Verify: a machine that carries a net window routes one readiness into
+      `drain` and one completion into `transmit_batch`, and `cargo test -p vmm`
+      with stubbed entry points observes a transmit reaching
+      `darwin_uml_net_write`, observes a receive interrupt injected once for
+      several packets drained in one readiness, and observes the used ring
+      published once for a batch of transmits.
 
 - [ ] H3. The launcher starts one listening socket per device, passes each
       path to the VMM, and stops the VMM before it closes a socket. The
