@@ -58,3 +58,17 @@ uml_add_unit_test(NAME vhost-user-request-gate-quiet
     COMMAND uml_vhost_user_request_gate_quiet_tests
     TIMEOUT 120
     LABELS vhost-user)
+
+# The listener a front end reaches through a filesystem socket: every accepted
+# connection is served by a server built from a device the transport creates
+# for that connection.
+add_executable(uml_vhost_user_listening_transport_tests listening_transport_tests.cpp)
+target_include_directories(uml_vhost_user_listening_transport_tests BEFORE PRIVATE
+    ${PROJECT_SOURCE_DIR}/tests/unit/gpu
+    ${PROJECT_SOURCE_DIR}/darwin/device/gpu)
+target_link_libraries(uml_vhost_user_listening_transport_tests PRIVATE
+    UML::VhostUserListeningTransport)
+uml_add_unit_test(NAME vhost-user-listening-transport
+    COMMAND uml_vhost_user_listening_transport_tests
+    TIMEOUT 120
+    LABELS vhost-user)

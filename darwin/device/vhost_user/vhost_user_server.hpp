@@ -18,6 +18,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -53,10 +54,16 @@ public:
     VhostUserServer(const VhostUserServer&) = delete;
     VhostUserServer& operator=(const VhostUserServer&) = delete;
 
+    /* Serves one accepted connection until the stop flag is set or the
+     * front-end closes it, and owns the descriptor from then on. Names its
+     * transport in the readiness output so an operator sees how the front-end
+     * reached it. */
     void runConnected(
         int connection,
         const std::atomic_bool& stopRequested,
-        const std::function<void()>& ready = {});
+        const std::function<void()>& ready = {},
+        std::string_view transportDescription
+        = "in-process socketpair");
 
     /* Shares one shared-memory index with the other backends of the same
      * guest. The backend that owns a region publishes its ranges here; a
