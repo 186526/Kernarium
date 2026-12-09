@@ -29,7 +29,7 @@ Android release (--android-release):
     since the release was built; a descriptor that records no IDs fails as
     unverifiable.
 
-Kernel bundle (--kernel android|arm64|x86_64):
+Kernel bundle (--kernel android|arm64|ios16|x86_64):
   - the tracked final tree of the line (UML_KERNEL_FINAL_TREE) equals the one
     the accepted descriptor records, which is every patch of the series;
   - with --app, the kernel in the packaged runtime framework is the kernel the
@@ -38,7 +38,10 @@ Kernel bundle (--kernel android|arm64|x86_64):
     configuration (CONFIG_IKCONFIG) holds every symbol the tracked fragments
     request, as the build's own check does. The bundle manifest records no
     configuration identity, so a symbol removed from a fragment, which falls
-    back to its default, is the one change this cannot see.
+    back to its default, is the one change this cannot see. The 16.0 product
+    (--kernel ios16) packages the same accepted mainline 4K bundle under its
+    own framework name, and that runtime links no UmlArm64Aot.framework: it is
+    a device build with no GPU stack and no AOT artifact.
 
 AOT artifact (--aot):
   - without an accepted descriptor (android/lineage-24/metadata/accepted-aot.env)
@@ -157,6 +160,14 @@ SHOWN_COMMITS = 10
 
 MAINLINE = "kernel/mainline-6.18"
 SHARED_CONFIG = "kernel/common/config/darwin-uml.fragment"
+# The mainline 4K kernel bundle: one accepted kernel, packaged both by the
+# Linux runtime and by the iOS 16.0 product under its own framework name.
+MAINLINE_4K_BUNDLE = {
+    "descriptor": f"{MAINLINE}/artifacts/accepted-4k.env",
+    "metadata": f"{MAINLINE}/patches/metadata.env",
+    "series": ("kernel/common/patches", f"{MAINLINE}/patches/series"),
+    "fragments": (SHARED_CONFIG, f"{MAINLINE}/config/mainline.fragment"),
+}
 KERNELS = {
     "android": {
         "descriptor": f"{MAINLINE}/artifacts/accepted-android-4k.env",
@@ -167,20 +178,10 @@ KERNELS = {
         "forbidden": f"{MAINLINE}/config/android-forbidden-options.txt",
         "framework": "KRuntime_Android_6_18_4K",
     },
-    "arm64": {
-        "descriptor": f"{MAINLINE}/artifacts/accepted-4k.env",
-        "metadata": f"{MAINLINE}/patches/metadata.env",
-        "series": ("kernel/common/patches", f"{MAINLINE}/patches/series"),
-        "fragments": (SHARED_CONFIG, f"{MAINLINE}/config/mainline.fragment"),
-        "framework": "KRuntime_6_18_4K",
-    },
-    "ios16": {
-        "descriptor": f"{MAINLINE}/artifacts/accepted-4k.env",
-        "metadata": f"{MAINLINE}/patches/metadata.env",
-        "series": ("kernel/common/patches", f"{MAINLINE}/patches/series"),
-        "fragments": (SHARED_CONFIG, f"{MAINLINE}/config/mainline.fragment"),
-        "framework": "KRuntime_16_6_18_4K",
-    },
+    "arm64": {**MAINLINE_4K_BUNDLE, "framework": "KRuntime_6_18_4K"},
+    # The 16.0 product is a device build with no GPU stack and no AOT artifact;
+    # its kernel is the accepted mainline 4K bundle, in a framework of its own.
+    "ios16": {**MAINLINE_4K_BUNDLE, "framework": "KRuntime_16_6_18_4K", "aot": False},
     "x86_64": {
         "descriptor": f"{MAINLINE}/slices/x86_64/artifacts/accepted-4k.env",
         "metadata": f"{MAINLINE}/slices/x86_64/patches/metadata.env",
@@ -1173,6 +1174,19 @@ def check_kernel(repo, report, name, app):
     if not framework.is_file():
         report.error(f"the application embeds no {kernel['framework']} for {label}", str(framework))
         return
+    if kernel.get("aot") is False:
+        try:
+            dylibs = macho_dylibs(framework)
+        except MachOError as error:
+            report.error(f"{kernel['framework']} cannot be read as a Mach-O file", str(error))
+            return
+        linked = [name for name in dylibs if f"/{AOT_NAME}.framework/{AOT_NAME}" in name]
+        if linked:
+            report.error(
+                f"{kernel['framework']} links {AOT_NAME}.framework, which the 16.0 product does not carry",
+                f"the 16.0 runtime is the Linux product, which takes no AOT artifact: {', '.join(linked)}",
+            )
+            return
     image = macho_section(framework, ELF_SECTION)
     if image is None:
         report.error(f"{kernel['framework']} carries no {ELF_SECTION[1]} kernel image", str(framework))

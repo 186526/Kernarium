@@ -232,6 +232,8 @@
         "UML_BUILD_NETWORK_PROVIDER": true,
         "UML_BUILD_AUDIO": true,
         "UML_BUILD_GPU": false,
+        "UML_KERNARIUM_RUNTIME_GPU": false,
+        "KERNARIUM_RUNTIME_PRODUCT": "16",
         "UML_BUILD_KERNARIUM_RUNTIME": true,
         "UML_IOS_NETWORK_DEPENDENCY_PREFIX": "${sourceDir}/.build/dependencies/ios-16-device-arm64/network"
       }

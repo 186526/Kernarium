@@ -95,12 +95,16 @@ uml_declare_architecture_target(KernariumRuntime app)
 
 # The GPU service is a whole subsystem of its own: without it the runtime
 # carries the guest's scanout as plain memory and reports no graphics
-# statistics, so the GPU headers and library are absent rather than unused.
+# statistics, so the GPU headers, its library and the Metal frameworks it
+# renders through are absent rather than unused.
 if(UML_KERNARIUM_RUNTIME_GPU)
     target_sources(KernariumRuntime PRIVATE KernariumGpuHold.hpp)
     target_include_directories(KernariumRuntime PRIVATE
         ${PROJECT_SOURCE_DIR}/darwin/device/gpu)
-    target_link_libraries(KernariumRuntime PRIVATE UML::GpuDevice)
+    target_link_libraries(KernariumRuntime PRIVATE
+        UML::GpuDevice
+        "-framework Metal"
+        "-framework MetalKit")
 endif()
 
 # The release runtime boots only the desktop and keeps the stock ADB
@@ -159,8 +163,6 @@ target_link_libraries(KernariumRuntime PRIVATE
     UML::VirtioInput
     UML::NetworkProvider
     "-framework Foundation"
-    "-framework Metal"
-    "-framework MetalKit"
     "-framework UIKit")
 # Only an Android guest has cameras (KernariumCamera.hpp). The source library
 # carries the device library with it.

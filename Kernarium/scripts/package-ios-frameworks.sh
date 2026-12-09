@@ -36,7 +36,9 @@
 # --runtimes ios-16 packages the iOS 16.0 runtime alone, for an application
 # whose deployment target is 16.0. That runtime carries no GPU stack and no
 # AOT artifact, and --automation and --android-automation conflict with it.
-# HostBattery and HostVideoEncoder come from the same 16.0 build trees.
+# HostBattery and HostVideoEncoder come from the same 16.0 build trees. It is a
+# device build alone: the 16.0 framework has one slice, so --sdk simulator
+# conflicts with it.
 #
 # No packaged framework keeps the linker's debug map: it names the object files
 # of the build host (N_OSO stabs, absolute paths of the checkout and the
@@ -148,6 +150,12 @@ has_sdk()
 	return 1
 }
 
+# The 16.0 product is built for the device SDK alone (CMakePresets.json's
+# kernarium-ios-16 preset), so it has no Simulator slice to package.
+if [ "$RUNTIMES" = ios-16 ] && has_sdk simulator; then
+	fail "--runtimes ios-16 packages the device slice alone: the iOS 16.0 runtime has no Simulator build"
+fi
+
 find_tool XCODEBUILD xcodebuild
 find_tool CMAKE cmake
 find_tool OTOOL otool
@@ -167,7 +175,6 @@ RUNTIME_ANDROID_4K="KRuntime_Android_6_18_4K"
 # The iOS 16.0 deployment-target runtime carries no GPU stack.
 RUNTIME_16_4K="KRuntime_16_6_18_4K"
 RUNTIME_16_TREE=kernarium-runtime-ios-16-device
-SIMULATOR_RUNTIME_16_TREE=kernarium-runtime-ios16-simulator
 
 RUNTIME_TREE=kernarium-runtime-ios-device
 [ "$AUTOMATION" -eq 0 ] || RUNTIME_TREE=kernarium-runtime-ios-device-automation
@@ -191,7 +198,6 @@ SIMULATOR_ANDROID_TREE=kernarium-runtime-ios-simulator-android-4k
 	SIMULATOR_ANDROID_TREE=kernarium-runtime-ios-simulator-android-4k-automation
 SIMULATOR_RUNTIME_4K="$ROOT_DIR/.build/$SIMULATOR_RUNTIME_TREE/Kernarium/Runtime/$RUNTIME_4K.framework"
 SIMULATOR_RUNTIME_ANDROID="$ROOT_DIR/.build/$SIMULATOR_ANDROID_TREE/Kernarium/Runtime/$RUNTIME_ANDROID_4K.framework"
-SIMULATOR_RUNTIME_16="$ROOT_DIR/.build/$SIMULATOR_RUNTIME_16_TREE/Kernarium/Runtime/$RUNTIME_16_4K.framework"
 SIMULATOR_GPU_PREFIX=${KERNARIUM_SIMULATOR_GPU_PREFIX:-"$ROOT_DIR/.build/dependencies/apple-gpu-vulkan-experiment/ios-simulator-arm64"}
 SIMULATOR_GPU="$SIMULATOR_GPU_PREFIX/Frameworks"
 ANDROID_RUNTIME_TREE="$ROOT_DIR/.build/$ANDROID_TREE"
@@ -200,7 +206,6 @@ SUPPORT_DEVICE_RUNTIME_TREE="$ANDROID_RUNTIME_TREE"
 SUPPORT_SIMULATOR_RUNTIME_TREE="$SIMULATOR_ANDROID_RUNTIME_TREE"
 if [ "$RUNTIMES" = ios-16 ]; then
 	SUPPORT_DEVICE_RUNTIME_TREE="$ROOT_DIR/.build/$RUNTIME_16_TREE"
-	SUPPORT_SIMULATOR_RUNTIME_TREE="$ROOT_DIR/.build/$SIMULATOR_RUNTIME_16_TREE"
 fi
 HOST_BATTERY="$SUPPORT_DEVICE_RUNTIME_TREE/darwin/platform/libuml_host_battery.a"
 HOST_BATTERY_HEADER="$ROOT_DIR/darwin/platform/host_battery.hpp"
@@ -258,15 +263,10 @@ if has_sdk device; then
 	done
 fi
 if has_sdk simulator; then
-	if [ "$RUNTIMES" = ios-16 ]; then
-		[ -d "$SIMULATOR_RUNTIME_16" ] ||
-			fail "missing framework slice: $SIMULATOR_RUNTIME_16"
-	else
-		[ -d "$SIMULATOR_RUNTIME_ANDROID" ] ||
-			fail "missing framework slice: $SIMULATOR_RUNTIME_ANDROID"
-		[ "$RUNTIMES" = android ] || [ -d "$SIMULATOR_RUNTIME_4K" ] ||
-			fail "missing framework slice: $SIMULATOR_RUNTIME_4K"
-	fi
+	[ -d "$SIMULATOR_RUNTIME_ANDROID" ] ||
+		fail "missing framework slice: $SIMULATOR_RUNTIME_ANDROID"
+	[ "$RUNTIMES" = android ] || [ -d "$SIMULATOR_RUNTIME_4K" ] ||
+		fail "missing framework slice: $SIMULATOR_RUNTIME_4K"
 	for framework in $GL_FRAMEWORKS; do
 		[ -d "$SIMULATOR_GPU/$framework.framework" ] ||
 			fail "missing framework slice: $SIMULATOR_GPU/$framework.framework"
@@ -391,8 +391,8 @@ ios-16)
 	RUNTIME_FRAMEWORKS="$RUNTIME_16_4K"
 	create_xcframework "$RUNTIME_16_4K" \
 		"$(device_slice "$DEVICE_RUNTIME_16")" \
-		"$(simulator_slice "$SIMULATOR_RUNTIME_16")" \
-		"$DEVICE_RUNTIME_16.dSYM" "$SIMULATOR_RUNTIME_16.dSYM"
+		"" \
+		"$DEVICE_RUNTIME_16.dSYM" ""
 	;;
 esac
 if [ -n "$AOT_FRAMEWORKS" ]; then

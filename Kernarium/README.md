@@ -580,7 +580,8 @@ headers do not make obvious: `package-ios-frameworks.sh` writes one shared
 output directory, so after `--runtimes android` for Andarium or
 `--runtimes ios-16` for the iOS 16 runtime, package the full set again before
 building Kernarium; it refuses `--runtimes ios-16` together with
-`--automation` or `--android-automation`; and `audio-interrupter.py build`
-signs with the team of
+`--automation` or `--android-automation` and together with `--sdk simulator`,
+because the 16.0 runtime is built for the device SDK alone; and
+`audio-interrupter.py build` signs with the team of
 [`GuestHost/Config/Signing.local.xcconfig`](../GuestHost/README.md#signing) or
 `UML_DEVELOPMENT_TEAM`.
