@@ -82,8 +82,12 @@ impl EventQueue {
 
 impl Drop for EventQueue {
     fn drop(&mut self) {
-        // The queue's descriptor is closed with it, so a dropped queue is
-        // never leaked.
+        // SAFETY: the queue owns `raw` alone, and the descriptor is one this
+        // process opened. On a host without `kqueue`, `new` returns before an
+        // instance exists, so this is the single close of a queue that does.
+        unsafe {
+            libc::close(self.raw);
+        }
     }
 }
 

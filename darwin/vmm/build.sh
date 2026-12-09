@@ -119,7 +119,9 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$script_dir"
 
 mkdir -p -- "$build_dir"
-cargo +1.85.0 build --release --locked --target "$triple" \
+# The staticlib joins the device layer that defines the four `darwin_uml_net_*`
+# imports, so `net-sys` resolves them instead of compiling its stub.
+NET_SYS_PROVIDER=linked cargo +1.85.0 build --release --locked --target "$triple" \
 	--target-dir "$build_dir/target" -p vmm-ffi
 
 archive=$build_dir/target/$triple/release/libhvf_vmm.a
@@ -128,17 +130,13 @@ archive=$build_dir/target/$triple/release/libhvf_vmm.a
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/hvf-vmm-object.XXXXXX")
 trap 'rm -rf "$work_dir"' EXIT
 
-# `ar x` selects members by name, so a member name that appears twice would
-# make the extraction ambiguous. rustc names each member after its crate,
-# codegen unit and metadata hash, so this only fires on a library the script
-# cannot take apart faithfully.
 member_names=$work_dir/members.txt
 ar t "$archive" > "$member_names"
-duplicates=$(sed -n 's/^\(.*\)$/\1/p' "$member_names" | LC_ALL=C sort | uniq -d)
-[ -z "$duplicates" ] || fail "$archive repeats a member name: $duplicates"
 
-# Every member is extracted into its own directory. A shared directory would
-# let one member overwrite another that has the same basename.
+# A Rust `staticlib` can carry two members with the same basename from
+# different codegen units. Each one is extracted into its own directory,
+# because a shared directory would let one silently overwrite the other.
+# `__.SYMDEF*` is the archive's index rather than an object member.
 members=()
 index=0
 while IFS= read -r member; do

@@ -43,8 +43,11 @@ impl Descriptor {
 
 impl Drop for Descriptor {
     fn drop(&mut self) {
-        // The descriptor is closed here rather than by a `close` call the
-        // owner makes, so a dropped descriptor is never leaked.
+        // SAFETY: `from_raw` takes a descriptor this process opened and hands
+        // its ownership over, so this is the one close it receives.
+        unsafe {
+            libc::close(self.raw);
+        }
     }
 }
 
@@ -126,5 +129,28 @@ impl fmt::Display for Command {
             Command::SetCloseOnExec => "FD_CLOEXEC",
         };
         formatter.write_str(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_descriptor_is_closed() {
+        // SAFETY: the path is a NUL-terminated literal and `open` takes no
+        // other argument for `O_RDONLY`.
+        let raw = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY) };
+        assert!(raw >= 0, "opening /dev/null failed");
+
+        // SAFETY: `open` returned a descriptor this process owns, and the
+        // test hands it over without using it again.
+        drop(unsafe { Descriptor::from_raw(raw) });
+
+        // SAFETY: `F_GETFD` reads the descriptor's flags and takes no pointer
+        // argument; the descriptor is only inspected, never used again.
+        let status = unsafe { libc::fcntl(raw, libc::F_GETFD) };
+        assert_eq!(status, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
     }
 }
