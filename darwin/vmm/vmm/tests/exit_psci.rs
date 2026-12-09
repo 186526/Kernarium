@@ -67,7 +67,7 @@ fn idle_wfi_scripted() {
     let mut wfi = ScriptedVcpu::default()
         .with_register(Register::Pc, SCRIPTED_PC)
         .with_system_register(SystemRegister::CntvCtlEl0, CNTV_CTL_ENABLE)
-        .with_system_register(SystemRegister::CntvCvalEl0, idle_ticks());
+        .with_system_register(SystemRegister::CntvCvalEl0, idle_deadline());
     let action = wait_for(
         &ExitHandler::new(1).with_timer(timer),
         0,
@@ -88,7 +88,7 @@ fn idle_wfi_scripted() {
     let mut wfe = ScriptedVcpu::default()
         .with_register(Register::Pc, SCRIPTED_PC)
         .with_system_register(SystemRegister::CntvCtlEl0, CNTV_CTL_ENABLE)
-        .with_system_register(SystemRegister::CntvCvalEl0, idle_ticks());
+        .with_system_register(SystemRegister::CntvCvalEl0, idle_deadline());
     let action = wait_for(
         &ExitHandler::new(1).with_timer(timer),
         0,
@@ -97,14 +97,18 @@ fn idle_wfi_scripted() {
     );
     assert_park(action, "the scripted WFE with no peer");
 
-    // With a peer in its cluster the event can be set without a trap, so the
-    // vCPU runs again rather than waiting on a timer it need not reach.
+    // With a powered-on peer in its cluster the event can be set without a
+    // trap, so the vCPU runs again rather than waiting on a timer it need not
+    // reach.
+    let mut psci = Psci::new(2);
+    psci.call(0, vmm::psci::smc32::CPU_ON, [1, 0x8000_0000, 0]);
     let mut peer = ScriptedVcpu::default().with_register(Register::Pc, SCRIPTED_PC);
-    let action = wait_for(
+    let action = wait_for_in(
         &ExitHandler::new(2).with_timer(timer),
         0,
         &mut peer,
         wfe_exit(),
+        &mut psci,
     );
     assert_eq!(
         action,
@@ -177,9 +181,18 @@ fn timer() -> VirtualTimer {
     VirtualTimer::new(timebase(), ParkCost::new(Ticks::new(10_000)))
 }
 
-/// The counter ticks spanning the idle second a scripted guest arms.
+/// The counter ticks spanning the idle second a scripted guest arms. The
+/// guest's compare value is a reading of its own counter, not an offset, so the
+/// deadline is this much past the counter the process reads now. An absolute
+/// deadline would be in the past on any host whose counter began at boot.
 fn idle_ticks() -> u64 {
     timebase().to_ticks(IDLE_SECOND)
+}
+
+/// The compare value a scripted guest programs for an idle second: the current
+/// counter plus the second's ticks.
+fn idle_deadline() -> u64 {
+    Instant::now().ticks().saturating_add(idle_ticks())
 }
 
 fn wait_for<C: ExitContext>(
@@ -188,10 +201,21 @@ fn wait_for<C: ExitContext>(
     context: &mut C,
     exit: VcpuExit,
 ) -> ExitAction {
-    let mut psci = Psci::new(1);
+    wait_for_in(handler, caller, context, exit, &mut Psci::new(1))
+}
+
+/// The same, against a PSCI state the caller owns, so a test can power a peer
+/// on or off before the trap arrives.
+fn wait_for_in<C: ExitContext>(
+    handler: &ExitHandler,
+    caller: u32,
+    context: &mut C,
+    exit: VcpuExit,
+    psci: &mut Psci,
+) -> ExitAction {
     let mut devices = Devices::new(Vec::<(u64, Device)>::new());
     let mut sysregs = NoSystemRegisters;
-    let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+    let mut system = System::new(psci, &mut devices, &mut sysregs);
     handler
         .handle(caller, &exit, context, &mut system)
         .expect("the armed timer serves the wait")

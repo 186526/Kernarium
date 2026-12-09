@@ -22,7 +22,7 @@ use hvf_sys::time::Instant;
 use hvf_sys::{ExitReason, HvError, Register, SystemRegister, Vcpu, VcpuExit};
 
 use crate::machine::RunEnd;
-use crate::psci::{Psci, PsciAction};
+use crate::psci::{CpuState, Psci, PsciAction};
 use crate::virtio_mmio::{AccessError, Completion, Devices};
 use crate::vtimer::{
     CNTV_CTL_ENABLE, CNTV_CTL_IMASK, Park, TimerRegisters, UNARMED_TIMER_PARK, VirtualTimer,
@@ -471,11 +471,17 @@ impl ExitHandler {
         Ok(wake)
     }
 
-    /// Whether the machine carries a second vCPU in this one's cluster. The
-    /// tree gives each vCPU an `MPIDR` equal to its own index (`fdt.rs`), so
-    /// every vCPU carries `Aff1` zero and the whole machine is one cluster.
-    fn has_peer_in_cluster(&self) -> bool {
-        self.states.len() > 1
+    /// Whether some other vCPU of this one's cluster is powered on, and so can
+    /// set this vCPU's event register. The tree gives each vCPU an `MPIDR`
+    /// equal to its own index (`fdt.rs`), so every vCPU carries `Aff1` zero
+    /// and the whole machine is one cluster.
+    ///
+    /// A vCPU that `PSCI_CPU_OFF` powered down is no peer: it runs nothing and
+    /// sets no event, so a `WFE` that resumed on its account would trap again
+    /// on the next run and spin the host core.
+    fn has_peer_in_cluster(&self, caller: u32, psci: &Psci) -> bool {
+        (0..self.states.len() as u32)
+            .any(|index| index != caller && psci.state(index) == Some(CpuState::On))
     }
 
     /// Carries out the exit vCPU `caller` just returned with.
@@ -489,7 +495,9 @@ impl ExitHandler {
         match ExitClass::of(exit) {
             ExitClass::Hvc => Self::hvc(caller, context, system.psci),
             ExitClass::DataAbort => Self::data_abort(exit, context, system.devices),
-            ExitClass::WaitForEventOrInterrupt => self.wait_for_event(exit, context),
+            ExitClass::WaitForEventOrInterrupt => {
+                self.wait_for_event(caller, exit, context, system.psci)
+            }
             ExitClass::SystemRegisterTrap => Self::system_register(exit, context, system.sysregs),
             // The timer's own line and the mask that lets it arrive are the
             // timer model's; the loop re-enters the guest either way.
@@ -612,22 +620,24 @@ impl ExitHandler {
         Ok(ExitAction::Resume)
     }
 
-    /// Parks a `WFI`, and a `WFE` with no peer to signal it.
+    /// Parks a `WFI`, and a `WFE` with no running peer to signal it.
     ///
-    /// A `WFE` whose cluster carries another vCPU is completed at once, which
-    /// its architecture permits: the peer sets this vCPU's event register
-    /// without trapping, so the only way to observe the event is to run again,
-    /// and the park would instead hold the vCPU until the guest's timer. A
-    /// `WFE` with no peer can never be signalled, so it waits for a line
-    /// exactly as `WFI` does. Either wait completes only when the vCPU runs
-    /// again, so the park is what keeps the host core from spinning.
+    /// A `WFE` whose cluster carries another powered-on vCPU is completed at
+    /// once, which its architecture permits: the peer sets this vCPU's event
+    /// register without trapping, so the only way to observe the event is to
+    /// run again, and the park would instead hold the vCPU until the guest's
+    /// timer. A `WFE` with no such peer can never be signalled, so it waits for
+    /// a line exactly as `WFI` does. Either wait completes only when the vCPU
+    /// runs again, so the park is what keeps the host core from spinning.
     fn wait_for_event<C: ExitContext>(
         &self,
+        caller: u32,
         exit: &VcpuExit,
         context: &mut C,
+        psci: &Psci,
     ) -> Result<ExitAction, ExitFault> {
         advance_pc(context)?;
-        if wait_is_wfe(exit.exception.syndrome) && self.has_peer_in_cluster() {
+        if wait_is_wfe(exit.exception.syndrome) && self.has_peer_in_cluster(caller, psci) {
             return Ok(ExitAction::Resume);
         }
         let Some(timer) = self.timer else {
@@ -858,6 +868,16 @@ mod tests {
             Timebase::new(24_000_000, 125, 3),
             ParkCost::new(Ticks::new(10_000)),
         )
+    }
+
+    /// One second in the test timebase's ticks: 24 MHz, 125/3 ns per tick.
+    const IDLE_TICKS: u64 = 24_000_000;
+
+    /// A `CNTV_CVAL_EL0` value `ticks` after the counter the handler reads
+    /// next. A guest programs its own counter's reading, so a fixed value is a
+    /// deadline in the past on any host whose counter did not start at zero.
+    fn deadline_in(ticks: u64) -> u64 {
+        Instant::now().ticks().saturating_add(ticks)
     }
 
     #[test]
@@ -1144,7 +1164,7 @@ mod tests {
         let mut context = Recorder::new(exit)
             .with_register(Register::Pc, 0x4000)
             .with_system_register(SystemRegister::CntvCtlEl0, CNTV_CTL_ENABLE)
-            .with_system_register(SystemRegister::CntvCvalEl0, 1_000_000);
+            .with_system_register(SystemRegister::CntvCvalEl0, deadline_in(IDLE_TICKS));
         let mut psci = Psci::new(1);
         let mut devices = devices();
         let mut sysregs = NoSystemRegisters;
@@ -1175,7 +1195,7 @@ mod tests {
         let mut context = Recorder::new(exit)
             .with_register(Register::Pc, 0)
             .with_system_register(SystemRegister::CntvCtlEl0, CNTV_CTL_ENABLE)
-            .with_system_register(SystemRegister::CntvCvalEl0, 1_000_000);
+            .with_system_register(SystemRegister::CntvCvalEl0, deadline_in(IDLE_TICKS));
         let mut psci = Psci::new(1);
         let mut devices = devices();
         let mut sysregs = NoSystemRegisters;
@@ -1196,8 +1216,11 @@ mod tests {
         let mut context = Recorder::new(exit)
             .with_register(Register::Pc, 0x4000)
             .with_system_register(SystemRegister::CntvCtlEl0, CNTV_CTL_ENABLE)
-            .with_system_register(SystemRegister::CntvCvalEl0, 1_000_000);
+            .with_system_register(SystemRegister::CntvCvalEl0, deadline_in(IDLE_TICKS));
         let mut psci = Psci::new(2);
+        // The peer is started, so it can set this vCPU's event register.
+        psci.call(0, crate::psci::smc32::CPU_ON, [1, 0x8000_0000, 0]);
+        assert_eq!(psci.state(1), Some(CpuState::On));
         let mut devices = devices();
         let mut sysregs = NoSystemRegisters;
         let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
@@ -1221,7 +1244,7 @@ mod tests {
         let mut context = Recorder::new(exit)
             .with_register(Register::Pc, 0)
             .with_system_register(SystemRegister::CntvCtlEl0, CNTV_CTL_ENABLE)
-            .with_system_register(SystemRegister::CntvCvalEl0, 1_000_000);
+            .with_system_register(SystemRegister::CntvCvalEl0, deadline_in(IDLE_TICKS));
         let mut psci = Psci::new(2);
         let mut devices = devices();
         let mut sysregs = NoSystemRegisters;
@@ -1238,6 +1261,55 @@ mod tests {
                 wait: Park::Wait(_)
             }
         ));
+    }
+
+    #[test]
+    fn a_wfe_with_its_only_peer_powered_off_parks_like_a_wfi() {
+        let exit = exception((EC_WFX << 26) | WFX_TRAP_IS_WFE);
+        let mut psci = Psci::new(2);
+        psci.call(0, crate::psci::smc32::CPU_ON, [1, 0x8000_0000, 0]);
+        assert_eq!(psci.state(1), Some(CpuState::On));
+
+        // While the peer runs, it can set this vCPU's event register.
+        let mut running = Recorder::new(exit).with_register(Register::Pc, 0x4000);
+        {
+            let mut devices = devices();
+            let mut sysregs = NoSystemRegisters;
+            let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+            assert_eq!(
+                ExitHandler::new(2)
+                    .with_timer(timer())
+                    .handle(0, &exit, &mut running, &mut system)
+                    .expect("the wait is served"),
+                ExitAction::Resume
+            );
+        }
+
+        // Once it powers itself down nothing can set the event, so the wait
+        // must be a park rather than a resume that re-traps at once.
+        psci.call(1, crate::psci::smc32::CPU_OFF, [0; 3]);
+        assert_eq!(psci.state(1), Some(CpuState::Off));
+        let mut context = Recorder::new(exit)
+            .with_register(Register::Pc, 0x4000)
+            .with_system_register(SystemRegister::CntvCtlEl0, CNTV_CTL_ENABLE)
+            .with_system_register(SystemRegister::CntvCvalEl0, deadline_in(IDLE_TICKS));
+        let mut devices = devices();
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+        let action = ExitHandler::new(2)
+            .with_timer(timer())
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the wait is served");
+
+        assert!(
+            matches!(
+                action,
+                ExitAction::Park {
+                    wait: Park::Wait(_)
+                }
+            ),
+            "an off peer can set no event, so the wait is a park: {action:?}"
+        );
     }
 
     #[test]
