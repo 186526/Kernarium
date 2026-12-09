@@ -12,11 +12,12 @@ The test binary is run with --exact and its filter is the function name, so a
 run that reports fewer than one passing test is a failure too. Only the two
 hypervisor codes that mean "this host cannot create a VM" map to CTest's skip
 status: hv_vm_create answering HV_UNSUPPORTED (0xfae9400f) or HV_DENIED
-(0xfae94007). Every other non-zero status is a failure, because a bad argument
-or HV_ERROR on a host that has a hypervisor is a defect and a skip would hide
-it. On a host that is not macOS the runner skips without invoking cargo, so
-the Apple-only tests report skipped rather than failed where the SDK cannot
-build them at all.
+(0xfae94007). That mapping needs a "test result:" line from the harness, so a
+build error that merely quotes the symbol name is a failure. Every other
+non-zero status is a failure, because a bad argument or HV_ERROR on a host
+that has a hypervisor is a defect and a skip would hide it. On a host that is
+not macOS the runner skips without invoking cargo, so the Apple-only tests
+report skipped rather than failed where the SDK cannot build them at all.
 """
 
 from __future__ import annotations
@@ -54,6 +55,9 @@ CHECKS = {
 
 # The two hv_return_t answers that mean this host has no hypervisor to offer.
 UNAVAILABLE_HOST = ("HV_UNSUPPORTED", "HV_DENIED", "0xfae9400f", "0xfae94007")
+# A harness verdict. Its absence means cargo never got as far as running the
+# test binary: a build error, a missing test target, or a crashed process.
+HARNESS = re.compile(r"^test result: ", re.MULTILINE)
 PASSED = re.compile(r"^test result: ok\. (?P<passed>\d+) passed", re.MULTILINE)
 CHANNEL = re.compile(r'^\s*channel\s*=\s*"?(?P<channel>[^"\s]+)"?\s*$', re.MULTILINE)
 
@@ -157,13 +161,17 @@ def main() -> int:
     output = completed.stdout + completed.stderr
     print(output, end="" if output.endswith("\n") else "\n", flush=True)
 
-    unavailable = [code for code in UNAVAILABLE_HOST if code in output]
-    if unavailable:
-        print(
-            f"{arguments.name}: SKIP: hv_vm_create answered {unavailable[0]}",
-            flush=True,
-        )
-        return SKIP
+    # Only a run the harness actually reported can be a host limitation. A
+    # build error can quote HV_UNSUPPORTED from the bindings, so the marker has
+    # to come first or a compile failure would masquerade as a skip.
+    if HARNESS.search(output):
+        unavailable = [code for code in UNAVAILABLE_HOST if code in output]
+        if unavailable:
+            print(
+                f"{arguments.name}: SKIP: hv_vm_create answered {unavailable[0]}",
+                flush=True,
+            )
+            return SKIP
     if completed.returncode != 0:
         print(
             f"{arguments.name}: FAIL: cargo exited {completed.returncode}",
