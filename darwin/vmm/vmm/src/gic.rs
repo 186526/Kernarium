@@ -349,7 +349,7 @@ impl Distributor {
             priority: vec![DEFAULT_PRIORITY; INTERRUPT_COUNT],
             config: vec![0; IMPLEMENTED_COUNT.div_ceil(16)],
             router: vec![0; SPI_COUNT],
-            target: vec![0; IMPLEMENTED_COUNT / 4],
+            target: vec![0; IMPLEMENTED_COUNT.div_ceil(4)],
         }
     }
 
@@ -1964,6 +1964,56 @@ mod tests {
                 .expect("an INTACK read"),
             48
         );
+    }
+
+    #[test]
+    fn the_gicv2_target_vector_covers_every_implemented_intid() {
+        // INTID 1020 is the last implemented line, and its `GICD_ITARGETSR`
+        // byte is the distributor target vector's last entry. A vector sized
+        // `IMPLEMENTED_COUNT / 4` stops at INTID 1019, so the guest's byte
+        // write to `GICD_ISPENDR` at 0x27f indexes one past its end.
+        let mut gic = Gic::new(GicHost::KernelUnavailable, false, 1).expect("a GICv2");
+        write_u32(&mut gic, 0, DISTRIBUTOR_BASE, CTLR_ENABLE_G1);
+        write_u32(&mut gic, 0, CPU_INTERFACE_BASE, GICC_CTLR_ENABLE);
+        write_u32(&mut gic, 0, CPU_INTERFACE_BASE + 0x04, 0xf0);
+        let last_intid = IMPLEMENTED_COUNT - 1;
+        let target_word = DISTRIBUTOR_BASE + 0x0800 + (last_intid / 4) as u64 * 4;
+        write_u32(&mut gic, 0, target_word, 0b1);
+        enable_spi(&mut gic, 0, last_intid as u32);
+        // Offset 0x27f is the pending byte holding INTIDs 1016..=1023; bit 4
+        // is INTID 1020.
+        gic.mmio_write(0, DISTRIBUTOR_BASE + 0x27f, 1, 0x10)
+            .expect("an in-window ISPENDR byte");
+        assert_eq!(
+            gic.mmio_read(0, DISTRIBUTOR_BASE + 0x27f, 1)
+                .expect("an ISPENDR read"),
+            0x10
+        );
+        assert_eq!(
+            gic.mmio_read(0, CPU_INTERFACE_BASE + 0x0c, 4)
+                .expect("an INTACK read"),
+            last_intid as u64
+        );
+        assert_eq!(
+            gic.distributor.target.len(),
+            IMPLEMENTED_COUNT.div_ceil(4),
+            "one target byte per implemented INTID, rounded up to words"
+        );
+
+        // Every byte of the distributor window is a register the guest may
+        // write at any accepted width, so a sweep at each width must answer
+        // rather than panic. A width-1 write covers offset 0x27f itself, and
+        // the wider writes ending there cover 0x27e, 0x27c and 0x278.
+        let mut gic = Gic::new(GicHost::KernelUnavailable, false, 1).expect("a GICv2");
+        for width in [1usize, 2, 4, 8] {
+            for offset in (0..DISTRIBUTOR_SIZE_V2 as usize).step_by(width) {
+                let address = DISTRIBUTOR_BASE + offset as u64;
+                gic.mmio_write(0, address, width, u64::MAX)
+                    .unwrap_or_else(|error| panic!("a {width}-byte write at {offset:#x}: {error}"));
+                gic.mmio_read(0, address, width)
+                    .unwrap_or_else(|error| panic!("a {width}-byte read at {offset:#x}: {error}"));
+            }
+        }
     }
 
     #[test]
