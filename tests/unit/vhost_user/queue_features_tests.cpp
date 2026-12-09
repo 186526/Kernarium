@@ -363,7 +363,10 @@ void aSuppressedQueueRecordsAvailEvent()
 }
 
 /* A buffer behind an indirect descriptor table reaches the same buffers, and
- * completes with its own used entry, as the direct chain beside it. */
+ * completes with its own used entry, as the direct chain beside it. The
+ * descriptor that refers to the table carries F_WRITE, which
+ * VIRTIO_F_INDIRECT_DESC 2.7.5.3.2 makes the device ignore: the referring
+ * descriptor names no buffer of its own. */
 void anIndirectTableReachesTheSameBuffers()
 {
     auto device = std::make_unique<EchoDevice>();
@@ -399,7 +402,8 @@ void anIndirectTableReachesTheSameBuffers()
         const std::array<protocol::VirtqueueDescriptor, 1> indirect {{
             {.address = SplitRing::guestBase + tableOffset,
              .length = static_cast<std::uint32_t>(tableBytes),
-             .flags = protocol::descriptorIndirect,
+             .flags = protocol::descriptorIndirect |
+                      protocol::descriptorWrite,
              .next = 0},
         }};
         writeChain(ring, 0, indirect);

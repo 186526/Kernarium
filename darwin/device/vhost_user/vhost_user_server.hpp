@@ -102,7 +102,8 @@ private:
         std::uint32_t size {};
         std::uint16_t lastAvailable {};
         /* The used index of the last notification decision, which
-         * vring_need_event() reads as the old index. */
+         * vring_need_event() reads as the old index; re-baselined from the
+         * ring when SET_VRING_ADDR installs a resumed one. */
         std::uint16_t notifiedUsed {};
         std::uint64_t descriptorAddress {};
         std::uint64_t availableAddress {};

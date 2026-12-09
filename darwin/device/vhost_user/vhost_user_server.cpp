@@ -1047,8 +1047,10 @@ VhostUserServer::descriptorChain(const Queue& queue, std::uint16_t head)
              * each, at least one, and no more than the ring's size. */
             constexpr std::size_t descriptorSize =
                 sizeof(protocol::VirtqueueDescriptor);
-            if ((descriptor.flags &
-                 (protocol::descriptorNext | protocol::descriptorWrite)) != 0 ||
+            /* The referring descriptor names no buffer of its own, so
+             * VIRTIO_F_INDIRECT_DESC 2.7.5.3.2 makes the device ignore its
+             * F_WRITE; only a chained table is malformed. */
+            if ((descriptor.flags & protocol::descriptorNext) != 0 ||
                 descriptor.length == 0 ||
                 descriptor.length % descriptorSize != 0 ||
                 descriptor.length / descriptorSize > queue.size) {
@@ -1500,6 +1502,16 @@ void VhostUserServer::notifyQueue(std::uint32_t index)
         signalQueue(index);
         return;
     }
+    /* vring_need_event() below is a decision on state the front end and this
+     * server publish to each other: the used index completes (release) and
+     * this path reads `used_event`. A release store is not ordered against a
+     * later load on arm64, so without this fence the two stores can cross and
+     * a notification owed to a driver that just published is lost. The fence
+     * sits at the branch head because every caller of notifyQueue reaches the
+     * decision here, and vhost_notify, QEMU's vring_notify() and kvmtool's
+     * virtio_queue__should_signal() take the same full barrier; suppressKicks
+     * fences this handshake from the other side. */
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     /* VIRTIO_F_EVENT_IDX sharpens the flag word above with `used_event`, one
      * u16 past the available ring's entries: the notification is the used
      * index this call publishes, and it goes out only when vring_need_event()
@@ -2913,6 +2925,18 @@ void VhostUserServer::handleMessage(
         queue.descriptorAddress = address.descriptor;
         queue.availableAddress = address.available;
         queue.usedAddress = address.used;
+        /* A resumed front end restores the used ring with the index the last
+         * connection published. VIRTIO_F_EVENT_IDX compares against that
+         * index, and vhost-user's VringState carries only the available one,
+         * so the baseline is taken from the ring the address names. */
+        if (eventIndexNegotiated()) {
+            auto* used = translate(
+                queue.usedAddress, usedRingExtent(queue), true);
+            if (used != nullptr) {
+                queue.notifiedUsed = loadSharedRingValue(
+                    used + sizeof(std::uint16_t), std::memory_order_acquire);
+            }
+        }
         break;
     }
     case protocol::VhostRequest::setVringEnable: {
