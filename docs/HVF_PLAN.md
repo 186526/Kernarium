@@ -122,6 +122,27 @@ the placeholder. Until they land, a `check-hvf` boot test cannot pass.
       Verify: the `check-hvf` test `vmm-gic-injection` on a host whose
       `hv_gic_create` answers success.
 
+- [ ] E7. `vmm/src/machine.rs` creates each vCPU thread with
+      `pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INTERACTIVE,
+      0)` and the name `uml-vcpu-<n>-carrier`, the prefix
+      `darwin/runtime/vcpu_carrier_name.hpp:15` and
+      `Kernarium/Runtime/KernariumVcpuQos.hpp:19` both key on.
+      `darwin/runtime/stall_watch.cpp:849-851` is the existing call site of
+      that attribute. Its declarations and the safe wrappers over
+      `pthread_attr_set_qos_class_np` and `pthread_setname_np` live in
+      `hvf-sys`, beside the other C entry points, so `vmm` calls a safe
+      function. The interactive class raises the thread's scheduling
+      priority, which in practice keeps it on the performance cores while a
+      Pencil or a display is driving an interrupt, and that is what the run
+      loop's tail latency is measured against. The class is not a core pin:
+      the kernel may still schedule the thread elsewhere. The thread sets
+      no scheduling policy and no priority; the class is the only scheduling
+      input the mode uses.
+      Verify: `cargo test -p vmm` asserts the attributes a helper builds carry
+      both the name and the class; the `check-hvf` test `vmm-vcpu-qos` reads
+      `pthread_get_qos_class_np` back on a running vCPU thread and asserts
+      `QOS_CLASS_USER_INTERACTIVE`.
+
 ## F. vhost-user front end and the listening transport
 
 The front end and the listening transport have landed.
