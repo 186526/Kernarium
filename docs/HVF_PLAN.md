@@ -157,50 +157,19 @@ protocol and the plain-C entry points only, which
 ## G. Device tree and virtio-mmio transport
 
 The tree and the MMIO transport have landed: `vmm/src/fdt.rs` writes the node
-set, `vmm/src/virtio_mmio.rs` serves the register window, and the front end
-already offers both queue bits (`frontend.rs:46-50`). What remains is the
-device server's half of those two bits.
-
-- [ ] G4. The device server negotiates two queue features: `EVENT_IDX` cuts
-      the notifications a queue sends, and `INDIRECT_DESC` cuts the ring
-      entries a request occupies.
-      The front end already offers both bits
-      (`darwin/vmm/vmm/src/vhost_user/frontend.rs:46-50`) and writes each
-      ring's `used_event` and `avail_event` tail. The server side is missing.
-      `darwin/device/vhost_user/vhost_user_protocol.hpp` gains
-      `virtioFeatureEventIdx = 1ULL << 29U` and
-      `virtioFeatureIndirectDesc = 1ULL << 28U`. Both are virtio device
-      features, so each device's `features()`
-      (`vhost_user_device.hpp:90`) returns them, and `GET_FEATURES`
-      (`vhost_user_server.cpp:2525`) picks them up through
-      `device_->features()`; `transportFeatures` keeps naming
-      only the vhost-user protocol bit and `VIRTIO_F_VERSION_1`. The
-      `GET_PROTOCOL_FEATURES` reply reads `offeredProtocolFeatures`, so the
-      two tables stay separate.
-      `VIRTIO_F_EVENT_IDX` keeps the ring header at the 4 bytes of
-      `splitRingHeaderSize` (`vhost_user_protocol.hpp:142`) and appends one
-      `u16` past each ring array: `used_event` after the available ring's
-      `ring[]`, and `avail_event` after the used ring's `ring[]`, which is
-      the direction the specification gives them (driver reads `avail_event`,
-      device reads `used_event`). `notifyQueue` (`:1411-1434`) reads
-      `used_event` from that tail and signals only when the used index it
-      just published passes the event by `vring_need_event`'s half-range
-      comparison; the available ring's flag word at offset 0 keeps its
-      `availableSuppressInterrupt` meaning and is no longer the whole
-      decision. `suppressKicks` (`:2450-2472`) writes `avail_event` in the
-      used ring's tail: the last available index while kicks are suppressed,
-      and the current available index to re-enable them, leaving the used
-      ring's own flag word alone. Both ring translations grow by that one
-      `u16`.
-      `VIRTIO_F_INDIRECT_DESC` replaces the throw at `:982` with a read of
-      the descriptor table the indirect descriptor names, bounded by the
-      table's own length field and translated like any other descriptor.
-      Verify: the tests under `tests/unit/vhost_user/` assert that a
-      negotiated `EVENT_IDX` queue sends no notification whose `used_event` it
-      has not passed, that a suppressed queue records the index in
-      `avail_event` and a ring kick test reads it back, and that a descriptor
-      table behind an indirect descriptor is walked to the same buffers a
-      direct chain names.
+set, and `vmm/src/virtio_mmio.rs` serves the register window. Both queue
+features have landed on both sides of the seam. The front end offers
+`VIRTIO_F_EVENT_IDX` and `VIRTIO_F_INDIRECT_DESC`
+(`darwin/vmm/vmm/src/vhost_user/frontend.rs:46-50`). The device server defines
+the two bits (`darwin/device/vhost_user/vhost_user_protocol.hpp:49-50`) and the
+ring header with the two event tail offsets (`:144-161`), adds them to every
+device's `GET_FEATURES` reply through `queueFeatures`
+(`vhost_user_device.hpp:91-99`), decides a notification with `needEvent`
+(`vhost_user_server.cpp:510-514`) over the `used_event` tail in `notifyQueue`
+(`:1511-1531`), writes `avail_event` in `suppressKicks` (`:2556-2604`), walks
+an indirect descriptor table under its own length field (`:1044-1069`), and
+grows each ring extent by one `u16` only when the feature is negotiated
+(`:2534-2548`).
 
 ## H. Block and network devices
 
