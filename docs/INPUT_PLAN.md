@@ -278,12 +278,13 @@ reads a `UITouch`.
       `UIPencilInteraction.preferredTapAction` is the person's system-wide
       choice for what a double tap does, and the view honours it: `.ignore`
       sends nothing to the guest, and every other value sends the button edge.
-      `pencilInteraction(_:didReceiveTap:)` is iOS 17.5 and the deployment
-      floor is 26.0 (`cmake/toolchains/Apple.cmake:16`), so there is no
-      availability branch today. A build that lowers the floor to iPadOS 16.x
-      needs `@available(iOS 17.5, *)` on this method and a fallback to
+      `pencilInteraction(_:didReceiveTap:)` is iOS 17.5, so the method is
+      marked `@available(iOS 17.5, *)` and the view implements
       `pencilInteractionDidTap(_:)`, which exists from iOS 12.1 and is
-      deprecated at 17.5.
+      deprecated at 17.5, for every floor below it. The HVF product builds at
+      iPadOS 16.0 (`HVF_PLAN.md` K1 and K5) and compiles this file, so both
+      callbacks exist there; Andarium keeps its 26.0 floor and compiles the
+      same two.
       Verify: `xcodebuild test -project Andarium/Andarium.xcodeproj
       -scheme Andarium -destination 'platform=iOS Simulator,name=<simulator>'
       -only-testing:AndariumTests/GuestHardwareInputTests`, which gains a tap
@@ -314,12 +315,13 @@ reads a `UITouch`.
   pointer for `findActiveIdBits` to name, and `dispatchMotion` asserts against
   an empty set. Supporting a lifted double tap means reporting a hovering pen
   contact, which this plan excludes.
-- The deployment floor is 26.0 for the iOS device
-  (`cmake/toolchains/Apple.cmake:16`) and every `IPHONEOS_DEPLOYMENT_TARGET`
-  in `Kernarium/Kernarium.xcodeproj/project.pbxproj` is that value, so a build
-  that runs on iPadOS 16.x needs a floor this repository does not configure.
-  `UITouch.TouchType.pencil` and `force` exist from iOS 9.1,
-  `UIHoverGestureRecognizer` from iOS 13, and
-  `pencilInteraction(_:didReceiveTap:)` from iOS 17.5. That last version is a
-  real API floor for a 16.x build, not only the build's own: C3 names the
-  `@available` branch and the fallback the older callback provides.
+- The deployment floor of the product that compiles this code is 26.0
+  (`cmake/toolchains/Apple.cmake:11-22`), and every
+  `IPHONEOS_DEPLOYMENT_TARGET` in
+  `Kernarium/Kernarium.xcodeproj/project.pbxproj` is that value. The HVF
+  product builds the same file at 16.0 (`HVF_PLAN.md` K5), and
+  `UITouch.TouchType.pencil` and `force` exist from iOS 9.1 and
+  `UIHoverGestureRecognizer` from iOS 13, so only
+  `pencilInteraction(_:didReceiveTap:)` at iOS 17.5 is an API the 16.0 build
+  cannot call. C3 carries the `@available` branch and the older callback for
+  that reason, and both floors are compile-tested.

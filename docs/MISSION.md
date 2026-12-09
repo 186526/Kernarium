@@ -196,17 +196,18 @@ the UML mode, which keeps `ubd`.
 [`graphics.md`](graphics.md) states the one rendering path every product
 uses: guest Mesa reaches virglrenderer, which reaches Mesa Zink over the
 KosmicKrisp Vulkan driver, which needs Metal 4. Every product builds at the
-deployment floor `cmake/toolchains/Apple.cmake` sets for its platform, 26.0
-for the iOS device and the iOS Simulator.
+deployment floor `cmake/toolchains/Apple.cmake` sets for its platform: 27.0
+on macOS, 26.0 on the iOS device and the iOS Simulator, and 16.0 for the HVF
+product.
 
-An iPad on iPadOS 16.3.1 has no Metal 4, so it has no KosmicKrisp, so the
-graphics stack this project maintains cannot run there. A device in that
-position runs the UML mode without the graphics stack, or the HVF mode with
-a virtio-gpu device whose 3-D context the host cannot create. Neither mode
-gives that device the GPU path a device on 26.0 has.
+An iPad on iPadOS 16.0 through 16.3.1 has no Metal 4, so it has no
+KosmicKrisp, so the graphics stack this project maintains cannot run there.
+A device in that position runs the UML mode without the graphics stack, or
+the HVF mode with a virtio-gpu device whose 3-D context the host cannot
+create. Neither mode gives that device the GPU path a device on 26.0 has.
 
-Making the HVF mode useful on 16.3.1 therefore means a host GL provider the
-deployment floor admits.
+Making the HVF mode useful on 16.0 through 16.3.1 therefore means a host GL
+provider the deployment floor admits.
 [`graphics.md`](graphics.md#no-host-gl-provider-reaches-the-guests-floor)
 records why none of the candidates reaches the guest's floor today, so the
 graphics stack on such a device stays unwritten.
@@ -221,6 +222,11 @@ shipped, so it comes from the hand-decompiled
 [utmapp/Hypervisor](https://github.com/utmapp/Hypervisor), whose PR #3 added
 the XNU 22 (iOS 16) offsets and was tested on an M1 iPad Pro on 16.1.1.
 
+The entitlement is a signing input, not a runtime switch. The HVF archive
+signs with the entitlements file that carries the key, and the default
+archive keeps the two keys every product already signs with. `HVF_PLAN.md`
+K2 states the override and the place that records it.
+
 The mode check is a runtime call, not a build variant. `hv_vm_create`
 answers `HV_UNSUPPORTED` (`0xfae9400f`) where the kernel has no hypervisor,
 and `HV_DENIED` (`0xfae94007`) where the entitlement is missing. A launch
@@ -228,9 +234,10 @@ that names the HVF mode on a host that answers either is refused before it
 maps anything, and the refusal names the answer.
 
 `IPHONEOS_DEPLOYMENT_TARGET` is a separate constraint. It is the platform
-floor `cmake/toolchains/Apple.cmake` enforces, which refuses any other value,
-so a build that runs on 16.3.1 needs a floor this repository does not
-configure today.
+floor `cmake/toolchains/Apple.cmake` enforces, which refuses any other value.
+The HVF product builds at the `ios-16` platform value the plan adds, whose
+floor is 16.0, so one binary loads on every 16.x release and the mode reaches
+the oldest one. The UML product keeps its 26.0 floor.
 
 ## Acceptance
 
@@ -239,10 +246,11 @@ device the mode offers.
 
 - **UML mode**: the current state. `check-unit`, `check-integration` and the
   graphics workflows in [`testing.md`](testing.md) are its evidence.
-- **HVF mode**: a standard `arch/arm64` kernel boots to init on a 16.3.1
-  device, binds its virtio-blk root and its virtio console, and reaches a
-  shell. The GPU and the remaining eight devices follow, each when its
-  transport path is exercised end to end.
+- **HVF mode**: a standard `arch/arm64` kernel boots to init on an iPad on
+  iPadOS 16.0 through 16.3.1, binds its virtio-blk root and its virtio
+  console, and reaches a shell. The remaining eight devices follow, each when
+  its transport path is exercised end to end. The GPU is absent on this
+  product, for the reason the graphics section states.
 
 Every guest illegal-instruction failure stays a correctness blocker in both
 modes. The UML mode's rule is in [`../AGENTS.md`](../AGENTS.md); the HVF

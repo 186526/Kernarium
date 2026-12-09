@@ -36,6 +36,11 @@ reader needs the material. What must happen first is the dependency list:
   `exit.rs`. `E2a` follows `E2` and needs `D1`'s `hv_vcpu_get_sys_reg` and
   `hv_vcpu_get_vtimer_offset`; `E4b` follows `E4a`; `E7` follows `E1`; `J6`
   follows `J5` and `J4`.
+- `K1` before `K2`, `K2` before `K3`, and `K3` before `K4`. `K1` also comes
+  before `A6`'s iOS slices and before any `check-hvf` run that boots the 16.0
+  product, because the platform value it adds is what builds them. `K1`
+  keeps the three existing platform values and their floors, so it changes
+  no current product.
 
 An item whose `Verify:` runs a test of group `E`, `F`, `G` or `J` is therefore
 checkable only after that test exists; until then its verification is the
@@ -1177,20 +1182,265 @@ protocol.
       interrupt for it, and that a line the device drops before the guest
       acknowledges it leaves no pending bit behind.
 
+## K. The 16.0 product
+
+`MISSION.md` states the HVF mode for an iPad whose iPadOS is older than 16.4.
+The oldest release the mode targets is 16.0, because a deployment target is
+the lowest release a binary loads on and the mode has to load on every 16.x
+release. The hypervisor is present through 16.3.1 either way. Every Apple
+product builds at one floor per platform (`cmake/toolchains/Apple.cmake:8-22`),
+so the mode needs a platform value of its own rather than a lower floor for
+every iOS product.
+
+- [ ] K1. `cmake/toolchains/Apple.cmake` gains a fourth platform value,
+      `ios-16`, with the `iphoneos` SDK and the deployment floor `16.0`. The
+      three existing values keep their floors: `macos` 27.0, `ios` 26.0 and
+      `ios-simulator` 26.0. The table at `:11-22` is one of two that name the
+      platform: the root `CMakeLists.txt:38-44` repeats it as the cache
+      property's string list and a `MATCHES` guard that refuses anything else,
+      so that guard gains `ios-16` too. Four sites compare the value exactly
+      and would take the wrong branch without an error:
+      `CMakeLists.txt:103` decides `UML_IOS_DEBUGGER_JIT`, which is the device
+      product's only route to executable memory
+      (`darwin/cpu/jit_memory/CMakeLists.txt:13`);
+      `darwin/memory/CMakeLists.txt:41` decides `UML_WIRE_ANONYMOUS_GUEST_RAM`
+      by `$<STREQUAL:...,ios>`;
+      `dependencies/cmake/IosNetworkDependencies.cmake:5`
+      picks the device prefix from `ios` and the Simulator prefix otherwise;
+      and `cmake/UmlAotArchives.cmake:70` treats only `ios` as an archive
+      product. The first three take `ios-16` in the `ios` branch;
+      `UmlAotArchives` keeps it out, because the 16.0 product archives no AOT
+      component. The GPU dependency tables
+      (`dependencies/cmake/AppleGpuDependencies.cmake:11-25`,
+      `dependencies/cmake/VerifyAppleGpuPrefix.cmake:15-34`) keep their three
+      values: both are read only under `UML_BUILD_GPU`
+      (`CMakeLists.txt:251-253`), which this product turns off, so an
+      `ios-16` entry there would be a branch nothing takes.
+      `tests/tooling/cmake/test_apple_deployment_floor.py:23`
+      repeats the toolchain table as `FLOORS`, and that table gains the fourth
+      entry so the two agree.
+      `CMakePresets.json` gains `ios-16-device`, which inherits `macos-unit`
+      the way `ios-device` does and sets `UML_APPLE_PLATFORM` to `ios-16`.
+      Verify: `ctest --test-dir .build/presets/macos-tooling -R
+      '^apple-deployment-floor$' --output-on-failure`, and a configure of
+      `ios-16-device` completes and caches `CMAKE_OSX_DEPLOYMENT_TARGET=16.0`
+      (that configure is what exercises the root guard, which the floor test's
+      own fixture never reads).
+
+- [ ] K2. The HVF device build signs with `com.apple.private.hypervisor`.
+      `Kernarium/Kernarium/Kernarium-HVF.entitlements` holds the two keys
+      `Kernarium.entitlements` already carries plus that one; the existing
+      file keeps its two keys, so no current product asks for a private grant.
+      `Kernarium/Kernarium.xcodeproj/project.pbxproj` replaces the literal
+      `CODE_SIGN_ENTITLEMENTS` at `:589` and `:637` with
+      `$(KERNARIUM_ENTITLEMENTS)`. Those two settings belong to the
+      application target's configurations (`8AF5E8F3`, `8AF5E8F4`); the
+      project's own two take `GuestHost/Config/Signing.xcconfig` as their base
+      configuration (`:458`, `:526`), and a target inherits what that file
+      sets. So the file gains
+      `KERNARIUM_ENTITLEMENTS = Kernarium/Kernarium.entitlements` beside
+      `DEVELOPMENT_TEAM`, and the ignored `Signing.local.xcconfig` overrides
+      it as it overrides the team. The HVF archive passes
+      `KERNARIUM_ENTITLEMENTS=Kernarium/Kernarium-HVF.entitlements` on the
+      `xcodebuild` line, so the grant is an input of one archive and never of
+      the tracked default. That same invocation passes
+      `IPHONEOS_DEPLOYMENT_TARGET=16.0`: the project file sets 26.0 in ten
+      places and `Signing.xcconfig` does not set the value at all, so the
+      override is the only thing that lowers a signed product's floor.
+      `GuestHost/README.md`'s signing section states the override beside the
+      team it already documents.
+      Verify: `codesign -d --entitlements :- <app>` on an archive built with
+      the override prints the key, the same command on a default archive
+      prints no such key, and `hv_vm_create` on the device stops answering
+      `HV_DENIED`.
+
+- [ ] K3. `Kernarium/Runtime/CMakeLists.txt:3-7` stops requiring the GPU stack
+      for a product whose platform has none. The requirement moves behind
+      `UML_KERNARIUM_RUNTIME_GPU`, defaulting ON, and the `UML::GpuDevice`
+      link at `:129` with the `Metal` and `MetalKit` frameworks at `:137-138`
+      follow it. The 16.0 runtime turns the switch OFF: KosmicKrisp needs
+      Metal 4, which iPadOS 16 does not have, and `MISSION.md` states that
+      this device runs a virtio-gpu whose 3-D context the host cannot create.
+      `Kernarium/scripts/package-ios-frameworks.sh` packages the switch's
+      slices, and `Kernarium/scripts/embed-device-framework.sh` still embeds
+      KosmicKrisp only for a product that links it.
+      The packaging script names the GPU stack in places a product without
+      one cannot run: `:196` builds `GPU_FRAMEWORKS` from `GL_FRAMEWORKS`
+      and `KosmicKrisp`; `:202` verifies the device GPU prefix; `:221`
+      requires every name in that list below it; `:367` creates the
+      KosmicKrisp XCFramework; `:398` strips its debug map; `:473` and `:530`
+      count it and Mesa into the `ios-arm64` slice and its
+      software-renderer check. So the GPU list becomes a per-product input,
+      and `--runtimes` (`:81`) gains `ios-16`, which packages
+      `KRuntime_16_6_18_4K` alone and leaves those five steps out. That name
+      is a second constant beside `:149`: `:161` and `:175` derive the device
+      and Simulator framework paths from `RUNTIME_4K`, and `:332` creates the
+      XCFramework under it, so the 16.0 tree sets `RUNTIME_4K` and
+      `RUNTIME_TREE` (`:156`) to its own values.
+      Xcode embeds `MesaEGL` and `MesaGallium` from the unconditional
+      `Embed Frameworks` phase (`Kernarium/Kernarium.xcodeproj/
+      project.pbxproj:44-49`, build files at `:10-11`), and a package without
+      them fails that phase. The two move to
+      `embed-device-framework.sh --optional` beside KosmicKrisp: that option
+      already embeds a framework the output holds, embeds nothing for one it
+      does not, and fails when an embedded runtime links the missing one
+      (`:29-38`, `:93-105`).
+      The runtime's name is an input, not a constant:
+      `Kernarium/Runtime/CMakeLists.txt:32-44` builds it from the artifact
+      family and the page variant, and gains a `KERNARIUM_RUNTIME_PRODUCT`
+      segment (empty for the 26.0 products, `16` for this one), so the 16.0
+      framework is `KRuntime_16_6_18_4K`. That name is what keeps the two
+      apart: `GuestHost/Sources/KernariumRuntimeLoader.mm:421-438` requires
+      exactly one embedded framework to match the running product's prefix,
+      and two `KRuntime_*_4K` frameworks in one application would make it
+      find two and load neither. The name is also written into four checkers
+      that read a packaged application, so each gains the product:
+      `scripts/check-embedded-artifacts.py:175` is the `arm64` entry of
+      `KERNELS`, and `:1163-1168` locates the framework it verifies against
+      the accepted bundle; `tests/integration/support/kernarium.py:49` is
+      `LINUX_RUNTIME_FRAMEWORKS`, which `:207` requires in an automation
+      application; `tests/tooling/kernarium/
+      test_package_framework_signatures.py:43` and
+      `Andarium/scripts/acknowledgements.py:406` name the Android
+      runtime's own framework, which this product does not change.
+      `CMakePresets.json` gains `kernarium-ios-16`, which inherits
+      `ios-16-device` and sets `UML_BUILD_KERNEL_RUNNER`,
+      `UML_BUILD_NETWORK_PROVIDER` and `UML_BUILD_KERNARIUM_RUNTIME`,
+      `UML_BUILD_AUDIO` ON and `UML_BUILD_GPU` OFF. The first two are not
+      inherited: `ios-16-device` descends from `macos-unit`, which clears
+      them, and `Kernarium/Runtime/CMakeLists.txt:4-5` requires both. The
+      audio one is not either: `CMakeLists.txt:85-86` defaults it to
+      `UML_BUILD_GPU`, so clearing the GPU would clear it too. A matching
+      `kernarium-ios-16` build preset is added beside
+      `kernarium-ios-device` (`CMakePresets.json:319-321`), because
+      `cmake --build --preset` needs one.
+      The runtime source compiles without the GPU: the option reaches
+      `Kernarium/Runtime/KernariumRuntime.mm` as `KERNARIUM_RUNTIME_GPU`, the
+      way the guest flavour already reaches it, and at 0 these go:
+      the four `gpu/` includes at `:60-63`; the GPU globals `activeGpu`
+      (`:232`), `gpuGate` (`:255`) and `ActiveGpuRegistration` (`:1113`,
+      constructed at `:2953`); the `gpu_` boot member (`:2323`), its
+      constructor parameter (`:1745`), its `startNextConnection` call
+      (`:1798`), its `takeConnectionName` (`:2053`) and the call site that
+      passes the service (`:2913`); and the `InProcessGpuService` at `:2866`
+      with `ActiveGpuRegistration gpuRegistration` at `:2953`.
+      The `uml::gpu::` block in `runtimeReadStatistics` leaves
+      `gpuMemory` unset, which `kernarium::statistics::reading`
+      (`Kernarium/Runtime/KernariumStatistics.hpp:53-60`) already accepts as
+      `nullopt`. Five references survive the includes and need a branch of
+      their own: `uml::gpu::protocol::maximumEdidDimension` (`:2526-2527`,
+      outside the Android guard, whose value 4095 moves to an input-validation
+      constant of the runtime), `uml::gpu::protocol::virtioGpuDeviceId`
+      (`:2054`, with the whole GPU argument), `uml::gpu::NativeDisplay`
+      (`:2609`, inside the Android high-refresh branch, which cannot run
+      without a GPU and reports 60 Hz), `uml::gpu::GraphicsMemory` (`:3343`,
+      declared in `darwin/device/gpu/in_process_service.hpp:68`) and
+      `uml::gpu::ProcessIdentity` (`:3388`, declared in
+      `darwin/device/gpu/context_memory_ledger.hpp:35`), the last two with
+      their whole functions, which return -ENODEV at 0.
+      Two names in the `uml::gpu` namespace are not part of the GPU device
+      and stay: `virtioDeviceArgument`
+      (`darwin/device/vhost_user/in_process_vhost_user_service.hpp:103`) and
+      `InProcessVhostUserService`, both built unconditionally by
+      `darwin/CMakeLists.txt:17`. The first is called for the GPU at `:2052`
+      and for the other devices at `:2061`-`:2178`; that whole header stays,
+      so the guard covers the GPU call alone. The second declares audio,
+      video and the video encoder at `:1949-1951`, the battery at `:1953` and
+      the camera at `:1961`, so those declarations stay and only the GPU
+      service's own construction goes.
+      `KernariumGpuHold.hpp` stays, because its `Gate` template names no GPU
+      type until a call site instantiates it and its other includes are
+      `KernariumRestartLoop.hpp`,
+      `darwin/device/vhost_user/request_gate.hpp` and
+      `darwin/device/camera/background_video.hpp`, all built unconditionally.
+      `darwin/CMakeLists.txt` already adds `device/gpu` only under
+      `UML_BUILD_GPU` (`:26-28`), so no GPU target is named. The entry
+      points keep their places in the table
+      (`Kernarium/Runtime/KernariumRuntime.h:1518`, `:1561`), because the
+      loader checks every field, and answer what they already answer with no
+      guest GPU: `set_gpu_hold` and `hold_gpu_when_idle` return -1,
+      `guest_display_active` returns -1, `read_graphics_memory` and
+      `read_gpu_waiters` return -ENODEV, and `set_frame_sink` returns 0
+      having installed nothing. Its two branches both call
+      `uml::gpu::setFrameTap` (`:3476-3478` for a null sink, `:3482-3485`
+      for a live one, defined in `darwin/device/gpu/frame_tap.cpp:74`), so at
+      0 each returns before the call: the null branch keeps returning 0, and
+      the live branch returns -ENODEV, because no frame source exists to tap.
+      The boot emits no `virtioDeviceArgument` for the GPU, so the guest sees
+      no virtio-gpu node; the other devices' arguments come from
+      `darwin/device/vhost_user/in_process_vhost_user_service.hpp`, whose
+      target `darwin/CMakeLists.txt:17` builds unconditionally, so they stay.
+      The pointer path needs no branch: with no `activeGpu` it leaves the
+      display size zero, and `runtimeSendPointer` then drops an in-range
+      position, which is the contract
+      `Kernarium/Runtime/KernariumRuntime.h:1075` already states for a guest
+      with no display.
+      Verify: `cmake --preset kernarium-ios-16 && cmake --build --preset
+      kernarium-ios-16`, and `otool -L` on the built framework names neither
+      `KosmicKrisp` nor `MesaEGL`.
+
+- [ ] K4. The 16.0 product reads its own network prefix.
+      `dependencies/platforms/ios-16-device-network-arm64.tsv` is the
+      `ios-device-network-arm64.tsv` receipt with `deployment_target 16.0`.
+      Three literals hold the 26.0 floor:
+      `dependencies/build-ios-network.sh:15` sets `DEPLOYMENT_TARGET=26.0`
+      and uses it for the target triple at `:91` and `:99` and the build at
+      `:212`; `dependencies/cmake/VerifyIosNetworkPrefix.cmake:55` passes
+      `MINOS 26.0` to `uml_verify_apple_binary` for each of the five
+      archives; and `dependencies/cmake/VerifyIosNetworkPrefix.cmake:14-22`
+      picks the receipt and Mach-O platform per platform. Each becomes an
+      input of the platform: `--platform ios-16` selects
+      `ios-16-device-network-arm64.tsv`, builds with
+      `arm64-apple-ios16.0`, and verifies at `MINOS 16.0`.
+      `kernarium-ios-16` points
+      `UML_IOS_NETWORK_DEPENDENCY_PREFIX` at the new prefix, as
+      `kernarium-ios-device` points at the 26.0 one.
+      Verify: `dependencies/build-ios-network.sh --platform ios-16
+      --verify-only` accepts the prefix, and the `kernarium-ios-16`
+      configure that reads it completes.
+
+- [ ] K5. The sources the 16.0 product compiles hold no API newer than 16.0.
+      `GuestHost/Core/Package.swift:13` moves to `.iOS("16.0")`;
+      `Andarium/AndariumCore/Package.swift:13` stays at `.iOS("26.0")`,
+      because Andarium remains a 26.0 product. Four kinds of call need a
+      partner on the older floor. `@Observable`
+      (`GuestHost/Core/Sources/GuestHostCore/Update/UpdateNotice.swift:19`,
+      iOS 17) becomes `ObservableObject` with `@Published`. The two-argument
+      `onChange(of:)` (`GuestHost/Sources/UpdateNoticeViews.swift:74`,
+      `Kernarium/Kernarium/EmulatorSettingsView.swift:99`, `:222`,
+      `Kernarium/Kernarium/ContentView.swift:161`, `:169`, iOS 17) takes the
+      one-argument form that exists from 14.0. `.glassEffect`
+      (`Kernarium/Kernarium/SpacePauseOverlay.swift:39`,
+      `Kernarium/Kernarium/ContentView.swift:282`, `:283`, `:487`, `:605`,
+      iOS 26) moves behind `@available(iOS 26.0, *)`, with a `Material`
+      background for the older floor; `glassEffectID` at `:283` moves with
+      it, and so does `GlassEffectContainer(spacing:)`
+      (`Kernarium/Kernarium/ContentView.swift:181`), which is the container
+      those effects need. `NavigationStack` stays as it is, because it exists
+      from 16.0
+      (`Kernarium/Kernarium/EmulatorSettingsView.swift:72`,
+      `GuestHost/Sources/UpdateNoticeViews.swift:157`). `presentationSizing`
+      in `GuestHost/Sources/UpdateNoticeViews.swift:165` also goes, because
+      it is iOS 26: the sheet takes the default sizing below 26.0.
+      Andarium's `@Entry`, `symbolEffect`, `defaultScrollAnchor`,
+      `presentationDetents` and `topBarTrailing` call sites stay because that
+      application is not part of this product.
+      Verify: `xcodebuild build -project Kernarium/Kernarium.xcodeproj
+      -scheme Kernarium -destination 'generic/platform=iOS'
+      IPHONEOS_DEPLOYMENT_TARGET=16.0` succeeds, and the same command at
+      26.0 still compiles the `@available` branches.
+
 ## Blocked on conditions outside the tree
 
-Three prerequisites cannot be satisfied by any change here. Each one gates the
+Two prerequisites cannot be satisfied by any change here. Each one gates the
 items named beside it.
 
-- `com.apple.private.hypervisor` is a private entitlement. Neither
-  `Andarium/Config/Andarium.entitlements` nor
-  `Kernarium/Kernarium/Kernarium.entitlements` carries it, and a device
-  without it answers `HV_DENIED`. It gates every `check-hvf` run and A6's iOS
-  slices; D1 and D3 still compile and test without it.
-- `cmake/toolchains/Apple.cmake` refuses every deployment target but 26.0 on
-  iOS and 27.0 on macOS, and `IPHONEOS_DEPLOYMENT_TARGET` is that value. A
-  build that runs on iPadOS 16.3.1 needs a floor this repository does not
-  configure. It gates the iOS slices of A6.
-- The Rust Apple targets are not installed on a Linux host, and the Apple SDK
-  is absent there, so the Apple-host items and every `check-hvf` test run only
-  on Apple silicon.
+- A jailbroken iPad on iPadOS 16.0 through 16.3.1 is the only place
+  `hv_vm_create` answers, and therefore the only place `check-hvf` runs and
+  A6's iOS slices prove anything. D1 and D3 compile and test without one.
+- The Apple SDK ships only with Xcode, whose installer requires macOS, so a
+  Linux host links no Mach-O binary and runs no `check-hvf` test. The Rust
+  Apple targets are a separate matter: `rustup target add` fetches each
+  target's prebuilt `std` on any host, and `cargo build --target
+  aarch64-apple-ios` produces an `.rlib` there, so a Linux host compiles the
+  crates and runs `cargo fmt --check` and `cargo clippy` over them.
