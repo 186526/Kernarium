@@ -175,20 +175,28 @@ impl Ticks {
 }
 
 impl ParkCost {
+    /// The timeout each sample asks the wait for. It is long enough that the
+    /// wait enters the condition variable instead of returning on the deadline
+    /// check that precedes the first `pthread_cond_timedwait_relative_np`.
+    const SAMPLE: Duration = Duration::from_micros(50);
+
     /// Measures one park-and-wake round trip on this host.
     ///
-    /// The sample is the call that actually sleeps and returns: a relative
-    /// wait whose timeout has already passed. The shortest of several samples
-    /// is the round trip with the least scheduler disturbance, and a host
-    /// whose counter is too coarse to divide the call gets one tick.
-    pub fn measure() -> Result<Self, Error> {
+    /// A sample times a wait that asks for [`Self::SAMPLE`] and subtracts it:
+    /// the remainder is the call's own cost, the mutex and the scheduler's
+    /// wake-up around the timeout. The shortest of several samples is the
+    /// round trip with the least scheduler disturbance, and a host whose
+    /// counter is too coarse to divide the difference gets one tick.
+    pub fn measure(timebase: Timebase) -> Result<Self, Error> {
         const SAMPLES: u32 = 16;
         let condition = Condition::new()?;
+        let sample = timebase.to_ticks(Self::SAMPLE);
         let mut best = u64::MAX;
         for _ in 0..SAMPLES {
             let start = Instant::now();
-            let _ = condition.wait(Some(Duration::from_nanos(1)), &|| false)?;
-            best = best.min(Instant::now().ticks_since(start));
+            let _ = condition.wait(Some(Self::SAMPLE), &|| false)?;
+            let elapsed = Instant::now().ticks_since(start);
+            best = best.min(elapsed.saturating_sub(sample));
         }
         Ok(ParkCost(Ticks(best.max(1))))
     }
@@ -351,13 +359,12 @@ impl AppleCondition {
         ready: &dyn Fn() -> bool,
     ) -> Result<WaitOutcome, Error> {
         self.lock()?;
-        let outcome = self.wait_locked(timeout, ready);
-        let unlock = self.unlock();
-        match (outcome, unlock) {
-            (Ok(outcome), Ok(())) => Ok(outcome),
-            (Err(error), _) => Err(error),
-            (Ok(_), Err(error)) => Err(error),
-        }
+        // Held across `wait_locked` so that a panic in `ready` still releases
+        // the mutex, which is what the port backend's guard does.
+        let guard = LockGuard { owner: self };
+        let outcome = self.wait_locked(timeout, ready)?;
+        drop(guard);
+        Ok(outcome)
     }
 
     fn wait_locked(
@@ -447,6 +454,23 @@ impl Drop for AppleCondition {
             libc::pthread_cond_destroy(self.condition.get());
             libc::pthread_mutex_destroy(self.mutex.get());
         }
+    }
+}
+
+/// The mutex a wait holds, released when the wait ends or unwinds.
+///
+/// A panic in the predicate would otherwise leave the pthread mutex held and
+/// hang every later signal, which is the state the port backend's own guard
+/// cannot reach.
+#[cfg(target_vendor = "apple")]
+struct LockGuard<'a> {
+    owner: &'a AppleCondition,
+}
+
+#[cfg(target_vendor = "apple")]
+impl Drop for LockGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.owner.unlock();
     }
 }
 
@@ -576,7 +600,36 @@ mod tests {
         assert!(timebase.numer > 0);
         assert!(timebase.denom > 0);
         assert!(timebase.ticks_per_second > 0);
-        assert!(ParkCost::measure().expect("the host waits").ticks().get() >= 1);
+        let cost = ParkCost::measure(timebase).expect("the host waits");
+        assert!(cost.ticks().get() >= 1);
+        println!(
+            "measured park cost: {cost:?} ({} ns)",
+            timebase.to_duration(cost.ticks().get()).as_nanos()
+        );
+    }
+
+    #[test]
+    fn the_measured_park_cost_is_the_wait_less_the_timeout_it_asked_for() {
+        // The sample this replaces asked for a 1 ns timeout and timed the
+        // call from before the deadline check, so it returned on that check
+        // and measured the check itself: about 3 us here, against a real
+        // 50 us park that costs about 60 us. Looking for a call that never
+        // enters the condition variable is what makes the threshold 20 times
+        // too small. A 20 us floor is above the early return and below a
+        // genuine park on every Linux host this runs on.
+        const FLOOR: Duration = Duration::from_micros(20);
+        let timebase = Timebase::read().expect("the host has a clock");
+        let cost = timebase.to_duration(
+            ParkCost::measure(timebase)
+                .expect("the host waits")
+                .ticks()
+                .get(),
+        );
+        assert!(
+            cost > FLOOR,
+            "the measured park cost is {cost:?}, which an early return from \
+             the deadline check reports and a real 50 us park cannot"
+        );
     }
 
     #[test]

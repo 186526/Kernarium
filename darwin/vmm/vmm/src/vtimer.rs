@@ -12,9 +12,11 @@
 //! cost is measured on the host that runs the mode rather than fixed here.
 //!
 //! The park is one `pthread_cond_timedwait_relative_np` on a condition the
-//! notification thread signals and the stop path broadcasts. The wait re-reads
-//! the timer registers on every wake, so a signal that races the check costs
-//! one wake and no lost interrupt.
+//! notification thread signals and the stop path broadcasts. The registers are
+//! read before each wait, so a deadline the guest arms or moves is followed;
+//! a signal that a stale set of registers would have ended early is re-read
+//! rather than reported as an expiry, so a racing notification costs one wake
+//! and no lost interrupt.
 //!
 //! The controller the guest talks to may be in userspace, so an expiry is
 //! delivered as an `HV_EXIT_REASON_VTIMER_ACTIVATED` exit: the mask is set
@@ -193,7 +195,8 @@ impl VirtualTimer {
     /// Builds the timer from this host's own clock and a measurement of its
     /// park round trip.
     pub fn measured() -> Result<Self> {
-        Self::new(Timebase::read()?, ParkCost::measure()?)
+        let timebase = Timebase::read()?;
+        Self::new(timebase, ParkCost::measure(timebase)?)
     }
 
     /// The guest counter's reading: the host's, less the host's offset.
@@ -256,8 +259,9 @@ impl VirtualTimer {
     ///
     /// `wake_requested` answers whether either of the first two is recorded;
     /// it runs under the condition's mutex, so it must not call [`wake`] or
-    /// [`wake_all`](Self::wake_all). The timer registers are read again on
-    /// every wake, so a deadline armed or moved by the guest is followed.
+    /// [`wake_all`](Self::wake_all). The registers are read again after a
+    /// wake, so a deadline the guest armed or moved is followed and only a
+    /// deadline that has arrived is reported as [`Wake::Expired`].
     pub fn wait(
         &self,
         source: &dyn TimerSource,
@@ -284,7 +288,7 @@ impl VirtualTimer {
                 Park::Wait(timeout) => {
                     return match self.park_once(Some(timeout), wake_requested)? {
                         WaitOutcome::Ready => Ok(Wake::Woken),
-                        WaitOutcome::TimedOut => Ok(Wake::Expired),
+                        WaitOutcome::TimedOut => self.expired_or_moved(source, vtimer_offset),
                     };
                 }
                 Park::Spin(ticks) => {
@@ -295,12 +299,30 @@ impl VirtualTimer {
                             let timeout = self.timebase.to_duration(remaining);
                             return match self.park_once(Some(timeout), wake_requested)? {
                                 WaitOutcome::Ready => Ok(Wake::Woken),
-                                WaitOutcome::TimedOut => Ok(Wake::Expired),
+                                WaitOutcome::TimedOut => {
+                                    self.expired_or_moved(source, vtimer_offset)
+                                }
                             };
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// Answers a park that ended by its timeout.
+    ///
+    /// The timeout was computed from the registers read before the wait, and
+    /// the guest may have moved or masked the timer since. The registers and
+    /// the counter are read again, so only a deadline that has actually
+    /// arrived is reported as an expiry.
+    fn expired_or_moved(&self, source: &dyn TimerSource, vtimer_offset: u64) -> Result<Wake> {
+        let registers = source.timer_registers()?;
+        let counter = Self::guest_counter(source.host_counter(), vtimer_offset);
+        if registers.ticks_until_deadline(counter) == Some(0) {
+            Ok(Wake::Expired)
+        } else {
+            Ok(Wake::Woken)
         }
     }
 
@@ -712,6 +734,82 @@ mod tests {
         assert_eq!(wake, Wake::Woken);
         assert!(timer.round_trips() >= 1);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_park_that_ends_by_its_timeout_re_reads_the_registers() {
+        // The host counter starts at 0 and advances 5_000 ticks per reading.
+        // The register read that plans the park answers a deadline 11_000
+        // ticks out; the read that follows it answers the guest moving the
+        // deadline to 12_000. The timeout elapses at 5_000 with no expiry
+        // due, so the answer is the re-read, not the timeout.
+        struct MovingSource {
+            reads: Cell<u32>,
+        }
+
+        impl TimerSource for MovingSource {
+            fn host_counter(&self) -> Instant {
+                let reads = self.reads.get();
+                self.reads.set(reads + 1);
+                Instant::default().saturating_add_ticks(u64::from(reads) * 5_000)
+            }
+
+            fn vtimer_offset(&self) -> std::result::Result<u64, HvError> {
+                Ok(0)
+            }
+
+            fn timer_registers(&self) -> std::result::Result<TimerRegisters, HvError> {
+                let compare_value = if self.reads.get() <= 1 {
+                    11_000
+                } else {
+                    12_000
+                };
+                Ok(armed(compare_value))
+            }
+        }
+
+        let timer = timer();
+        let source = MovingSource {
+            reads: Cell::new(0),
+        };
+        let wake = timer.wait(&source, &|| false).expect("the wait is made");
+        assert_eq!(wake, Wake::Woken);
+        assert_eq!(timer.round_trips(), 1);
+    }
+
+    #[test]
+    fn a_park_that_ends_by_its_timeout_reports_the_arrived_deadline() {
+        // The same park, with the counter at the deadline on the reading that
+        // follows the one that planned it: the timeout elapses because the
+        // timer reached its deadline, and the re-read says so.
+        struct ArrivingSource {
+            reads: Cell<u32>,
+        }
+
+        impl TimerSource for ArrivingSource {
+            fn host_counter(&self) -> Instant {
+                let reads = self.reads.get();
+                self.reads.set(reads + 1);
+                let counter = if reads == 0 { 0 } else { 20_000 };
+                Instant::default().saturating_add_ticks(counter)
+            }
+
+            fn vtimer_offset(&self) -> std::result::Result<u64, HvError> {
+                Ok(0)
+            }
+
+            fn timer_registers(&self) -> std::result::Result<TimerRegisters, HvError> {
+                Ok(armed(20_000))
+            }
+        }
+
+        let timer = timer();
+        let source = ArrivingSource {
+            reads: Cell::new(0),
+        };
+        let wake = timer.wait(&source, &|| false).expect("the wait is made");
+        assert_eq!(wake, Wake::Expired);
+        assert_eq!(timer.round_trips(), 1);
     }
 
     #[test]
