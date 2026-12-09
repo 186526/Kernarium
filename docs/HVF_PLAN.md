@@ -528,18 +528,16 @@ packaging, and the source floor.
       acknowledgements entry in `Andarium/scripts/acknowledgements.py` name
       the Android runtime's own framework, which this product does not
       change.
-      `CMakePresets.json` gains `kernarium-ios-16`, which inherits
-      `ios-16-device` and sets `UML_BUILD_KERNEL_RUNNER`,
-      `UML_BUILD_NETWORK_PROVIDER` and `UML_BUILD_KERNARIUM_RUNTIME`,
-      `UML_BUILD_AUDIO` ON and `UML_BUILD_GPU` OFF. The first two are not
-      inherited: `ios-16-device` descends from `macos-unit`, which clears
+      `kernarium-ios-16` also sets `UML_KERNARIUM_RUNTIME_GPU` OFF and
+      `KERNARIUM_RUNTIME_PRODUCT` to `16`, alongside the
+      `UML_BUILD_KERNEL_RUNNER`, `UML_BUILD_NETWORK_PROVIDER` and
+      `UML_BUILD_KERNARIUM_RUNTIME` it turns ON and the `UML_BUILD_AUDIO` it
+      keeps ON. The runner and network provider are not inherited:
+      `ios-16-device` descends from `macos-unit`, which clears
       them, and `Kernarium/Runtime/CMakeLists.txt` rejects a product that
       turns either off. The audio one is not either: the root
       `CMakeLists.txt` defaults `UML_BUILD_AUDIO` to `UML_BUILD_GPU`, so
-      clearing the GPU would clear it too. A matching
-      `kernarium-ios-16` build preset is added beside the `kernarium-ios-device`
-      build preset in `CMakePresets.json`, because
-      `cmake --build --preset` needs one. `UML_BUILD_HVF_VMM` stays off in
+      clearing the GPU would clear it too. `UML_BUILD_HVF_VMM` stays off in
       this preset: K3 proves the runtime framework builds with no GPU stack,
       and the VMM's own switch is A1's, A6's and B1's, configured on macOS. The
       framework's devices come from the C++ device layer, which this preset
