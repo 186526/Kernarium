@@ -404,25 +404,30 @@ payload encoding are small enough to own. Descriptor passing uses
       before E2's handler does. The handler reads `CNTV_CVAL_EL0` and
       `CNTV_CTL_EL0` through `hv_vcpu_get_sys_reg`. The guest counter is not
       a system register HVF exposes: `hv_sys_reg_t` stops at
-      `CNTV_CVAL_EL0`, so the handler derives the counter as
-      `mach_absolute_time()` plus `hv_vcpu_get_vtimer_offset` (`hv.c:611`),
-      the host's view of `CNTVOFF_EL2`, and takes the frequency from
-      `mrs cntfrq_el0` once at startup. The park is one
-      `pthread_cond_timedwait_relative_np` on a per-vCPU condition, not
-      `mach_wait_until`: an absolute sleep cannot be cut short, and E2
-      requires the park to end when a device notification arrives or the run
-      loop is asked to stop. The relative form matters because Darwin has no
-      `pthread_condattr_setclock`, and the absolute `pthread_cond_timedwait`
-      takes `CLOCK_REALTIME`, which would either return at once or sleep to a
-      wall-clock instant a time change moves; the relative call is measured
-      on the monotonic clock instead.
+      `CNTV_CVAL_EL0`, so the handler derives it as
+      `mach_absolute_time()` minus `hv_vcpu_get_vtimer_offset` (`hv.c:611`),
+      the host's view of `CNTVOFF_EL2`: the architecture defines
+      `CNTVCT_EL0` as `CNTPCT_EL0 - CNTVOFF_EL2`, so the offset is
+      subtracted. The deadline comparison stays in counter ticks and needs
+      no frequency; only the park timeout is converted to nanoseconds,
+      through the timebase of `mach_timebase_info`. `hvf-sys` wraps
+      `mach_absolute_time`, `mach_timebase_info` and
+      `pthread_cond_timedwait_relative_np` in safe functions beside E7's
+      thread attributes, so `vmm` names none of the three directly.
+      The park is one `pthread_cond_timedwait_relative_np` on a per-vCPU
+      condition, not `mach_wait_until`: an absolute sleep cannot be cut
+      short, and E2 requires the park to end when a device notification
+      arrives or the run loop is asked to stop. The relative form matters
+      because Darwin has no `pthread_condattr_setclock`, and the absolute
+      `pthread_cond_timedwait` takes `CLOCK_REALTIME`, which would either
+      return at once or sleep to a wall-clock instant a time change moves;
+      the relative call is measured on the monotonic clock instead.
       The notification thread signals that condition after it records a
       pending line, and the stop path broadcasts it; the wait re-checks both
       conditions and the pending set on every wake, so a signal that arrives
       between the check and the wait costs one wake and no lost interrupt.
-      The timeout argument is the remaining counter interval, converted to
-      nanoseconds through the timebase of `mach_timebase_info`; no absolute
-      instant is involved.
+      The timeout argument is the remaining counter interval in
+      nanoseconds; no absolute instant is involved.
       A deadline closer than the cost of one park-and-wake round trip spins
       on a bounded loop instead, and that cost is what the `check-hvf` run
       measures on the device rather than a constant the tree guesses; the
@@ -434,10 +439,10 @@ payload encoding are small enough to own. Descriptor passing uses
       same comparison decides the WFE path E2 describes.
       Verify: `cargo test -p vmm` asserts that a deadline inside the measured
       cost takes the spin branch and one outside it takes the park branch,
-      with `hv_vcpu_get_sys_reg`, `hv_vcpu_get_vtimer_offset` and
-      `mach_absolute_time` stubbed and a fixed timebase, that a signal on the
-      condition ends a park whose deadline is a minute away, and that a clear
-      `ENABLE` uses the one-second bound; the `check-hvf` test
+      with `hv_vcpu_get_sys_reg`, `hv_vcpu_get_vtimer_offset`,
+      `mach_absolute_time` and `mach_timebase_info` stubbed, that a signal
+      on the condition ends a park whose deadline is a minute away, and that
+      a clear `ENABLE` uses the one-second bound; the `check-hvf` test
       `vmm-wfi-threshold` arms a timer whose period the test sets below the
       measured cost and asserts the thread makes no park round trip, then
       arms one above it and asserts a park.
@@ -483,11 +488,17 @@ payload encoding are small enough to own. Descriptor passing uses
       configuration registers, one enable bit and one pending bit per
       interrupt, one priority byte per interrupt, one configuration word per
       interrupt, and one `GICD_IROUTER` entry per SPI naming the vCPU that
-      receives it; a line asserted without a route has no target and is
-      dropped, so `G2`'s device nodes route their SPIs to the vCPU the guest
-      runs its queues on. The redistributor holds one pending bitmap and one
-      priority byte per vCPU, and the device thread that asserts a line writes
-      only the target vCPU's bitmap with an atomic fetch-or, while that vCPU's
+      receives it. A reset `GICD_IROUTER` reads zero, which names affinity
+      `0.0.0.0` and is a valid route to the vCPU whose `MPIDR` affinity is
+      zero, not an unrouted line: the model therefore delivers an SPI to
+      vCPU 0 until the guest writes another affinity, and drops it only
+      when the written affinity matches no implemented vCPU; an entry with
+      the `IRM` bit set delivers to the lowest-numbered implemented vCPU.
+      `G2`'s device nodes route their SPIs to the vCPU the guest runs its
+      queues on. The redistributor holds one pending bitmap and one
+      priority byte per vCPU, and the device thread that asserts a line
+      writes only the target vCPU's bitmap with an atomic fetch-or, while
+      that vCPU's
       thread reads it and, when the guest acknowledges the line, moves that
       bit from pending to active; the two never take a shared lock and an IPI
       burst to one vCPU stays on one cache line.
@@ -508,8 +519,9 @@ payload encoding are small enough to own. Descriptor passing uses
       write that enables the interface, an `IAR1` acknowledge of a queued
       interrupt, an `EOIR1` completion that lets the next one through, an
       `SGI1R` addressed to one vCPU, and an `IROUTER` write that makes a
-      subsequent SPI assert only the named vCPU's bitmap. The `check-hvf` run
-      on the device is what confirms the exit arrives.
+      subsequent SPI assert only the named vCPU's bitmap while the reset
+      value leaves it on vCPU 0. The `check-hvf` run on the device is what
+      confirms the exit arrives.
 
 - [ ] E4b. `vmm/src/gic.rs` keeps `ICC_CTLR_EL1.EOImode` (bit 1) clear: the
       model ignores a write that sets it and always reads back zero. The
@@ -624,7 +636,13 @@ payload encoding are small enough to own. Descriptor passing uses
       region, because XNU never treats an object it created for a single
       wired chunk as reusable: `darwin/memory/shared_backing.cpp:346-359`
       creates that one object with a `vm_remap` alias and releases the alias
-      once the object exists, and this mode does the same.
+      once the object exists, and this mode does the same. The alias is a
+      temporary: it is released before the mapping is handed on, so no
+      pointer derived from it reaches `vm-memory` and the region is still
+      built by `MmapRegionBuilder::new` over the anonymous mapping, as C
+      requires. `hvf-sys` exposes the create-then-release step as one safe
+      function, because `vm_remap` and `vm_deallocate` take mach ports and
+      raw addresses.
       `virtio-balloon` and `madvise` are not part of this mode: giving a page
       back needs the guest to name it first, and the guest names pages
       through a balloon queue. The route a later change extends is recorded
@@ -769,6 +787,9 @@ virtio-blk and virtio-net, so both are front ends inside the VMM.
       `darwin/memory/guest_ram_image.cpp:395-396` does the same for its image
       when `bypass_cache` is set, but it calls `fcntl` directly and records
       nothing, so the Rust side needs its own seam rather than one to copy.
+      `fcntl` takes a raw descriptor, so `hvf-sys` owns the call, beside
+      E2a's timebase wrappers and E7's thread attributes, and `vmm`'s file
+      wrapper asks it to set the flag.
       The option exists because the host VFS
       otherwise holds a second copy of the blocks the guest page cache holds;
       on a device whose whole memory budget is the application's, that copy
@@ -805,11 +826,14 @@ virtio-blk and virtio-net, so both are front ends inside the VMM.
       (`kernel/common/patches/um-receive-Darwin-user-network-frames-with-NAPI.patch`),
       which stops on `length <= 0`, so the host copies a loop the kernel
       already runs.
-      The transmit side recycles completions in a batch as well: each
-      completion appends its used-ring entry in `completeRequest`
-      (`vhost_user_server.cpp:1397-1409`), and `notifyQueue` runs once per
-      `processQueue` (`:2446-2453`), so a batch of transmits costs one guest
-      notification rather than one each.
+      The transmit side recycles completions in a batch as well, in the
+      shape `VhostUserServer` already uses: each completion appends its
+      used-ring entry the way `completeRequest` does
+      (`vhost_user_server.cpp:1397-1409`), and one notification per batch
+      follows the `notifyQueue`-once-per-`processQueue` pattern
+      (`:2446-2453`), so a batch of transmits costs one guest notification
+      rather than one each. `net.rs` repeats that shape on its own exit
+      path; it does not run inside the C++ server.
       Verify: `cargo test -p vmm` with stubbed entry points observes a
       transmit reaching `darwin_uml_net_write`, observes a receive interrupt
       injected once for several packets drained in one readiness, and
@@ -974,7 +998,8 @@ Two build conditions make the zero-patch claim true rather than nominal.
 
 - [ ] I5. The VMM's dependencies enter the tree two ways, one per source kind.
 
-      **Crates.** `dependencies/vmm/archives.tsv` lists one `name`/`url`/`sha256`
+      **Crates.** `dependencies/vmm/archives.tsv` lists one
+      `name`/`url`/`sha256`
       row per `.crate` that `darwin/vmm/Cargo.lock` resolves, the way
       `dependencies/kernel-host-tools/archives.tsv` and
       `dependencies/llvm/archives.tsv` do. `dependencies/prepare.sh
@@ -1041,26 +1066,36 @@ protocol.
       and a write that answers `EAGAIN` is dropped rather than retried: the
       reader drains the socket to `EAGAIN` and rescans the ring, so a
       coalesced kick is already honoured once the ring has the request.
-      The VMM watches every kick descriptor, every call descriptor,
-      `darwin_uml_net_irq_fd` and the stop pipe in one `kqueue`: one `kevent`
-      return drains each ready descriptor, records the pending lines, and the
-      run loop injects at most one interrupt per target vCPU before the next
-      `hv_vcpu_run` (J4). No queue gets a blocking thread of its own. Each
-      vCPU thread drains that set itself before it parks in E2a, and a device
-      thread that records a pending line signals only the target vCPU's
-      condition; there is no separate dispatcher thread, because
-      `hv_vcpu_set_pending_interrupt` and `hv_vcpu_run` must run on the
-      thread that owns the vCPU. The virtual-timer deadline is not in this
-      set: while a vCPU runs, HVF raises
-      `HV_EXIT_REASON_VTIMER_ACTIVATED` at the deadline, and while it is
-      parked, E2a's condition variable carries the same deadline, so a second
-      copy in the `kqueue` would only add a wakeup.
+      The VMM watches every call descriptor, `darwin_uml_net_irq_fd` and
+      the stop pipe in one `kqueue`, and one kernel thread blocks in
+      `kevent` on it. That thread is the only place a device notification
+      becomes visible: it drains each ready descriptor, sets the target
+      vCPU's pending bit with an atomic fetch-or, and then wakes that vCPU
+      according to J6's state, calling `hv_vcpus_exit` while the target is
+      `InGuest` and signalling its E2a condition while it is `Parked`. A
+      kick descriptor is not in this set: the VMM writes kicks and reads
+      calls, so a kick is watched by the server, not by the VMM. One
+      thread serves every queue, so no queue gets a blocking thread of its
+      own, and that thread never calls `hv_vcpu_set_pending_interrupt`:
+      the interrupt is injected by the owning vCPU thread before its next
+      `hv_vcpu_run` (J4), which is the thread the call must run on. Without
+      this thread a vCPU that is inside `hv_vcpu_run` and every other one
+      that is parked would leave nobody reading the `kqueue`, and a call
+      would wait for the park's own timeout instead.
+      The virtual-timer deadline is not in this set: while a vCPU runs, HVF
+      raises `HV_EXIT_REASON_VTIMER_ACTIVATED` at the deadline, and while
+      it is parked, E2a's condition variable carries the same deadline, so
+      a second copy in the `kqueue` would only add a wakeup.
       Verify: the `check-hvf` test `vmm-vhost-user-kick` asserts the server's
       queue reports `polling == false` and `callPolling == false` after a
       handshake, that one guest kick reaches `processQueue` without the
       poll timeout expiring, and that a second kick written while the first
-      is still unread produces exactly one `kevent` wakeup and one
-      `processQueue`.
+      is still unread produces exactly one `processQueue`; the
+      `vmm-vhost-user-call` test writes one call while the target vCPU is
+      `Parked` and asserts one `kevent` return, one pending-bit write and
+      one condition signal, then writes one while it is `InGuest` and
+      asserts one `hv_vcpus_exit` and no second `kevent` return for a call
+      already drained.
 
 - [ ] J2. `vmm/src/machine.rs` maps guest RAM in one `hv_vm_map` call per
       contiguous range rather than one per page. The alignment is the host
