@@ -500,6 +500,21 @@ pub struct Gic {
     /// The lock a claim and a notification share, so a line asserted between a
     /// claim's read and its mark is never lost.
     injection_gate: Mutex<()>,
+    /// The pause a test installs between a claim's read and its mark.
+    #[cfg(test)]
+    claim_pause: ClaimPause,
+}
+
+/// The pause point a test installs inside a claim's read window.
+#[cfg(test)]
+#[derive(Default)]
+struct ClaimPause(Option<Box<dyn Fn() + Send + Sync>>);
+
+#[cfg(test)]
+impl std::fmt::Debug for ClaimPause {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ClaimPause")
+    }
 }
 
 impl Gic {
@@ -523,6 +538,8 @@ impl Gic {
             cpu_interfaces: (0..count).map(|_| CpuInterface::new()).collect(),
             injected: (0..count).map(|_| AtomicBool::new(false)).collect(),
             injection_gate: Mutex::new(()),
+            #[cfg(test)]
+            claim_pause: ClaimPause::default(),
         })
     }
 
@@ -622,8 +639,20 @@ impl Gic {
         let line = self
             .first_deliverable(index)
             .map(|intid| SpiLine(intid as u32))?;
+        #[cfg(test)]
+        if let Some(pause) = &self.claim_pause.0 {
+            pause();
+        }
         self.injected[index].store(true, Ordering::Release);
         Some(line)
+    }
+
+    /// Installs the pause a claim runs between its read and its mark, which a
+    /// test uses to race a notification into that window instead of hoping a
+    /// plain two-thread loop hits it.
+    #[cfg(test)]
+    fn pause_claims(&mut self, pause: Box<dyn Fn() + Send + Sync>) {
+        self.claim_pause.0 = Some(pause);
     }
 
     /// Serves a load this vCPU made inside one of the model's windows.
@@ -2018,6 +2047,64 @@ mod tests {
         // see it, or the line is lost.
         gic.assert_line(SpiLine(48));
         assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+    }
+
+    #[test]
+    fn a_notification_inside_a_claim_window_is_claimed_by_the_next_run() {
+        use std::sync::Arc;
+
+        // One line is asserted, then claimed. The pause below runs inside the
+        // claim's read window, after it read the pending bit and before it
+        // stores its mark. The notifying thread asserts the same line while
+        // that window is open.
+        //
+        // With the gate the notification blocks on it, so the window closes
+        // first and the notification's clear follows the claim's mark: the
+        // next claim answers the line. Without the gate the notification's
+        // clear lands before the mark, the mark overwrites it, and the next
+        // claim answers `None`: the second notification is lost. The pause's
+        // wait is a bound, so the gated case spends it and the ungated case
+        // returns as soon as the notification is through.
+        let mut gic = userspace_v3(1);
+        enable_spi(&mut gic, 0, 48);
+        gic.assert_line(SpiLine(48));
+
+        let window_open = Arc::new(AtomicBool::new(false));
+        let notified = Arc::new(AtomicBool::new(false));
+        gic.pause_claims(Box::new({
+            let window_open = Arc::clone(&window_open);
+            let notified = Arc::clone(&notified);
+            move || {
+                window_open.store(true, Ordering::SeqCst);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+                while !notified.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+            }
+        }));
+        let gic = Arc::new(gic);
+        let notifier = {
+            let gic = Arc::clone(&gic);
+            let window_open = Arc::clone(&window_open);
+            let notified = Arc::clone(&notified);
+            std::thread::spawn(move || {
+                while !window_open.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                gic.assert_line(SpiLine(48));
+                notified.store(true, Ordering::SeqCst);
+            })
+        };
+
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+        notifier.join().expect("the notifying thread");
+
+        assert_eq!(
+            gic.claim_injection(0),
+            Some(SpiLine(48)),
+            "the line asserted inside the claim's window is claimed by the next run"
+        );
+        assert_eq!(gic.claim_injection(0), None);
     }
 
     #[test]

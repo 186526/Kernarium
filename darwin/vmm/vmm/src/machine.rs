@@ -842,6 +842,16 @@ fn line_waiting(gic: &Mutex<Gic>, index: u32) -> bool {
         .deliverable(index)
 }
 
+/// Whether a park's wait may end: the run ended, a stop was requested, or a
+/// line is recorded for the vCPU.
+///
+/// This is the predicate `park` installs on the timer; a test drives it with a
+/// masked timer, because `park` itself needs a live `Vcpu` as the timer
+/// source.
+fn wake_requested(stopping: &StopSignal, ended: bool, gic: &Mutex<Gic>, index: u32) -> bool {
+    ended || stopping.is_requested() || line_waiting(gic, index)
+}
+
 /// Parks a vCPU for the wait its exit handler decided, and wakes it again.
 ///
 /// A host whose timer registers cannot be read cannot block on them; the wait
@@ -857,8 +867,7 @@ fn park(index: u32, vcpu: &mut Vcpu, shared: &Shared, fallback: Duration) {
         // A device notification records a pending line before it broadcasts,
         // so the predicate answers that line too and the broadcast ends the
         // wait. A stop request is the other reason to leave the park.
-        let ready =
-            || shared.stopping.is_requested() || shared.ended() || line_waiting(&shared.gic, index);
+        let ready = || wake_requested(&shared.stopping, shared.ended(), &shared.gic, index);
         let waited = shared.timer.wait(&*vcpu, &ready);
         match waited {
             Ok(_) => {}
@@ -1129,6 +1138,7 @@ mod tests {
     use super::*;
     use crate::fdt::Node;
     use crate::loader::{IMAGE_ALIGNMENT, Segment};
+    use crate::vtimer::{CNTV_CTL_IMASK, TimerRegisters, TimerSource, Wake};
 
     #[test]
     fn a_configuration_with_no_vcpu_is_refused_before_anything_is_created() {
@@ -1304,11 +1314,37 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_line_makes_a_park_predicate_answer() {
-        // The predicate the park installs reads `line_waiting`, so a
-        // notification recorded through the same `Gic` the run loop uses is
-        // visible to it. A predicate that read only the stop signal would
-        // stay false here, which is the difference the park depends on.
+    fn a_recorded_line_ends_a_park_waiting_on_a_masked_timer() {
+        // `park` needs a live `Vcpu` as its timer source, which this host
+        // cannot create, so this drives the predicate `park` installs: a
+        // waiter on a masked timer, which parks with no timeout, and a
+        // notification that records a line and broadcasts. Dropping the line
+        // read from `wake_requested` leaves the waiter asleep and the channel
+        // silent.
+        //
+        // What this pins: the line term of the predicate composition and that
+        // a recorded line ends a real `VirtualTimer::wait`. What it does not
+        // pin: that `park` itself calls `wake_requested`, which needs a live
+        // `Vcpu`.
+        struct MaskedTimer;
+
+        impl TimerSource for MaskedTimer {
+            fn host_counter(&self) -> hvf_sys::time::Instant {
+                hvf_sys::time::Instant::now()
+            }
+
+            fn vtimer_offset(&self) -> std::result::Result<u64, HvError> {
+                Ok(0)
+            }
+
+            fn timer_registers(&self) -> std::result::Result<TimerRegisters, HvError> {
+                Ok(TimerRegisters {
+                    compare_value: 0,
+                    control: CNTV_CTL_IMASK,
+                })
+            }
+        }
+
         let mut gic = Gic::new(GicHost::KernelUnavailable, true, 1).expect("a userspace GICv3");
         gic.mmio_write(0, gic::DISTRIBUTOR_BASE, 4, 3)
             .expect("the distributor enable");
@@ -1316,19 +1352,50 @@ mod tests {
             0,
             gic::DISTRIBUTOR_BASE + 0x100 + u64::from(fdt::FIRST_SPI / 32) * 4,
             4,
-            1 << (fdt::FIRST_SPI % 32),
+            u64::from(1u32 << (fdt::FIRST_SPI % 32)),
         )
         .expect("the SPI enable");
-        let gic = Mutex::new(gic);
+        let gic = Arc::new(Mutex::new(gic));
+        let stopping = StopSignal::default();
+        let timer = Arc::new(
+            VirtualTimer::new(
+                hvf_sys::time::Timebase::read().expect("the host has a clock"),
+                hvf_sys::time::ParkCost::new(hvf_sys::time::Ticks::new(10_000)),
+            )
+            .expect("a condition"),
+        );
 
-        assert!(!line_waiting(&gic, 0), "nothing asserted yet");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let friend = std::thread::spawn({
+            let gic = Arc::clone(&gic);
+            let timer = Arc::clone(&timer);
+            let stopping = stopping.clone();
+            move || {
+                let wake = timer.wait(&MaskedTimer, &|| wake_requested(&stopping, false, &gic, 0));
+                sender
+                    .send(matches!(wake, Ok(Wake::Woken)))
+                    .expect("the test is listening");
+            }
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while timer.round_trips() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            timer.round_trips() > 0,
+            "the waiter never reached the condition"
+        );
         gic.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .assert_line(SpiLine(fdt::FIRST_SPI));
-        assert!(
-            line_waiting(&gic, 0),
-            "the predicate sees the line a device notification recorded"
-        );
+        timer.wake_all().expect("the broadcast");
+
+        let woken = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("a recorded line ends the wait");
+        assert!(woken, "the wait ended because the line was recorded");
+        friend.join().expect("the waiting thread");
     }
 
     #[test]
