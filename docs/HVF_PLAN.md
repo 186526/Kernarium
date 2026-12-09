@@ -512,14 +512,15 @@ packaging, and the source floor.
       apart: `GuestHost/Sources/KernariumRuntimeLoader.mm:422-440` requires
       exactly one embedded framework to match the running product's prefix,
       and two `KRuntime_*_4K` frameworks in one application would make it
-      find two and load neither. The name is written into two checkers that
-      read a packaged application, and each gains the product:
-      `scripts/check-embedded-artifacts.py` names it in the `arm64` entry of
-      `KERNELS`, and the check that locates each kernel framework in a
-      packaged application reads that entry;
-      `tests/integration/support/kernarium.py:49` is
-      `LINUX_RUNTIME_FRAMEWORKS`, which `require_automation_app` (`:205`)
-      requires in an automation application. The two other checkers name the
+      find two and load neither. The name appears in two places in
+      `scripts/check-embedded-artifacts.py`: a new `ios16` entry of
+      `KERNELS` names the framework, and the check that locates each kernel
+      framework in a packaged application reads that entry; the `arm64`
+      entry keeps `KRuntime_6_18_4K`.
+      `tests/integration/support/kernarium.py:49` stays as it is:
+      `require_automation_app` (`:205`) requires
+      `LINUX_RUNTIME_FRAMEWORKS` in an automation application, and that
+      harness never sees the 16.0 product. The two other checkers name the
       Android runtime's own framework, which this product does not change:
       `tests/tooling/kernarium/test_package_framework_signatures.py:43` and
       `Andarium/scripts/acknowledgements.py:406`.

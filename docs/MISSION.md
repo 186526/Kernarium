@@ -140,8 +140,9 @@ and the join into the emulator archive):
   library that joins the emulator archive as carried objects.
   `scripts/build-xcframework.sh` builds it for `macos`, `ios` and
   `ios-simulator`, all arm64, before the archive is verified. Its binary
-  product is `vmm-cli`, the standalone VMM process that H3 launches and the
-  `check-hvf` tests run.
+  product is `vmm-cli`, the standalone VMM process that H3 launches. The
+  `check-hvf` tests are the `darwin/vmm/vmm/tests` integration targets, and
+  the runner drives each with `cargo test --test <target> -- <function>`.
 - The library exports a C ABI declared in `darwin/vmm/include/uml_hvf_vmm.h`
   under a `uml_hvf_vmm_` prefix. `scripts/check-public-api.py` holds both
   exported prefixes to their headers through a table keyed by header
