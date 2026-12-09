@@ -45,9 +45,10 @@ pub const GICV2_CPU_INTERFACE_SIZE: u64 = 0x0000_2000;
 
 /// The first INTID a device may route to, which is the first SPI.
 pub const FIRST_SPI: u32 = 32;
-/// The last INTID a GICv2 serves, which is the highest line either controller
-/// variant can carry.
-pub const LAST_INTERRUPT: u32 = 1020;
+/// The last INTID either controller variant maps, which is INTID 1019 (SPI
+/// 987). Both bindings state the SPI range as `[0-987]`, and Linux caps its
+/// mapped range at `1020`.
+pub const LAST_INTERRUPT: u32 = 1019;
 
 /// The `interrupts` flag cell of a `virtio,mmio` node: level-sensitive,
 /// active high, as the GIC binding encodes it.
@@ -513,7 +514,9 @@ mod tests {
 
     #[test]
     fn the_device_table_refuses_a_line_outside_the_spis() {
-        for interrupt in [0, 31, LAST_INTERRUPT + 1] {
+        // INTID 1019 is the last the controller maps, so 1020 is the first
+        // value the table must refuse.
+        for interrupt in [0, 31, 1020, 1021] {
             let device = Node::virtio_mmio(
                 "block",
                 MmioWindow {
