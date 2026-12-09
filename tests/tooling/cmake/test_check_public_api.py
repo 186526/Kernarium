@@ -147,9 +147,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checker", type=Path, required=True)
     parser.add_argument("--headers", type=Path, required=True)
+    parser.add_argument("--hvf-headers", type=Path, required=True,
+                        help="the HVF monitor's public header directory")
     options = parser.parse_args()
     options.checker = options.checker.resolve()
     options.headers = options.headers.resolve()
+    options.hvf_headers = options.hvf_headers.resolve()
     failures: list[str] = []
 
     def expect(label: str, condition: bool, detail: str = "") -> None:
@@ -183,11 +186,14 @@ def main() -> int:
                f"read {names}, the compiler declares {expected}")
 
         def check(label: str, members: list[list[str]],
-                  expected_status: int, message: str) -> None:
+                  expected_status: int, message: str,
+                  headers: list[Path] | None = None) -> None:
             defined = build_archive(root, members)
-            checked = run([sys.executable, "-B", str(options.checker),
-                           "--headers", str(options.headers),
-                           "--defined", str(defined)])
+            command = [sys.executable, "-B", str(options.checker)]
+            for header_root in headers or [options.headers]:
+                command += ["--headers", str(header_root)]
+            command += ["--defined", str(defined)]
+            checked = run(command)
             if (checked.returncode != expected_status
                     or message not in checked.stdout):
                 failures.append(
@@ -202,6 +208,21 @@ def main() -> int:
               1, "unexpected public API symbol: _uml_emulator_not_declared")
         check("defined twice", [names, [names[0]]], 1,
               f"public API symbol _{names[0]} has 2 definitions")
+
+        status, hvf_names = listed(options.checker, options.hvf_headers)
+        expect("HVF header", status == 0 and bool(hvf_names),
+               f"status {status}")
+        expect("HVF header prefix",
+               all(name.startswith("uml_hvf_vmm_") for name in hvf_names),
+               f"read {hvf_names}")
+
+        both_roots = [options.headers, options.hvf_headers]
+        check("both prefixes", [names, hvf_names, others], 0, "",
+              headers=both_roots)
+        check("undeclared HVF function",
+              [names, hvf_names, ["uml_hvf_vmm_not_declared"]], 1,
+              "unexpected public API symbol: _uml_hvf_vmm_not_declared",
+              headers=both_roots)
 
     if failures:
         raise SystemExit("\n".join(failures))

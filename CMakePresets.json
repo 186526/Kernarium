@@ -66,6 +66,16 @@
       }
     },
     {
+      "name": "macos-hvf",
+      "displayName": "macOS hypervisor monitor tests",
+      "inherits": "macos-integration",
+      "cacheVariables": {
+        "UML_BUILD_HVF_VMM": true,
+        "UML_BUILD_UNIT_TESTS": false,
+        "UML_KERNEL_PRODUCT": "hvf-6.18"
+      }
+    },
+    {
       "name": "macos-x86_64",
       "displayName": "macOS x86_64 userspace compatibility product (4 KiB)",
       "inherits": "macos-unit",
@@ -152,6 +162,16 @@
       }
     },
     {
+      "name": "ios-16-device",
+      "displayName": "iOS 16 device library",
+      "inherits": "macos-unit",
+      "cacheVariables": {
+        "UML_APPLE_PLATFORM": "ios-16",
+        "UML_BUILD_UNIT_TESTS": false,
+        "UML_BUILD_TOOLING_TESTS": false
+      }
+    },
+    {
       "name": "ios-simulator",
       "displayName": "iOS simulator library",
       "inherits": "macos-unit",
@@ -200,6 +220,20 @@
       "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-device-android-4k-automation",
       "cacheVariables": {
         "UML_KERNARIUM_AUTOMATION_HARNESS": true
+      }
+    },
+    {
+      "name": "kernarium-ios-16",
+      "displayName": "Kernarium iOS 16 device runtime (no GPU stack)",
+      "inherits": "ios-16-device",
+      "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-16-device",
+      "cacheVariables": {
+        "UML_BUILD_KERNEL_RUNNER": true,
+        "UML_BUILD_NETWORK_PROVIDER": true,
+        "UML_BUILD_AUDIO": true,
+        "UML_BUILD_GPU": false,
+        "UML_BUILD_KERNARIUM_RUNTIME": true,
+        "UML_IOS_NETWORK_DEPENDENCY_PREFIX": "${sourceDir}/.build/dependencies/ios-16-device-arm64/network"
       }
     },
     {
@@ -271,6 +305,11 @@
       "targets": ["tooling-test-binaries", "integration-test-binaries", "architecture-audit"]
     },
     {
+      "name": "hvf-vmm-test-binaries",
+      "configurePreset": "macos-hvf",
+      "targets": ["tooling-test-binaries", "integration-test-binaries", "architecture-audit"]
+    },
+    {
       "name": "macos-x86_64",
       "configurePreset": "macos-x86_64",
       "targets": ["uml-darwin", "tooling-test-binaries", "architecture-audit"]
@@ -314,6 +353,11 @@
       "name": "ios-simulator",
       "configurePreset": "ios-simulator",
       "targets": ["uml_emulator", "architecture-audit"]
+    },
+    {
+      "name": "kernarium-ios-16",
+      "configurePreset": "kernarium-ios-16",
+      "targets": ["KernariumRuntime", "architecture-audit"]
     },
     {
       "name": "kernarium-ios-device",
@@ -449,6 +493,22 @@
       }
     },
     {
+      "name": "hvf-vmm",
+      "configurePreset": "macos-hvf",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "name": "^(vmm-machine-create|vmm-vcpu-qos|vmm-footprint|vmm-idle-wfi|vmm-wfi-threshold|vmm-gic-injection|vmm-fdt-matches-gic|vmm-boot-protocol|vmm-vhost-user-connect|vmm-vhost-user-kick|vmm-vhost-user-call|vmm-mem-table-translate|vmm-block-async)$"
+        }
+      },
+      "execution": {
+        "jobs": 1,
+        "resourceSpecFile": "${sourceDir}/cmake/ctest-resources.json"
+      }
+    },
+    {
       "name": "tooling",
       "inherits": "test-defaults",
       "configurePreset": "macos-tooling",
@@ -572,6 +632,14 @@
         {"type": "build", "name": "macos-integration"},
         {"type": "test", "name": "tooling-integration"},
         {"type": "test", "name": "integration-fast"}
+      ]
+    },
+    {
+      "name": "check-hvf",
+      "steps": [
+        {"type": "configure", "name": "macos-hvf"},
+        {"type": "build", "name": "hvf-vmm-test-binaries"},
+        {"type": "test", "name": "hvf-vmm"}
       ]
     },
     {

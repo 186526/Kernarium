@@ -36,10 +36,11 @@ uml_verify_generated_abi()
 cmake_file_api(QUERY API_VERSION 1 CODEMODEL 2 CACHE 2)
 
 set(UML_APPLE_PLATFORM "macos" CACHE STRING
-    "Apple target platform: macos, ios, or ios-simulator")
-set_property(CACHE UML_APPLE_PLATFORM PROPERTY STRINGS macos ios ios-simulator)
+    "Apple target platform: macos, ios, ios-16, or ios-simulator")
+set_property(CACHE UML_APPLE_PLATFORM PROPERTY STRINGS
+    macos ios ios-16 ios-simulator)
 
-if(NOT UML_APPLE_PLATFORM MATCHES "^(macos|ios|ios-simulator)$")
+if(NOT UML_APPLE_PLATFORM MATCHES "^(macos|ios|ios-16|ios-simulator)$")
     message(FATAL_ERROR "Unsupported UML_APPLE_PLATFORM=${UML_APPLE_PLATFORM}")
 endif()
 
@@ -97,10 +98,14 @@ option(UML_KERNARIUM_AUTOMATION_HARNESS
 option(UML_BUILD_NETWORK_PROVIDER
     "Build the optional SLiRP network provider"
     ${UML_BUILD_KERNEL_RUNNER})
+# The HVF monitor is the Rust workspace under darwin/vmm, whose relocatable
+# object joins the emulator archive. It needs an Apple host carrying the Apple
+# Rust targets, so a configure that does not ask for it never reaches it.
+option(UML_BUILD_HVF_VMM "Build the HVF virtual machine monitor" OFF)
 
 # JIT. An iOS device reaches JIT memory only through a region a debugger
 # prepares (darwin/cpu/jit_memory).
-if(UML_APPLE_PLATFORM STREQUAL "ios")
+if(UML_APPLE_PLATFORM MATCHES "^(ios|ios-16)$")
     set(UML_IOS_DEBUGGER_JIT ON)
 else()
     set(UML_IOS_DEBUGGER_JIT OFF)

@@ -51,6 +51,17 @@ add_library(uml_emulator STATIC
     $<TARGET_OBJECTS:uml_emulator_boundary>
     ${_uml_emulator_carried_objects})
 
+if(UML_BUILD_HVF_VMM)
+    # The HVF monitor's relocatable object joins the archive as a member,
+    # because the boundary objects fix the archive's linker language and CMake
+    # treats an external object as a member rather than compiling it. The
+    # dependency makes the object exist before the archive links.
+    get_target_property(_uml_hvf_vmm_object uml_hvf_vmm_rust
+        UML_HVF_VMM_OBJECT)
+    target_sources(uml_emulator PRIVATE "${_uml_hvf_vmm_object}")
+    add_dependencies(uml_emulator uml_hvf_vmm_rust)
+endif()
+
 add_library(UML::Emulator ALIAS uml_emulator)
 uml_declare_architecture_target(uml_emulator emulator)
 

@@ -30,6 +30,10 @@ if(UML_BUILD_AUDIO)
     add_subdirectory(device/audio)
 endif()
 
+if(UML_BUILD_HVF_VMM)
+    add_subdirectory(vmm)
+endif()
+
 add_subdirectory(runtime)
 add_subdirectory(emulator)
 

@@ -71,9 +71,11 @@ verify_archive()
 
 	mkdir -p -- "$audit_dir"
 	xcrun nm -gU "$archive" > "$audit_dir/global-defined.txt"
-	# The functions the public headers declare are the whole API.
+	# The functions the public headers declare are the whole API, for every
+	# header root the archive implements.
 	python3 -B "$project_root/scripts/check-public-api.py" \
 		--headers "$project_root/darwin/api/include/uml" \
+		--headers "$project_root/darwin/vmm/include" \
 		--defined "$audit_dir/global-defined.txt" ||
 		fail "$platform archive does not implement the exact public C API"
 
@@ -159,6 +161,7 @@ build_slice()
 		-DUML_BUILD_INTEGRATION_TESTS=OFF \
 		-DUML_BUILD_TOOLING_TESTS=ON \
 		-DUML_BUILD_GPU=OFF \
+		-DUML_BUILD_HVF_VMM=ON \
 		-DUML_BUILD_NETWORK_PROVIDER="$network_provider" \
 		-DUML_DEPENDENCY_PREFIX="$dependency_prefix" \
 		-DCMAKE_BUILD_TYPE=Release \
