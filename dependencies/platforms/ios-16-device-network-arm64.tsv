@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+field	value
+format	2
+platform	ios-16
+architecture	arm64
+deployment_target	16.0
+linkage	static
+components	pcre2,libffi,proxy-libintl,glib-ios,gvdb,libslirp
+source_manifest	dependencies/manifest.tsv
+common_recipe	ios-network-v1

@@ -5,6 +5,9 @@ include_guard(GLOBAL)
 if(UML_APPLE_PLATFORM STREQUAL "ios")
     set(_uml_ios_network_default_prefix
         "${PROJECT_SOURCE_DIR}/.build/dependencies/ios-device-arm64/network")
+elseif(UML_APPLE_PLATFORM STREQUAL "ios-16")
+    set(_uml_ios_network_default_prefix
+        "${PROJECT_SOURCE_DIR}/.build/dependencies/ios-16-device-arm64/network")
 else()
     set(_uml_ios_network_default_prefix
         "${PROJECT_SOURCE_DIR}/.build/dependencies/ios-simulator-arm64/network")

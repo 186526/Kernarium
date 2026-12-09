@@ -37,8 +37,12 @@ target_link_libraries(uml_memory_shared_backing
     PRIVATE UML::GuestTimerMask)
 target_include_directories(uml_memory_shared_backing PUBLIC
     ${PROJECT_SOURCE_DIR}/darwin)
+# Both device products wire guest RAM from an anonymous mapping.
+string(CONCAT _uml_wire_anonymous_guest_ram
+    "$<OR:$<STREQUAL:${UML_APPLE_PLATFORM},ios>,"
+    "$<STREQUAL:${UML_APPLE_PLATFORM},ios-16>>")
 target_compile_definitions(uml_memory_shared_backing PRIVATE
-    UML_WIRE_ANONYMOUS_GUEST_RAM=$<STREQUAL:${UML_APPLE_PLATFORM},ios>)
+    UML_WIRE_ANONYMOUS_GUEST_RAM=${_uml_wire_anonymous_guest_ram})
 
 set(_uml_static_mmu_sources
     mmu/address_layout.cpp

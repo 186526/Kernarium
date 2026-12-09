@@ -20,7 +20,7 @@ script below; per-platform contracts are under [`platforms/`](platforms).
 | --- | --- |
 | `macos` | `build.sh` |
 | `apple-gpu-vulkan-experiment` | `build-apple-gpu.sh --platform macos\|ios\|ios-simulator` |
-| `ios-network` | `build-ios-network.sh --platform ios\|ios-simulator` |
+| `ios-network` | `build-ios-network.sh --platform ios\|ios-16\|ios-simulator` |
 | `kernel-host-tools` | `build-kernel-host-tools.sh`, after `prepare.sh --archive-manifest kernel-host-tools/archives.tsv` |
 | `x86-conformance` | none: prepared only |
 | `andarium-accessibility` | none: prepared only |
