@@ -8,4 +8,6 @@ uml_add_tooling_test(
     COMMAND ${PROJECT_SOURCE_DIR}/tests/tooling/vmm/test_cargo_workspace.sh
     LABELS vmm;rust
     TIMEOUT 1800)
-set_tests_properties(vmm-cargo-workspace PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(vmm-cargo-workspace PROPERTIES
+    SKIP_RETURN_CODE 77
+    RESOURCE_LOCK vmm-cargo)

@@ -55,6 +55,11 @@ run_cargo clippy --version >/dev/null 2>&1 ||
 cd "$WORKSPACE"
 CARGO_TERM_COLOR=never
 export CARGO_TERM_COLOR
+# cargo would otherwise build into ./target inside the checkout, which leaves an
+# untracked tree that fails the patch-series and embedded-artifact checks. The
+# tooling suite exports TMPDIR for this test; a manual run falls back to /tmp.
+CARGO_TARGET_DIR=${TMPDIR:-/tmp}/cargo-target
+export CARGO_TARGET_DIR
 
 printf '%s\n' "$TEST_NAME: cargo fmt --check"
 run_cargo fmt --check || fail "cargo fmt --check reported unformatted sources"

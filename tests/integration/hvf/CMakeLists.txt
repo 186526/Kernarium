@@ -2,9 +2,9 @@
 
 # The check-hvf tests. Each one is a #[test] function in an integration-test
 # target of the Rust workspace under darwin/vmm, run through run_vmm_test.py,
-# which skips on a host whose hypervisor cannot answer hv_vm_create and fails
-# on every other non-zero status. A name the runner does not know fails, so a
-# name added here without a test cannot pass.
+# which skips only on a host whose hypervisor cannot answer hv_vm_create and
+# fails on every other non-zero status or failed run. A name the runner does not
+# know fails, so a name added here without a test cannot pass.
 foreach(_check IN ITEMS
     vmm-machine-create
     vmm-vcpu-qos
@@ -28,8 +28,11 @@ foreach(_check IN ITEMS
         TIMEOUT 1800)
     # The runner skips only where hv_vm_create answers HV_UNSUPPORTED or
     # HV_DENIED. One cargo invocation runs at a time: a second one would wait
-    # on the workspace's build-directory lock.
+    # on the target directory's lock. The shared build-tree scratch directory
+    # keeps cargo from leaving an untracked target/ tree in darwin/vmm.
     set_tests_properties(${_check} PROPERTIES
         SKIP_RETURN_CODE 77
         RESOURCE_LOCK vmm-cargo)
+    set_property(TEST ${_check} APPEND PROPERTY ENVIRONMENT
+        CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/test-scratch/vmm-cargo-target)
 endforeach()

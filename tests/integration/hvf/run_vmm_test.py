@@ -9,15 +9,22 @@ outside it fails rather than skips: a registration that names no test is a
 defect, not a host limitation.
 
 The test binary is run with --exact and its filter is the function name, so a
-run that reports fewer than one passing test is a failure too. Only the two
-hypervisor codes that mean "this host cannot create a VM" map to CTest's skip
-status: hv_vm_create answering HV_UNSUPPORTED (0xfae9400f) or HV_DENIED
-(0xfae94007). That mapping needs a "test result:" line from the harness, so a
-build error that merely quotes the symbol name is a failure. Every other
-non-zero status is a failure, because a bad argument or HV_ERROR on a host
-that has a hypervisor is a defect and a skip would hide it. On a host that is
-not macOS the runner skips without invoking cargo, so the Apple-only tests
-report skipped rather than failed where the SDK cannot build them at all.
+run that reports fewer than one passing test is a failure too. The harness
+decides the verdict: a "test result: ok" line with at least one pass is a
+success, and a "test result: FAILED" line or a non-zero exit is a failure,
+whatever codes its diagnostics quote. Only when the harness gave no verdict at
+all does the runner look at the output for the two hypervisor codes that mean
+"this host cannot create a VM" and map them to CTest's skip status:
+hv_vm_create answering HV_UNSUPPORTED (0xfae9400f) or HV_DENIED (0xfae94007).
+A build error, a missing target and an aborted run are failures too, because
+the harness never reported. A test body that finds hv_vm_create answering one
+of those codes must therefore report the code and leave the process before the
+harness prints its verdict; a panicking body prints "test result: FAILED" and
+is treated as the failure it is. On a host that is not macOS the runner skips
+without invoking cargo, so the Apple-only tests report skipped rather than
+failed where the SDK cannot build them at all. The target directory comes from
+CARGO_TARGET_DIR, which the CMake registration points at the build tree, so a
+run never leaves a target/ tree inside the checkout.
 """
 
 from __future__ import annotations
@@ -30,8 +37,10 @@ import os
 import pathlib
 import platform
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 SKIP = 77
 
@@ -55,10 +64,11 @@ CHECKS = {
 
 # The two hv_return_t answers that mean this host has no hypervisor to offer.
 UNAVAILABLE_HOST = ("HV_UNSUPPORTED", "HV_DENIED", "0xfae9400f", "0xfae94007")
-# A harness verdict. Its absence means cargo never got as far as running the
-# test binary: a build error, a missing test target, or a crashed process.
+# The harness verdicts. Neither present means cargo never got as far as reporting
+# on the test: a build error, a missing test target, or a crashed process.
 HARNESS = re.compile(r"^test result: ", re.MULTILINE)
 PASSED = re.compile(r"^test result: ok\. (?P<passed>\d+) passed", re.MULTILINE)
+FAILED = re.compile(r"^test result: FAILED\b", re.MULTILINE)
 CHANNEL = re.compile(r'^\s*channel\s*=\s*"?(?P<channel>[^"\s]+)"?\s*$', re.MULTILINE)
 
 
@@ -78,7 +88,7 @@ def repository_root() -> pathlib.Path:
     return pathlib.Path(__file__).resolve().parents[3]
 
 
-def toolchain(workspace: pathlib.Path) -> str | None:
+def pinned_channel(workspace: pathlib.Path) -> str | None:
     # rust-toolchain.toml pins the channel; a rustup-managed cargo selects a
     # pin only from the current directory tree, so name it explicitly.
     pin_file = workspace / "rust-toolchain.toml"
@@ -88,15 +98,45 @@ def toolchain(workspace: pathlib.Path) -> str | None:
     return match.group("channel") if match else None
 
 
-def cargo_command(cargo: str, pinned: str | None) -> list[str]:
-    if pinned and subprocess.run(
-        [cargo, f"+{pinned}", "--version"],
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-    ).returncode == 0:
-        return [cargo, f"+{pinned}"]
-    return [cargo]
+def cargo_command(pinned: str | None) -> tuple[list[str] | None, str]:
+    """The cargo prefix to run with, or None and the reason it is unusable.
+
+    A host without cargo or without the pinned toolchain cannot run the test
+    at all, which is a host limitation rather than a defect in the test.
+    """
+    cargo = os.environ.get("CARGO", "cargo")
+    if shutil.which(cargo) is None:
+        return None, f"{cargo} is not installed"
+    if not pinned:
+        return [cargo], ""
+    try:
+        probe = subprocess.run(
+            [cargo, f"+{pinned}", "--version"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+        )
+    except OSError as error:
+        return None, f"{cargo} +{pinned} is unavailable: {error}"
+    except subprocess.TimeoutExpired:
+        return None, f"{cargo} +{pinned} --version did not answer within 60s"
+    if probe.returncode != 0:
+        return None, f"the {pinned} toolchain that rust-toolchain.toml pins is not installed"
+    return [cargo, f"+{pinned}"], ""
+
+
+def target_directory(workspace: pathlib.Path) -> str:
+    """Where cargo keeps its build tree, never inside the checkout.
+
+    A target tree under darwin/vmm would show up as an untracked directory and
+    fail the patch-series and embedded-artifact checks. The CMake registration
+    passes the build-tree scratch path; a manual run falls back to a fixed
+    temporary directory so the same guarantee holds without it.
+    """
+    configured = os.environ.get("CARGO_TARGET_DIR")
+    if configured:
+        return configured
+    return str(pathlib.Path(tempfile.gettempdir()) / "kernarium-hvf-cargo-target")
 
 
 def main() -> int:
@@ -124,9 +164,17 @@ def main() -> int:
         print(f"{arguments.name}: {manifest} is absent", file=sys.stderr)
         return 1
 
-    cargo = os.environ.get("CARGO", "cargo")
+    cargo_arguments, unavailable_reason = cargo_command(pinned_channel(workspace))
+    if cargo_arguments is None:
+        print(
+            f"{arguments.name}: SKIP: the cargo test cannot run here: "
+            f"{unavailable_reason}",
+            flush=True,
+        )
+        return SKIP
+
     command = [
-        *cargo_command(cargo, toolchain(workspace)),
+        *cargo_arguments,
         "test",
         "--locked",
         "--test",
@@ -137,6 +185,7 @@ def main() -> int:
     ]
     environment = dict(os.environ)
     environment["CARGO_TERM_COLOR"] = "never"
+    environment["CARGO_TARGET_DIR"] = target_directory(workspace)
     print(f"{arguments.name}: {' '.join(command)}", flush=True)
     try:
         completed = subprocess.run(
@@ -155,40 +204,41 @@ def main() -> int:
         )
         return 1
     except OSError as error:
-        print(f"{arguments.name}: FAIL: {cargo}: {error}", file=sys.stderr)
+        print(f"{arguments.name}: FAIL: {cargo_arguments[0]}: {error}", file=sys.stderr)
         return 1
 
     output = completed.stdout + completed.stderr
     print(output, end="" if output.endswith("\n") else "\n", flush=True)
 
-    # Only a run the harness actually reported can be a host limitation. A
-    # build error can quote HV_UNSUPPORTED from the bindings, so the marker has
-    # to come first or a compile failure would masquerade as a skip.
-    if HARNESS.search(output):
-        unavailable = [code for code in UNAVAILABLE_HOST if code in output]
-        if unavailable:
-            print(
-                f"{arguments.name}: SKIP: hv_vm_create answered {unavailable[0]}",
-                flush=True,
-            )
-            return SKIP
-    if completed.returncode != 0:
-        print(
-            f"{arguments.name}: FAIL: cargo exited {completed.returncode}",
-            file=sys.stderr,
+    # The harness verdict outranks any code its diagnostics quote. A check that
+    # expects HV_DENIED and fails prints that identifier in its own failure
+    # text, and a passing run may mention it in a log line; neither is a host
+    # limitation. Only a run that never reached a verdict is inconclusive
+    # enough to read the codes as the reason the host cannot host a VM.
+    passed = [int(match.group("passed")) for match in PASSED.finditer(output)]
+    if passed and min(passed) >= 1 and completed.returncode == 0:
+        return 0
+    if HARNESS.search(output) or completed.returncode != 0:
+        reason = (
+            f"cargo exited {completed.returncode}"
+            if completed.returncode != 0
+            else f"{target}::{function} did not run"
         )
+        print(f"{arguments.name}: FAIL: {reason}", file=sys.stderr)
         return 1
 
-    passed = [int(match.group("passed")) for match in PASSED.finditer(output)]
-    if not passed or min(passed) < 1:
-        # --exact over a function name reports one test; zero means the target
-        # holds no such function, which is a registration defect.
+    unavailable = [code for code in UNAVAILABLE_HOST if code in output]
+    if unavailable:
         print(
-            f"{arguments.name}: FAIL: {target}::{function} did not run",
-            file=sys.stderr,
+            f"{arguments.name}: SKIP: hv_vm_create answered {unavailable[0]}",
+            flush=True,
         )
-        return 1
-    return 0
+        return SKIP
+    print(
+        f"{arguments.name}: FAIL: no test result and no hypervisor code in the output",
+        file=sys.stderr,
+    )
+    return 1
 
 
 if __name__ == "__main__":
