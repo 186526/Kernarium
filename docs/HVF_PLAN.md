@@ -36,11 +36,19 @@ reader needs the material. What must happen first is the dependency list:
   `exit.rs`. `E2a` follows `E2` and needs `D1`'s `hv_vcpu_get_sys_reg` and
   `hv_vcpu_get_vtimer_offset`; `E4b` follows `E4a`; `E7` follows `E1`; `J6`
   follows `J5` and `J4`.
-- `K1` before `K2`, `K2` before `K3`, and `K3` before `K4`. `K1` also comes
-  before `A6`'s iOS slices and before any `check-hvf` run that boots the 16.0
-  product, because the platform value it adds is what builds them. `K1`
-  keeps the three existing platform values and their floors, so it changes
-  no current product.
+- `K1` before `K4`, `K4` before `K3`, and `K1` before `K2`. `K4` produces the
+  network prefix `K3`'s preset verifies at configure: `kernarium-ios-16`
+  turns `UML_BUILD_NETWORK_PROVIDER` on, and
+  `CMakeLists.txt:255-257` includes
+  `dependencies/cmake/IosNetworkDependencies.cmake` for it, whose
+  `:20-29` stops the configure when a prefix archive is missing and whose
+  `:76` target `Kernarium/Runtime/CMakeLists.txt:177` makes the framework
+  depend on. `K3` creates the `kernarium-ios-16` preset and `K4` gives it the
+  prefix it points at, which is why the prefix lands first. `K2` is signing
+  and does not block `K3`, so the two may land in either order. `K1` also
+  comes before `A6`'s iOS slices, because the platform value it adds is what
+  builds them. `K1` keeps the three existing platform values and their
+  floors, so it changes no current product.
 
 An item whose `Verify:` runs a test of group `E`, `F`, `G` or `J` is therefore
 checkable only after that test exists; until then its verification is the
@@ -435,13 +443,13 @@ payload encoding are small enough to own. Descriptor passing uses
       nanoseconds; no absolute instant is involved.
       A deadline closer than the cost of one park-and-wake round trip spins
       on a bounded loop instead, and that cost is what the `check-hvf` run
-      measures on the device rather than a constant the tree guesses; the
-      spin repeats the counter read and re-enters the park only when the
-      deadline is still ahead. A timer whose `CNTV_CTL_EL0.ENABLE` is clear
-      has no deadline, so the wait uses one second and re-checks the registers
-      when it returns; a guest that also leaves `IMASK` set is parked until a
-      notification or a stop, which is what the WFI semantics ask for. The
-      same comparison decides the WFE path E2 describes.
+      measures on the host that runs it rather than a constant the tree
+      guesses; the spin repeats the counter read and re-enters the park only
+      when the deadline is still ahead. A timer whose `CNTV_CTL_EL0.ENABLE` is
+      clear has no deadline, so the wait uses one second and re-checks the
+      registers when it returns; a guest that also leaves `IMASK` set is
+      parked until a notification or a stop, which is what the WFI semantics
+      ask for. The same comparison decides the WFE path E2 describes.
       Verify: `cargo test -p vmm` asserts that a deadline inside the measured
       cost takes the spin branch and one outside it takes the park branch,
       with `hv_vcpu_get_sys_reg`, `hv_vcpu_get_vtimer_offset`,
@@ -511,13 +519,16 @@ payload encoding are small enough to own. Descriptor passing uses
       one arrives, because the pending bit is set, not counted.
       Whether HVF traps `ICC_*` on a 16.x device is unmeasured, and
       `ID_AA64PFR0_EL1.GIC` must report the system-register interface for
-      Linux to probe the driver at all. The first `check-hvf` boot on a 16.x
-      device records the exit class each `ICC_*` access produces, and a boot
-      that never reaches `irq-gic-v3`'s probe is the signal that the field
-      reads zero. If the guest's `ID_AA64PFR0_EL1.GIC` reads zero, the mode
-      emits G1's `arm,cortex-a15-gic` variant with a userspace `GICC` window,
-      which needs no trapped register and no `PFR0` field; E4a's distributor
-      and pending-queue code carries over unchanged. I3 enables both
+      Linux to probe the driver at all. A device measurement outside
+      `check-hvf` settles both: `cargo test --no-run --target
+      aarch64-apple-ios` over the workspace A6 already builds for that
+      target produces a test binary, and deploying it to the device once
+      records the exit class each `ICC_*` access produces; a boot that never
+      reaches `irq-gic-v3`'s probe is the signal that the field reads zero.
+      If the guest's `ID_AA64PFR0_EL1.GIC` reads zero, the mode emits G1's
+      `arm,cortex-a15-gic` variant with a userspace `GICC` window, which
+      needs no trapped register and no `PFR0` field; E4a's distributor and
+      pending-queue code carries over unchanged. I3 enables both
       `CONFIG_ARM_GIC` and `CONFIG_ARM_GIC_V3` so one kernel boots on either
       tree, and the FDT's `/intc` compatible string picks the driver.
       Verify: `cargo test -p vmm` covers a distributor enable, an `SRE`
@@ -525,8 +536,8 @@ payload encoding are small enough to own. Descriptor passing uses
       interrupt, an `EOIR1` completion that lets the next one through, an
       `SGI1R` addressed to one vCPU, and an `IROUTER` write that makes a
       subsequent SPI assert only the named vCPU's bitmap while the reset
-      value leaves it on vCPU 0. The `check-hvf` run on the device is what
-      confirms the exit arrives.
+      value leaves it on vCPU 0. The iOS build of the same test records the
+      `ICC_*` exit classes on the device, in the run described above.
 
 - [ ] E4b. `vmm/src/gic.rs` keeps `ICC_CTLR_EL1.EOImode` (bit 1) clear: the
       model ignores a write that sets it and always reads back zero. The
@@ -1227,10 +1238,24 @@ every iOS product.
       (that configure is what exercises the root guard, which the floor test's
       own fixture never reads).
 
-- [ ] K2. The HVF device build signs with `com.apple.private.hypervisor`.
-      `Kernarium/Kernarium/Kernarium-HVF.entitlements` holds the two keys
-      `Kernarium.entitlements` already carries plus that one; the existing
-      file keeps its two keys, so no current product asks for a private grant.
+- [ ] K2. The HVF device build carries `com.apple.private.hypervisor` in its
+      signature. `Kernarium/Kernarium/Kernarium-HVF.entitlements` holds the
+      two keys `Kernarium.entitlements` already carries plus that one; the
+      existing file keeps its two keys, so no current product asks for a
+      private grant.
+      The key cannot come from a provisioning profile. Apple authorises an
+      entitlement on iOS by listing it in the profile it signs, and no signed
+      profile lists a private key, so an `xcodebuild` archive that claims the
+      key stops at profile validation instead of producing a signed product.
+      The HVF product therefore signs outside Xcode's profile flow:
+      `xcodebuild archive` runs with `CODE_SIGNING_ALLOWED=NO` and an empty
+      `CODE_SIGN_IDENTITY`, and the expanded application is signed afterwards
+      with an ad-hoc signature that names the entitlements file
+      (`codesign -s - --entitlements` on the build host, or the packaging
+      tool that installs on a jailbroken device). A device debug build takes
+      the same two steps with the same plist. A jailbroken device is the only
+      place such a signature is accepted, and it is the same device the iOS
+      slices of A6 and K need.
       `Kernarium/Kernarium.xcodeproj/project.pbxproj` replaces the literal
       `CODE_SIGN_ENTITLEMENTS` at `:589` and `:637` with
       `$(KERNARIUM_ENTITLEMENTS)`. Those two settings belong to the
@@ -1240,19 +1265,20 @@ every iOS product.
       sets. So the file gains
       `KERNARIUM_ENTITLEMENTS = Kernarium/Kernarium.entitlements` beside
       `DEVELOPMENT_TEAM`, and the ignored `Signing.local.xcconfig` overrides
-      it as it overrides the team. The HVF archive passes
-      `KERNARIUM_ENTITLEMENTS=Kernarium/Kernarium-HVF.entitlements` on the
-      `xcodebuild` line, so the grant is an input of one archive and never of
-      the tracked default. That same invocation passes
-      `IPHONEOS_DEPLOYMENT_TARGET=16.0`: the project file sets 26.0 in ten
-      places and `Signing.xcconfig` does not set the value at all, so the
-      override is the only thing that lowers a signed product's floor.
-      `GuestHost/README.md`'s signing section states the override beside the
-      team it already documents.
-      Verify: `codesign -d --entitlements :- <app>` on an archive built with
-      the override prints the key, the same command on a default archive
-      prints no such key, and `hv_vm_create` on the device stops answering
-      `HV_DENIED`.
+      it as it overrides the team. The tracked default names the existing
+      file, so every current product signs exactly what it signs today. The
+      HVF product's plist appears only in the `codesign` command that runs
+      after the archive, because the archive's own signing step is off.
+      The archive invocation also passes `IPHONEOS_DEPLOYMENT_TARGET=16.0`:
+      the project file sets 26.0 in ten places and `Signing.xcconfig` does
+      not set the value, so that override is the only thing that lowers this
+      product's floor.
+      `GuestHost/README.md`'s signing section states both: the variable a
+      product points at its own entitlements file, and that the HVF product
+      is signed after the archive or build step rather than by it.
+      Verify: `codesign -d --entitlements - <app>` on the signed application
+      prints the key, the same command on a default archive prints no such
+      key, and `hv_vm_create` on the device stops answering `HV_DENIED`.
 
 - [ ] K3. `Kernarium/Runtime/CMakeLists.txt:3-7` stops requiring the GPU stack
       for a product whose platform has none. The requirement moves behind
@@ -1313,7 +1339,12 @@ every iOS product.
       `UML_BUILD_GPU`, so clearing the GPU would clear it too. A matching
       `kernarium-ios-16` build preset is added beside
       `kernarium-ios-device` (`CMakePresets.json:319-321`), because
-      `cmake --build --preset` needs one.
+      `cmake --build --preset` needs one. `UML_BUILD_HVF_VMM` stays off in
+      this preset: K3 proves the runtime framework builds with no GPU stack,
+      and the VMM's own switch is A1's, A6's and B1's, configured on macOS. The
+      framework's devices come from the C++ device layer, which this preset
+      builds, so the 16.0 runtime's device set does not depend on the VMM
+      switch.
       The runtime source compiles without the GPU: the option reaches
       `Kernarium/Runtime/KernariumRuntime.mm` as `KERNARIUM_RUNTIME_GPU`, the
       way the guest flavour already reaches it, and at 0 these go:
@@ -1360,12 +1391,18 @@ every iOS product.
       loader checks every field, and answer what they already answer with no
       guest GPU: `set_gpu_hold` and `hold_gpu_when_idle` return -1,
       `guest_display_active` returns -1, `read_graphics_memory` and
-      `read_gpu_waiters` return -ENODEV, and `set_frame_sink` returns 0
-      having installed nothing. Its two branches both call
-      `uml::gpu::setFrameTap` (`:3476-3478` for a null sink, `:3482-3485`
-      for a live one, defined in `darwin/device/gpu/frame_tap.cpp:74`), so at
-      0 each returns before the call: the null branch keeps returning 0, and
-      the live branch returns -ENODEV, because no frame source exists to tap.
+      `read_gpu_waiters` return -ENODEV. `set_frame_sink` keeps the answers
+      its branches give today: a null sink returns 0, and a width or rate of
+      zero returns -EINVAL (`Kernarium/Runtime/KernariumRuntime.mm:3476-3481`,
+      stated in `Kernarium/Runtime/KernariumRuntime.h:627`). The width and
+      rate check returns before `uml::gpu::setFrameTap`; the null branch
+      keeps its answer but drops its `setFrameTap(nullptr, nullptr)` call
+      (`:3475`), because the symbol lives in `uml_gpu_display`
+      (`darwin/device/gpu/CMakeLists.txt:99`) and a product without the GPU
+      stack does not link it. Nothing is installed either way, so the answer
+      every caller sees is unchanged. The live branch returns 0 today
+      (`:3482-3487`) and returns -ENODEV once the stack is gone, because no
+      frame source exists to tap.
       The boot emits no `virtioDeviceArgument` for the GPU, so the guest sees
       no virtio-gpu node; the other devices' arguments come from
       `darwin/device/vhost_user/in_process_vhost_user_service.hpp`, whose
@@ -1420,8 +1457,11 @@ every iOS product.
       from 16.0
       (`Kernarium/Kernarium/EmulatorSettingsView.swift:72`,
       `GuestHost/Sources/UpdateNoticeViews.swift:157`). `presentationSizing`
-      in `GuestHost/Sources/UpdateNoticeViews.swift:165` also goes, because
-      it is iOS 26: the sheet takes the default sizing below 26.0.
+      in `GuestHost/Sources/UpdateNoticeViews.swift:165` also needs a branch,
+      because it is iOS 18.0: it sits behind `@available(iOS 18.0, *)`, and
+      below 18.0 the sheet takes the default sizing. The floor of that
+      availability check is the release that introduced the call, not the
+      product's floor.
       Andarium's `@Entry`, `symbolEffect`, `defaultScrollAnchor`,
       `presentationDetents` and `topBarTrailing` call sites stay because that
       application is not part of this product.
@@ -1432,12 +1472,22 @@ every iOS product.
 
 ## Blocked on conditions outside the tree
 
-Two prerequisites cannot be satisfied by any change here. Each one gates the
+These prerequisites cannot be satisfied by any change here. Each one gates the
 items named beside it.
 
-- A jailbroken iPad on iPadOS 16.0 through 16.3.1 is the only place
-  `hv_vm_create` answers, and therefore the only place `check-hvf` runs and
-  A6's iOS slices prove anything. D1 and D3 compile and test without one.
+- A jailbroken iPad on iPadOS 16.0 through 16.3.1 is the only place the iOS
+  slices of A6 and K are exercised. That device carries the kernel-side
+  hypervisor trap and the hand-decompiled framework, so it is the only place
+  the 16.0 product's `hv_vm_create`, its `utmapp/Hypervisor` bindings and the
+  XNU 22 behaviour behind them are observed. `check-hvf` itself is not
+  blocked: its presets are macOS presets, and any Apple silicon Mac answers
+  `hv_vm_create` with the public `com.apple.security.hypervisor` entitlement,
+  so every test of groups `E` to `G` and `J` runs there. D1 and D3 compile
+  and test without a device. E4a names one measurement that is not a
+  `check-hvf` test: the iOS build of the same test, run once on the device,
+  records whether an `ICC_*` access traps and what class it produces,
+  because no Mac reports the 16.x behaviour. That run is the device
+  prerequisite this item states, and it is not part of the workflow preset.
 - The Apple SDK ships only with Xcode, whose installer requires macOS, so a
   Linux host links no Mach-O binary and runs no `check-hvf` test. The Rust
   Apple targets are a separate matter: `rustup target add` fetches each
