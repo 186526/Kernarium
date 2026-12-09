@@ -63,6 +63,15 @@ SOURCE_KEYS = {
 ABI_KEYS = {"version", "fingerprint"}
 INVENTORY_KEYS = {"path", "role", "format", "size"}
 
+# A family that boots a Darwin user-mode Linux guest publishes the bridge-aware
+# image; the standard arm64 kernel that the hypervisor product boots is an
+# ordinary ET_DYN image with no bridge contracts.
+ELF_ROLES = {
+    "mainline-6.18": "darwin-uml",
+    "android-6.18": "darwin-uml",
+    "hvf-6.18": "hvf-arm64",
+}
+
 PAYLOAD_SPECS = {
     "kernel/System.map": ("kernel-symbol-map", "utf8-text"),
     "kernel/config": ("kernel-config", "kconfig"),
@@ -103,7 +112,7 @@ def validate_manifest(value: object) -> dict:
     if RELEASE_ID_RE.fullmatch(release_id) is None:
         fail("release ID has an unsafe format")
     family = require_string(manifest["family"], "kernel family")
-    if family not in ("mainline-6.18", "android-6.18"):
+    if family not in ELF_ROLES:
         fail("kernel family is unsupported")
     kernel_slice = require_string(manifest["slice"], "kernel slice")
     if kernel_slice not in ("arm64", "x86_64"):
@@ -111,6 +120,8 @@ def validate_manifest(value: object) -> dict:
     page_size = require_integer(manifest["page_size"], "kernel page size")
     if page_size != GUEST_PAGE_SIZE:
         fail("kernel page size is unsupported")
+    if family == "hvf-6.18" and kernel_slice != "arm64":
+        fail("the hvf-6.18 family requires the arm64 slice")
     if kernel_slice == "x86_64" and family != "mainline-6.18":
         fail("the x86_64 kernel slice requires the mainline-6.18 family")
     if family == "android-6.18" and kernel_slice != "arm64":
@@ -126,8 +137,9 @@ def validate_manifest(value: object) -> dict:
         )
     require_string(manifest["published_at_utc"], "publication timestamp")
     require_string(manifest["release"], "kernel release")
-    if manifest["elf_role"] != "darwin-uml":
-        fail("kernel ELF role is not darwin-uml")
+    expected_role = ELF_ROLES[family]
+    if manifest["elf_role"] != expected_role:
+        fail(f"kernel ELF role is not {expected_role}")
 
     source = require_exact_keys(manifest["source"], SOURCE_KEYS, "source")
     for key in ("repository", "branch"):
@@ -209,7 +221,7 @@ def verify_inventory(artifact_root: Path, manifest: dict) -> None:
             fail(f"artifact payload size differs for {relative}")
 
 
-def verify_config(path: Path, kernel_slice: str) -> None:
+def verify_config(path: Path, kernel_slice: str, family: str = "mainline-6.18") -> None:
     if kernel_slice not in ("arm64", "x86_64"):
         fail("kernel config slice is unsupported")
     config = parse_config(path)
@@ -228,6 +240,12 @@ def verify_config(path: Path, kernel_slice: str) -> None:
         "CONFIG_CGROUP_BPF": "y",
         "CONFIG_DEBUG_INFO_BTF": "y",
     }
+    if family == "hvf-6.18":
+        # A standard arm64 kernel has no user-mode Linux layer; its page size
+        # comes from the arm64 page-granule choice instead.
+        expected.pop("CONFIG_UML")
+        expected.pop("CONFIG_UML_X86_64_USERSPACE_ONLY")
+        expected["CONFIG_ARM64_4K_PAGES"] = "y"
     for symbol, wanted in expected.items():
         observed = config.get(symbol, "n")
         if observed != wanted:
@@ -262,8 +280,15 @@ def verify_config_policy(
 def verify_elf_geometry(
     payload: bytes,
     error: Callable[[str], BaseException] = _CHECKS.error,
+    *,
+    family: str = "mainline-6.18",
 ) -> None:
-    """Check a kernel image's AArch64 ET_DYN layout and separated W^X loads."""
+    """Check a kernel image's AArch64 ET_DYN layout and separated W^X loads.
+
+    A standard arm64 kernel reaches the hypervisor product with the physical
+    address of each load equal to its virtual address, so the image carries no
+    load-time fixup, and its init segment is both writable and executable.
+    """
     if len(payload) < 64 or payload[:7] != b"\x7fELF\x02\x01\x01":
         raise error("kernel is not a little-endian ELF64 image")
     elf_type, machine = struct.unpack_from("<HH", payload, 16)
@@ -298,7 +323,14 @@ def verify_elf_geometry(
         if kind != PT_LOAD:
             continue
         load_count += 1
-        if flags & PF_W and flags & PF_X:
+        if family == "hvf-6.18":
+            physical_address = struct.unpack_from("<Q", payload, offset + 24)[0]
+            if physical_address != virtual_address:
+                raise error(
+                    f"ELF load segment {index} has differing physical and "
+                    "virtual addresses"
+                )
+        elif flags & PF_W and flags & PF_X:
             raise error(f"ELF load segment {index} is writable and executable")
         if alignment < GUEST_PAGE_SIZE or alignment & (alignment - 1):
             raise error(f"ELF load segment {index} has invalid alignment {alignment:#x}")
@@ -310,16 +342,26 @@ def verify_elf_geometry(
         raise error("kernel lacks separated executable and writable load segments")
 
 
-def verify_elf(path: Path, common_root: Path, kernel_slice: str) -> bytes:
-    """Check the kernel's ELF geometry and bridge imports; return its bytes."""
+def verify_elf(
+    path: Path,
+    common_root: Path,
+    kernel_slice: str,
+    family: str = "mainline-6.18",
+) -> bytes:
+    """Check the kernel's ELF geometry and bridge imports; return its bytes.
+
+    A family that boots a standard Linux kernel carries no bridge contracts, so
+    only its geometry is checked and common_root is unread.
+    """
     payload = path.read_bytes()
-    verify_elf_geometry(payload)
-    verify_imports(
-        undefined_symbols(payload, error),
-        kernel_slice,
-        common_root / "abi",
-        error,
-    )
+    verify_elf_geometry(payload, family=family)
+    if family != "hvf-6.18":
+        verify_imports(
+            undefined_symbols(payload, error),
+            kernel_slice,
+            common_root / "abi",
+            error,
+        )
     return payload
 
 
@@ -527,9 +569,14 @@ def _verify_bundle(
     ).strip()
     if release != manifest["release"]:
         fail("kernel release payload differs from its manifest")
-    verify_config(artifact_root / "kernel/config", manifest["slice"])
+    verify_config(
+        artifact_root / "kernel/config", manifest["slice"], manifest["family"]
+    )
     payload = verify_elf(
-        artifact_root / "kernel/vmlinux", common_root, manifest["slice"]
+        artifact_root / "kernel/vmlinux",
+        common_root,
+        manifest["slice"],
+        manifest["family"],
     )
     verify_runtime_image(payload)
     return manifest
@@ -660,7 +707,7 @@ def publish_artifact(
     # The image is checked once, as published, by verify_artifact below:
     # stripping DWARF changes nothing verify_elf reads, and the unstripped
     # build image carries the full DWARF.
-    verify_config(source_paths["kernel/config"], kernel_slice)
+    verify_config(source_paths["kernel/config"], kernel_slice, family)
     release = source_paths["kernel/kernel.release"].read_text(
         encoding="utf-8"
     ).strip()
@@ -713,7 +760,7 @@ def publish_artifact(
             ).isoformat(timespec="seconds").replace("+00:00", "Z"),
             "release": release,
             "page_size": GUEST_PAGE_SIZE,
-            "elf_role": "darwin-uml",
+            "elf_role": ELF_ROLES[family],
             "source": {
                 "repository": metadata["UML_KERNEL_UPSTREAM_REPOSITORY"],
                 "branch": metadata["UML_KERNEL_UPSTREAM_BRANCH"],

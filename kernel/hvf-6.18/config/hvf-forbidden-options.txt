@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# No listed symbol may be enabled in the HVF product's kernel: the product
+# replaces the firmware interface and builds every driver in.
+# build/build-kernel.sh and build/publish-artifact.py check it.
+CONFIG_EFI
+CONFIG_MODULES
+CONFIG_UML

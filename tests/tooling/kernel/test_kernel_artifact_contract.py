@@ -22,6 +22,13 @@ SUPPORTED_IDENTITIES = {
     ("mainline-6.18", "arm64", 4096),
     ("mainline-6.18", "x86_64", 4096),
     ("android-6.18", "arm64", 4096),
+    ("hvf-6.18", "arm64", 4096),
+}
+# Each family publishes the ELF role its product boots.
+ELF_ROLES = {
+    "mainline-6.18": "darwin-uml",
+    "android-6.18": "darwin-uml",
+    "hvf-6.18": "hvf-arm64",
 }
 
 
@@ -58,7 +65,7 @@ def manifest(
         "published_at_utc": "2026-01-01T00:00:00Z",
         "release": "6.18.0-contract-test",
         "page_size": page_size,
-        "elf_role": "darwin-uml",
+        "elf_role": ELF_ROLES[family],
         "source": {
             "repository": "https://example.invalid/linux.git",
             "branch": "contract-test",
@@ -125,22 +132,26 @@ def schema_identities(path: Path) -> set[tuple[str, str, int]]:
     return identities
 
 
-def config_values(kernel_slice: str) -> dict[str, str]:
-    return {
+def config_values(kernel_slice: str, family: str = "mainline-6.18") -> dict[str, str]:
+    values = {
         "CONFIG_64BIT": "y",
         "CONFIG_ARM64": "y",
-        "CONFIG_UML": "y",
         "CONFIG_MODULES": "n",
         "CONFIG_PAGE_SHIFT": "12",
         "CONFIG_PAGE_SIZE_4KB": "y",
-        "CONFIG_UML_X86_64_USERSPACE_ONLY": (
-            "y" if kernel_slice == "x86_64" else "n"
-        ),
         "CONFIG_BPF": "y",
         "CONFIG_BPF_SYSCALL": "y",
         "CONFIG_CGROUP_BPF": "y",
         "CONFIG_DEBUG_INFO_BTF": "y",
     }
+    if family == "hvf-6.18":
+        values["CONFIG_ARM64_4K_PAGES"] = "y"
+    else:
+        values["CONFIG_UML"] = "y"
+        values["CONFIG_UML_X86_64_USERSPACE_ONLY"] = (
+            "y" if kernel_slice == "x86_64" else "n"
+        )
+    return values
 
 
 SHT_PROGBITS = 1
@@ -285,10 +296,11 @@ def require_kernel_elf(
     common_root: Path,
     kernel_slice: str,
     diagnostic: str | None,
+    family: str = "mainline-6.18",
 ) -> None:
     path.write_bytes(image)
     try:
-        module.verify_elf(path, common_root, kernel_slice)
+        module.verify_elf(path, common_root, kernel_slice, family)
     except SystemExit as error:
         require(
             diagnostic is not None and diagnostic in str(error),
@@ -474,6 +486,30 @@ def verify_kernel_elf_contract(module: ModuleType, root: Path) -> None:
     (abi / "darwin_uml_fixture.h").unlink()
     check(kernel_elf(active), "shared ABI declarations are missing")
 
+    # A standard arm64 kernel carries no bridge contracts: only its geometry is
+    # checked and common_root stays unread.
+    hvf_common = root / "hvf-common"
+    hvf_common.mkdir()
+    require_kernel_elf(
+        module, path, kernel_elf(active), hvf_common, "arm64", None, "hvf-6.18"
+    )
+    # The hypervisor image loads every segment at its link address, and its
+    # init segment is both writable and executable.
+    rwx = kernel_elf(active)
+    struct.pack_into("<I", rwx, data + 4, PF_R | PF_W | PF_X)
+    require_kernel_elf(module, path, rwx, hvf_common, "arm64", None, "hvf-6.18")
+    physical = kernel_elf(active)
+    struct.pack_into("<Q", physical, data + 24, 0x20000)
+    require_kernel_elf(
+        module,
+        path,
+        physical,
+        hvf_common,
+        "arm64",
+        "ELF load segment 1 has differing physical and virtual addresses",
+        "hvf-6.18",
+    )
+
 
 def write_config(path: Path, values: dict[str, str]) -> None:
     lines = [
@@ -488,10 +524,11 @@ def require_config_accepted(
     root: Path,
     kernel_slice: str,
     values: dict[str, str],
+    family: str = "mainline-6.18",
 ) -> None:
-    path = root / f"{kernel_slice}-accepted.config"
+    path = root / f"{family}-{kernel_slice}-accepted.config"
     write_config(path, values)
-    module.verify_config(path, kernel_slice)
+    module.verify_config(path, kernel_slice, family)
 
 
 def require_config_rejected(
@@ -501,12 +538,13 @@ def require_config_rejected(
     values: dict[str, str],
     symbol: str,
     wanted: str,
+    family: str = "mainline-6.18",
 ) -> None:
     observed = values[symbol]
-    path = root / f"{kernel_slice}-{symbol}.config"
+    path = root / f"{family}-{kernel_slice}-{symbol}.config"
     write_config(path, values)
     try:
-        module.verify_config(path, kernel_slice)
+        module.verify_config(path, kernel_slice, family)
     except SystemExit as error:
         diagnostic = f"kernel config {symbol}={observed}, expected {wanted}"
         require(
@@ -751,11 +789,19 @@ def main() -> int:
         4096,
         "x86_64 kernel slice requires the mainline-6.18 family",
     )
+    require_rejected(
+        module,
+        "hvf-6.18",
+        "x86_64",
+        4096,
+        "the hvf-6.18 family requires the arm64 slice",
+    )
     # The retired 16 KiB profile is no artifact identity at all.
     for family, kernel_slice in (
         ("mainline-6.18", "arm64"),
         ("mainline-6.18", "x86_64"),
         ("android-6.18", "arm64"),
+        ("hvf-6.18", "arm64"),
     ):
         require_rejected(
             module, family, kernel_slice, 16384, "kernel page size is unsupported"
@@ -784,6 +830,18 @@ def main() -> int:
                     symbol,
                     expected[symbol],
                 )
+
+        hvf = config_values("arm64", "hvf-6.18")
+        require_config_accepted(module, root, "arm64", hvf, "hvf-6.18")
+        require_config_rejected(
+            module,
+            root,
+            "arm64",
+            {**hvf, "CONFIG_ARM64_4K_PAGES": "n"},
+            "CONFIG_ARM64_4K_PAGES",
+            "y",
+            "hvf-6.18",
+        )
 
         text = (".text", SHT_PROGBITS, SHF_ALLOC)
         btf = (".BTF", SHT_PROGBITS, SHF_ALLOC)
