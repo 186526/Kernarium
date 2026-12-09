@@ -18,12 +18,12 @@ pub const HOST_PAGE_SIZE: usize = 16 * 1024;
 
 /// The host page size this build maps at.
 ///
-/// On a Darwin host this is the live page size, 16 KiB on Apple silicon and
+/// On an Apple host this is the live page size, 16 KiB on an arm64 device and
 /// 4 KiB on an Intel Mac. Every other host only builds this crate for its
 /// lint and unit-test checks and maps nothing, so it reports the 4 KiB page
 /// size of the one guest profile.
 pub fn host_page_size() -> Result<usize, Error> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         // SAFETY: `sysconf` reads no caller memory.
         let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
@@ -35,7 +35,7 @@ pub fn host_page_size() -> Result<usize, Error> {
         }
         Ok(size as usize)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         Ok(4096)
     }
@@ -55,11 +55,11 @@ pub fn is_page_aligned(length: usize) -> bool {
 mod mach {
     use libc::{c_int, mach_port_t, vm_address_t, vm_inherit_t, vm_size_t};
 
-    /// Takes a host range and returns an alias to it.
-    ///
-    /// `libc` carries no binding for this call. `copy` is `boolean_t`, a
-    /// `c_uint` on x86-64 and a `c_int` on arm64; the only value passed here
-    /// is zero, which the two spell the same way.
+    // Takes a host range and returns an alias to it.
+    //
+    // `libc` carries no binding for this call. `copy` is `boolean_t`, a
+    // `c_uint` on x86-64 and a `c_int` on arm64; the only value passed here
+    // is zero, which the two spell the same way.
     unsafe extern "C" {
         pub fn vm_remap(
             target_task: mach_port_t,
@@ -110,7 +110,7 @@ pub fn give_one_vm_object(range: &mut [u8]) -> Result<(), Error> {
                 0,
                 &mut cur_protection,
                 &mut max_protection,
-                libc::VM_INHERIT_NONE,
+                libc::VM_INHERIT_NONE as libc::vm_inherit_t,
             )
         };
         if result != libc::KERN_SUCCESS {
@@ -119,11 +119,25 @@ pub fn give_one_vm_object(range: &mut [u8]) -> Result<(), Error> {
                 code: result as u64,
             });
         }
+        // The alias the call above made belongs to this task until it is
+        // released, so a failed release leaves a mapping behind: retry once,
+        // then release it through `munmap`, which also goes to
+        // `vm_deallocate` on Darwin.
         // SAFETY: the alias is the address `vm_remap` just returned for this
         // task and this length, and nothing else refers to it.
         #[allow(deprecated)]
         let released = unsafe { libc::vm_deallocate(libc::mach_task_self(), alias, length) };
         if released != libc::KERN_SUCCESS {
+            // SAFETY: the alias is live, unmapped, and owned by this task.
+            #[allow(deprecated)]
+            let retried = unsafe { libc::vm_deallocate(libc::mach_task_self(), alias, length) };
+            if retried != libc::KERN_SUCCESS {
+                // SAFETY: the alias is still live and this is the last
+                // handle on it.
+                unsafe {
+                    libc::munmap(alias as *mut libc::c_void, length);
+                }
+            }
             return Err(Error::Failed {
                 call: "vm_deallocate",
                 code: released as u64,
@@ -241,6 +255,14 @@ impl fmt::Debug for GuestRam {
     }
 }
 
+// SAFETY: `GuestRam` owns an anonymous mapping that nothing else aliases once
+// `allocate` has released the temporary alias, and it holds no other address.
+// A thread that moves it writes the allocation only through `&mut self`, so
+// moving ownership across threads is the whole of what crosses: no thread
+// reads or writes the allocation concurrently with another. `Sync` is not
+// implemented, so a shared reference cannot cross a thread boundary.
+unsafe impl Send for GuestRam {}
+
 impl Drop for GuestRam {
     fn drop(&mut self) {
         // SAFETY: the mapping was made by `mmap` for exactly this address and
@@ -259,7 +281,9 @@ impl Drop for GuestRam {
 pub fn resident_footprint() -> Result<u64, Error> {
     #[cfg(target_os = "macos")]
     {
-        let mut info: libc::mach_task_basic_info = std::mem::zeroed();
+        // SAFETY: every field of `mach_task_basic_info` is an integer, for
+        // which an all-zero bit pattern is a valid value.
+        let mut info: libc::mach_task_basic_info = unsafe { std::mem::zeroed() };
         let mut count = libc::MACH_TASK_BASIC_INFO_COUNT;
         // SAFETY: the flavour names the structure above, the count matches
         // it, and the out-pointer is to a local of exactly that type.
@@ -281,7 +305,7 @@ pub fn resident_footprint() -> Result<u64, Error> {
         // SAFETY: `mach_task_basic_info` is `repr(packed(4))`, so the field is
         // read by copy instead of by reference.
         let resident_size = unsafe { ptr::addr_of!(info.resident_size).read_unaligned() };
-        Ok(resident_size as u64)
+        Ok(resident_size)
     }
     #[cfg(not(target_os = "macos"))]
     {

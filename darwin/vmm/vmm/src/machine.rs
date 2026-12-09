@@ -7,6 +7,7 @@
 //! call per contiguous region, and the loader is the only writer to a region's
 //! pages before the guest starts.
 
+#[cfg(test)]
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,8 +17,17 @@ use std::time::Duration;
 use hvf_sys::mem::GuestRam;
 use hvf_sys::{GuestRamRegion, MemoryFlags, Vcpu, Vm};
 
+#[cfg(test)]
 use crate::loader::Layout;
 use crate::{Error, Result};
+
+/// The guest-physical address the RAM mapping starts at.
+///
+/// The loader places the kernel at the same address, which
+/// `crate::loader::Layout::plan` takes as its base argument. The two values are
+/// one name once the loader crate is merged, and this constant becomes a
+/// re-export of that one.
+pub const GUEST_RAM_BASE: u64 = 0x4000_0000;
 
 /// How the guest is configured.
 #[derive(Clone, Debug)]
@@ -82,11 +92,14 @@ impl StopSignal {
 }
 
 /// The monitor's process-wide state for one guest.
+///
+/// Fields drop in declaration order: every vCPU is gone before the VM that
+/// carries it is released, and the RAM mapping outlives that VM.
 #[derive(Debug)]
 pub struct Machine {
+    vcpus: Vec<Vcpu>,
     vm: Vm,
     ram: GuestRam,
-    vcpus: Vec<Vcpu>,
     config: MachineConfig,
     stopping: StopSignal,
 }
@@ -97,16 +110,31 @@ impl Machine {
     ///
     /// Guest RAM is one allocation and reaches the hypervisor as one region,
     /// so every page the guest owns answers the same VM object.
+    ///
+    /// The configuration is checked before anything is allocated or mapped,
+    /// so a refused configuration leaves no VM, no mapping and no vCPU behind.
     pub fn create(config: MachineConfig) -> Result<Self> {
         if config.vcpu_count == 0 {
             return Err(Error::InvalidConfiguration(
                 "the vCPU count must be at least one".to_owned(),
             ));
         }
+        if config.guest_ram_bytes == 0 {
+            return Err(Error::InvalidConfiguration(
+                "the guest needs at least one byte of RAM".to_owned(),
+            ));
+        }
+        let max_vcpu_count = Vm::max_vcpu_count().map_err(Error::Hypervisor)?;
+        if config.vcpu_count > max_vcpu_count {
+            return Err(Error::InvalidConfiguration(format!(
+                "the vCPU count {} exceeds the {max_vcpu_count} this host carries",
+                config.vcpu_count
+            )));
+        }
         let vm = Vm::create().map_err(Error::Hypervisor)?;
         let ram = GuestRam::allocate(config.guest_ram_bytes).map_err(Error::Hypervisor)?;
         let regions = [GuestRamRegion {
-            guest_address: 0,
+            guest_address: GUEST_RAM_BASE,
             host_address: ram.host_address(),
             length: ram.length(),
             flags: MemoryFlags::READ | MemoryFlags::WRITE | MemoryFlags::EXECUTE,
@@ -117,9 +145,9 @@ impl Machine {
             vcpus.push(vm.create_vcpu(index).map_err(Error::Hypervisor)?);
         }
         Ok(Machine {
+            vcpus,
             vm,
             ram,
-            vcpus,
             config,
             stopping: StopSignal::default(),
         })
@@ -138,6 +166,11 @@ impl Machine {
     /// The host allocation the guest's RAM is mapped over.
     pub fn guest_ram(&self) -> &GuestRam {
         &self.ram
+    }
+
+    /// The guest's RAM, for the loader to write before the guest starts.
+    pub fn guest_ram_mut(&mut self) -> &mut GuestRam {
+        &mut self.ram
     }
 
     /// The vCPUs, in index order.
@@ -182,6 +215,7 @@ where
 /// fill, which is the `.bss` it declares in its headers. The loader writes the
 /// file's bytes and leaves the rest as the allocation left it, so these are
 /// the ranges a caller may report rather than write.
+#[cfg(test)]
 pub fn zeroing_ranges(layout: &Layout) -> Vec<Range<u64>> {
     layout
         .placements
@@ -208,6 +242,16 @@ mod tests {
             ..MachineConfig::default()
         })
         .expect_err("a machine needs a vCPU");
+        assert!(matches!(error, Error::InvalidConfiguration(_)));
+    }
+
+    #[test]
+    fn a_configuration_with_no_guest_ram_is_refused_before_anything_is_created() {
+        let error = Machine::create(MachineConfig {
+            guest_ram_bytes: 0,
+            ..MachineConfig::default()
+        })
+        .expect_err("a machine needs RAM");
         assert!(matches!(error, Error::InvalidConfiguration(_)));
     }
 
@@ -267,7 +311,10 @@ mod tests {
     }
 
     #[test]
-    fn each_region_reaches_the_mapping_call_once() {
+    fn each_contiguous_region_reaches_the_mapping_call_once() {
+        // The mapping call is the closure below. Counting the regions it
+        // receives says nothing about `hv_vm_map`, whose real call count is
+        // observable only through a counter in `Vm::map`.
         let regions = [
             GuestRamRegion {
                 guest_address: 0,

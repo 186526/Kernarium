@@ -8,7 +8,7 @@
 //! "failed".
 
 use hvf_sys::HvError;
-use hvf_sys::mem::{page_aligned_length, resident_footprint};
+use hvf_sys::mem::{HOST_PAGE_SIZE, page_aligned_length, resident_footprint};
 use hvf_sys::thread::{
     QosClass, current_thread_name, current_thread_qos_class, spawn_vcpu, vcpu_thread_name,
 };
@@ -78,7 +78,9 @@ fn vmm_vcpu_qos() {
 ///
 /// The plan defines this check as the growth from boot to the first console
 /// write, which needs a guest that boots; a machine that only allocates and
-/// maps its RAM reports the part of that growth the allocation owns.
+/// maps its RAM reports the part of that growth the allocation owns. Touching
+/// every page makes the pages resident, so the second reading measures the
+/// allocation's own footprint rather than what the host had mapped already.
 #[test]
 fn vmm_footprint() {
     let before = match resident_footprint() {
@@ -86,16 +88,27 @@ fn vmm_footprint() {
         Err(HvError::Unsupported { .. }) => skip_host(HV_UNSUPPORTED),
         Err(other) => panic!("the resident size could not be read: {other}"),
     };
-    let machine = create_or_skip(MachineConfig {
+    let mut machine = create_or_skip(MachineConfig {
         guest_ram_bytes: 64 << 20,
         ..MachineConfig::default()
     });
+    let ram = machine.guest_ram_mut().as_mut_slice();
+    let written = ram.len() as u64;
+    for page in ram.chunks_mut(HOST_PAGE_SIZE) {
+        page.fill(0xa5);
+    }
     let after = resident_footprint().expect("the resident size is readable");
     let growth = after.saturating_sub(before);
-    println!("guest RAM of 64 MiB grew the resident set by {growth} bytes");
+    println!(
+        "guest RAM of {written} bytes grew the resident set by {growth} bytes after every page was written"
+    );
     assert!(
         growth <= 128 << 20,
         "a 64 MiB guest grew the resident set by {growth} bytes"
+    );
+    assert!(
+        growth >= written / 4 * 3,
+        "writing {written} bytes grew the resident set by only {growth} bytes"
     );
     assert_eq!(machine.guest_ram().length(), page_aligned_length(64 << 20));
 }

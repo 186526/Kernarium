@@ -11,9 +11,9 @@ use std::fmt;
 
 use crate::hv::Error;
 
-#[cfg(target_os = "macos")]
-use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
+use std::ffi::{CStr, CString, c_char, c_void};
+#[cfg(target_vendor = "apple")]
 use std::ptr;
 
 /// The prefix `darwin/runtime/vcpu_carrier_name.hpp` and
@@ -50,20 +50,47 @@ impl QosClass {
         }
     }
 
+    /// The class as the QoS API takes it.
+    #[cfg(target_vendor = "apple")]
+    fn value(self) -> libc::qos_class_t {
+        match self {
+            QosClass::UserInteractive => libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
+            QosClass::UserInitiated => libc::qos_class_t::QOS_CLASS_USER_INITIATED,
+            QosClass::Default => libc::qos_class_t::QOS_CLASS_DEFAULT,
+            QosClass::Utility => libc::qos_class_t::QOS_CLASS_UTILITY,
+            QosClass::Background => libc::qos_class_t::QOS_CLASS_BACKGROUND,
+        }
+    }
+
     /// The class a QoS API value names, or `None` for a value it does not
     /// define.
-    #[cfg(target_os = "macos")]
-    fn from_value(value: c_uint) -> Option<Self> {
+    ///
+    /// The value is compared as an integer: `libc` models `qos_class_t` as an
+    /// enum, and a class the host reports that the enum does not name is read
+    /// without being turned into one.
+    #[cfg(target_vendor = "apple")]
+    fn from_value(value: u32) -> Option<Self> {
         match value {
-            0x21 => Some(QosClass::UserInteractive),
-            0x19 => Some(QosClass::UserInitiated),
-            0x15 => Some(QosClass::Default),
-            0x11 => Some(QosClass::Utility),
-            0x09 => Some(QosClass::Background),
+            QOS_USER_INTERACTIVE => Some(QosClass::UserInteractive),
+            QOS_USER_INITIATED => Some(QosClass::UserInitiated),
+            QOS_DEFAULT => Some(QosClass::Default),
+            QOS_UTILITY => Some(QosClass::Utility),
+            QOS_BACKGROUND => Some(QosClass::Background),
             _ => None,
         }
     }
 }
+
+#[cfg(target_vendor = "apple")]
+const QOS_USER_INTERACTIVE: u32 = libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE as u32;
+#[cfg(target_vendor = "apple")]
+const QOS_USER_INITIATED: u32 = libc::qos_class_t::QOS_CLASS_USER_INITIATED as u32;
+#[cfg(target_vendor = "apple")]
+const QOS_DEFAULT: u32 = libc::qos_class_t::QOS_CLASS_DEFAULT as u32;
+#[cfg(target_vendor = "apple")]
+const QOS_UTILITY: u32 = libc::qos_class_t::QOS_CLASS_UTILITY as u32;
+#[cfg(target_vendor = "apple")]
+const QOS_BACKGROUND: u32 = libc::qos_class_t::QOS_CLASS_BACKGROUND as u32;
 
 impl fmt::Display for QosClass {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -76,63 +103,10 @@ pub fn vcpu_thread_name(index: u32) -> String {
     format!("{VCPU_THREAD_NAME_PREFIX}{index}{VCPU_THREAD_NAME_SUFFIX}")
 }
 
-#[cfg(target_os = "macos")]
-mod darwin {
-    use std::ffi::{CString, c_char, c_int, c_uint, c_void};
+#[cfg(target_vendor = "apple")]
+mod carrier {
+    use std::ffi::{CString, c_void};
     use std::ptr;
-
-    use super::QosClass;
-
-    /// `QOS_CLASS_USER_INTERACTIVE`, the class every vCPU carrier starts in.
-    pub const QOS_CLASS_USER_INTERACTIVE: c_uint = 0x21;
-
-    /// The attribute layout of `pthread_attr_t` on a 64-bit Darwin host.
-    ///
-    /// `libc` defines the type only inside a module tree it keeps private, so
-    /// the layout is repeated here: a signature word followed by
-    /// `__PTHREAD_ATTR_SIZE__` bytes of opaque storage.
-    #[repr(C)]
-    pub struct PthreadAttr {
-        signature: libc::c_long,
-        opaque: [c_char; 56],
-    }
-
-    unsafe extern "C" {
-        pub fn pthread_attr_init(attr: *mut PthreadAttr) -> c_int;
-        pub fn pthread_attr_destroy(attr: *mut PthreadAttr) -> c_int;
-        pub fn pthread_create(
-            thread: *mut libc::pthread_t,
-            attr: *const PthreadAttr,
-            start: extern "C" fn(*mut c_void) -> *mut c_void,
-            argument: *mut c_void,
-        ) -> c_int;
-        /// Sets the class the thread is created with.
-        pub fn pthread_attr_set_qos_class_np(
-            attr: *mut PthreadAttr,
-            class: c_uint,
-            priority: c_int,
-        ) -> c_int;
-        /// Sets the calling thread's class.
-        pub fn pthread_set_qos_class_self_np(class: c_uint, priority: c_int) -> c_int;
-        /// Reads a thread's class.
-        pub fn pthread_get_qos_class_np(
-            thread: libc::pthread_t,
-            class: *mut c_uint,
-            priority: *mut c_int,
-        ) -> c_int;
-    }
-
-    impl QosClass {
-        pub fn value(self) -> c_uint {
-            match self {
-                QosClass::UserInteractive => 0x21,
-                QosClass::UserInitiated => 0x19,
-                QosClass::Default => 0x15,
-                QosClass::Utility => 0x11,
-                QosClass::Background => 0x09,
-            }
-        }
-    }
 
     /// The memory a created thread starts with.
     ///
@@ -217,7 +191,7 @@ impl ThreadAttributes {
     /// class to hold from the first instruction uses [`spawn_vcpu`], which
     /// sets it on the thread attribute instead.
     pub fn apply(&self) -> Result<(), Error> {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
             let name = CString::new(self.name.as_str()).map_err(|_| Error::Failed {
                 call: "pthread_setname_np",
@@ -226,7 +200,7 @@ impl ThreadAttributes {
             // SAFETY: the class is one the API defines and the call takes it
             // by value.
             let class_result =
-                unsafe { darwin::pthread_set_qos_class_self_np(self.qos_class.value(), 0) };
+                unsafe { libc::pthread_set_qos_class_self_np(self.qos_class.value(), 0) };
             if class_result != 0 {
                 return Err(Error::Failed {
                     call: "pthread_set_qos_class_self_np",
@@ -243,7 +217,7 @@ impl ThreadAttributes {
             }
             Ok(())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         {
             Err(Error::Unsupported {
                 call: "pthread_setname_np",
@@ -254,12 +228,13 @@ impl ThreadAttributes {
 
 /// A thread that runs a vCPU.
 ///
-/// It joins the thread it names, so a machine drops every carrier before it
-/// drops the VM those carriers run in.
+/// It owns the thread it names and joins it when the value is consumed, so a
+/// caller that drops every carrier before its VM releases the threads before
+/// the VM they run in.
 pub struct CarrierThread {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     thread: libc::pthread_t,
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     thread: std::thread::JoinHandle<()>,
 }
 
@@ -269,7 +244,7 @@ impl CarrierThread {
     /// The body runs once, so a second caller cannot exist: the value is
     /// consumed.
     pub fn join(self) -> Result<(), Error> {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
             // SAFETY: the handle names a thread this value created and has not
             // joined, and the value owns it.
@@ -282,7 +257,7 @@ impl CarrierThread {
             }
             Ok(())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         {
             self.thread.join().map_err(|_| Error::Failed {
                 call: "pthread_join",
@@ -310,7 +285,7 @@ pub fn spawn_vcpu(
     index: u32,
     body: impl FnOnce() + Send + 'static,
 ) -> Result<CarrierThread, Error> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         let name = CString::new(vcpu_thread_name(index)).map_err(|_| Error::Failed {
             call: "pthread_attr_set_qos_class_np",
@@ -318,8 +293,8 @@ pub fn spawn_vcpu(
         })?;
         // SAFETY: storage for a C structure the next call initialises, and the
         // `assume_init` below relies on that call having succeeded.
-        let mut attribute = std::mem::MaybeUninit::<darwin::PthreadAttr>::uninit();
-        let initialised = unsafe { darwin::pthread_attr_init(attribute.as_mut_ptr()) };
+        let mut attribute = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+        let initialised = unsafe { libc::pthread_attr_init(attribute.as_mut_ptr()) };
         if initialised != 0 {
             return Err(Error::Failed {
                 call: "pthread_attr_init",
@@ -330,22 +305,22 @@ pub fn spawn_vcpu(
         let mut attribute = unsafe { attribute.assume_init() };
         // SAFETY: the attribute is initialised and live for the call.
         let class_result = unsafe {
-            darwin::pthread_attr_set_qos_class_np(
+            libc::pthread_attr_set_qos_class_np(
                 &mut attribute,
-                darwin::QOS_CLASS_USER_INTERACTIVE,
+                QosClass::UserInteractive.value(),
                 0,
             )
         };
         if class_result != 0 {
             // SAFETY: the attribute was initialised above and is not used
             // again.
-            unsafe { darwin::pthread_attr_destroy(&mut attribute) };
+            unsafe { libc::pthread_attr_destroy(&mut attribute) };
             return Err(Error::Failed {
                 call: "pthread_attr_set_qos_class_np",
                 code: class_result as u64,
             });
         }
-        let carrier = Box::into_raw(Box::new(darwin::Carrier {
+        let carrier = Box::into_raw(Box::new(carrier::Carrier {
             name,
             body: Box::new(body),
         }));
@@ -354,15 +329,15 @@ pub fn spawn_vcpu(
         // signature the call expects, and the pointer came from
         // `Box::into_raw` for a value the trampoline takes back.
         let result = unsafe {
-            darwin::pthread_create(
+            libc::pthread_create(
                 &mut thread,
                 &attribute,
-                darwin::trampoline,
+                carrier::trampoline,
                 carrier as *mut c_void,
             )
         };
         // SAFETY: the attribute was initialised above and is not used again.
-        unsafe { darwin::pthread_attr_destroy(&mut attribute) };
+        unsafe { libc::pthread_attr_destroy(&mut attribute) };
         if result != 0 {
             // SAFETY: the call started no thread, so no trampoline took the
             // pointer and this is the only owner left.
@@ -374,7 +349,7 @@ pub fn spawn_vcpu(
         }
         Ok(CarrierThread { thread })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         let thread = std::thread::Builder::new()
             .name(vcpu_thread_name(index))
@@ -389,7 +364,7 @@ pub fn spawn_vcpu(
 
 /// The name the calling thread was created with.
 pub fn current_thread_name() -> Result<String, Error> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         let mut buffer = [0 as c_char; 256];
         // SAFETY: the buffer is a local this call owns and the length is its
@@ -408,7 +383,7 @@ pub fn current_thread_name() -> Result<String, Error> {
         let name = unsafe { CStr::from_ptr(buffer.as_ptr()) };
         Ok(name.to_string_lossy().into_owned())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         std::thread::current()
             .name()
@@ -421,13 +396,20 @@ pub fn current_thread_name() -> Result<String, Error> {
 
 /// The QoS class the calling thread runs under.
 pub fn current_thread_qos_class() -> Result<QosClass, Error> {
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
-        let mut class: c_uint = 0;
-        let mut priority: c_int = 0;
-        // SAFETY: both pointers are to locals this call owns.
+        // The class is read as the integer the API writes, so a value the
+        // `libc` enum does not name never becomes an enum with no variant.
+        let mut class: u32 = 0;
+        let mut priority: libc::c_int = 0;
+        // SAFETY: both pointers are to locals this call owns, and the class
+        // pointer carries the representation the enum is declared with.
         let result = unsafe {
-            darwin::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut priority)
+            libc::pthread_get_qos_class_np(
+                libc::pthread_self(),
+                ptr::addr_of_mut!(class).cast::<libc::qos_class_t>(),
+                &mut priority,
+            )
         };
         if result != 0 {
             return Err(Error::Failed {
@@ -440,7 +422,7 @@ pub fn current_thread_qos_class() -> Result<QosClass, Error> {
             code: class as u64,
         })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     {
         Err(Error::Unsupported {
             call: "pthread_get_qos_class_np",
@@ -483,10 +465,10 @@ mod tests {
     }
 
     #[test]
-    fn a_qos_class_is_only_reported_on_a_darwin_host() {
+    fn a_qos_class_is_only_reported_on_an_apple_host() {
         let class = current_thread_qos_class();
-        if cfg!(target_os = "macos") {
-            class.expect("a Darwin host reports its class");
+        if cfg!(target_vendor = "apple") {
+            class.expect("an Apple host reports its class");
         } else {
             assert!(matches!(
                 class,
