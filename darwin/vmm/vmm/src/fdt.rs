@@ -307,8 +307,9 @@ pub fn write(description: &Description) -> Result<Vec<u8>> {
     writer
         .property_u32("#interrupt-cells", 3)
         .map_err(tree_error)?;
-    // A node that carries `interrupts` names its parent, and the parent may be
-    // the node itself: `of_irq_parse_raw` drops a parent that is its own child.
+    // A node that carries `interrupts` names its parent, and a controller may
+    // name itself: `of_irq_find_parent` answers the node itself when it carries
+    // `#interrupt-cells`, so the self-reference resolves instead of looping.
     writer
         .property_u32("interrupt-parent", GIC_PHANDLE)
         .map_err(tree_error)?;
@@ -319,7 +320,7 @@ pub fn write(description: &Description) -> Result<Vec<u8>> {
         .property_string("compatible", "arm,armv8-timer")
         .map_err(tree_error)?;
     writer
-        .property_array_u32("interrupts", &[13, 1, 4, 14, 1, 4, 11, 1, 4, 10, 1, 4])
+        .property_array_u32("interrupts", &[1, 13, 4, 1, 14, 4, 1, 11, 4, 1, 10, 4])
         .map_err(tree_error)?;
     writer
         .property_u32("interrupt-parent", GIC_PHANDLE)

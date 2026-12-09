@@ -10,7 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use vmm::fdt::{self, Description, DeviceTable, FIRST_SPI, Initrd, MmioWindow, Node};
+use vmm::fdt::{
+    self, Description, DeviceTable, FIRST_SPI, Initrd, LAST_INTERRUPT, MmioWindow, Node,
+};
 use vmm::gic::GicModel;
 use vmm::loader::{self, EntryRegisters, GUEST_RAM_BASE, Image, Layout, PSTATE_EL1H_MASKED};
 use vmm::virtio_mmio::WINDOW_SIZE;
@@ -99,6 +101,15 @@ fn node_path(stack: &[String]) -> String {
 
 /// One parsed device tree node: its properties, in the order they appear.
 type ParsedNode = Vec<(String, Vec<u8>)>;
+
+/// One decoded `interrupts` specifier, in the order the GIC binding gives the
+/// cells: the interrupt's type, its number within that type, and its flags.
+#[derive(Debug, Eq, PartialEq)]
+struct InterruptSpecifier {
+    kind: u32,
+    number: u32,
+    flags: u32,
+}
 
 /// The nodes of a device tree blob, keyed by their full path.
 struct ParsedTree {
@@ -251,6 +262,37 @@ impl ParsedTree {
             })
             .map(|(controller, _)| controller.clone())
             .unwrap_or_else(|| panic!("{path}'s interrupt-parent {phandle} names no node"))
+    }
+
+    /// The `path`'s `interrupts`, split into specifiers of as many cells as
+    /// its `interrupt-parent` states in `#interrupt-cells`.
+    ///
+    /// The cells are `<type number flags>`: type 0 is an SPI, 1 a PPI, and the
+    /// number is the line's index within that type. Decoding by the parent's
+    /// cell count is what the kernel does, so a writer that emits the number
+    /// before the type, or a different count of cells, fails here rather than
+    /// in a restated literal.
+    fn interrupt_specifiers(&self, path: &str) -> Vec<InterruptSpecifier> {
+        let controller = self.interrupt_parent_of(path);
+        let width = self.u32(&controller, "#interrupt-cells") as usize;
+        assert_eq!(
+            width, 3,
+            "{controller} states {width} cells, which is not <type number flags>"
+        );
+        let cells = self.cells(path, "interrupts");
+        assert_eq!(
+            cells.len() % width,
+            0,
+            "{path}'s interrupts do not divide into specifiers of {width} cells"
+        );
+        cells
+            .chunks_exact(width)
+            .map(|specifier| InterruptSpecifier {
+                kind: specifier[0],
+                number: specifier[1],
+                flags: specifier[2],
+            })
+            .collect()
     }
 
     fn child_names(&self, parent: &str) -> Vec<String> {
@@ -457,9 +499,30 @@ pub fn check_tree_variants() {
     assert_eq!(v3.cells("/intc", "interrupts"), vec![1, 9, 4]);
     assert_eq!(v3.string("/timer", "compatible"), "arm,armv8-timer");
     assert_eq!(
-        v3.cells("/timer", "interrupts"),
-        vec![13, 1, 4, 14, 1, 4, 11, 1, 4, 10, 1, 4],
-        "the secure, physical, virtual and hypervisor PPI"
+        v3.interrupt_specifiers("/timer"),
+        vec![
+            InterruptSpecifier {
+                kind: 1,
+                number: 13,
+                flags: 4
+            },
+            InterruptSpecifier {
+                kind: 1,
+                number: 14,
+                flags: 4
+            },
+            InterruptSpecifier {
+                kind: 1,
+                number: 11,
+                flags: 4
+            },
+            InterruptSpecifier {
+                kind: 1,
+                number: 10,
+                flags: 4
+            },
+        ],
+        "the secure, physical, virtual and hypervisor PPI, each <type number flags>"
     );
     assert!(v3.prop("/timer", "always-on").is_some());
     assert_eq!(v3.cells("/cpus", "#address-cells"), vec![1]);
@@ -535,6 +598,30 @@ pub fn check_tree_variants() {
             vec![3],
             "{controller} states the cell count {path}'s specifiers use"
         );
+        // The decode the controller performs: type 0 is an SPI and 1 a PPI,
+        // and the number indexes the lines of that type. A number in the type
+        // cell is a type the controller does not serve, which the kernel turns
+        // into `-EINVAL` and no interrupt at all.
+        for specifier in v3.interrupt_specifiers(path) {
+            assert!(
+                matches!(specifier.kind, 0 | 1),
+                "{path} names interrupt type {}, which the GIC does not serve",
+                specifier.kind
+            );
+            if specifier.kind == 0 {
+                assert!(
+                    specifier.number <= LAST_INTERRUPT - FIRST_SPI,
+                    "{path} names SPI {} beyond the last line",
+                    specifier.number
+                );
+            } else {
+                assert!(
+                    specifier.number <= 15,
+                    "{path} names PPI {}, but a PPI is 0 through 15",
+                    specifier.number
+                );
+            }
+        }
     }
 
     let v2 =
