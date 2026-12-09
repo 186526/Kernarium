@@ -337,8 +337,8 @@ void stopWithoutConnection()
         finished->set_value();
     }};
 
-    /* bind() publishes the socket path before listen(), so the path existing
-     * means the listener has started; no client ever connects. */
+    /* bind() has returned; bind, chmod and listen are fast syscalls, so a stop
+     * set here is observed by the poll loop immediately; no client connects. */
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     for (;;) {
         if (failed.load(std::memory_order_acquire)) {
