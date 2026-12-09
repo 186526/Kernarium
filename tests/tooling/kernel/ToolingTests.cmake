@@ -47,6 +47,18 @@ uml_add_tooling_test(
     LABELS kernel;audit
     TIMEOUT 30)
 
+# The guards an HVF kernel build runs before Kbuild, on a Linux host with a
+# fixture source tree: the line metadata loads its tree identity, a mismatched
+# tree is named, a nested output directory is refused before it is created, and
+# a copy with the metadata source removed reproduces the unset-variable failure.
+uml_add_tooling_test(
+    NAME kernel-hvf-build-guards
+    COMMAND
+        ${PROJECT_SOURCE_DIR}/tests/tooling/kernel/test_hvf_build_kernel_guards.sh
+    LABELS kernel;audit
+    TIMEOUT 120)
+set_tests_properties(kernel-hvf-build-guards PROPERTIES SKIP_RETURN_CODE 77)
+
 uml_add_tooling_test(
     NAME kernel-video-protocol-sync
     COMMAND ${Python3_EXECUTABLE} -B

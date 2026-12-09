@@ -9,14 +9,23 @@ LINE_ROOT="$ROOT_DIR/kernel/hvf-6.18"
 COMMON_ROOT="$ROOT_DIR/kernel/common"
 CONFIG_DIR="$LINE_ROOT/config"
 CONFIG_FRAGMENTS="$COMMON_ROOT/tooling/config-fragments.sh"
-# shellcheck disable=SC1091
-. "$CONFIG_DIR/cross.env"
+METADATA="$LINE_ROOT/patches/metadata.env"
 
 fail()
 {
 	printf '%s\n' "kernel/hvf-6.18/build/build-kernel.sh: $*" >&2
 	exit 1
 }
+
+# The line metadata carries the upstream identity this build verifies, so a
+# missing or unreadable copy is reported here instead of as an unset variable
+# at the tree guard.
+[ -r "$METADATA" ] || fail "missing or unreadable kernel line metadata: $METADATA"
+# shellcheck disable=SC1090
+. "$METADATA"
+
+# shellcheck disable=SC1091
+. "$CONFIG_DIR/cross.env"
 
 usage()
 {
@@ -91,8 +100,14 @@ source_tree=$(git -C "$SOURCE_DIR" rev-parse HEAD^{tree} 2>/dev/null || true)
 [ "$source_tree" = "$UML_KERNEL_FINAL_TREE" ] ||
 	fail "kernel source tree is $source_tree; expected $UML_KERNEL_FINAL_TREE"
 
-mkdir -p -- "$BUILD_DIR"
 SOURCE_DIR=$(CDPATH= cd -- "$SOURCE_DIR" && pwd -P)
+# Reject a nested output before creating it, so a refused path leaves nothing
+# behind in the source tree. The physical-path checks after mkdir then cover a
+# path that reaches the source tree through ".." or a symbolic link.
+case "$BUILD_DIR" in
+"$SOURCE_DIR"/*) fail "kernel output must be outside the source tree: $BUILD_DIR" ;;
+esac
+mkdir -p -- "$BUILD_DIR"
 BUILD_DIR=$(CDPATH= cd -- "$BUILD_DIR" && pwd -P)
 [ "$SOURCE_DIR" != "$BUILD_DIR" ] ||
 	fail "kernel output must be outside the source tree"
