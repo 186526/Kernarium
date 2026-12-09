@@ -48,8 +48,9 @@ and an `arch/arm64` kernel has no CPU engine in its path.
 
 The monitor is `darwin/vmm/vmm/src`, divided into `machine`, `exit`, `psci`,
 `vtimer`, `gic`, `fdt`, `loader`, `virtio_mmio`, `vhost_user`, `block` and
-`net`, with `vm-fdt` providing the device tree and `hvf-sys`'s `mem` module
-providing the guest RAM.
+`net`, with `vm-fdt` providing the device tree, `hvf-sys`'s `mem` module the
+guest RAM, and `vm-memory` the views the block and net front ends reach guest
+memory through.
 Four pieces are still missing:
 
 - **The run loop.** `Machine::run` answers `Error::Unsupported`, so no vCPU
@@ -88,8 +89,11 @@ edges and each crate's boundary.
 
 The VMM owns the address translation, the exit loop, the interrupt routing
 and the guest's vhost-user front-end. The data structures come from
-[`vm-fdt`](https://github.com/rust-vmm/vm-fdt) for the device tree and from
-`hvf-sys`'s `mem` module for guest RAM. The
+[`vm-fdt`](https://github.com/rust-vmm/vm-fdt) for the device tree, from
+`hvf-sys`'s `mem` module for guest RAM, and from
+[`vm-memory`](https://github.com/rust-vmm/vm-memory) for the `GuestMemoryMmap`
+a front end addresses its rings in and the `VolatileSlice`, `ReadVolatile` and
+`WriteVolatile` view a block request reaches its guest buffers through. The
 vhost-user message layer is this project's own, because
 [`vhost 0.18.1`](https://github.com/rust-vmm/vhost) depends unconditionally
 on a Linux-only `EventFd` and therefore cannot compile for a Darwin target;
@@ -115,7 +119,9 @@ the UML mode builds, so one release series covers both artifacts.
 Guest RAM is `hvf_sys::mem::GuestRam`: one 16 KiB-aligned anonymous
 allocation per machine, which `hvf-sys` gives one VM object on macOS. The
 `mmap` and `vm_remap` calls behind it are the `unsafe` that stays inside the
-bindings.
+bindings, and a block request reads and writes the guest buffers it names
+through `vm_memory::VolatileSlice`, `ReadVolatile` and `WriteVolatile`, which
+keeps it from copying through an intermediate vector.
 `cargo clippy -- -D clippy::undocumented_unsafe_blocks` requires a
 `// SAFETY:` line above every remaining `unsafe` block.
 
