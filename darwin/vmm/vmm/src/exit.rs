@@ -291,7 +291,7 @@ pub trait ExitContext {
     fn run(&mut self) -> Result<(), HvError>;
 
     /// The record the last run filled.
-    fn exit(&self) -> &VcpuExit;
+    fn exit(&self) -> VcpuExit;
 
     /// Reads a general-purpose register.
     fn get_register(&mut self, register: Register) -> Result<u64, HvError>;
@@ -315,7 +315,7 @@ impl ExitContext for Vcpu {
         Vcpu::run(self)
     }
 
-    fn exit(&self) -> &VcpuExit {
+    fn exit(&self) -> VcpuExit {
         Vcpu::exit(self)
     }
 
@@ -824,8 +824,9 @@ mod tests {
             Ok(())
         }
 
-        fn exit(&self) -> &VcpuExit {
-            self.current
+        fn exit(&self) -> VcpuExit {
+            *self
+                .current
                 .as_ref()
                 .expect("the run filled the exit record")
         }

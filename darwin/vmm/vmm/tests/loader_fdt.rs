@@ -35,6 +35,9 @@ fn leave_if_the_host_has_no_hypervisor(error: &HvError) -> ! {
         HvError::Failed { call, code } => {
             panic!("{call} failed with {code:#x}, which is not a host limitation")
         }
+        HvError::NoHandle { call } => {
+            panic!("{call} succeeded but answered with no handle, which is not a host limitation")
+        }
     }
 }
 

@@ -25,8 +25,19 @@ endif()
 # object. The object is a byproduct a consumer names through the target
 # property below.
 set(_uml_hvf_vmm_object "${CMAKE_CURRENT_BINARY_DIR}/hvf_vmm.o")
+# build.sh derives HVF_SYS_IOS_LIBRARY_DIR from UML_DEPENDENCY_SOURCE_ROOT, so
+# the path is resolved there and not a second time here. The variable is
+# forwarded only when this configure saw it, which keeps the default in one
+# place.
+set(_uml_hvf_vmm_environment)
+if(DEFINED ENV{UML_DEPENDENCY_SOURCE_ROOT})
+    list(APPEND _uml_hvf_vmm_environment
+        "${CMAKE_COMMAND}" -E env
+        "UML_DEPENDENCY_SOURCE_ROOT=$ENV{UML_DEPENDENCY_SOURCE_ROOT}")
+endif()
 add_custom_target(uml_hvf_vmm_rust
-    COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/build.sh"
+    COMMAND ${_uml_hvf_vmm_environment}
+        "${CMAKE_CURRENT_SOURCE_DIR}/build.sh"
         --target "${_uml_hvf_vmm_triple}"
         --platform "${_uml_hvf_vmm_platform}"
         --min-version "${CMAKE_OSX_DEPLOYMENT_TARGET}"

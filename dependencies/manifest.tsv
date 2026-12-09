@@ -33,3 +33,4 @@ dwarves	1.32	kernel-host-tools	https://git.kernel.org/pub/scm/devel/pahole/pahol
 talkback	16.2	andarium-accessibility	https://github.com/google/talkback.git	229212fdf5842191d0a93fc95d9ca1423b346866	.	patches/talkback/series.tsv
 espeak-ng	1.53.0-688cb603	andarium-accessibility	https://github.com/espeak-ng/espeak-ng.git	688cb60368d6e0998f3632af8d1c3c2ad4191fc2	.	patches/espeak-ng/series.tsv
 sonic	fbf75c3d	andarium-accessibility	https://github.com/waywardgeek/sonic.git	fbf75c3d6d846bad3bb3d456cbc5d07d9fd8c104	.	-
+hypervisor	b2c910fb	hvf-vmm	https://github.com/utmapp/Hypervisor.git	b2c910fb9f687929a50e5a7d62e59e43a006d47d	.	-

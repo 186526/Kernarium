@@ -118,11 +118,63 @@ esac
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$script_dir"
 
+# The crates come from the vendor directory dependencies/build-vmm-vendor.sh
+# writes, so the link runs without the registry or the network. The path is
+# absolute because cargo reads it from the configuration, not from `--target-dir`.
+vendor_dir=${HVF_VMM_VENDOR_DIR:-"$(CDPATH= cd -- "$script_dir/../.." && pwd)/.build/vmm-vendor"}
+case "$vendor_dir" in
+/*) ;;
+*) vendor_dir=$PWD/$vendor_dir ;;
+esac
+[ -d "$vendor_dir" ] ||
+	fail "$vendor_dir is absent; run dependencies/prepare.sh --archive-manifest dependencies/vmm/archives.tsv and then dependencies/build-vmm-vendor.sh"
+
+# The iOS device slice links the decompiled hypervisor as a static library.
+# Its checkout is a dependency source, and the archive beside it is built from
+# that checkout on an Apple host; the library's own build script produces a
+# shared object, so the archive is not something the checkout ships.
+if [ "$triple" = aarch64-apple-ios ]; then
+	dependency_source_root=${UML_DEPENDENCY_SOURCE_ROOT:-"$(CDPATH= cd -- "$script_dir/../.." && pwd)/external/sources"}
+	case "$dependency_source_root" in
+	/*) ;;
+	*) dependency_source_root=$PWD/$dependency_source_root ;;
+	esac
+	hypervisor_source=$dependency_source_root/hypervisor
+	# A missing checkout makes `find` exit non-zero, which `pipefail` would
+	# turn into a silent exit; the empty answer is the case below reports.
+	hypervisor_library=$(find "$hypervisor_source" -name libHypervisor.a -type f -print 2>/dev/null |
+		head -n 1 || true)
+	if [ -z "$hypervisor_library" ]; then
+		{
+			printf '%s\n' \
+				"darwin/vmm/build.sh: $hypervisor_source holds no libHypervisor.a" \
+				"Run dependencies/prepare.sh --product hvf-vmm to materialize the checkout," \
+				"then build the archive in it on an Apple host, from its own directory." \
+				"Its ios_build_lib.sh produces a shared Hypervisor, so the static" \
+				"archive is one extra step:" \
+				"  1. ./make_fixed_headers.sh  (needs the macOS SDK; it rewrites the" \
+				"     Hypervisor.framework headers into fixed_hv_headers/Hypervisor/)" \
+				"  2. xcrun -sdk iphoneos clang -c -fmodules -Os -g -target arm64-apple-ios14 \\" \
+				"       -DUSE_EXTERNAL_HV_TRAP -Ifixed_hv_headers \\" \
+				"       -Ifixed_hv_headers/Hypervisor hv.c userclient_hv_trap.m" \
+				"  3. xcrun libtool -static -o libHypervisor.a hv.o userclient_hv_trap.o" \
+				"The emulator's final link then needs -framework IOKit, because" \
+				"userclient_hv_trap.m calls IOConnectTrap6."
+		} >&2
+		exit 1
+	fi
+	HVF_SYS_IOS_LIBRARY_DIR=$(dirname -- "$hypervisor_library")
+	export HVF_SYS_IOS_LIBRARY_DIR
+fi
+
 mkdir -p -- "$build_dir"
 # The staticlib joins the device layer that defines the four `darwin_uml_net_*`
 # imports, so `net-sys` resolves them instead of compiling its stub.
 NET_SYS_PROVIDER=linked cargo +1.85.0 build --release --locked --target "$triple" \
-	--target-dir "$build_dir/target" -p vmm-ffi
+	--target-dir "$build_dir/target" \
+	--config 'source.crates-io.replace-with="vendored-sources"' \
+	--config "source.vendored-sources.directory=\"$vendor_dir\"" \
+	-p vmm-ffi
 
 archive=$build_dir/target/$triple/release/libhvf_vmm.a
 [ -f "$archive" ] || fail "cargo did not produce $archive"

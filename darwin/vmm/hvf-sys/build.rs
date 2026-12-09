@@ -41,9 +41,10 @@ fn main() {
         ("ios", _) => {
             println!("cargo:rustc-cfg=hvf_backend=\"ios-library\"");
             // The decompiled library is a static archive built for the device
-            // platform. Its directory comes from the dependency prefix the
-            // build stages, so no path of a particular machine is recorded
-            // here.
+            // platform. `darwin/vmm/build.sh` finds the archive in the
+            // dependency source checkout and passes its directory in
+            // `HVF_SYS_IOS_LIBRARY_DIR`, so no path of a particular machine is
+            // recorded here.
             match env::var("HVF_SYS_IOS_LIBRARY_DIR") {
                 Ok(directory) if !directory.is_empty() => {
                     println!("cargo:rustc-link-search=native={directory}");

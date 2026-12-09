@@ -299,7 +299,7 @@ impl ExitContext for ScriptedVcpu {
         Ok(())
     }
 
-    fn exit(&self) -> &VcpuExit {
+    fn exit(&self) -> VcpuExit {
         unreachable!("the scripted vCPU runs nothing")
     }
 
