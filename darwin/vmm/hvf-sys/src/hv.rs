@@ -862,7 +862,6 @@ impl Vcpu {
             vcpu: self.vcpu,
             #[cfg(hvf_backend = "stub")]
             vcpu: 0,
-            index: self.index,
         }
     }
 
@@ -1056,13 +1055,15 @@ impl Vcpu {
 pub struct VcpuId {
     #[cfg_attr(hvf_backend = "stub", allow(dead_code))]
     vcpu: u64,
-    index: u32,
 }
 
 impl VcpuId {
-    /// The vCPU's index within its VM.
-    pub fn index(self) -> u32 {
-        self.index
+    /// A placeholder identifier for tests that exercise the bookkeeping around
+    /// published identifiers without a hypervisor. It names no vCPU, so no
+    /// call may use it.
+    #[doc(hidden)]
+    pub fn for_test() -> Self {
+        VcpuId { vcpu: 0 }
     }
 
     /// Ends the vCPU's run, which is how a notification reaches a vCPU that is

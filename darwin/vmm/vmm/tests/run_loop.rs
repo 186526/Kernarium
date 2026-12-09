@@ -21,8 +21,10 @@ use vmm::machine::{Machine, MachineConfig, RunEnd};
 
 /// `hvc #0`, which the guest uses to call PSCI.
 const HVC_0: u32 = 0xd400_0002;
-/// `PSCI_SYSTEM_OFF` in the SMC64 numbering, the call the image makes.
-const PSCI_SYSTEM_OFF: u64 = 0xC400_0008;
+/// `PSCI_SYSTEM_OFF` in the SMC32 numbering. `psci.rs` implements
+/// `SYSTEM_OFF` only in the SMC32 space; the SMC64 space carries `CPU_ON` and
+/// `CPU_OFF` alone, so the fixture must call the 32-bit number.
+const PSCI_SYSTEM_OFF: u64 = 0x8400_0008;
 
 /// Where the fixture links, high the way the kernel links.
 const LINK_BASE: u64 = 0xffff_8000_0800_0000;
@@ -85,17 +87,25 @@ fn fixture_elf() -> Vec<u8> {
     // value out of its two low 16-bit halves.
     let low = (PSCI_SYSTEM_OFF & 0xffff) as u32;
     let high = ((PSCI_SYSTEM_OFF >> 16) & 0xffff) as u32;
-    put_u32(&mut file, text, mov_wide(0, low, false));
-    put_u32(&mut file, text + 4, mov_wide(0, high, true));
+    put_u32(&mut file, text, movz_x(0, low));
+    put_u32(&mut file, text + 4, movk_x(0, high, 16));
     put_u32(&mut file, text + 8, HVC_0);
     file
 }
 
-/// `MOVZ`/`MOVK Xd, #imm16, LSL #(shift * 16)`: `mov_wide` writes `MOVZ` when
-/// `keep` is false and `MOVK` when it is true.
-fn mov_wide(register: u32, immediate: u32, keep: bool) -> u32 {
-    let opc = if keep { 0b11 } else { 0b10 };
-    (opc << 29) | (0b10_0101 << 23) | (immediate << 5) | register
+/// `MOVZ Xd, #imm16`: the 64-bit move that zeroes the other bits.
+fn movz_x(register: u32, immediate: u32) -> u32 {
+    (1 << 31) | (0b10 << 29) | (0b10_0101 << 23) | (immediate << 5) | register
+}
+
+/// `MOVK Xd, #imm16, LSL #shift`: the 64-bit move that keeps the other bits.
+fn movk_x(register: u32, immediate: u32, shift: u32) -> u32 {
+    (1 << 31)
+        | (0b11 << 29)
+        | (0b10_0101 << 23)
+        | ((shift / 16) << 21)
+        | (immediate << 5)
+        | register
 }
 
 fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
@@ -135,5 +145,40 @@ fn vmm_run_loop() {
         Ok(RunEnd::PowerOff) => {}
         Ok(other) => panic!("the run ended with {other:?}, not a power off"),
         Err(error) => panic!("the run failed: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The words `llvm-mc -triple=aarch64` assembles from the fixture's
+    /// instructions, so the encoding cannot drift back to the 32-bit form.
+    #[test]
+    fn the_fixture_arms_x0_with_the_smc32_system_off_number() {
+        assert_eq!(PSCI_SYSTEM_OFF, 0x8400_0008);
+        assert_eq!(movz_x(0, (PSCI_SYSTEM_OFF & 0xffff) as u32), 0xd280_0100);
+        assert_eq!(
+            movk_x(0, ((PSCI_SYSTEM_OFF >> 16) & 0xffff) as u32, 16),
+            0xf2b0_8000
+        );
+        assert_eq!(HVC_0, 0xd400_0002);
+    }
+
+    #[test]
+    fn the_fixture_writes_those_three_words_at_its_entry_point() {
+        let file = fixture_elf();
+        let text = TEXT_OFFSET as usize;
+        let word = |offset: usize| {
+            u32::from_le_bytes([
+                file[text + offset],
+                file[text + offset + 1],
+                file[text + offset + 2],
+                file[text + offset + 3],
+            ])
+        };
+        assert_eq!(word(0), 0xd280_0100);
+        assert_eq!(word(4), 0xf2b0_8000);
+        assert_eq!(word(8), 0xd400_0002);
     }
 }

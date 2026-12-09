@@ -64,6 +64,7 @@ CHECKS = {
     "vmm-vhost-user-call": ("vhost_user", "vmm_vhost_user_call"),
     "vmm-mem-table-translate": ("vhost_user", "vmm_mem_table_translate"),
     "vmm-block-async": ("block_net", "vmm_block_async"),
+    "vmm-run-loop": ("run_loop", "vmm_run_loop"),
 }
 
 # The two hv_return_t answers that mean this host has no hypervisor to offer.

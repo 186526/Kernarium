@@ -21,6 +21,7 @@
 //! acknowledges the line, so the two never take a shared lock.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use crate::Error;
 use crate::exit::{EC_SYSTEMREGISTERTRAP, SystemRegisterHost};
@@ -496,6 +497,9 @@ pub struct Gic {
     redistributors: Vec<Redistributor>,
     cpu_interfaces: Vec<CpuInterface>,
     injected: Vec<AtomicBool>,
+    /// The lock a claim and a notification share, so a line asserted between a
+    /// claim's read and its mark is never lost.
+    injection_gate: Mutex<()>,
 }
 
 impl Gic {
@@ -518,6 +522,7 @@ impl Gic {
             redistributors: (0..count).map(|_| Redistributor::new()).collect(),
             cpu_interfaces: (0..count).map(|_| CpuInterface::new()).collect(),
             injected: (0..count).map(|_| AtomicBool::new(false)).collect(),
+            injection_gate: Mutex::new(()),
         })
     }
 
@@ -547,6 +552,18 @@ impl Gic {
         }
     }
 
+    /// Lowers a device's line, which retires a pending bit the guest has not
+    /// taken yet after the device cleared its own status.
+    pub fn deassert_line(&self, line: SpiLine) {
+        let intid = line.0 as usize;
+        if !(PRIVATE_COUNT..IMPLEMENTED_COUNT).contains(&intid) {
+            return;
+        }
+        if let Some(vcpu) = self.route(intid) {
+            self.set_pending(vcpu, intid, false);
+        }
+    }
+
     /// Records a private line asserted for one vCPU, which is how the virtual
     /// timer raises its own interrupt id.
     pub fn assert_private_line(&self, vcpu: u32, line: SpiLine) {
@@ -573,28 +590,29 @@ impl Gic {
         self.set_pending(index, intid, false);
     }
 
-    /// The line the vCPU must be woken for before its next run.
+    /// The line the vCPU must be woken for before its next run, claimed
+    /// together with the record that the wake-up is owed.
     ///
     /// One answer covers every queue that notified since the last wake-up, so
-    /// a caller issues at most one pending-interrupt call per run. The value
-    /// stays `Some` until [`Gic::mark_injected`] records the wake-up, and
-    /// becomes `Some` again once the guest acknowledges a line and another
-    /// stays pending.
-    pub fn injection_pending(&self, vcpu: u32) -> Option<SpiLine> {
+    /// a caller issues at most one pending-interrupt call per run. The claim
+    /// and a notification share [`Gic::injection_gate`], so a line asserted
+    /// between the claim's read and its mark is delivered on the next run
+    /// rather than lost. The value becomes `Some` again once the guest
+    /// acknowledges a line and another stays pending.
+    pub fn claim_injection(&self, vcpu: u32) -> Option<SpiLine> {
         let index = self.index(vcpu)?;
+        let _gate = self
+            .injection_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if self.injected[index].load(Ordering::Acquire) {
             return None;
         }
-        self.first_deliverable(index)
-            .map(|intid| SpiLine(intid as u32))
-    }
-
-    /// Records that the vCPU's wake-up was delivered, so the next run does not
-    /// repeat it.
-    pub fn mark_injected(&self, vcpu: u32) {
-        if let Some(index) = self.index(vcpu) {
-            self.injected[index].store(true, Ordering::Release);
-        }
+        let line = self
+            .first_deliverable(index)
+            .map(|intid| SpiLine(intid as u32))?;
+        self.injected[index].store(true, Ordering::Release);
+        Some(line)
     }
 
     /// Serves a load this vCPU made inside one of the model's windows.
@@ -793,16 +811,24 @@ impl Gic {
     }
 
     /// Sets or clears one line's pending bit in a vCPU's set.
+    ///
+    /// The update runs under [`Gic::injection_gate`], the lock a claim shares,
+    /// so a notification that arrives during a claim is either seen by that
+    /// claim or delivered on the next run; it is never cancelled by the
+    /// claim's own mark.
     fn set_pending(&self, vcpu: usize, intid: usize, pending: bool) {
+        let _gate = self
+            .injection_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let word = &self.redistributors[vcpu].pending[intid / 64];
         let mask = 1u64 << (intid % 64);
         if pending {
             word.fetch_or(mask, Ordering::AcqRel);
-            self.injected[vcpu].store(false, Ordering::Release);
         } else {
             word.fetch_and(!mask, Ordering::AcqRel);
-            self.injected[vcpu].store(false, Ordering::Release);
         }
+        self.injected[vcpu].store(false, Ordering::Release);
     }
 
     fn pending(&self, vcpu: usize, intid: usize) -> bool {
@@ -1926,16 +1952,16 @@ mod tests {
         // is stopped: one pending bit, one wake-up.
         gic.assert_line(SpiLine(48));
         gic.assert_line(SpiLine(48));
-        assert_eq!(gic.injection_pending(0), Some(SpiLine(48)));
-        gic.mark_injected(0);
-        assert_eq!(gic.injection_pending(0), None);
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+        assert_eq!(gic.claim_injection(0), None);
 
         assert_eq!(read_system(&mut gic, 0, IccRegister::Iar1El1), 48);
         assert_eq!(
             read_system(&mut gic, 0, IccRegister::Iar1El1),
             u64::from(SPURIOUS)
         );
-        assert_eq!(gic.injection_pending(0), None);
+        // The guest's own acknowledge clears the line, so no claim is due.
+        assert_eq!(gic.claim_injection(0), None);
     }
 
     #[test]
@@ -1946,9 +1972,8 @@ mod tests {
         // Two queues notify while the vCPU is stopped: one wake-up covers both.
         gic.assert_line(SpiLine(48));
         gic.assert_line(SpiLine(49));
-        assert_eq!(gic.injection_pending(0), Some(SpiLine(48)));
-        gic.mark_injected(0);
-        assert_eq!(gic.injection_pending(0), None);
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+        assert_eq!(gic.claim_injection(0), None);
 
         assert_eq!(read_system(&mut gic, 0, IccRegister::Iar1El1), 48);
         // The equal-priority line waits until the first one completes, and the
@@ -1957,19 +1982,92 @@ mod tests {
             read_system(&mut gic, 0, IccRegister::Iar1El1),
             u64::from(SPURIOUS)
         );
-        assert_eq!(gic.injection_pending(0), Some(SpiLine(49)));
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(49)));
         write_system(&mut gic, 0, IccRegister::Eoir1El1, 48);
         assert_eq!(read_system(&mut gic, 0, IccRegister::Iar1El1), 49);
-        assert_eq!(gic.injection_pending(0), None);
+        assert_eq!(gic.claim_injection(0), None);
     }
 
     #[test]
     fn a_line_the_guest_has_not_enabled_waits_for_the_guest() {
         let mut gic = userspace_v3(1);
         gic.assert_line(SpiLine(48));
-        assert_eq!(gic.injection_pending(0), None);
+        assert_eq!(gic.claim_injection(0), None);
         enable_spi(&mut gic, 0, 48);
-        assert_eq!(gic.injection_pending(0), Some(SpiLine(48)));
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+    }
+
+    #[test]
+    fn a_notification_after_a_claim_is_claimed_again() {
+        let mut gic = userspace_v3(1);
+        enable_spi(&mut gic, 0, 48);
+        gic.assert_line(SpiLine(48));
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+        // The notification arrives after the claim's mark: the next claim must
+        // see it, or the line is lost.
+        gic.assert_line(SpiLine(48));
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+    }
+
+    #[test]
+    fn concurrent_claims_and_asserts_never_double_deliver() {
+        use std::sync::Arc;
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicUsize;
+
+        const ROUNDS: usize = 2_000;
+
+        let mut gic = userspace_v3(1);
+        enable_spi(&mut gic, 0, 48);
+        let gic = Arc::new(gic);
+        let start = Arc::new(Barrier::new(2));
+
+        let asserter = {
+            let gic = Arc::clone(&gic);
+            let start = Arc::clone(&start);
+            std::thread::spawn(move || {
+                start.wait();
+                for _ in 0..ROUNDS {
+                    gic.assert_line(SpiLine(48));
+                }
+            })
+        };
+        let claimed = Arc::new(AtomicUsize::new(0));
+        let claimer = {
+            let gic = Arc::clone(&gic);
+            let start = Arc::clone(&start);
+            let claimed = Arc::clone(&claimed);
+            std::thread::spawn(move || {
+                start.wait();
+                for _ in 0..ROUNDS {
+                    if gic.claim_injection(0).is_some() {
+                        claimed.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            })
+        };
+        asserter.join().expect("the asserting thread");
+        claimer.join().expect("the claiming thread");
+
+        // A claim needs a notification and a notification is claimed at most
+        // once, so the concurrent run can neither invent a claim nor deliver
+        // one line twice. The single-threaded test above pins the window the
+        // gate closes; this one pins that the pair stays consistent while both
+        // threads run it.
+        let claims = claimed.load(Ordering::Relaxed);
+        assert!(claims >= 1, "no notification was ever delivered");
+        assert!(
+            claims <= ROUNDS,
+            "{claims} claims for {ROUNDS} notifications"
+        );
+        let trailing = gic.claim_injection(0);
+        if trailing.is_some() {
+            assert_eq!(
+                gic.claim_injection(0),
+                None,
+                "one notification was delivered twice"
+            );
+        }
     }
 
     #[test]

@@ -21,7 +21,8 @@ foreach(_check IN ITEMS
     vmm-vhost-user-kick
     vmm-vhost-user-call
     vmm-mem-table-translate
-    vmm-block-async)
+    vmm-block-async
+    vmm-run-loop)
     uml_add_integration_test(
         NAME ${_check}
         COMMAND ${Python3_EXECUTABLE} -B

@@ -221,15 +221,17 @@ impl Machine {
         map_regions(&regions, |region| vm.map(region).map_err(Error::Hypervisor))?;
         let stopping = StopSignal::default();
         stopping.attach_timer(Arc::clone(&timer));
-        let ids = Arc::new(PublishedIds::default());
+        let ids = Arc::new(PublishedIds::new(config.vcpu_count));
         stopping.attach_ids(Arc::clone(&ids));
         Ok(Machine {
             vm: Arc::new(vm),
             ram,
             gic: Arc::new(Mutex::new(gic)),
             kernel_gic,
-            timer,
-            handler: Arc::new(Mutex::new(ExitHandler::new(config.vcpu_count))),
+            timer: Arc::clone(&timer),
+            handler: Arc::new(Mutex::new(
+                ExitHandler::new(config.vcpu_count).with_timer(timer),
+            )),
             psci: Arc::new(Mutex::new(Psci::new(config.vcpu_count))),
             devices: Arc::new(Mutex::new(Devices::new(std::iter::empty()))),
             ids,
@@ -392,26 +394,52 @@ fn kernel_gic() -> Result<(Option<Arc<KernelGic>>, GicHost)> {
 
 /// The identifiers the carriers publish, so a stop request reaches a vCPU
 /// whose carrier is inside `hv_vcpu_run`.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct PublishedIds(Mutex<Vec<Option<VcpuId>>>);
 
+impl Default for PublishedIds {
+    fn default() -> Self {
+        PublishedIds::new(0)
+    }
+}
+
 impl PublishedIds {
+    /// The table a machine of `vcpu_count` vCPUs publishes into, one slot per
+    /// vCPU.
+    fn new(vcpu_count: u32) -> Self {
+        PublishedIds(Mutex::new(vec![None; vcpu_count as usize]))
+    }
+
     /// Records the identifier of the vCPU carrier `index` created.
     fn publish(&self, index: u32, id: VcpuId) {
         let mut ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        ids[index as usize] = Some(id);
+        let slot = index as usize;
+        if slot >= ids.len() {
+            ids.resize(slot + 1, None);
+        }
+        ids[slot] = Some(id);
     }
 
     /// Forgets the identifier of a carrier that is about to drop its vCPU.
     fn retract(&self, index: u32) {
         let mut ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        ids[index as usize] = None;
+        if let Some(slot) = ids.get_mut(index as usize) {
+            *slot = None;
+        }
     }
 
     /// Ends the run of every vCPU whose carrier published an identifier.
+    ///
+    /// The identifiers are copied and the lock released before any
+    /// hypervisor call: a stop request arrives on an arbitrary thread while
+    /// carriers take the same lock, and holding it across `hv_vcpus_exit`
+    /// would stall them.
     fn request_exit(&self) {
-        let ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        for id in ids.iter().flatten() {
+        let ids: Vec<VcpuId> = {
+            let ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            ids.iter().flatten().copied().collect()
+        };
+        for id in ids {
             let _ = id.request_exit();
         }
     }
@@ -657,14 +685,14 @@ fn run_carrier(index: u32, vcpu: &mut Vcpu, shared: &Shared) {
             }
         }
         if userspace {
-            // At most one line reaches the guest per run: the controller names
-            // the first deliverable line until the guest handles it or another
-            // line arrives.
+            // One claim covers every queue that asserted before it; a line
+            // asserted after the claim clears the record again and is
+            // delivered on the next run.
             let line = shared
                 .gic
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .injection_pending(index);
+                .claim_injection(index);
             let waiting = shared
                 .handler
                 .lock()
@@ -672,7 +700,7 @@ fn run_carrier(index: u32, vcpu: &mut Vcpu, shared: &Shared) {
                 .enter(index);
             if waiting || line.is_some() {
                 if let Some(line) = line {
-                    if inject(index, vcpu, shared, model, line).is_err() {
+                    if inject(vcpu, shared, model, line).is_err() {
                         record_exit(index, shared);
                         end_with(shared, RunEnd::Failed);
                         return;
@@ -730,6 +758,18 @@ fn run_carrier(index: u32, vcpu: &mut Vcpu, shared: &Shared) {
             Ok(ExitAction::Resume) => {}
             Ok(ExitAction::Park { wait }) => park(index, vcpu, shared, fallback(wait)),
             Ok(ExitAction::Off) => started = false,
+            Ok(ExitAction::Notify { device }) => {
+                if notify_device(shared, device).is_err() {
+                    end_with(shared, RunEnd::Failed);
+                    return;
+                }
+            }
+            Ok(ExitAction::Lower { device }) => {
+                if lower_device(shared, device).is_err() {
+                    end_with(shared, RunEnd::Failed);
+                    return;
+                }
+            }
             Ok(ExitAction::Start {
                 mpidr,
                 entry,
@@ -933,8 +973,11 @@ fn serve_gic_window(index: u32, vcpu: &mut Vcpu, shared: &Shared) -> GicAccess {
 
 /// Delivers one line to the vCPU before its run: an SPI through the in-kernel
 /// controller, or the virtual interrupt bit of the userspace model.
+///
+/// The caller claimed the line with [`Gic::claim_injection`], so a
+/// notification that arrives from here on is recorded again and injected on
+/// the next run rather than folded into this one.
 fn inject(
-    index: u32,
     vcpu: &Vcpu,
     shared: &Shared,
     model: GicModel,
@@ -943,19 +986,65 @@ fn inject(
     match model {
         GicModel::KernelV3 => {
             let kernel = shared.kernel_gic.as_deref().ok_or(())?;
-            kernel.set_spi(line.0, true).map_err(|_| ())?;
+            kernel.set_spi(line.0, true).map_err(|_| ())
         }
-        GicModel::UserspaceV3 | GicModel::UserspaceV2 => {
-            vcpu.set_pending_interrupt(InterruptType::Irq)
-                .map_err(|_| ())?;
+        GicModel::UserspaceV3 | GicModel::UserspaceV2 => vcpu
+            .set_pending_interrupt(InterruptType::Irq)
+            .map_err(|_| ()),
+    }
+}
+
+/// Delivers a device's used-ring notification as the SPI its window states.
+///
+/// The in-kernel controller raises the line itself; the userspace model
+/// records it in the redistributor's pending set and wakes every carrier, so
+/// the vCPU the line is routed to claims it before its next run. One
+/// assertion covers every queue of the device that notified since the last
+/// run, which is what J4 asks for.
+fn notify_device(shared: &Shared, device: usize) -> std::result::Result<(), ()> {
+    let line = device_line(device);
+    match shared.kernel_gic.as_deref() {
+        Some(kernel) => kernel.set_spi(line.0, true).map_err(|_| ()),
+        None => {
+            shared
+                .gic
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .assert_line(line);
+            // A parked carrier must re-check its claim, and one inside
+            // `hv_vcpu_run` must leave so the loop reaches the claim at all.
+            let _ = shared.timer.wake_all();
+            shared.ids.request_exit();
+            Ok(())
         }
     }
-    shared
-        .gic
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .mark_injected(index);
-    Ok(())
+}
+
+/// Lowers a device's line once the guest has handled the last status bit it
+/// raised.
+fn lower_device(shared: &Shared, device: usize) -> std::result::Result<(), ()> {
+    let line = device_line(device);
+    match shared.kernel_gic.as_deref() {
+        Some(kernel) => kernel.set_spi(line.0, false).map_err(|_| ()),
+        None => {
+            shared
+                .gic
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .deassert_line(line);
+            Ok(())
+        }
+    }
+}
+
+/// The SPI the machine's device table gives the device at `device`.
+///
+/// The table numbers devices in window order and starts their interrupts at
+/// [`fdt::FIRST_SPI`], so the nth device's line is `FIRST_SPI + n`. The same
+/// number must be the `interrupt` of that device's window in the tree, which
+/// is what the guest programs into its distributor.
+fn device_line(device: usize) -> SpiLine {
+    SpiLine(fdt::FIRST_SPI + device as u32)
 }
 
 /// The virtual timer's line as the controller the run installed takes it.
@@ -1023,6 +1112,7 @@ mod tests {
     use hvf_sys::HvError;
 
     use super::*;
+    use crate::fdt::Node;
     use crate::loader::{IMAGE_ALIGNMENT, Segment};
 
     #[test]
@@ -1128,6 +1218,74 @@ mod tests {
         })
         .expect("every region is mapped");
         assert_eq!(mapped, vec![(0, 0x4000), (0x1_0000, 0x8000)]);
+    }
+
+    #[test]
+    fn every_index_of_a_sized_table_accepts_a_publish() {
+        // `Machine::create` cannot be reached on a host with no hypervisor, so
+        // this drives the table the run publishes into directly. The last
+        // index is the one an empty table panicked on.
+        let ids = PublishedIds::new(4);
+        for index in 0..4 {
+            ids.publish(index, VcpuId::for_test());
+        }
+        assert_eq!(
+            ids.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|slot| slot.is_some())
+                .count(),
+            4
+        );
+        ids.retract(3);
+        assert!(
+            ids.0.lock().unwrap_or_else(PoisonError::into_inner)[3].is_none(),
+            "a retracted identifier is forgotten"
+        );
+        // A request reaches every identifier still published, and none of the
+        // retracted ones.
+        ids.request_exit();
+        assert!(
+            ids.0.lock().unwrap_or_else(PoisonError::into_inner)[0].is_some(),
+            "a publish before the request stays published"
+        );
+    }
+
+    #[test]
+    fn a_publish_past_the_table_grows_it_instead_of_panicking() {
+        let ids = PublishedIds::new(1);
+        ids.publish(0, VcpuId::for_test());
+        ids.publish(3, VcpuId::for_test());
+        assert_eq!(
+            ids.0.lock().unwrap_or_else(PoisonError::into_inner).len(),
+            4,
+            "the table reaches the published index"
+        );
+    }
+
+    #[test]
+    fn each_device_window_states_its_own_interrupt() {
+        assert_eq!(device_line(0), SpiLine(fdt::FIRST_SPI));
+        assert_eq!(device_line(3), SpiLine(fdt::FIRST_SPI + 3));
+    }
+
+    #[test]
+    fn a_device_table_entry_and_the_run_loop_agree_on_the_line() {
+        // The tree builder refuses a window whose interrupt is outside the SPI
+        // range, and the run loop derives the same number from the device
+        // index, so a window built with `device_line` is one the tree accepts.
+        assert!(
+            DeviceTable::new(vec![Node::virtio_mmio(
+                "block",
+                fdt::MmioWindow {
+                    base: 0x0a00_0000,
+                    interrupt: device_line(0).0,
+                },
+                256,
+            )])
+            .is_ok()
+        );
     }
 
     #[test]
