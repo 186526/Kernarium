@@ -108,9 +108,11 @@ pub enum Park {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Wake {
     /// The wait ended for a reason other than the guest's deadline arriving: a
-    /// notification or a stop request was recorded, or the deadline was moved,
-    /// disabled or masked while the wait was in progress, or the timeout
-    /// truncated to a whole nanosecond ended up to one nanosecond before it.
+    /// notification or a stop request was recorded, or the deadline was moved
+    /// or disabled while the wait was in progress, or the timeout truncated to
+    /// a whole nanosecond ended up to one nanosecond before it. Masking the
+    /// interrupt is not one of them: `IMASK` leaves the deadline in place, so a
+    /// masked timer whose compare value has passed answers [`Wake::Expired`].
     Woken,
     /// The guest's timer reached its deadline.
     Expired,
@@ -265,9 +267,11 @@ impl VirtualTimer {
     /// [`wake_all`](Self::wake_all). A notification or a stop ends the wait
     /// without reading the registers and answers [`Wake::Woken`]. Only a wait
     /// that ended because the bound computed from those registers elapsed reads
-    /// them again, so a deadline the guest moved, disabled or masked while it
-    /// waited also answers [`Wake::Woken`], and only a deadline that has
-    /// arrived is reported as [`Wake::Expired`].
+    /// them again, so a deadline the guest moved or disabled while it waited
+    /// also answers [`Wake::Woken`], and only a deadline that has arrived is
+    /// reported as [`Wake::Expired`]. Masking is not an exit of its own: an
+    /// `IMASK`-set timer whose compare value has passed still answers
+    /// [`Wake::Expired`].
     pub fn wait(
         &self,
         source: &dyn TimerSource,

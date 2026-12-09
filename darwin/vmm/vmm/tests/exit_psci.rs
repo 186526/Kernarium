@@ -62,14 +62,12 @@ fn vmm_idle_wfi() {
 
 /// The park decision on a vCPU that needs nothing from the hypervisor.
 fn idle_wfi_scripted() {
-    let timer = timer();
-
     let mut wfi = ScriptedVcpu::default()
         .with_register(Register::Pc, SCRIPTED_PC)
         .with_system_register(SystemRegister::CntvCtlEl0, CNTV_CTL_ENABLE)
         .with_system_register(SystemRegister::CntvCvalEl0, idle_deadline());
     let action = wait_for(
-        &ExitHandler::new(1).with_timer(timer),
+        &ExitHandler::new(1).with_timer(timer()),
         0,
         &mut wfi,
         wfi_exit(),
@@ -90,7 +88,7 @@ fn idle_wfi_scripted() {
         .with_system_register(SystemRegister::CntvCtlEl0, CNTV_CTL_ENABLE)
         .with_system_register(SystemRegister::CntvCvalEl0, idle_deadline());
     let action = wait_for(
-        &ExitHandler::new(1).with_timer(timer),
+        &ExitHandler::new(1).with_timer(timer()),
         0,
         &mut wfe,
         wfe_exit(),
@@ -104,7 +102,7 @@ fn idle_wfi_scripted() {
     psci.call(0, vmm::psci::smc32::CPU_ON, [1, 0x8000_0000, 0]);
     let mut peer = ScriptedVcpu::default().with_register(Register::Pc, SCRIPTED_PC);
     let action = wait_for_in(
-        &ExitHandler::new(2).with_timer(timer),
+        &ExitHandler::new(2).with_timer(timer()),
         0,
         &mut peer,
         wfe_exit(),
@@ -135,7 +133,8 @@ fn idle_wfi_on_a_real_vcpu() {
     };
     let timer = match resident_timer() {
         Ok(timer) => timer,
-        Err(error) => skip_on_unavailable(&error),
+        Err(vmm::Error::Hypervisor(error)) => skip_on_unavailable(&error),
+        Err(other) => panic!("the host's timer cannot be measured: {other}"),
     };
     let offset = match vcpu.vtimer_offset() {
         Ok(offset) => offset,
@@ -165,8 +164,9 @@ fn idle_wfi_on_a_real_vcpu() {
 
 /// The host's timebase and measured park cost, or the reason `hvf-sys` could
 /// not answer.
-fn resident_timer() -> Result<VirtualTimer, HvError> {
-    Ok(VirtualTimer::new(Timebase::read()?, ParkCost::measure()?))
+fn resident_timer() -> Result<VirtualTimer, vmm::Error> {
+    let timebase = Timebase::read()?;
+    VirtualTimer::new(timebase, ParkCost::measure(timebase)?)
 }
 
 /// The scripted host's timebase: 24 MHz, one tick of 125/3 ns, so a second is
@@ -179,6 +179,7 @@ fn timebase() -> Timebase {
 /// idle second so the wait is a park rather than a spin.
 fn timer() -> VirtualTimer {
     VirtualTimer::new(timebase(), ParkCost::new(Ticks::new(10_000)))
+        .expect("the host can build a virtual timer's condition")
 }
 
 /// The counter ticks spanning the idle second a scripted guest arms. The

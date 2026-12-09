@@ -640,7 +640,7 @@ impl ExitHandler {
         if wait_is_wfe(exit.exception.syndrome) && self.has_peer_in_cluster(caller, psci) {
             return Ok(ExitAction::Resume);
         }
-        let Some(timer) = self.timer else {
+        let Some(timer) = self.timer.as_ref() else {
             return Ok(ExitAction::Park {
                 wait: Park::Bounded(UNARMED_TIMER_PARK),
             });
@@ -868,6 +868,7 @@ mod tests {
             Timebase::new(24_000_000, 125, 3),
             ParkCost::new(Ticks::new(10_000)),
         )
+        .expect("the host can build a virtual timer's condition")
     }
 
     /// One second in the test timebase's ticks: 24 MHz, 125/3 ns per tick.
