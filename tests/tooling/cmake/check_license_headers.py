@@ -167,15 +167,23 @@ def git_files(root: Path) -> list[str] | None:
     return sorted(set(name for name in names if name))
 
 
+def carried(relative: str) -> bool:
+    """Whether a path names content that keeps its own project's licence."""
+    return any(f"{relative}/".startswith(prefix) for prefix in CARRIED_DIRECTORIES)
+
+
 def walked_files(root: Path) -> list[str]:
     names: list[str] = []
     for directory, subdirectories, files in os.walk(root):
         relative = Path(directory).relative_to(root)
+        parent = "" if relative == Path(".") else str(relative) + "/"
         if relative == Path("."):
             subdirectories[:] = [name for name in subdirectories
                                  if name not in EXCLUDED_ROOT_DIRECTORIES]
-        subdirectories[:] = [name for name in subdirectories if name != ".git"]
-        names.extend(str(relative / name) for name in files)
+        subdirectories[:] = [name for name in subdirectories
+                             if name != ".git" and not carried(parent + name)]
+        names.extend(str(relative / name) for name in files
+                     if not carried(parent + name))
     return sorted(names)
 
 
