@@ -23,7 +23,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::Error;
-use crate::exit::EC_SYSTEMREGISTERTRAP;
+use crate::exit::{EC_SYSTEMREGISTERTRAP, SystemRegisterHost};
 
 /// The distributor window's guest physical base, as `fdt.rs` places `/intc`.
 pub const DISTRIBUTOR_BASE: u64 = 0x0800_0000;
@@ -262,6 +262,15 @@ impl IccRegister {
             | (u64::from(op2) << 17)
             | (u64::from(crm) << 1)
     }
+
+    /// The register a trapped access's `ISS` encoding names, or `None` when
+    /// the trap names a register outside the CPU interface.
+    pub fn from_encoding(encoding: u32) -> Option<Self> {
+        let encoding = u64::from(encoding) & crate::exit::SYSREG_MASK;
+        Self::ALL
+            .into_iter()
+            .find(|register| register.encoding() == encoding)
+    }
 }
 
 /// What a trapped `MSR`/`MRS` names.
@@ -328,6 +337,41 @@ pub enum MmioError {
         /// The width the guest used.
         width: usize,
     },
+}
+
+/// The CPU interface as the exit handler reaches it.
+///
+/// A trapped `MSR`/`MRS` names one register of one vCPU, so the host binds the
+/// controller to the vCPU whose exit it serves and decodes the trap's
+/// encoding. A register outside the interface answers `None` and `false`, which
+/// the handler reports as an unimplemented register.
+#[derive(Debug)]
+pub struct GicRegisterHost<'a> {
+    gic: &'a mut Gic,
+    vcpu: u32,
+}
+
+impl<'a> GicRegisterHost<'a> {
+    /// The interface of vCPU `vcpu` on `gic`.
+    pub fn new(gic: &'a mut Gic, vcpu: u32) -> Self {
+        GicRegisterHost { gic, vcpu }
+    }
+}
+
+impl SystemRegisterHost for GicRegisterHost<'_> {
+    fn read(&mut self, register: u32) -> Option<u64> {
+        let register = IccRegister::from_encoding(register)?;
+        self.gic.read_system_register(self.vcpu, register).ok()
+    }
+
+    fn write(&mut self, register: u32, value: u64) -> bool {
+        let Some(register) = IccRegister::from_encoding(register) else {
+            return false;
+        };
+        self.gic
+            .write_system_register(self.vcpu, register, value)
+            .is_ok()
+    }
 }
 
 /// The distributor's global configuration.
@@ -514,6 +558,19 @@ impl Gic {
             return;
         }
         self.set_pending(index, intid, true);
+    }
+
+    /// Records a private line lowered for one vCPU, which is how the virtual
+    /// timer retires its own interrupt id once the guest has taken it.
+    pub fn deassert_private_line(&self, vcpu: u32, line: SpiLine) {
+        let Some(index) = self.index(vcpu) else {
+            return;
+        };
+        let intid = line.0 as usize;
+        if intid >= PRIVATE_COUNT {
+            return;
+        }
+        self.set_pending(index, intid, false);
     }
 
     /// The line the vCPU must be woken for before its next run.
