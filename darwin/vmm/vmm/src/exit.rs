@@ -46,6 +46,11 @@ pub const EC_UNKNOWN: u64 = 0x00;
 /// `ESR_EL2.ISS` bit 0 of a `WFX` trap: the trap came from `WFE`.
 pub const WFX_TRAP_IS_WFE: u64 = 1 << 0;
 
+/// Whether a `WFX` trap came from `WFE` rather than `WFI`.
+pub fn wait_is_wfe(syndrome: u64) -> bool {
+    syndrome & WFX_TRAP_IS_WFE != 0
+}
+
 /// `ESR_EL2.ISS.ISV` of a data abort: the instruction syndrome is valid, so
 /// the access can be emulated.
 pub const DABORT_ISS_ISV: u64 = 1 << 24;
@@ -466,6 +471,13 @@ impl ExitHandler {
         Ok(wake)
     }
 
+    /// Whether the machine carries a second vCPU in this one's cluster. The
+    /// tree gives each vCPU an `MPIDR` equal to its own index (`fdt.rs`), so
+    /// every vCPU carries `Aff1` zero and the whole machine is one cluster.
+    fn has_peer_in_cluster(&self) -> bool {
+        self.states.len() > 1
+    }
+
     /// Carries out the exit vCPU `caller` just returned with.
     pub fn handle<C: ExitContext>(
         &self,
@@ -477,7 +489,7 @@ impl ExitHandler {
         match ExitClass::of(exit) {
             ExitClass::Hvc => Self::hvc(caller, context, system.psci),
             ExitClass::DataAbort => Self::data_abort(exit, context, system.devices),
-            ExitClass::WaitForEventOrInterrupt => self.wait_for_event(context),
+            ExitClass::WaitForEventOrInterrupt => self.wait_for_event(exit, context),
             ExitClass::SystemRegisterTrap => Self::system_register(exit, context, system.sysregs),
             // The timer's own line and the mask that lets it arrive are the
             // timer model's; the loop re-enters the guest either way.
@@ -600,14 +612,24 @@ impl ExitHandler {
         Ok(ExitAction::Resume)
     }
 
-    /// Parks a `WFI`, and a `WFE` with it.
+    /// Parks a `WFI`, and a `WFE` with no peer to signal it.
     ///
-    /// The monitor implements no event source, so no peer vCPU can satisfy a
-    /// `WFE`'s event register and the instruction waits for a line exactly as
-    /// `WFI` does. Both complete only when the vCPU runs again, so the park is
-    /// what keeps the host core from spinning.
-    fn wait_for_event<C: ExitContext>(&self, context: &mut C) -> Result<ExitAction, ExitFault> {
+    /// A `WFE` whose cluster carries another vCPU is completed at once, which
+    /// its architecture permits: the peer sets this vCPU's event register
+    /// without trapping, so the only way to observe the event is to run again,
+    /// and the park would instead hold the vCPU until the guest's timer. A
+    /// `WFE` with no peer can never be signalled, so it waits for a line
+    /// exactly as `WFI` does. Either wait completes only when the vCPU runs
+    /// again, so the park is what keeps the host core from spinning.
+    fn wait_for_event<C: ExitContext>(
+        &self,
+        exit: &VcpuExit,
+        context: &mut C,
+    ) -> Result<ExitAction, ExitFault> {
         advance_pc(context)?;
+        if wait_is_wfe(exit.exception.syndrome) && self.has_peer_in_cluster() {
+            return Ok(ExitAction::Resume);
+        }
         let Some(timer) = self.timer else {
             return Ok(ExitAction::Park {
                 wait: Park::Bounded(UNARMED_TIMER_PARK),
@@ -1165,6 +1187,57 @@ mod tests {
             .expect("the wait is served");
 
         assert!(matches!(action, ExitAction::Park { .. }));
+        assert_eq!(context.writes, [Register::Pc]);
+    }
+
+    #[test]
+    fn a_wfe_with_a_peer_in_its_cluster_runs_again_instead_of_parking() {
+        let exit = exception((EC_WFX << 26) | WFX_TRAP_IS_WFE);
+        let mut context = Recorder::new(exit)
+            .with_register(Register::Pc, 0x4000)
+            .with_system_register(SystemRegister::CntvCtlEl0, CNTV_CTL_ENABLE)
+            .with_system_register(SystemRegister::CntvCvalEl0, 1_000_000);
+        let mut psci = Psci::new(2);
+        let mut devices = devices();
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(2)
+            .with_timer(timer())
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the wait is served");
+
+        assert_eq!(action, ExitAction::Resume);
+        // The instruction still completes, and no timer register is read for a
+        // wait that is not taken.
+        assert_eq!(context.reads, [Register::Pc]);
+        assert_eq!(context.writes, [Register::Pc]);
+        assert!(context.system_reads.is_empty());
+    }
+
+    #[test]
+    fn a_wfi_in_a_multi_vcpu_machine_still_parks() {
+        let exit = exception(EC_WFX << 26);
+        let mut context = Recorder::new(exit)
+            .with_register(Register::Pc, 0)
+            .with_system_register(SystemRegister::CntvCtlEl0, CNTV_CTL_ENABLE)
+            .with_system_register(SystemRegister::CntvCvalEl0, 1_000_000);
+        let mut psci = Psci::new(2);
+        let mut devices = devices();
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(2)
+            .with_timer(timer())
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the wait is served");
+
+        assert!(matches!(
+            action,
+            ExitAction::Park {
+                wait: Park::Wait(_)
+            }
+        ));
     }
 
     #[test]

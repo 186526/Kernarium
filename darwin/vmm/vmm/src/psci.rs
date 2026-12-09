@@ -17,10 +17,14 @@ pub const PSCI_RET_SUCCESS: i64 = 0;
 pub const PSCI_RET_NOT_SUPPORTED: i64 = -1;
 /// `PSCI_RET_INVALID_PARAMETERS`.
 pub const PSCI_RET_INVALID_PARAMETERS: i64 = -2;
-/// `PSCI_RET_ALREADY_ON`.
-pub const PSCI_RET_ALREADY_ON: i64 = -3;
 /// `PSCI_RET_DENIED`.
-pub const PSCI_RET_DENIED: i64 = -6;
+pub const PSCI_RET_DENIED: i64 = -3;
+/// `PSCI_RET_ALREADY_ON`.
+pub const PSCI_RET_ALREADY_ON: i64 = -4;
+/// `PSCI_RET_ON_PENDING`.
+pub const PSCI_RET_ON_PENDING: i64 = -5;
+/// `PSCI_RET_INTERNAL_FAILURE`.
+pub const PSCI_RET_INTERNAL_FAILURE: i64 = -6;
 
 /// The PSCI function ids, in their SMC32 numbering.
 pub mod smc32 {
@@ -264,6 +268,17 @@ mod tests {
     fn the_version_call_answers_the_version_it_implements() {
         let mut psci = Psci::new(1);
         assert_eq!(psci.call(0, smc32::VERSION, [0; 3]).value, VERSION_0_2);
+    }
+
+    #[test]
+    fn the_return_codes_carry_the_values_uapi_linux_psci_h_names() {
+        assert_eq!(PSCI_RET_SUCCESS, 0);
+        assert_eq!(PSCI_RET_NOT_SUPPORTED, -1);
+        assert_eq!(PSCI_RET_INVALID_PARAMETERS, -2);
+        assert_eq!(PSCI_RET_DENIED, -3);
+        assert_eq!(PSCI_RET_ALREADY_ON, -4);
+        assert_eq!(PSCI_RET_ON_PENDING, -5);
+        assert_eq!(PSCI_RET_INTERNAL_FAILURE, -6);
     }
 
     #[test]
