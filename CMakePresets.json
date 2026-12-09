@@ -502,7 +502,7 @@
       },
       "filter": {
         "include": {
-          "name": "^(vmm-machine-create|vmm-vcpu-qos|vmm-footprint|vmm-idle-wfi|vmm-wfi-threshold|vmm-gic-injection|vmm-fdt-matches-gic|vmm-boot-protocol|vmm-vhost-user-connect|vmm-vhost-user-kick|vmm-vhost-user-call|vmm-mem-table-translate|vmm-block-async|vmm-hvf-launcher-sockets)$"
+          "name": "^(vmm-machine-create|vmm-vcpu-qos|vmm-footprint|vmm-idle-wfi|vmm-wfi-threshold|vmm-gic-injection|vmm-fdt-matches-gic|vmm-boot-protocol|vmm-vhost-user-connect|vmm-vhost-user-kick|vmm-vhost-user-call|vmm-mem-table-translate|vmm-block-async|vmm-hvf-launcher-sockets|vmm-run-loop)$"
         }
       },
       "execution": {

@@ -830,6 +830,18 @@ fn handle_exit(
     handler.handle(index, exit, vcpu, &mut system)
 }
 
+/// Whether a line is recorded for the vCPU at `index`, which is the second
+/// reason a park ends.
+///
+/// The GIC lock is taken under the timer's condition mutex, and no path takes
+/// the two in the other order, so a notification that asserts the line before
+/// it broadcasts is visible to the predicate the broadcast re-runs.
+fn line_waiting(gic: &Mutex<Gic>, index: u32) -> bool {
+    gic.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .deliverable(index)
+}
+
 /// Parks a vCPU for the wait its exit handler decided, and wakes it again.
 ///
 /// A host whose timer registers cannot be read cannot block on them; the wait
@@ -842,9 +854,12 @@ fn park(index: u32, vcpu: &mut Vcpu, shared: &Shared, fallback: Duration) {
         .unwrap_or_else(PoisonError::into_inner)
         .park(index);
     if !shared.stopping.is_requested() && !shared.ended() {
-        let waited = shared
-            .timer
-            .wait(&*vcpu, &|| shared.stopping.is_requested() || shared.ended());
+        // A device notification records a pending line before it broadcasts,
+        // so the predicate answers that line too and the broadcast ends the
+        // wait. A stop request is the other reason to leave the park.
+        let ready =
+            || shared.stopping.is_requested() || shared.ended() || line_waiting(&shared.gic, index);
+        let waited = shared.timer.wait(&*vcpu, &ready);
         match waited {
             Ok(_) => {}
             Err(error) if error.is_unsupported() => std::thread::sleep(fallback),
@@ -1285,6 +1300,34 @@ mod tests {
                 256,
             )])
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_waiting_line_makes_a_park_predicate_answer() {
+        // The predicate the park installs reads `line_waiting`, so a
+        // notification recorded through the same `Gic` the run loop uses is
+        // visible to it. A predicate that read only the stop signal would
+        // stay false here, which is the difference the park depends on.
+        let mut gic = Gic::new(GicHost::KernelUnavailable, true, 1).expect("a userspace GICv3");
+        gic.mmio_write(0, gic::DISTRIBUTOR_BASE, 4, 3)
+            .expect("the distributor enable");
+        gic.mmio_write(
+            0,
+            gic::DISTRIBUTOR_BASE + 0x100 + u64::from(fdt::FIRST_SPI / 32) * 4,
+            4,
+            1 << (fdt::FIRST_SPI % 32),
+        )
+        .expect("the SPI enable");
+        let gic = Mutex::new(gic);
+
+        assert!(!line_waiting(&gic, 0), "nothing asserted yet");
+        gic.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .assert_line(SpiLine(fdt::FIRST_SPI));
+        assert!(
+            line_waiting(&gic, 0),
+            "the predicate sees the line a device notification recorded"
         );
     }
 

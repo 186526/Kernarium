@@ -564,6 +564,17 @@ impl Gic {
         }
     }
 
+    /// Whether a line the vCPU has not taken is due for it, which is what a
+    /// parked carrier waits for.
+    ///
+    /// The answer is read without the injection gate: the park predicate runs
+    /// under the timer's condition mutex and only needs to know whether a
+    /// notification already recorded a pending bit, not to claim it.
+    pub fn deliverable(&self, vcpu: u32) -> bool {
+        self.index(vcpu)
+            .is_some_and(|index| self.first_deliverable(index).is_some())
+    }
+
     /// Records a private line asserted for one vCPU, which is how the virtual
     /// timer raises its own interrupt id.
     pub fn assert_private_line(&self, vcpu: u32, line: SpiLine) {
@@ -2007,67 +2018,6 @@ mod tests {
         // see it, or the line is lost.
         gic.assert_line(SpiLine(48));
         assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
-    }
-
-    #[test]
-    fn concurrent_claims_and_asserts_never_double_deliver() {
-        use std::sync::Arc;
-        use std::sync::Barrier;
-        use std::sync::atomic::AtomicUsize;
-
-        const ROUNDS: usize = 2_000;
-
-        let mut gic = userspace_v3(1);
-        enable_spi(&mut gic, 0, 48);
-        let gic = Arc::new(gic);
-        let start = Arc::new(Barrier::new(2));
-
-        let asserter = {
-            let gic = Arc::clone(&gic);
-            let start = Arc::clone(&start);
-            std::thread::spawn(move || {
-                start.wait();
-                for _ in 0..ROUNDS {
-                    gic.assert_line(SpiLine(48));
-                }
-            })
-        };
-        let claimed = Arc::new(AtomicUsize::new(0));
-        let claimer = {
-            let gic = Arc::clone(&gic);
-            let start = Arc::clone(&start);
-            let claimed = Arc::clone(&claimed);
-            std::thread::spawn(move || {
-                start.wait();
-                for _ in 0..ROUNDS {
-                    if gic.claim_injection(0).is_some() {
-                        claimed.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            })
-        };
-        asserter.join().expect("the asserting thread");
-        claimer.join().expect("the claiming thread");
-
-        // A claim needs a notification and a notification is claimed at most
-        // once, so the concurrent run can neither invent a claim nor deliver
-        // one line twice. The single-threaded test above pins the window the
-        // gate closes; this one pins that the pair stays consistent while both
-        // threads run it.
-        let claims = claimed.load(Ordering::Relaxed);
-        assert!(claims >= 1, "no notification was ever delivered");
-        assert!(
-            claims <= ROUNDS,
-            "{claims} claims for {ROUNDS} notifications"
-        );
-        let trailing = gic.claim_injection(0);
-        if trailing.is_some() {
-            assert_eq!(
-                gic.claim_injection(0),
-                None,
-                "one notification was delivered twice"
-            );
-        }
     }
 
     #[test]

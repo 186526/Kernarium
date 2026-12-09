@@ -598,10 +598,12 @@ impl ExitHandler {
                     width,
                     source,
                 })?;
-            match Self::completion_action(served)? {
-                ExitAction::Resume => {}
-                action => return Ok(action),
-            }
+            // The store is served, so the guest resumes past it whatever the
+            // loop does with the line: a queue notification is not a retried
+            // access.
+            let action = Self::completion_action(served)?;
+            advance_pc(context)?;
+            return Ok(action);
         } else {
             let served = devices
                 .load(address, width)
@@ -761,7 +763,9 @@ mod tests {
     use hvf_sys::time::{ParkCost, Ticks, Timebase};
 
     use super::*;
-    use crate::virtio_mmio::{Device, MAGIC_VALUE, Served};
+    use crate::virtio_mmio::{
+        Device, INTERRUPT_CONFIG_CHANGE, MAGIC_VALUE, STATUS_DRIVER_OK, Served,
+    };
 
     const WINDOW: u64 = 0x0a00_0000;
 
@@ -1132,6 +1136,70 @@ mod tests {
         assert_eq!(context.reads, [Register::X(2), Register::Pc]);
         // Only PC moves: a store writes no general-purpose register back.
         assert_eq!(context.writes, [Register::Pc]);
+    }
+
+    /// The transport a driver has negotiated and started, which is the state a
+    /// queue notify must be written in.
+    fn ready_devices() -> Devices {
+        let mut devices = devices();
+        for (offset, value) in [
+            (0x030, 0),
+            (0x038, 256),
+            (0x044, 1),
+            (0x070, STATUS_DRIVER_OK),
+        ] {
+            devices
+                .store(WINDOW + offset, 4, value)
+                .expect("the driver startup store");
+        }
+        devices
+    }
+
+    #[test]
+    fn a_queue_notify_store_advances_pc_before_the_loop_raises_the_line() {
+        // A virtio driver writes `QueueNotify` and must resume past it: the
+        // store was served, so leaving PC on it would trap the same address
+        // forever.
+        let syndrome = DABORT_ISS_ISV | (0b010 << 22) | (1 << 6) | (2 << 16);
+        let exit = data_abort(syndrome, WINDOW + 0x050);
+        let mut context = Recorder::new(exit)
+            .with_register(Register::Pc, 0x4000_0200)
+            .with_register(Register::X(2), 0);
+        let mut psci = Psci::new(1);
+        let mut devices = ready_devices();
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(1)
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the notify is served");
+
+        assert_eq!(action, ExitAction::Notify { device: 0 });
+        assert_eq!(context.value(Register::Pc), Some(0x4000_0204));
+    }
+
+    #[test]
+    fn an_acknowledge_that_lowers_a_line_advances_pc_too() {
+        let syndrome = DABORT_ISS_ISV | (0b010 << 22) | (1 << 6) | (2 << 16);
+        let exit = data_abort(syndrome, WINDOW + 0x064);
+        let mut context = Recorder::new(exit)
+            .with_register(Register::Pc, 0x4000_0200)
+            .with_register(Register::X(2), u64::from(INTERRUPT_CONFIG_CHANGE));
+        let mut psci = Psci::new(1);
+        let mut devices = devices();
+        devices
+            .transport_mut(0)
+            .expect("the block transport")
+            .raise(INTERRUPT_CONFIG_CHANGE);
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(1)
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the acknowledge is served");
+
+        assert_eq!(action, ExitAction::Lower { device: 0 });
+        assert_eq!(context.value(Register::Pc), Some(0x4000_0204));
     }
 
     #[test]
