@@ -5,7 +5,7 @@ include("${PROJECT_SOURCE_DIR}/kernel/common/artifacts/KernelArtifact.cmake")
 set(UML_KERNEL_PRODUCT "mainline-6.18" CACHE STRING
     "Prebuilt kernel product consumed by the selected Apple executable/runtime")
 set_property(CACHE UML_KERNEL_PRODUCT PROPERTY STRINGS
-    mainline-6.18 android-17)
+    mainline-6.18 android-17 hvf-6.18)
 
 # Apple targets consume the kernel artifact only; rootfs bundles are selected
 # at launch and are not inputs to the emulator build. A descriptor only names
@@ -37,9 +37,19 @@ elseif(UML_KERNEL_PRODUCT STREQUAL "mainline-6.18")
         DESCRIPTION "Installed accepted mainline-6.18 kernel artifact directory"
         FAMILY mainline-6.18
         SLICE "${UML_MAINLINE_KERNEL_SLICE}")
+elseif(UML_KERNEL_PRODUCT STREQUAL "hvf-6.18")
+    set(_uml_hvf_line_root "${PROJECT_SOURCE_DIR}/kernel/hvf-6.18")
+    set(_uml_kernel_artifact_target uml_hvf618_kernel_artifact)
+    uml_import_accepted_kernel_artifact(
+        TARGET "${_uml_kernel_artifact_target}"
+        DESCRIPTOR "${_uml_hvf_line_root}/artifacts/accepted-4k.env"
+        CACHE_VARIABLE UML_HVF_618_KERNEL_ARTIFACT_DIR
+        DESCRIPTION "Installed accepted hvf-6.18 kernel artifact directory"
+        FAMILY hvf-6.18
+        SLICE arm64)
 else()
     message(FATAL_ERROR
-        "UML_KERNEL_PRODUCT must be mainline-6.18 or android-17")
+        "UML_KERNEL_PRODUCT must be mainline-6.18, android-17 or hvf-6.18")
 endif()
 
 set(UML_ACTIVE_KERNEL_ARTIFACT_TARGET "${_uml_kernel_artifact_target}"

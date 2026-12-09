@@ -16,7 +16,7 @@ def main() -> None:
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument("--common-root", type=Path, required=True)
     parser.add_argument("--kernel-metadata", type=Path)
-    parser.add_argument("--abi-metadata", type=Path, required=True)
+    parser.add_argument("--abi-metadata", type=Path)
     parser.add_argument("--compatible", action="store_true")
     parser.add_argument("--expected-family")
     parser.add_argument("--expected-slice")

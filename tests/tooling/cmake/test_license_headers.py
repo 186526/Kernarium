@@ -79,6 +79,11 @@ CLEAN = {
     "android/lineage-24/third_party/mesa-venus/metadata.env": "# SPDX-License-Identifier: Apache-2.0\n",
     "tests/integration/android/webgl/Android.bp": "// SPDX-License-Identifier: Apache-2.0\n",
     "tests/integration/android/run_adb.py": "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-2.0-or-later\n",
+    "darwin/vmm/arch/state.rs": "// SPDX-License-Identifier: GPL-2.0-or-later\npub fn f() {}\n",
+    "darwin/vmm/arch/Cargo.toml": "# SPDX-License-Identifier: GPL-2.0-or-later\n[package]\n",
+    # Carried: cargo's copy of a crate keeps that crate's own licence.
+    "darwin/vmm/vendor/serde/src/lib.rs": "pub fn f() {}\n",
+    "darwin/vmm/vendor/serde/Cargo.toml": "[package]\n",
     "kernel/common/video/virtio_video.h": "/* SPDX-License-Identifier: GPL-2.0+ */\n",
     "darwin/derived/kernel_file.cpp": "/* SPDX-License-Identifier: GPL-2.0-only */\n",
     "darwin/include/uapi_copy.h": (
@@ -244,6 +249,11 @@ def test_headers(fixture: Fixture) -> None:
     mutate(fixture, "a fixture string is no header", "darwin/a.cpp",
            "int a;\n" + 'const char *t = "SPDX-License-Identifier: GPL-2.0";\n',
            ("darwin/a.cpp", 2, "H2"))
+    mutate(fixture, "a missing header in Rust", "darwin/vmm/arch/state.rs",
+           "pub fn f() {}\n", ("darwin/vmm/arch/state.rs", 1, "H1"))
+    mutate(fixture, "a missing header in a Cargo manifest",
+           "darwin/vmm/arch/Cargo.toml", "[package]\n",
+           ("darwin/vmm/arch/Cargo.toml", 1, "H1"))
     mutate(fixture, "a missing header in an overlay config",
            "android/lineage-24/overlay/sepolicy/file_contexts",
            "/dev/hvc0 u:object_r:x:s0\n",
@@ -368,7 +378,8 @@ def test_git(fixture: Fixture) -> None:
     environment.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
     subprocess.run(["git", "init", "-q", str(fixture.root)], check=True,
                    env=environment, timeout=60)
-    subprocess.run(["git", "-C", str(fixture.root), "add", "--", "darwin/a.cpp"],
+    subprocess.run(["git", "-C", str(fixture.root), "add", "--", "darwin/a.cpp",
+                    "darwin/vmm/vendor/serde/src/lib.rs"],
                    check=True, env=environment, timeout=60)
     expect(fixture, "an untracked file in a work tree", ("darwin/untracked.cpp", 1, "H1"))
     # A tracked file that was deleted from the work tree is skipped.
