@@ -24,6 +24,7 @@ script below; per-platform contracts are under [`platforms/`](platforms).
 | `kernel-host-tools` | `build-kernel-host-tools.sh`, after `prepare.sh --archive-manifest kernel-host-tools/archives.tsv` |
 | `x86-conformance` | none: prepared only |
 | `andarium-accessibility` | none: prepared only |
+| `hvf-vmm` | `build-vmm-vendor.sh`, after `prepare.sh --archive-manifest vmm/archives.tsv`; the iOS device library is linked by `darwin/vmm/build.sh` |
 
 - `macos`: non-graphics static host libraries at
   `.build/dependencies/macos-arm64-27`. It also carries FEXCore for the
@@ -53,6 +54,10 @@ script below; per-platform contracts are under [`platforms/`](platforms).
 - `x86-conformance`: the test-only FEX and K x86-64 corpora and their pinned
   producer inputs, used to generate the checked-in x86 unit corpus (see
   [`../tools/fex-tests/README.md`](../tools/fex-tests/README.md)).
+- `hvf-vmm`: the hand-decompiled `utmapp/Hypervisor` checkout that
+  [`../darwin/vmm/build.sh`](../darwin/vmm/build.sh) links into the iOS device
+  slice. The monitor's Rust crates take the archive path instead, described
+  under [Rust crates for the monitor](#rust-crates-for-the-monitor).
 
 The libslirp series is [`patches/libslirp`](patches/libslirp/series.tsv); the
 user-network contract it provides is in
@@ -100,9 +105,26 @@ of its own rows requires a rebuild.
 Additional build-only archives use
 `dependencies/prepare.sh --archive-manifest PATH --cache CACHE` with a
 `name`, `url`, `sha256` manifest and install nothing; see
-[`kernel-host-tools/archives.tsv`](kernel-host-tools/archives.tsv) and
-[`llvm/archives.tsv`](llvm/archives.tsv). `--resolve-ref` and
+[`kernel-host-tools/archives.tsv`](kernel-host-tools/archives.tsv),
+[`llvm/archives.tsv`](llvm/archives.tsv) and
+[`vmm/archives.tsv`](vmm/archives.tsv). `--resolve-ref` and
 `--materialize-tag` discover and pin a release tag's immutable identity.
+
+### Rust crates for the monitor
+
+[`vmm/archives.tsv`](vmm/archives.tsv) holds one row per registry package
+`darwin/vmm/Cargo.lock` resolves, and each row's `sha256` is the lock's own
+`checksum`, so the two verify each other. `build-vmm-vendor.sh` unpacks those
+archives into `.build/vmm-vendor/<name>-<version>/`, writes the
+`.cargo-checksum.json` each directory needs, and answers `--verify` for an
+existing tree. The directory stays under the ignored `.build/` rather than in
+the source tree, and no `.cargo/config.toml` is committed: a committed vendor
+tree would carry third-party authors' addresses, and a committed source
+replacement would make every `cargo` command in the workspace fail until
+someone vendored. `darwin/vmm/build.sh` passes the directory with
+`--config source.crates-io.replace-with` and
+`--config source.vendored-sources.directory`, so a bare `cargo test` in
+`darwin/vmm` still resolves through the registry cache.
 
 ## No build-host paths
 

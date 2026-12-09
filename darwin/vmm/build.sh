@@ -118,11 +118,25 @@ esac
 script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$script_dir"
 
+# The crates come from the vendor directory dependencies/build-vmm-vendor.sh
+# writes, so the link runs without the registry or the network. The path is
+# absolute because cargo reads it from the configuration, not from `--target-dir`.
+vendor_dir=${HVF_VMM_VENDOR_DIR:-"$(CDPATH= cd -- "$script_dir/../.." && pwd)/.build/vmm-vendor"}
+case "$vendor_dir" in
+/*) ;;
+*) vendor_dir=$PWD/$vendor_dir ;;
+esac
+[ -d "$vendor_dir" ] ||
+	fail "$vendor_dir is absent; run dependencies/prepare.sh --archive-manifest dependencies/vmm/archives.tsv and then dependencies/build-vmm-vendor.sh"
+
 mkdir -p -- "$build_dir"
 # The staticlib joins the device layer that defines the four `darwin_uml_net_*`
 # imports, so `net-sys` resolves them instead of compiling its stub.
 NET_SYS_PROVIDER=linked cargo +1.85.0 build --release --locked --target "$triple" \
-	--target-dir "$build_dir/target" -p vmm-ffi
+	--target-dir "$build_dir/target" \
+	--config 'source.crates-io.replace-with="vendored-sources"' \
+	--config "source.vendored-sources.directory=\"$vendor_dir\"" \
+	-p vmm-ffi
 
 archive=$build_dir/target/$triple/release/libhvf_vmm.a
 [ -f "$archive" ] || fail "cargo did not produce $archive"

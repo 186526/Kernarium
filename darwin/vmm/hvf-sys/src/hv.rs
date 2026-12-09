@@ -6,10 +6,24 @@
 //! therefore shaped by the answer it gives, not by the library it reaches: a
 //! call the selected backend does not carry answers
 //! [`Error::Unsupported`], which is the value `HV_UNSUPPORTED` carries.
+//!
+//! The `hv_gic_*` calls are macOS 15.0 API and are absent from the decompiled
+//! iOS library, so they are resolved through `dlsym` instead of declared
+//! `extern "C"`. A declaration would become a link-time requirement on the
+//! iOS target and would make `dyld` refuse to load the binary on a macOS host
+//! older than 15.0, before any probe could run. Each resolved address is kept
+//! in a [`OnceLock`], so a host that answers null once is asked once.
+
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use std::fmt;
 
 use bitflags::bitflags;
+
+#[cfg(not(hvf_backend = "stub"))]
+use std::ffi::c_void;
+#[cfg(not(hvf_backend = "stub"))]
+use std::sync::OnceLock;
 
 /// Which backend this build selected, from the target triple in `build.rs`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,8 +66,9 @@ pub const HV_DENIED: u64 = 0xfae9_4007;
 
 /// A hypervisor call that did not succeed.
 ///
-/// The two documented codes carry their own variants; any other non-zero
-/// `hv_return_t` keeps its raw value and the call's name in [`Error::Failed`].
+/// `HV_DENIED` and any other non-zero `hv_return_t` keep their raw value and
+/// the call's name; `HV_UNSUPPORTED` is also reachable without a call, when
+/// the selected backend does not carry one at all.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Error {
     /// `HV_UNSUPPORTED`: this backend or this host does not carry the call.
@@ -78,7 +93,11 @@ pub enum Error {
 }
 
 impl Error {
-    /// Maps a raw `hv_return_t` to the variant that carries it.
+    /// Maps a non-zero raw `hv_return_t` to the variant that carries it.
+    ///
+    /// [`check`] calls this only for a code that is not [`HV_SUCCESS`], so a
+    /// zero here stays a [`Error::Failed`] with the raw value rather than
+    /// silently reading as success.
     pub fn from_return_code(call: &'static str, code: u64) -> Self {
         match code {
             HV_UNSUPPORTED => Error::Unsupported { call },
@@ -91,6 +110,15 @@ impl Error {
     /// is the one condition a caller may treat as "not available here".
     pub fn is_unsupported(&self) -> bool {
         matches!(self, Error::Unsupported { .. })
+    }
+
+    /// The call that answered, so a caller can name it without matching.
+    pub fn call(&self) -> &'static str {
+        match self {
+            Error::Unsupported { call }
+            | Error::Denied { call, .. }
+            | Error::Failed { call, .. } => call,
+        }
     }
 }
 
@@ -126,6 +154,29 @@ pub enum ExitReason {
     Unknown,
 }
 
+/// `hv_exit_reason_t`, whose values are the order of the enumeration.
+impl ExitReason {
+    /// The reason a raw `hv_exit_reason_t` names.
+    pub fn from_raw(raw: u32) -> Self {
+        match raw {
+            0 => ExitReason::Canceled,
+            1 => ExitReason::Exception,
+            2 => ExitReason::VtimerActivated,
+            _ => ExitReason::Unknown,
+        }
+    }
+
+    /// The raw `hv_exit_reason_t` this reason names.
+    pub fn to_raw(self) -> u32 {
+        match self {
+            ExitReason::Canceled => 0,
+            ExitReason::Exception => 1,
+            ExitReason::VtimerActivated => 2,
+            ExitReason::Unknown => 3,
+        }
+    }
+}
+
 /// The exception a run returned with, as `ESR_EL2`, `FAR_EL2` and `HPFAR_EL2`
 /// carry it.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -148,6 +199,39 @@ pub struct VcpuExit {
     pub exception: Exception,
 }
 
+/// `hv_vcpu_exit_t` as the library lays it out.
+#[cfg(not(hvf_backend = "stub"))]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct RawVcpuExit {
+    reason: u32,
+    exception: RawException,
+}
+
+/// `hv_vcpu_exit_exception_t` as the library lays it out.
+#[cfg(not(hvf_backend = "stub"))]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct RawException {
+    syndrome: u64,
+    virtual_address: u64,
+    physical_address: u64,
+}
+
+#[cfg(not(hvf_backend = "stub"))]
+impl RawVcpuExit {
+    fn into_exit(self) -> VcpuExit {
+        VcpuExit {
+            reason: ExitReason::from_raw(self.reason),
+            exception: Exception {
+                syndrome: self.exception.syndrome,
+                virtual_address: self.exception.virtual_address,
+                physical_address: self.exception.physical_address,
+            },
+        }
+    }
+}
+
 /// A general-purpose register the run loop reads or writes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Register {
@@ -159,6 +243,20 @@ pub enum Register {
     Pstate,
 }
 
+impl Register {
+    /// `HV_REG_*`: `X0` to `X30` are contiguous from zero, then `PC` at 31,
+    /// `FPCR` at 32, `FPSR` at 33 and `CPSR` at 34. The `FP` and `LR` aliases
+    /// share the numbers of `X29` and `X30`.
+    #[cfg_attr(hvf_backend = "stub", allow(dead_code))]
+    fn to_raw(self) -> u32 {
+        match self {
+            Register::X(index) => u32::from(index),
+            Register::Pc => 31,
+            Register::Pstate => 34,
+        }
+    }
+}
+
 /// A system register the run loop reads or writes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SystemRegister {
@@ -168,6 +266,17 @@ pub enum SystemRegister {
     CntvCtlEl0,
 }
 
+impl SystemRegister {
+    /// `HV_SYS_REG_*`; the two values come from `hv_vcpu_types.h`.
+    #[cfg_attr(hvf_backend = "stub", allow(dead_code))]
+    fn to_raw(self) -> u16 {
+        match self {
+            SystemRegister::CntvCtlEl0 => 0xdf19,
+            SystemRegister::CntvCvalEl0 => 0xdf1a,
+        }
+    }
+}
+
 /// The interrupt a vCPU is told to take before its next run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InterruptType {
@@ -175,6 +284,17 @@ pub enum InterruptType {
     Irq,
     /// Sets `HCR_EL2.VF`.
     Fiq,
+}
+
+impl InterruptType {
+    /// `HV_INTERRUPT_TYPE_*`.
+    #[cfg_attr(hvf_backend = "stub", allow(dead_code))]
+    fn to_raw(self) -> u32 {
+        match self {
+            InterruptType::Irq => 0,
+            InterruptType::Fiq => 1,
+        }
+    }
 }
 
 bitflags! {
@@ -203,51 +323,402 @@ pub struct GuestRamRegion {
     pub flags: MemoryFlags,
 }
 
+#[cfg(not(hvf_backend = "stub"))]
+mod ffi {
+    //! The C declarations, one per call the backend carries.
+    //!
+    //! `hv_gic_*` is deliberately absent: it is macOS 15.0 API, so a
+    //! declaration here would be a link-time requirement on a host that does
+    //! not carry it.
+
+    use std::ffi::{c_char, c_void};
+
+    use super::RawVcpuExit;
+
+    pub type HvReturn = u64;
+    pub type HvVcpu = u64;
+    pub type HvIpa = u64;
+    pub type HvMemoryFlags = u64;
+
+    unsafe extern "C" {
+        pub fn hv_vm_create(config: *mut c_void) -> HvReturn;
+        pub fn hv_vm_destroy() -> HvReturn;
+        pub fn hv_vm_map(
+            address: *mut c_void,
+            ipa: HvIpa,
+            size: usize,
+            flags: HvMemoryFlags,
+        ) -> HvReturn;
+        pub fn hv_vm_unmap(ipa: HvIpa, size: usize) -> HvReturn;
+        pub fn hv_vm_get_max_vcpu_count(count: *mut u32) -> HvReturn;
+
+        pub fn hv_vcpu_create(
+            vcpu: *mut HvVcpu,
+            exit: *mut *mut RawVcpuExit,
+            config: *mut c_void,
+        ) -> HvReturn;
+        pub fn hv_vcpu_run(vcpu: HvVcpu) -> HvReturn;
+        pub fn hv_vcpu_get_reg(vcpu: HvVcpu, reg: u32, value: *mut u64) -> HvReturn;
+        pub fn hv_vcpu_set_reg(vcpu: HvVcpu, reg: u32, value: u64) -> HvReturn;
+        pub fn hv_vcpu_get_sys_reg(vcpu: HvVcpu, reg: u16, value: *mut u64) -> HvReturn;
+        pub fn hv_vcpu_set_sys_reg(vcpu: HvVcpu, reg: u16, value: u64) -> HvReturn;
+        pub fn hv_vcpus_exit(vcpus: *mut HvVcpu, count: u32) -> HvReturn;
+        pub fn hv_vcpu_set_pending_interrupt(
+            vcpu: HvVcpu,
+            interrupt: u32,
+            pending: bool,
+        ) -> HvReturn;
+        pub fn hv_vcpu_set_vtimer_mask(vcpu: HvVcpu, masked: bool) -> HvReturn;
+        pub fn hv_vcpu_get_vtimer_offset(vcpu: HvVcpu, offset: *mut u64) -> HvReturn;
+    }
+
+    /// `RTLD_DEFAULT`, the handle that searches every loaded image.
+    pub const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
+
+    unsafe extern "C" {
+        pub fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    /// One resolved `hv_gic_*` call.
+    pub type GicCreate = unsafe extern "C" fn(*mut c_void) -> HvReturn;
+    /// One resolved `hv_gic_config_create` call.
+    pub type GicConfigCreate = unsafe extern "C" fn() -> *mut c_void;
+    /// One resolved `hv_gic_config_set_*_base` call.
+    pub type GicConfigSetBase = unsafe extern "C" fn(*mut c_void, HvIpa) -> HvReturn;
+    /// One resolved `hv_gic_set_spi` call.
+    pub type GicSetSpi = unsafe extern "C" fn(u32, bool) -> HvReturn;
+}
+
+use std::marker::PhantomData;
+
+/// The in-kernel GICv3 configuration, which only a host that carries
+/// `hv_gic_config_create` can produce.
+#[cfg(not(hvf_backend = "stub"))]
+#[derive(Debug)]
+pub struct GicConfig {
+    handle: *mut c_void,
+}
+
+#[cfg(not(hvf_backend = "stub"))]
+impl GicConfig {
+    /// Creates the configuration the GIC calls fill.
+    pub fn create() -> Result<Self, Error> {
+        let calls = GicCalls::get()?;
+        // SAFETY: no argument crosses this call; a null answer means the host
+        // refused to allocate a configuration.
+        let handle = unsafe { (calls.config_create)() };
+        if handle.is_null() {
+            return Err(Error::Failed {
+                call: "hv_gic_config_create",
+                code: 0,
+            });
+        }
+        Ok(GicConfig { handle })
+    }
+
+    /// Places the distributor's window at a guest physical address.
+    pub fn set_distributor_base(&mut self, base: u64) -> Result<(), Error> {
+        let calls = GicCalls::get()?;
+        // SAFETY: the handle is the live configuration this value owns, and
+        // the base is a plain integer.
+        check(
+            "hv_gic_config_set_distributor_base",
+            // SAFETY: as above.
+            unsafe { (calls.config_set_distributor_base)(self.handle, base) },
+        )
+    }
+
+    /// Places the redistributor's window at a guest physical address.
+    pub fn set_redistributor_base(&mut self, base: u64) -> Result<(), Error> {
+        let calls = GicCalls::get()?;
+        // SAFETY: the handle is the live configuration this value owns, and
+        // the base is a plain integer.
+        check(
+            "hv_gic_config_set_redistributor_base",
+            // SAFETY: as above.
+            unsafe { (calls.config_set_redistributor_base)(self.handle, base) },
+        )
+    }
+}
+
+/// The in-kernel GICv3 of a host that carries `hv_gic_create`.
+#[cfg(not(hvf_backend = "stub"))]
+#[derive(Debug)]
+pub struct Gic;
+
+#[cfg(not(hvf_backend = "stub"))]
+impl Gic {
+    /// Installs the GIC the configuration describes, between `hv_vm_create`
+    /// and the first `hv_vcpu_create`.
+    pub fn create(config: GicConfig) -> Result<Self, Error> {
+        let calls = GicCalls::get()?;
+        // SAFETY: the handle is the live configuration the caller consumed,
+        // and the library copies what it needs before returning.
+        check("hv_gic_create", unsafe { (calls.create)(config.handle) })?;
+        Ok(Gic)
+    }
+
+    /// Raises or lowers one SPI line.
+    pub fn set_spi(&self, line: u32, level: bool) -> Result<(), Error> {
+        let calls = GicCalls::get()?;
+        // SAFETY: both arguments are plain values.
+        check("hv_gic_set_spi", unsafe { (calls.set_spi)(line, level) })
+    }
+}
+
+/// The `hv_gic_*` calls this host resolved, or the null answer that says it
+/// carries none of them.
+#[cfg(not(hvf_backend = "stub"))]
+#[derive(Debug)]
+struct GicCalls {
+    config_create: ffi::GicConfigCreate,
+    config_set_distributor_base: ffi::GicConfigSetBase,
+    config_set_redistributor_base: ffi::GicConfigSetBase,
+    create: ffi::GicCreate,
+    set_spi: ffi::GicSetSpi,
+}
+
+#[cfg(not(hvf_backend = "stub"))]
+impl GicCalls {
+    /// The calls this host carries, resolved once per process.
+    ///
+    /// A host that answers null for any of them takes the userspace
+    /// controller path, so the first null answer is cached and reported as
+    /// [`Error::Unsupported`] for every later caller.
+    fn get() -> Result<&'static GicCalls, Error> {
+        match GIC_CALLS.get_or_init(resolve_gic_calls) {
+            Some(calls) => Ok(calls),
+            None => Err(Error::Unsupported {
+                call: "hv_gic_create",
+            }),
+        }
+    }
+}
+
+/// The process-wide answer of [`resolve_gic_calls`], so one host is asked once.
+#[cfg(not(hvf_backend = "stub"))]
+static GIC_CALLS: OnceLock<Option<GicCalls>> = OnceLock::new();
+
+#[cfg(not(hvf_backend = "stub"))]
+fn resolve_gic_calls() -> Option<GicCalls> {
+    /// Resolves one symbol, and answers null when the image does not carry it.
+    fn resolve(name: &str) -> Option<*mut c_void> {
+        let mut symbol = name.as_bytes().to_vec();
+        symbol.push(0);
+        // SAFETY: the buffer is NUL-terminated and outlives the call, and
+        // `RTLD_DEFAULT` searches every image already loaded.
+        let answer = unsafe { ffi::dlsym(ffi::RTLD_DEFAULT, symbol.as_ptr().cast()) };
+        (!answer.is_null()).then_some(answer)
+    }
+
+    /// Reinterprets a resolved symbol as the call it names.
+    ///
+    /// # Safety
+    ///
+    /// `address` must be the address of a function with the signature `T`
+    /// names, which is what the symbol's own declaration guarantees.
+    unsafe fn cast<T: Copy>(address: *mut c_void) -> T {
+        // SAFETY: a function pointer has the size of a data pointer on every
+        // target this crate builds for, and the caller guarantees that the
+        // address is that function.
+        unsafe { std::mem::transmute_copy(&address) }
+    }
+
+    let create = resolve("hv_gic_create")?;
+    let config_create = resolve("hv_gic_config_create")?;
+    let set_distributor_base = resolve("hv_gic_config_set_distributor_base")?;
+    let set_redistributor_base = resolve("hv_gic_config_set_redistributor_base")?;
+    let set_spi = resolve("hv_gic_set_spi")?;
+    Some(GicCalls {
+        // SAFETY: each name is the C call the target type declares.
+        config_create: unsafe { cast(config_create) },
+        // SAFETY: as above.
+        config_set_distributor_base: unsafe { cast(set_distributor_base) },
+        // SAFETY: as above.
+        config_set_redistributor_base: unsafe { cast(set_redistributor_base) },
+        // SAFETY: as above.
+        create: unsafe { cast(create) },
+        // SAFETY: as above.
+        set_spi: unsafe { cast(set_spi) },
+    })
+}
+
+/// The stub's GIC configuration, which no call can produce.
+#[cfg(hvf_backend = "stub")]
+#[derive(Debug)]
+pub struct GicConfig {
+    _empty: (),
+}
+
+#[cfg(hvf_backend = "stub")]
+impl GicConfig {
+    /// Answers that this backend does not carry the in-kernel GIC.
+    pub fn create() -> Result<Self, Error> {
+        Err(Error::Unsupported {
+            call: "hv_gic_config_create",
+        })
+    }
+
+    /// Answers that this backend does not carry the in-kernel GIC.
+    pub fn set_distributor_base(&mut self, _base: u64) -> Result<(), Error> {
+        Err(Error::Unsupported {
+            call: "hv_gic_config_set_distributor_base",
+        })
+    }
+
+    /// Answers that this backend does not carry the in-kernel GIC.
+    pub fn set_redistributor_base(&mut self, _base: u64) -> Result<(), Error> {
+        Err(Error::Unsupported {
+            call: "hv_gic_config_set_redistributor_base",
+        })
+    }
+}
+
+/// The stub's in-kernel GIC.
+#[cfg(hvf_backend = "stub")]
+#[derive(Debug)]
+pub struct Gic;
+
+#[cfg(hvf_backend = "stub")]
+impl Gic {
+    /// Answers that this backend does not carry the in-kernel GIC.
+    pub fn create(_config: GicConfig) -> Result<Self, Error> {
+        Err(Error::Unsupported {
+            call: "hv_gic_create",
+        })
+    }
+
+    /// Answers that this backend does not carry the in-kernel GIC.
+    pub fn set_spi(&self, _line: u32, _level: bool) -> Result<(), Error> {
+        Err(Error::Unsupported {
+            call: "hv_gic_set_spi",
+        })
+    }
+}
+
 /// The VM. Creating it is what makes the host's hypervisor carry a guest.
 #[derive(Debug)]
 pub struct Vm {
-    released: bool,
+    _private: PhantomData<*mut u8>,
 }
 
 impl Vm {
     /// Creates the VM.
     pub fn create() -> Result<Self, Error> {
-        Err(Error::Unsupported {
-            call: "hv_vm_create",
-        })
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            // SAFETY: a null configuration asks for the default, which is the
+            // only form this mode uses.
+            check("hv_vm_create", unsafe {
+                ffi::hv_vm_create(std::ptr::null_mut())
+            })?;
+            Ok(Vm {
+                _private: PhantomData,
+            })
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            Err(Error::Unsupported {
+                call: "hv_vm_create",
+            })
+        }
     }
 
     /// Maps one guest RAM range.
-    pub fn map(&self, _region: GuestRamRegion) -> Result<(), Error> {
-        Err(Error::Unsupported { call: "hv_vm_map" })
+    pub fn map(&self, region: GuestRamRegion) -> Result<(), Error> {
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            // SAFETY: the caller owns `region.host_address` for
+            // `region.length` bytes, and the length is a whole number of host
+            // pages, which is the library's contract.
+            let code = unsafe {
+                ffi::hv_vm_map(
+                    region.host_address.cast(),
+                    region.guest_address,
+                    region.length,
+                    u64::from(region.flags.bits()),
+                )
+            };
+            check("hv_vm_map", code)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            let _ = region;
+            Err(Error::Unsupported { call: "hv_vm_map" })
+        }
     }
 
     /// Removes one guest RAM mapping.
-    pub fn unmap(&self, _region: GuestRamRegion) -> Result<(), Error> {
-        Err(Error::Unsupported {
-            call: "hv_vm_unmap",
-        })
+    pub fn unmap(&self, region: GuestRamRegion) -> Result<(), Error> {
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            // SAFETY: both arguments are plain values.
+            let code = unsafe { ffi::hv_vm_unmap(region.guest_address, region.length) };
+            check("hv_vm_unmap", code)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            let _ = region;
+            Err(Error::Unsupported {
+                call: "hv_vm_unmap",
+            })
+        }
     }
 
     /// The number of vCPUs this host can carry.
     pub fn max_vcpu_count() -> Result<u32, Error> {
-        Err(Error::Unsupported {
-            call: "hv_vm_get_max_vcpu_count",
-        })
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            let mut count = 0;
+            // SAFETY: the callee writes one `u32` through the pointer, which
+            // is a live local for the call.
+            let code = unsafe { ffi::hv_vm_get_max_vcpu_count(&mut count) };
+            check("hv_vm_get_max_vcpu_count", code)?;
+            Ok(count)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            Err(Error::Unsupported {
+                call: "hv_vm_get_max_vcpu_count",
+            })
+        }
     }
 
-    /// Creates one vCPU of this VM.
+    /// Creates one vCPU of this VM, which the current thread then owns.
     pub fn create_vcpu(&self, index: u32) -> Result<Vcpu, Error> {
-        Ok(Vcpu {
-            index,
-            exit: VcpuExit::default(),
-        })
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            let mut vcpu = 0;
+            let mut exit: *mut RawVcpuExit = std::ptr::null_mut();
+            // SAFETY: both pointers are live locals, the configuration is the
+            // default, and the call runs on the thread that owns the vCPU.
+            let code = unsafe { ffi::hv_vcpu_create(&mut vcpu, &mut exit, std::ptr::null_mut()) };
+            check("hv_vcpu_create", code)?;
+            if exit.is_null() {
+                return Err(Error::Failed {
+                    call: "hv_vcpu_create",
+                    code: 0,
+                });
+            }
+            Ok(Vcpu { vcpu, index, exit })
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            let _ = index;
+            Err(Error::Unsupported {
+                call: "hv_vcpu_create",
+            })
+        }
     }
 }
 
 impl Drop for Vm {
     fn drop(&mut self) {
-        self.released = true;
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            // SAFETY: the process holds one VM, and this value owns it.
+            check("hv_vm_destroy", unsafe { ffi::hv_vm_destroy() }).ok();
+        }
     }
 }
 
@@ -256,8 +727,11 @@ impl Drop for Vm {
 /// the library's contract.
 #[derive(Debug)]
 pub struct Vcpu {
+    #[cfg(not(hvf_backend = "stub"))]
+    vcpu: ffi::HvVcpu,
     index: u32,
-    exit: VcpuExit,
+    #[cfg(not(hvf_backend = "stub"))]
+    exit: *mut RawVcpuExit,
 }
 
 impl Vcpu {
@@ -267,72 +741,193 @@ impl Vcpu {
     }
 
     /// The record the last run filled.
-    pub fn exit(&self) -> &VcpuExit {
-        &self.exit
+    ///
+    /// The library writes through the pointer `hv_vcpu_create` returned, so a
+    /// vCPU without one reports the default record.
+    pub fn exit(&self) -> VcpuExit {
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            // SAFETY: the pointer came from `hv_vcpu_create` for this vCPU and
+            // stays valid while the vCPU exists; the record is `Copy`.
+            unsafe { (*self.exit).into_exit() }
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            VcpuExit::default()
+        }
     }
 
     /// Runs the guest until it exits.
     pub fn run(&mut self) -> Result<(), Error> {
-        Err(Error::Unsupported {
-            call: "hv_vcpu_run",
-        })
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            // SAFETY: the call runs on the thread this vCPU was created on,
+            // which the caller guarantees by owning the vCPU there.
+            check("hv_vcpu_run", unsafe { ffi::hv_vcpu_run(self.vcpu) })
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            Err(Error::Unsupported {
+                call: "hv_vcpu_run",
+            })
+        }
     }
 
     /// Reads a general-purpose register.
-    pub fn get_register(&self, _register: Register) -> Result<u64, Error> {
-        Err(Error::Unsupported {
-            call: "hv_vcpu_get_reg",
-        })
+    pub fn get_register(&self, register: Register) -> Result<u64, Error> {
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            let mut value = 0;
+            // SAFETY: the pointer is a live local the callee writes one `u64`
+            // through.
+            let code = unsafe { ffi::hv_vcpu_get_reg(self.vcpu, register.to_raw(), &mut value) };
+            check("hv_vcpu_get_reg", code)?;
+            Ok(value)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            let _ = register;
+            Err(Error::Unsupported {
+                call: "hv_vcpu_get_reg",
+            })
+        }
     }
 
     /// Writes a general-purpose register.
-    pub fn set_register(&self, _register: Register, _value: u64) -> Result<(), Error> {
-        Err(Error::Unsupported {
-            call: "hv_vcpu_set_reg",
-        })
+    pub fn set_register(&self, register: Register, value: u64) -> Result<(), Error> {
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            // SAFETY: both arguments are plain values.
+            let code = unsafe { ffi::hv_vcpu_set_reg(self.vcpu, register.to_raw(), value) };
+            check("hv_vcpu_set_reg", code)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            let _ = (register, value);
+            Err(Error::Unsupported {
+                call: "hv_vcpu_set_reg",
+            })
+        }
     }
 
     /// Reads a system register.
-    pub fn get_system_register(&self, _register: SystemRegister) -> Result<u64, Error> {
-        Err(Error::Unsupported {
-            call: "hv_vcpu_get_sys_reg",
-        })
+    pub fn get_system_register(&self, register: SystemRegister) -> Result<u64, Error> {
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            let mut value = 0;
+            // SAFETY: the pointer is a live local the callee writes one `u64`
+            // through.
+            let code =
+                unsafe { ffi::hv_vcpu_get_sys_reg(self.vcpu, register.to_raw(), &mut value) };
+            check("hv_vcpu_get_sys_reg", code)?;
+            Ok(value)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            let _ = register;
+            Err(Error::Unsupported {
+                call: "hv_vcpu_get_sys_reg",
+            })
+        }
     }
 
     /// Writes a system register.
-    pub fn set_system_register(&self, _register: SystemRegister, _value: u64) -> Result<(), Error> {
-        Err(Error::Unsupported {
-            call: "hv_vcpu_set_sys_reg",
-        })
+    pub fn set_system_register(&self, register: SystemRegister, value: u64) -> Result<(), Error> {
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            // SAFETY: both arguments are plain values.
+            let code = unsafe { ffi::hv_vcpu_set_sys_reg(self.vcpu, register.to_raw(), value) };
+            check("hv_vcpu_set_sys_reg", code)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            let _ = (register, value);
+            Err(Error::Unsupported {
+                call: "hv_vcpu_set_sys_reg",
+            })
+        }
     }
 
     /// Records an interrupt for the next run.
-    pub fn set_pending_interrupt(&self, _interrupt: InterruptType) -> Result<(), Error> {
-        Err(Error::Unsupported {
-            call: "hv_vcpu_set_pending_interrupt",
-        })
+    pub fn set_pending_interrupt(&self, interrupt: InterruptType) -> Result<(), Error> {
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            // SAFETY: both arguments are plain values.
+            let code =
+                unsafe { ffi::hv_vcpu_set_pending_interrupt(self.vcpu, interrupt.to_raw(), true) };
+            check("hv_vcpu_set_pending_interrupt", code)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            let _ = interrupt;
+            Err(Error::Unsupported {
+                call: "hv_vcpu_set_pending_interrupt",
+            })
+        }
     }
 
     /// Masks or unmasks the virtual timer's exit.
-    pub fn set_vtimer_mask(&self, _masked: bool) -> Result<(), Error> {
-        Err(Error::Unsupported {
-            call: "hv_vcpu_set_vtimer_mask",
-        })
+    pub fn set_vtimer_mask(&self, masked: bool) -> Result<(), Error> {
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            // SAFETY: both arguments are plain values.
+            let code = unsafe { ffi::hv_vcpu_set_vtimer_mask(self.vcpu, masked) };
+            check("hv_vcpu_set_vtimer_mask", code)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            let _ = masked;
+            Err(Error::Unsupported {
+                call: "hv_vcpu_set_vtimer_mask",
+            })
+        }
     }
 
     /// The host's `CNTVOFF_EL2`, which maps the host counter onto the guest's.
     pub fn vtimer_offset(&self) -> Result<u64, Error> {
-        Err(Error::Unsupported {
-            call: "hv_vcpu_get_vtimer_offset",
-        })
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            let mut offset = 0;
+            // SAFETY: the pointer is a live local the callee writes one `u64`
+            // through.
+            let code = unsafe { ffi::hv_vcpu_get_vtimer_offset(self.vcpu, &mut offset) };
+            check("hv_vcpu_get_vtimer_offset", code)?;
+            Ok(offset)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            Err(Error::Unsupported {
+                call: "hv_vcpu_get_vtimer_offset",
+            })
+        }
     }
 
     /// Ends the vCPU's run, which is how a notification reaches a vCPU that is
     /// inside `hv_vcpu_run`.
     pub fn request_exit(&self) -> Result<(), Error> {
-        Err(Error::Unsupported {
-            call: "hv_vcpus_exit",
-        })
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            let mut vcpu = self.vcpu;
+            // SAFETY: the list holds one live vCPU identifier.
+            let code = unsafe { ffi::hv_vcpus_exit(&mut vcpu, 1) };
+            check("hv_vcpus_exit", code)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            Err(Error::Unsupported {
+                call: "hv_vcpus_exit",
+            })
+        }
+    }
+}
+
+/// Turns a raw `hv_return_t` into the result the wrappers answer.
+#[cfg_attr(hvf_backend = "stub", allow(dead_code))]
+fn check(call: &'static str, code: u64) -> Result<(), Error> {
+    if code == HV_SUCCESS {
+        Ok(())
+    } else {
+        Err(Error::from_return_code(call, code))
     }
 }
 
@@ -360,7 +955,17 @@ mod tests {
     }
 
     #[test]
-    fn any_other_code_keeps_its_raw_value() {
+    fn the_two_codes_are_distinct_in_the_message_they_produce() {
+        let unsupported = Error::from_return_code("hv_vm_create", HV_UNSUPPORTED);
+        let denied = Error::from_return_code("hv_vm_create", HV_DENIED);
+        assert_ne!(unsupported, denied);
+        assert!(unsupported.to_string().contains("not supported"));
+        assert!(denied.to_string().contains("denied"));
+        assert!(denied.to_string().contains("0xfae94007"));
+    }
+
+    #[test]
+    fn any_other_code_keeps_its_raw_value_and_the_call_name() {
         let error = Error::from_return_code("hv_vcpu_run", 0xfae9_4002);
         assert_eq!(
             error,
@@ -370,10 +975,120 @@ mod tests {
             }
         );
         assert!(error.to_string().contains("0xfae94002"));
+        assert!(error.to_string().contains("hv_vcpu_run"));
+        assert_eq!(error.call(), "hv_vcpu_run");
+    }
+
+    #[test]
+    fn success_is_not_an_error() {
+        assert_eq!(check("hv_vm_create", HV_SUCCESS), Ok(()));
+        assert!(check("hv_vm_create", HV_DENIED).is_err());
+    }
+
+    #[test]
+    fn the_exit_reason_values_are_the_enumerations_order() {
+        for reason in [
+            ExitReason::Canceled,
+            ExitReason::Exception,
+            ExitReason::VtimerActivated,
+            ExitReason::Unknown,
+        ] {
+            assert_eq!(ExitReason::from_raw(reason.to_raw()), reason);
+        }
+        assert_eq!(ExitReason::from_raw(9), ExitReason::Unknown);
+    }
+
+    #[test]
+    #[cfg(not(hvf_backend = "stub"))]
+    fn a_raw_exit_record_reaches_the_safe_record_field_for_field() {
+        let raw = RawVcpuExit {
+            reason: ExitReason::Exception.to_raw(),
+            exception: RawException {
+                syndrome: 0x9600_0046,
+                virtual_address: 0x0900_0000,
+                physical_address: 0x0400_0000,
+            },
+        };
+        let exit = raw.into_exit();
+        assert_eq!(exit.reason, ExitReason::Exception);
+        assert_eq!(exit.exception.syndrome, 0x9600_0046);
+        assert_eq!(exit.exception.virtual_address, 0x0900_0000);
+        assert_eq!(exit.exception.physical_address, 0x0400_0000);
+    }
+
+    #[test]
+    fn the_register_numbers_are_the_ones_hv_vcpu_types_h_declares() {
+        assert_eq!(Register::X(0).to_raw(), 0);
+        assert_eq!(Register::X(30).to_raw(), 30);
+        assert_eq!(Register::Pc.to_raw(), 31);
+        assert_eq!(Register::Pstate.to_raw(), 34);
+        assert_eq!(SystemRegister::CntvCtlEl0.to_raw(), 0xdf19);
+        assert_eq!(SystemRegister::CntvCvalEl0.to_raw(), 0xdf1a);
+        assert_eq!(InterruptType::Irq.to_raw(), 0);
+        assert_eq!(InterruptType::Fiq.to_raw(), 1);
     }
 
     #[test]
     fn this_build_names_its_backend() {
         assert!(["hypervisor", "ios-library", "stub"].contains(&BACKEND.name()));
+    }
+
+    /// The stub is what a host without the frameworks builds, so every call
+    /// it carries answers [`Error::Unsupported`] and names itself.
+    #[cfg(hvf_backend = "stub")]
+    #[test]
+    fn the_stub_names_every_call_it_does_not_carry() {
+        assert!(matches!(
+            Vm::create(),
+            Err(Error::Unsupported {
+                call: "hv_vm_create"
+            })
+        ));
+        assert!(matches!(
+            Vm::max_vcpu_count(),
+            Err(Error::Unsupported {
+                call: "hv_vm_get_max_vcpu_count"
+            })
+        ));
+        assert!(matches!(
+            GicConfig::create(),
+            Err(Error::Unsupported {
+                call: "hv_gic_config_create"
+            })
+        ));
+        assert!(matches!(
+            Gic::create(GicConfig { _empty: () }),
+            Err(Error::Unsupported {
+                call: "hv_gic_create"
+            })
+        ));
+        assert!(matches!(
+            Gic.set_spi(4, true),
+            Err(Error::Unsupported {
+                call: "hv_gic_set_spi"
+            })
+        ));
+    }
+
+    /// On a host whose images do not carry `hv_gic_*`, resolution answers
+    /// null and the cache keeps that answer, which is what makes E4 compile
+    /// the same way on a Linux build host.
+    #[cfg(not(hvf_backend = "stub"))]
+    #[test]
+    fn a_host_without_the_gic_calls_answers_unsupported_from_the_cache() {
+        let first = GicCalls::get();
+        let second = GicCalls::get();
+        match (first, second) {
+            (Err(Error::Unsupported { call }), Err(Error::Unsupported { call: again })) => {
+                assert_eq!(call, "hv_gic_create");
+                assert_eq!(call, again);
+            }
+            (Ok(resolved), Ok(again)) => {
+                // A host that does carry the calls answers from one cached
+                // resolution both times.
+                assert!(std::ptr::eq(resolved, again));
+            }
+            _ => panic!("the two resolutions of one cache disagreed"),
+        }
     }
 }
