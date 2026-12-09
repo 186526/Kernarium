@@ -1483,6 +1483,12 @@ void VhostUserServer::notifyQueue(std::uint32_t index)
     if (index >= queues_.size())
         throw std::runtime_error("invalid virtqueue notification index");
     auto& queue = queues_[index];
+    /* The used entry this call publishes must be visible before the decision
+     * below samples what the driver published; paired with the barrier the
+     * driver executes when it enables interrupts. vhost_notify() takes this
+     * full barrier as its first statement, and suppressKicks() fences the
+     * same handshake from the other side. */
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     auto* available = translate(
         queue.availableAddress, availableRingExtent(queue), true);
     if (available == nullptr ||
@@ -1502,16 +1508,6 @@ void VhostUserServer::notifyQueue(std::uint32_t index)
         signalQueue(index);
         return;
     }
-    /* vring_need_event() below is a decision on state the front end and this
-     * server publish to each other: the used index completes (release) and
-     * this path reads `used_event`. A release store is not ordered against a
-     * later load on arm64, so without this fence the two stores can cross and
-     * a notification owed to a driver that just published is lost. The fence
-     * sits at the branch head because every caller of notifyQueue reaches the
-     * decision here, and vhost_notify, QEMU's vring_notify() and kvmtool's
-     * virtio_queue__should_signal() take the same full barrier; suppressKicks
-     * fences this handshake from the other side. */
-    std::atomic_thread_fence(std::memory_order_seq_cst);
     /* VIRTIO_F_EVENT_IDX sharpens the flag word above with `used_event`, one
      * u16 past the available ring's entries: the notification is the used
      * index this call publishes, and it goes out only when vring_need_event()
@@ -2928,7 +2924,8 @@ void VhostUserServer::handleMessage(
         /* A resumed front end restores the used ring with the index the last
          * connection published. VIRTIO_F_EVENT_IDX compares against that
          * index, and vhost-user's VringState carries only the available one,
-         * so the baseline is taken from the ring the address names. */
+         * so the baseline is taken from the ring the address names. The
+         * previous value stands when that ring is not mapped yet. */
         if (eventIndexNegotiated()) {
             auto* used = translate(
                 queue.usedAddress, usedRingExtent(queue), true);
