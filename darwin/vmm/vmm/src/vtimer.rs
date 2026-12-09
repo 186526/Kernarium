@@ -107,9 +107,10 @@ pub enum Park {
 /// How a wait ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Wake {
-    /// The wait ended for a reason other than the guest's deadline arriving:
-    /// a notification or a stop request was recorded, or the deadline was
-    /// moved or masked before the bound that was computed for it elapsed.
+    /// The wait ended for a reason other than the guest's deadline arriving: a
+    /// notification or a stop request was recorded, or the deadline was moved,
+    /// disabled or masked while the wait was in progress, or the timeout
+    /// truncated to a whole nanosecond ended up to one nanosecond before it.
     Woken,
     /// The guest's timer reached its deadline.
     Expired,
@@ -261,10 +262,12 @@ impl VirtualTimer {
     ///
     /// `wake_requested` answers whether either of the first two is recorded;
     /// it runs under the condition's mutex, so it must not call [`wake`] or
-    /// [`wake_all`](Self::wake_all). The registers are read again whenever a
-    /// wait ends, so a deadline the guest moved or masked before the bound
-    /// elapsed answers [`Wake::Woken`] and only a deadline that has arrived is
-    /// reported as [`Wake::Expired`].
+    /// [`wake_all`](Self::wake_all). A notification or a stop ends the wait
+    /// without reading the registers and answers [`Wake::Woken`]. Only a wait
+    /// that ended because the bound computed from those registers elapsed reads
+    /// them again, so a deadline the guest moved, disabled or masked while it
+    /// waited also answers [`Wake::Woken`], and only a deadline that has
+    /// arrived is reported as [`Wake::Expired`].
     pub fn wait(
         &self,
         source: &dyn TimerSource,
@@ -316,9 +319,9 @@ impl VirtualTimer {
     /// Answers a park that ended by its timeout.
     ///
     /// The timeout was computed from the registers read before the wait, and
-    /// the guest may have moved or masked the timer since. The registers and
-    /// the counter are read again, so only a deadline that has actually
-    /// arrived is reported as an expiry.
+    /// the guest may have moved, disabled or masked the timer since. The
+    /// registers and the counter are read again, so only a deadline that has
+    /// actually arrived is reported as an expiry.
     fn expired_or_moved(&self, source: &dyn TimerSource, vtimer_offset: u64) -> Result<Wake> {
         let registers = source.timer_registers()?;
         let counter = Self::guest_counter(source.host_counter(), vtimer_offset);
