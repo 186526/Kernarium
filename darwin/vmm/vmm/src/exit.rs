@@ -822,6 +822,9 @@ mod tests {
     struct PacketState {
         pending: Vec<Vec<u8>>,
         written: Vec<Vec<u8>>,
+        /// The writes the provider accepts before it refuses with `EAGAIN`,
+        /// or `None` when it never refuses.
+        write_limit: Option<usize>,
     }
 
     impl TestPackets {
@@ -831,6 +834,13 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .pending
                 .push(frame);
+        }
+
+        fn refuse_after(&self, writes: usize) {
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .write_limit = Some(writes);
         }
 
         fn written(&self) -> Vec<Vec<u8>> {
@@ -866,11 +876,17 @@ mod tests {
         }
 
         fn write(&self, frame: &[u8]) -> crate::Result<()> {
-            self.state
+            let mut state = self
+                .state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .written
-                .push(frame.to_vec());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state
+                .write_limit
+                .is_some_and(|limit| state.written.len() >= limit)
+            {
+                return Err(crate::Error::Io(std::io::Error::from_raw_os_error(11)));
+            }
+            state.written.push(frame.to_vec());
             Ok(())
         }
     }
@@ -1618,6 +1634,94 @@ mod tests {
         assert_eq!(action, ExitAction::Resume);
         assert_eq!(provider.written(), [vec![0x33_u8; 60]]);
         assert_eq!(devices.pump_completions(), [1]);
+    }
+
+    #[test]
+    fn a_transmit_refusal_through_the_handler_keeps_the_run_alive_and_publishes_completed_entries()
+    {
+        // A congested provider answers `-EAGAIN` to the second frame. The
+        // refusal must stop the batch and leave the guest resumable: the first
+        // frame is published, its line is raised, and the refused chain stays
+        // at the head of the next readiness instead of ending the run.
+        let provider = TestPackets::default();
+        provider.refuse_after(1);
+        let (mut devices, memory) = net_devices(&provider);
+        let layout = block::QueueLayout {
+            descriptor: 0x1_0000,
+            driver: 0x2_0000,
+            device: 0x3_0000,
+            size: 8,
+        };
+        for (head, address) in [(0_u16, 0x10_0000_u64), (1, 0x10_1000)] {
+            let mut frame = vec![0_u8; net::FrameHeader::SIZE];
+            frame.extend([0x33_u8; 60]);
+            vm_memory::Bytes::write(&memory, &frame, GuestAddress(address)).expect("the frame");
+            let descriptor = block::Descriptor {
+                address,
+                length: frame.len() as u32,
+                flags: 0,
+                next: 0,
+            };
+            vm_memory::Bytes::write(
+                &memory,
+                &descriptor.encode(),
+                GuestAddress(layout.descriptor + u64::from(head) * block::Descriptor::SIZE as u64),
+            )
+            .expect("the descriptor");
+        }
+        vm_memory::Bytes::write(
+            &memory,
+            &2_u16.to_le_bytes(),
+            GuestAddress(layout.driver + 2),
+        )
+        .expect("the available index");
+        for head in 0_u16..2 {
+            vm_memory::Bytes::write(
+                &memory,
+                &head.to_le_bytes(),
+                GuestAddress(layout.driver + 4 + u64::from(head) * 2),
+            )
+            .expect("the available ring");
+        }
+        start_net_driver(&mut devices, net::TX_QUEUE, &layout);
+
+        let syndrome = DABORT_ISS_ISV | (0b010 << 22) | (1 << 6) | (2 << 16);
+        let exit = data_abort(syndrome, NET_WINDOW + 0x050);
+        let mut context = Recorder::new(exit)
+            .with_register(Register::Pc, 0x4000_0200)
+            .with_register(Register::X(2), u64::from(net::TX_QUEUE));
+        let mut psci = Psci::new(1);
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(1)
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("a refused frame does not fault the access");
+
+        assert_eq!(action, ExitAction::Resume, "the run continues");
+        assert_eq!(context.value(Register::Pc), Some(0x4000_0204));
+        assert_eq!(
+            provider.written(),
+            [vec![0x33_u8; 60]],
+            "only the accepted frame reached the network"
+        );
+        let mut used = [0_u8; 2];
+        vm_memory::Bytes::read(&memory, &mut used, GuestAddress(layout.device + 2))
+            .expect("the used index");
+        assert_eq!(
+            u16::from_le_bytes(used),
+            1,
+            "the accepted frame's entry is published"
+        );
+        assert_eq!(devices.pump_completions(), [1]);
+        assert_eq!(
+            devices
+                .transport(1)
+                .expect("the net transport")
+                .interrupt_status(),
+            INTERRUPT_USED_RING,
+            "the guest learns the accepted frame returned"
+        );
     }
 
     #[test]

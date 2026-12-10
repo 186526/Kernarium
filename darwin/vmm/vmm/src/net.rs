@@ -274,12 +274,12 @@ impl<P: Packets> NetDevice<P> {
     /// Reads frames until the provider answers none, publishes their used-ring
     /// entries once, and raises one interrupt for the whole batch.
     ///
-    /// A frame the provider refuses ends the drain with the error reported
-    /// rather than retried, because the next read would answer the same frame.
-    /// The frames read before it are published first, so the guest learns its
-    /// buffers returned; only the batch's interrupt is left to its caller. A
-    /// fault in the used ring is reported instead, because it is the more
-    /// urgent of the two.
+    /// A frame the provider refuses ends the drain without an error: the
+    /// frames read before the refusal are published first, so the guest learns
+    /// their buffers returned, and the next readiness asks the provider again.
+    /// A frame a congested provider drops is what TCP's own retransmission
+    /// recovers, so it must not end the run. A fault in the used ring is
+    /// reported instead, because it is the more urgent of the two.
     pub fn drain(
         &self,
         memory: &GuestMemoryMmap<()>,
@@ -296,9 +296,9 @@ impl<P: Packets> NetDevice<P> {
         Ok(drained)
     }
 
-    /// Reads frames into `drained` until the provider answers none, reporting
-    /// the first refusal. The entries collected before it stay in `drained`, so
-    /// the caller can complete the frames that did return.
+    /// Reads frames into `drained` until the provider answers none or refuses
+    /// one, which is logged and stops the drain. The entries collected before
+    /// the refusal stay in `drained`, so the caller completes those frames.
     fn receive_frames(
         &self,
         drained: &mut Drain,
@@ -306,7 +306,13 @@ impl<P: Packets> NetDevice<P> {
     ) -> Result<()> {
         let mut buffer = [0_u8; net_sys::FRAME_SIZE];
         loop {
-            let length = self.provider.read(&mut buffer)?;
+            let length = match self.provider.read(&mut buffer) {
+                Ok(length) => length,
+                Err(error) => {
+                    refused(&error);
+                    return Ok(());
+                }
+            };
             if length == 0 {
                 return Ok(());
             }
@@ -328,9 +334,10 @@ impl<P: Packets> NetDevice<P> {
     /// expects. A frame shorter than that header is rejected before anything
     /// reaches the provider.
     ///
-    /// A frame the provider refuses ends the batch with the error reported,
-    /// after the frames written before it are published: the network already
-    /// accepted them, so the guest must learn their buffers returned. A fault
+    /// A frame the provider refuses ends the batch without an error, after the
+    /// frames written before it are published: the network already accepted
+    /// them, so the guest must learn their buffers returned. The refused chain
+    /// stays at the head of the next readiness, which writes it again. A fault
     /// in the used ring is reported instead, because it is the more urgent of
     /// the two.
     pub fn transmit_batch(
@@ -349,9 +356,9 @@ impl<P: Packets> NetDevice<P> {
         Ok(batch)
     }
 
-    /// Writes `frames` into `batch` until one is refused, reporting that
-    /// refusal. The entries collected before it stay in `batch`, so the caller
-    /// can complete the frames the provider did accept.
+    /// Writes `frames` into `batch` until one is refused, which is logged and
+    /// stops the batch. The entries collected before it stay in `batch`, so the
+    /// caller completes the frames the provider did accept.
     fn send_frames(
         &self,
         batch: &mut Transmit,
@@ -364,7 +371,10 @@ impl<P: Packets> NetDevice<P> {
                 ))
             })?;
             let payload = &frame[FrameHeader::SIZE..];
-            self.provider.write(payload)?;
+            if let Err(error) = self.provider.write(payload) {
+                refused(&error);
+                return Ok(());
+            }
             batch.used.push(Used {
                 head,
                 written: u32::try_from(payload_length).unwrap_or(u32::MAX),
@@ -381,10 +391,11 @@ impl<P: Packets> NetDevice<P> {
     /// chain to the guest. A provider that answers no frame leaves the posted
     /// chain untouched, so the next readiness serves it.
     ///
-    /// A chain the device cannot write into ends the batch with the fault
-    /// reported; the frames served before it are published first. `cursor`
-    /// advances by the entries actually published, so a refused readiness can
-    /// be retried.
+    /// A provider that refuses a frame ends the drain without an error, and the
+    /// chain stays posted for the next readiness, which reads it then. A chain
+    /// the device cannot write into ends the batch with the fault reported; the
+    /// frames served before it are published first. `cursor` advances by the
+    /// entries actually published, so a refused readiness can be retried.
     pub fn drain_queue(
         &self,
         memory: &GuestMemoryMmap<()>,
@@ -410,9 +421,9 @@ impl<P: Packets> NetDevice<P> {
         Ok(drained)
     }
 
-    /// Reads frames into `drained` while the driver has a chain posted,
-    /// reporting the first refusal. The entries collected before it stay in
-    /// `drained`.
+    /// Reads frames into `drained` while the driver has a chain posted, until
+    /// the provider answers none or refuses one, which is logged and stops the
+    /// drain. The entries collected before the refusal stay in `drained`.
     fn receive_into_guest(
         &self,
         memory: &GuestMemoryMmap<()>,
@@ -439,9 +450,16 @@ impl<P: Packets> NetDevice<P> {
             let room = capacity
                 .checked_sub(FrameHeader::SIZE)
                 .ok_or_else(|| guest("a receive buffer is shorter than the frame header"))?;
-            let length = self
+            let length = match self
                 .provider
-                .read(&mut buffer[..room.min(net_sys::FRAME_SIZE)])?;
+                .read(&mut buffer[..room.min(net_sys::FRAME_SIZE)])
+            {
+                Ok(length) => length,
+                Err(error) => {
+                    refused(&error);
+                    return Ok(());
+                }
+            };
             if length == 0 {
                 return Ok(());
             }
@@ -462,7 +480,7 @@ impl<P: Packets> NetDevice<P> {
     /// Each chain's buffers carry a whole frame, header included. The batch is
     /// written through [`NetDevice::transmit_batch`], which publishes one
     /// used-ring entry per accepted frame. `cursor` advances by the entries the
-    /// batch published, even when the batch reports a refusal, so the refused
+    /// batch published, even when the provider refused a frame, so the refused
     /// chain stays at the head of the next readiness.
     pub fn transmit_queue(
         &self,
@@ -502,6 +520,12 @@ pub fn frame_payload_length(length: usize) -> Option<usize> {
 
 fn guest(what: &str) -> crate::Error {
     crate::Error::InvalidConfiguration(what.to_string())
+}
+
+/// Records a frame the provider refused, which stops the batch that met it
+/// without ending the run.
+fn refused(error: &crate::Error) {
+    log::warn!("virtio-net: the provider refused a frame: {error}");
 }
 
 /// Writes a frame's header and bytes across the chain's buffers, in order.
@@ -946,11 +970,11 @@ mod tests {
         }
 
         let mut cursor = 0_u16;
-        let error = device
+        let batch = device
             .transmit_queue(&memory, layout, &mut cursor)
-            .expect_err("the second frame is refused");
+            .expect("a refused frame does not fail the queue");
 
-        assert_eq!(error.to_string(), RefusingProvider::busy().to_string());
+        assert_eq!(batch.frames, 1, "only the accepted frame is published");
         assert_eq!(
             cursor, 1,
             "the cursor advances by the entries the batch published"
@@ -1179,7 +1203,7 @@ mod tests {
             .expect("guest memory");
 
         let mut received = 0_usize;
-        let error = device
+        let drained = device
             .drain(&memory, test_layout(), |frame| {
                 received += 1;
                 Ok(Served {
@@ -1188,12 +1212,12 @@ mod tests {
                     status: STATUS_OK,
                 })
             })
-            .expect_err("the second read is refused");
+            .expect("a refused frame does not fail the drain");
         assert_eq!(
-            error.to_string(),
-            RefusingProvider::busy().to_string(),
-            "the provider's refusal is the error reported"
+            drained.frames, 1,
+            "the drain stops at the frame the provider refused"
         );
+        assert_eq!(drained.interrupts, 1, "the served frame costs one line");
         assert_eq!(received, 1, "the first frame reached the receive closure");
         assert_eq!(
             used_entries(&memory, test_layout()),
@@ -1214,13 +1238,12 @@ mod tests {
         let mut refused = vec![0_u8; FrameHeader::SIZE];
         refused.extend([2_u8; 60]);
 
-        let error = device
+        let batch = device
             .transmit_batch(&memory, test_layout(), vec![(0, accepted), (1, refused)])
-            .expect_err("the second write is refused");
+            .expect("a refused frame does not fail the batch");
         assert_eq!(
-            error.to_string(),
-            RefusingProvider::busy().to_string(),
-            "the provider's refusal is the error reported"
+            batch.frames, 1,
+            "the batch stops at the frame the provider refused"
         );
         assert_eq!(
             *provider.frames.lock().expect("the frames"),
@@ -1235,7 +1258,30 @@ mod tests {
     }
 
     #[test]
-    fn a_drain_on_a_stub_provider_names_the_entry_point_it_reached() {
+    fn a_refused_frame_stops_a_drain_without_failing_it() {
+        // A provider whose queue stays full answers `-EAGAIN` on the first
+        // read. The drain has served nothing, so it answers an empty batch the
+        // caller completes without ending the run.
+        let provider = RefusingProvider::new(0);
+        provider
+            .pending
+            .lock()
+            .expect("the pending frames")
+            .push(vec![6_u8; 64]);
+        let device = refusing_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+
+        let drained = device
+            .drain(&memory, test_layout(), |_| Ok(Served::default()))
+            .expect("the refusal is a per-frame outcome, not a failure");
+
+        assert_eq!(drained, Drain::default());
+        assert_eq!(used_entries(&memory, test_layout()), []);
+    }
+
+    #[test]
+    fn a_drain_on_a_stub_provider_leaves_the_queue_to_the_next_readiness() {
         let device = NetDevice::with_config(
             Provider,
             Config {
@@ -1245,9 +1291,9 @@ mod tests {
         );
         let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
             .expect("guest memory");
-        let error = device
+        let drained = device
             .drain(&memory, test_layout(), |_| Ok(Served::default()))
-            .expect_err("a stub provider has no network");
-        assert!(error.to_string().contains("darwin_uml_net_read"));
+            .expect("the stub provider's refusal is logged, not reported");
+        assert_eq!(drained, Drain::default());
     }
 }

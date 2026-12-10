@@ -52,6 +52,15 @@ const BLOCK_QUEUE_SIZE: u32 = block::QUEUE_SIZE;
 /// the run still needs it.
 const COMPLETION_PUMP_WAIT: Duration = Duration::from_millis(250);
 
+/// How long the network receiver rests after a readiness it could not turn into
+/// frames.
+///
+/// The provider's descriptor is level-triggered: one byte per queued frame
+/// keeps it readable, and a device the driver has not started or has posted no
+/// buffer to would stay readable without a frame. The rest keeps that state
+/// from spinning the thread, at a cost of at most this delay on the next frame.
+const NET_IDLE_BACKOFF: Duration = Duration::from_millis(10);
+
 /// The block device the machine builds from `block_images`, and the window it
 /// occupies.
 struct BlockPlan {
@@ -473,17 +482,26 @@ impl Machine {
                 .devices
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .net_irqs();
+                .net_irqs()?;
             if descriptors.is_empty() {
                 None
             } else {
-                let shared = Arc::clone(&shared);
+                let receiver_shared = Arc::clone(&shared);
                 let count = self.config.vcpu_count as usize;
-                Some(
-                    std::thread::Builder::new()
-                        .name("virtio-net-rx".to_owned())
-                        .spawn(move || receive_events(&shared, descriptors, count))?,
-                )
+                match std::thread::Builder::new()
+                    .name("virtio-net-rx".to_owned())
+                    .spawn(move || receive_events(&receiver_shared, descriptors, count))
+                {
+                    Ok(receiver) => Some(receiver),
+                    Err(error) => {
+                        // The pump already runs and would wait out its timeout
+                        // between checks forever; a stop request ends it at its
+                        // next check, and the join below waits for that.
+                        shared.stopping.request();
+                        let _ = pump.join();
+                        return Err(Error::Io(error));
+                    }
+                }
             }
         };
         let mut carriers = Vec::with_capacity(self.config.vcpu_count as usize);
@@ -892,9 +910,11 @@ fn completion_pump(shared: &Shared, wakes: &mpsc::Receiver<()>, carriers: usize)
 /// of every device a readiness belongs to.
 ///
 /// The wait carries the pump's timeout so a stop request is seen even when the
-/// provider has no frame. A host that cannot build the queue or watch a
-/// descriptor leaves the thread at once; its devices then serve only the
-/// notifications the guest posts.
+/// provider has no frame. A readiness that delivers no frame rests for
+/// [`NET_IDLE_BACKOFF`], because the level-triggered descriptor stays readable
+/// until the frame that queued it is read. A host that cannot build the queue
+/// or watch a descriptor leaves the thread at once; its devices then serve only
+/// the notifications the guest posts.
 fn receive_events(shared: &Shared, descriptors: Vec<i32>, carriers: usize) {
     let queue = match hvf_sys::event::EventQueue::new() {
         Ok(queue) => queue,
@@ -932,11 +952,24 @@ fn receive_events(shared: &Shared, descriptors: Vec<i32>, carriers: usize) {
                 .unwrap_or_else(PoisonError::into_inner);
             devices.receive()
         };
-        if received.is_err() {
-            end_with(shared, RunEnd::Failed);
-            return;
+        match received {
+            Ok(served) => {
+                if let Some(backoff) = receive_backoff(served) {
+                    std::thread::sleep(backoff);
+                }
+            }
+            Err(_) => {
+                end_with(shared, RunEnd::Failed);
+                return;
+            }
         }
     }
+}
+
+/// The rest the receiver takes after a readiness that delivered `served`
+/// frames: one backoff when it delivered none, none when it made progress.
+fn receive_backoff(served: usize) -> Option<Duration> {
+    (served == 0).then_some(NET_IDLE_BACKOFF)
 }
 
 /// One carrier thread's run loop.
@@ -2099,6 +2132,54 @@ mod tests {
                 .expect("an empty configuration is valid")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_machine_with_no_block_image_wires_the_network_device_alone() {
+        // The network device alone takes the first window and the first line:
+        // neither the block plan's window nor its line may appear, and the
+        // configuration space must answer from the installed device.
+        let plan = NetPlan {
+            device: NetDevice::with_config(
+                TestPackets::default(),
+                crate::net::Config {
+                    mac: net_sys::MacAddress::new([0x02, 0, 0, 0, 0, 3]),
+                    status: crate::net::STATUS_LINK_UP,
+                },
+            )
+            .erase(),
+            window: DEVICE_WINDOW_BASE,
+            index: 0,
+        };
+        let ram = GuestRam::allocate(16 << 20).expect("guest RAM is allocated");
+        let devices = Machine::wire_devices(None, Some(plan), &ram).expect("the devices are wired");
+
+        assert_eq!(devices.windows(), [DEVICE_WINDOW_BASE]);
+        assert_eq!(
+            devices.table().interrupt("net"),
+            Some(device_line(0).0),
+            "the tree names the line the run loop raises"
+        );
+        assert_eq!(device_line(0).0, 32, "the first device sits on FIRST_SPI");
+        let config = crate::net::Config {
+            mac: net_sys::MacAddress::new([0x02, 0, 0, 0, 0, 3]),
+            status: crate::net::STATUS_LINK_UP,
+        };
+        assert_eq!(
+            devices
+                .load(DEVICE_WINDOW_BASE + crate::virtio_mmio::CONFIG_OFFSET, 8)
+                .expect("the net window answers its configuration space")
+                .completion,
+            crate::virtio_mmio::Completion::Value(u64::from_le_bytes(config.encode())),
+            "the installed device answers its own configuration space"
+        );
+    }
+
+    #[test]
+    fn a_receiver_rests_only_after_a_readiness_that_delivered_no_frame() {
+        assert_eq!(receive_backoff(0), Some(NET_IDLE_BACKOFF));
+        assert_eq!(receive_backoff(1), None);
+        assert_eq!(receive_backoff(3), None);
     }
 
     #[test]

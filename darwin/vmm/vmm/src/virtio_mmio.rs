@@ -784,23 +784,38 @@ impl Devices {
 
     /// The descriptors that become readable when a network device behind a
     /// window has frames for the guest, which is what the run loop watches.
-    pub fn net_irqs(&self) -> Vec<i32> {
+    ///
+    /// A provider that cannot name its descriptor is reported as the device's
+    /// failure, because a run that cannot watch the device must not start.
+    pub fn net_irqs(&self) -> crate::Result<Vec<i32>> {
         self.nets
             .iter()
             .flatten()
-            .filter_map(|front| front.device.irq_fd().ok())
+            .map(|front| {
+                front
+                    .device
+                    .irq_fd()
+                    .map_err(|source| crate::Error::Device {
+                        device: "net".to_owned(),
+                        source: Box::new(source),
+                    })
+            })
             .collect()
     }
 
     /// Serves every network device a readiness of one of its interrupt
-    /// descriptors.
+    /// descriptors and answers how many frames it delivered.
     ///
     /// A device whose receive queue serves frames marks itself pending and
     /// wakes the completion pump, which is what raises its line once the
-    /// entries exist. A serve that faults answers the device's error.
-    pub fn receive(&mut self) -> Result<(), AccessError> {
+    /// entries exist. The watched descriptor is level-triggered, so a readiness
+    /// that delivers no frame, because the driver has not started the device or
+    /// has posted no buffer, answers zero and its caller backs off instead of
+    /// spinning on it. A serve that faults answers the device's error.
+    pub fn receive(&mut self) -> Result<usize, AccessError> {
         let memory = self.memory.clone().ok_or(AccessError::MissingMemory)?;
         let mut served = 0_usize;
+        let mut frames = 0_usize;
         for (index, slot) in self.nets.iter_mut().enumerate() {
             let Some(front) = slot.as_mut() else {
                 continue;
@@ -819,6 +834,7 @@ impl Devices {
                 })?;
             if drained.frames > 0 {
                 front.pending = true;
+                frames += drained.frames;
                 served += 1;
             }
         }
@@ -827,7 +843,7 @@ impl Devices {
                 let _ = wake.send(());
             }
         }
-        Ok(())
+        Ok(frames)
     }
 
     /// Records the table the machine's own tree describes these devices with,
@@ -2373,7 +2389,7 @@ mod tests {
         provider.queue(vec![0xcd_u8; 32]);
         let (mut devices, memory) = net_devices(&provider);
         assert_eq!(
-            devices.net_irqs(),
+            devices.net_irqs().expect("the descriptor is named"),
             [7],
             "the provider descriptor is watched"
         );
@@ -2382,7 +2398,11 @@ mod tests {
         store(&mut devices, NET_WINDOW + 0x070, STATUS_DRIVER_OK);
         post_net_buffer(&memory, &layout, 0, 0x10_0000);
 
-        devices.receive().expect("the readiness is served");
+        assert_eq!(
+            devices.receive().expect("the readiness is served"),
+            1,
+            "one frame reaches the guest"
+        );
 
         assert_eq!(provider.reads(), 1);
         assert_eq!(used_entries(&memory, &layout), [(0, 44)]);
@@ -2398,7 +2418,11 @@ mod tests {
         store(&mut devices, NET_WINDOW + 0x070, STATUS_DRIVER_OK);
         post_net_buffer(&memory, &layout, 0, 0x10_0000);
 
-        devices.receive().expect("the readiness is served");
+        assert_eq!(
+            devices.receive().expect("the readiness is served"),
+            0,
+            "a provider with no frame delivers none"
+        );
 
         assert_eq!(
             provider.reads(),
@@ -2411,5 +2435,145 @@ mod tests {
             "the posted buffer stays posted for the frame that follows"
         );
         assert!(devices.pump_completions().is_empty(), "nothing to raise");
+    }
+
+    #[test]
+    fn a_readiness_before_the_driver_started_the_device_reads_no_frame() {
+        // The descriptor is level-triggered, so it stays readable while a frame
+        // waits. A device the driver has not started has no queue to serve, and
+        // the readiness must answer no progress rather than read the frame
+        // into no buffer.
+        let provider = TestPackets::new();
+        provider.queue(vec![0xef_u8; 32]);
+        let (mut devices, memory) = net_devices(&provider);
+        let layout = net_layout();
+        start_net_queue(&mut devices, net::RX_QUEUE, &layout);
+        post_net_buffer(&memory, &layout, 0, 0x10_0000);
+
+        assert_eq!(
+            devices.receive().expect("the readiness is served"),
+            0,
+            "an unstarted device delivers no frame"
+        );
+        assert_eq!(provider.reads(), 0, "the provider is not read yet");
+        assert_eq!(used_entries(&memory, &layout), []);
+    }
+
+    #[test]
+    fn a_readiness_with_no_posted_buffer_reads_no_frame() {
+        let provider = TestPackets::new();
+        provider.queue(vec![0xef_u8; 32]);
+        let (mut devices, _memory) = net_devices(&provider);
+        let layout = net_layout();
+        start_net_queue(&mut devices, net::RX_QUEUE, &layout);
+        store(&mut devices, NET_WINDOW + 0x070, STATUS_DRIVER_OK);
+
+        assert_eq!(
+            devices.receive().expect("the readiness is served"),
+            0,
+            "a device with no posted buffer delivers no frame"
+        );
+        assert_eq!(
+            provider.reads(),
+            0,
+            "the frame waits for the buffer that will carry it"
+        );
+    }
+
+    /// A provider whose descriptor cannot be named, which is what a host
+    /// without the device layer answers.
+    #[derive(Clone, Debug, Default)]
+    struct FailingIrqPackets;
+
+    impl Packets for FailingIrqPackets {
+        fn open(&self) -> crate::Result<(net_sys::MacAddress, u32)> {
+            Ok((net_sys::MacAddress::new(NET_MAC), 1500))
+        }
+
+        fn irq_fd(&self) -> crate::Result<i32> {
+            Err(crate::Error::Io(std::io::Error::from_raw_os_error(9)))
+        }
+
+        fn read(&self, _buffer: &mut [u8]) -> crate::Result<usize> {
+            Ok(0)
+        }
+
+        fn write(&self, _frame: &[u8]) -> crate::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_provider_that_cannot_name_its_descriptor_fails_the_irq_list() {
+        let provider = FailingIrqPackets;
+        let mut devices = devices();
+        devices.install_net(
+            1,
+            NetDevice::with_config(
+                provider,
+                net::Config {
+                    mac: net_sys::MacAddress::new(NET_MAC),
+                    status: net::STATUS_LINK_UP,
+                },
+            ),
+        );
+
+        let error = devices
+            .net_irqs()
+            .expect_err("the descriptor failure is reported");
+        match &error {
+            crate::Error::Device { device, source } => {
+                assert_eq!(device, "net", "the failure names the device");
+                assert!(
+                    matches!(**source, crate::Error::Io(_)),
+                    "the failure carries the provider's answer: {source}"
+                );
+            }
+            other => panic!("the failure is reported as the device's: {other}"),
+        }
+    }
+
+    #[test]
+    fn a_served_readiness_wakes_the_pump_after_the_used_entry_is_published() {
+        let provider = TestPackets::new();
+        provider.queue(vec![0xab_u8; 64]);
+        let (mut devices, memory) = net_devices(&provider);
+        let (wake, wakes) = mpsc::channel();
+        devices.install_completion_wake(wake);
+        let layout = net_layout();
+        start_net_queue(&mut devices, net::RX_QUEUE, &layout);
+        store(&mut devices, NET_WINDOW + 0x070, STATUS_DRIVER_OK);
+        post_net_buffer(&memory, &layout, 0, 0x10_0000);
+
+        assert_eq!(devices.receive().expect("the readiness is served"), 1);
+        assert_eq!(
+            used_entries(&memory, &layout),
+            [(0, 76)],
+            "the entry exists before the wake"
+        );
+        assert_eq!(wakes.try_recv(), Ok(()), "the pump is woken for the entry");
+    }
+
+    #[test]
+    fn a_served_receive_notify_wakes_the_pump_after_the_used_entry_is_published() {
+        let provider = TestPackets::new();
+        provider.queue(vec![0xab_u8; 64]);
+        let (mut devices, memory) = net_devices(&provider);
+        let (wake, wakes) = mpsc::channel();
+        devices.install_completion_wake(wake);
+        let layout = net_layout();
+        start_net_queue(&mut devices, net::RX_QUEUE, &layout);
+        store(&mut devices, NET_WINDOW + 0x070, STATUS_DRIVER_OK);
+        post_net_buffer(&memory, &layout, 0, 0x10_0000);
+
+        devices
+            .store(NET_WINDOW + 0x050, 4, net::RX_QUEUE)
+            .expect("the notify is served");
+        assert_eq!(
+            used_entries(&memory, &layout),
+            [(0, 76)],
+            "the entry exists before the wake"
+        );
+        assert_eq!(wakes.try_recv(), Ok(()), "the pump is woken for the entry");
     }
 }
