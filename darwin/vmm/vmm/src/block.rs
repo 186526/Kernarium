@@ -296,6 +296,10 @@ pub struct Used {
     pub written: u32,
 }
 
+/// What a queue's worker calls once it has published a readiness's used-ring
+/// entries.
+pub type CompletionHook = Arc<dyn Fn() + Send + Sync>;
+
 /// What the worker reported for one readiness.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Completion {
@@ -323,12 +327,17 @@ struct Backing {
 
 impl Backing {
     fn open(image: &Image) -> Result<Self> {
-        let file = if image.read_only {
-            File::open_read_only(&image.path)?
+        let opened = if image.read_only {
+            File::open_read_only(&image.path)
         } else {
-            File::open_read_write(&image.path)?
+            File::open_read_write(&image.path)
         };
-        let length = file.as_file().metadata()?.len();
+        let file = opened.map_err(|error| guest(&format!("{}: {error}", image.path.display())))?;
+        let length = file
+            .as_file()
+            .metadata()
+            .map_err(|error| guest(&format!("{}: {error}", image.path.display())))?
+            .len();
         Ok(Backing {
             calls: file.recorded_calls().to_vec(),
             file,
@@ -955,18 +964,32 @@ impl BlockDevice {
     }
 
     /// Starts the queue's worker, which takes the images over, and answers the
-    /// queue's handle. The worker serves the readinesses the vCPU thread posts
+    /// queue's handle. The worker serves the readinesses the vCPU thread posts,
+    /// calls `hook` once it has published each readiness's used-ring entries,
     /// and leaves the ring addresses fixed at `layout`.
     ///
     /// The second call answers the queue the first one started, so a driver
-    /// that notifies again reaches the worker it already woke.
-    pub fn start_queue(&mut self, layout: QueueLayout) -> Result<&BlockQueue> {
+    /// that notifies again reaches the worker it already woke; the hook the
+    /// second call names is not installed. A driver therefore gets one
+    /// interrupted queue per device: after `set_status(0)` clears the
+    /// transport, a renegotiation at other rings still reaches the worker at
+    /// the rings the first notification named.
+    pub fn start_queue(
+        &mut self,
+        layout: QueueLayout,
+        hook: Option<CompletionHook>,
+    ) -> Result<&BlockQueue> {
         if self.queue.is_none() {
             let backing = self
                 .backing
                 .take()
                 .ok_or_else(|| guest("the queue's worker already owns the images"))?;
-            self.queue = Some(BlockQueue::start(backing, self.serial.clone(), layout)?);
+            self.queue = Some(BlockQueue::start(
+                backing,
+                self.serial.clone(),
+                layout,
+                hook,
+            )?);
         }
         Ok(self.queue.as_ref().expect("a queue that is present"))
     }
@@ -989,12 +1012,17 @@ pub struct BlockQueue {
 }
 
 impl BlockQueue {
-    fn start(backing: BackingSet, serial: Vec<u8>, layout: QueueLayout) -> Result<Self> {
+    fn start(
+        backing: BackingSet,
+        serial: Vec<u8>,
+        layout: QueueLayout,
+        hook: Option<CompletionHook>,
+    ) -> Result<Self> {
         let (job_sender, job_receiver) = mpsc::channel::<GuestMemoryMmap<()>>();
-        // One completion in flight: a caller that posts a second readiness
-        // before reading the first blocks the worker on its report, never the
-        // queueing thread.
-        let (completion_sender, completion_receiver) = mpsc::sync_channel::<Completion>(1);
+        // The worker never waits on a report being read: the run loop drains
+        // the reports, and a report no one reads yet costs memory instead of
+        // stopping the queue.
+        let (completion_sender, completion_receiver) = mpsc::channel::<Completion>();
         let (thread_sender, thread_receiver) = mpsc::channel::<ThreadId>();
         let flushes = Arc::new(AtomicUsize::new(0));
         let worker_flushes = Arc::clone(&flushes);
@@ -1030,6 +1058,9 @@ impl BlockQueue {
                     if completion_sender.send(completion).is_err() {
                         break;
                     }
+                    if let Some(hook) = hook.as_ref() {
+                        hook();
+                    }
                 }
             })?;
         let thread = thread_receiver
@@ -1062,6 +1093,19 @@ impl BlockQueue {
             .map_err(|_| guest("the block worker is gone"))
     }
 
+    /// How many reports the worker has published since the last call, without
+    /// blocking.
+    ///
+    /// A report follows the used-ring entries it describes into guest memory,
+    /// so a caller that learns a report is waiting may raise the device's line.
+    pub fn drain_completions(&self) -> usize {
+        let mut drained = 0;
+        while self.completions.try_recv().is_ok() {
+            drained += 1;
+        }
+        drained
+    }
+
     /// Blocks until the worker has reported `count` completions, or `timeout`
     /// passes.
     pub fn wait_for(&self, count: usize, timeout: Duration) -> Result<Vec<Completion>> {
@@ -1083,10 +1127,9 @@ impl Drop for BlockQueue {
     fn drop(&mut self) {
         let (sender, _) = mpsc::channel();
         let _ = std::mem::replace(&mut self.jobs, sender);
-        // The completion channel is bounded, so a worker blocked on a report
-        // would never see its job channel close. Dropping this side first
-        // makes that send fail, which ends the worker.
-        let (_sender, completions) = mpsc::sync_channel(1);
+        // Dropping this side makes the worker's report fail, which ends the
+        // worker even when its job channel still looks open.
+        let (_sender, completions) = mpsc::channel();
         let _ = std::mem::replace(&mut self.completions, completions);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -1326,7 +1369,9 @@ mod tests {
 
     /// Starts the queue and drives one readiness through its worker.
     fn serve_once(device: &mut BlockDevice, memory: &GuestMemoryMmap<()>) -> Served {
-        device.start_queue(layout()).expect("the worker starts");
+        device
+            .start_queue(layout(), None)
+            .expect("the worker starts");
         let queue = device.queue().expect("the queue");
         queue.kick(memory.clone()).expect("the readiness is queued");
         queue
@@ -1339,7 +1384,9 @@ mod tests {
 
     /// Starts the queue and drives one readiness, answering every completion.
     fn serve_batch(device: &mut BlockDevice, memory: &GuestMemoryMmap<()>) -> Completion {
-        device.start_queue(layout()).expect("the worker starts");
+        device
+            .start_queue(layout(), None)
+            .expect("the worker starts");
         let queue = device.queue().expect("the queue");
         queue.kick(memory.clone()).expect("the readiness is queued");
         queue
@@ -1698,7 +1745,9 @@ mod tests {
         let path = directory.path().join("async.img");
         std::fs::write(&path, [0_u8; 4096]).expect("the image");
         let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
-        device.start_queue(layout()).expect("the worker starts");
+        device
+            .start_queue(layout(), None)
+            .expect("the worker starts");
         let queue = device.queue().expect("the queue");
         assert_ne!(queue.thread(), std::thread::current().id());
 
@@ -1839,7 +1888,9 @@ mod tests {
         let path = directory.path().join("hop.img");
         std::fs::write(&path, [0_u8; 4096]).expect("the image");
         let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
-        device.start_queue(layout()).expect("the worker starts");
+        device
+            .start_queue(layout(), None)
+            .expect("the worker starts");
         let queue = device.queue().expect("the queue");
 
         let memory = guest_memory();
@@ -1897,7 +1948,9 @@ mod tests {
         let path = directory.path().join("used-fault.img");
         std::fs::write(&path, [0_u8; 4096]).expect("the image");
         let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
-        device.start_queue(layout()).expect("the worker starts");
+        device
+            .start_queue(layout(), None)
+            .expect("the worker starts");
         let queue = device.queue().expect("the queue");
 
         // Guest memory that ends before the used ring, so publishing fails
@@ -2026,7 +2079,9 @@ mod tests {
         let path = directory.path().join("available-fault.img");
         std::fs::write(&path, [0_u8; 4096]).expect("the image");
         let mut device = BlockDevice::new(one_image(&path, false)).expect("the device opens");
-        device.start_queue(layout()).expect("the worker starts");
+        device
+            .start_queue(layout(), None)
+            .expect("the worker starts");
         let queue = device.queue().expect("the queue");
 
         // Guest memory that ends inside the available ring, so slot 0 is

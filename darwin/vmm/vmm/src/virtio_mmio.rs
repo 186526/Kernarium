@@ -16,14 +16,25 @@
 //! A device's configuration space is answered by the device behind the window:
 //! a block device's [`BlockDevice::config`] is the eight bytes `capacity`
 //! occupies, so a load of those bytes reads the encoding the device states. A
-//! queue notification is handed on the same way: the run loop
-//! starts the device's queue at the rings the transport negotiated and posts
-//! the guest's memory to it, which is the point the vCPU thread stops waiting
-//! for the device.
+//! queue notification is handed on the same way: the run loop starts the
+//! device's queue at the rings the transport negotiated and posts the guest's
+//! memory to it, which is the point the vCPU thread stops waiting for the
+//! device.
+//!
+//! The used-ring line is raised when the entry it advertises exists, not when
+//! the guest notifies: [`Devices::pump_completions`] drains the reports the
+//! device's worker published and answers the windows whose entries are now
+//! readable, and the run loop raises each of those lines. A report follows its
+//! entries into guest memory, so a guest that acknowledges one entry leaves the
+//! line low until the next report raises it again.
+
+use std::sync::Arc;
+use std::sync::mpsc;
 
 use vm_memory::GuestMemoryMmap;
 
-use crate::block::BlockDevice;
+use crate::block::{BlockDevice, CompletionHook};
+use crate::fdt::DeviceTable;
 
 /// `VIRTIO_MMIO_MAGIC_VALUE`: the four bytes `"virt"`.
 pub const MAGIC_VALUE: u32 = 0x7472_6976;
@@ -280,6 +291,14 @@ pub enum Completion {
     /// The store notified a queue, which the run loop hands to the device that
     /// owns it.
     Notified {
+        /// The queue's index, as `QueueNotify` named it.
+        queue: u32,
+    },
+    /// The store notified a queue whose device took it, which answers the
+    /// entries itself: the device's line is raised once the entries are
+    /// published, so the run loop resumes the guest and waits for
+    /// [`Devices::pump_completions`].
+    Handed {
         /// The queue's index, as `QueueNotify` named it.
         queue: u32,
     },
@@ -659,6 +678,11 @@ impl Transport {
     /// Returns the transport to the state a freshly reset device is in: no
     /// queue negotiated, no features accepted and no line raised. The
     /// configuration generation is the device's own and outlives a reset.
+    ///
+    /// A device behind the window keeps the rings its worker was started at,
+    /// so a driver that resets the transport and negotiates new rings is still
+    /// served from the first set. One boot negotiates once, so this bounds the
+    /// transport to a single driver initialization.
     fn reset(&mut self) {
         self.status = 0;
         self.interrupt_status = 0;
@@ -686,6 +710,8 @@ pub struct Devices {
     transports: Vec<Transport>,
     blocks: Vec<Option<BlockDevice>>,
     memory: Option<GuestMemoryMmap<()>>,
+    table: DeviceTable,
+    completion_wake: Option<mpsc::Sender<()>>,
 }
 
 impl Devices {
@@ -705,6 +731,8 @@ impl Devices {
             transports,
             blocks,
             memory: None,
+            table: DeviceTable::default(),
+            completion_wake: None,
         }
     }
 
@@ -716,9 +744,46 @@ impl Devices {
         }
     }
 
+    /// Records the table the machine's own tree describes these devices with,
+    /// so the run loop writes the tree that matches the windows it serves.
+    pub fn install_table(&mut self, table: DeviceTable) {
+        self.table = table;
+    }
+
+    /// The table this machine's tree describes its devices with.
+    pub fn table(&self) -> &DeviceTable {
+        &self.table
+    }
+
     /// Installs the guest memory the block devices read their rings through.
     pub fn attach_memory(&mut self, memory: GuestMemoryMmap<()>) {
         self.memory = Some(memory);
+    }
+
+    /// Installs the channel whose sends report that a block device published
+    /// used-ring entries, which is what wakes the run loop's completion pump.
+    pub fn install_completion_wake(&mut self, wake: mpsc::Sender<()>) {
+        self.completion_wake = Some(wake);
+    }
+
+    /// Drains the used-ring reports every block device has published and
+    /// answers the index of each window whose entries are now readable.
+    ///
+    /// A report follows the entries it describes into guest memory, so a
+    /// window whose count is non-zero has the line its guest must see raised.
+    pub fn pump_completions(&mut self) -> Vec<usize> {
+        let mut raised = Vec::new();
+        for (index, slot) in self.blocks.iter().enumerate() {
+            let drained = slot
+                .as_ref()
+                .and_then(BlockDevice::queue)
+                .map_or(0, |queue| queue.drain_completions());
+            if drained > 0 {
+                self.transports[index].raise(INTERRUPT_USED_RING);
+                raised.push(index);
+            }
+        }
+        raised
     }
 
     /// The base of each device's window, in the order [`Devices::new`] took
@@ -768,15 +833,16 @@ impl Devices {
             }
         }
         let completion = self.transports[access.device].store(access, value)?;
-        if let Completion::Notified { queue } = completion {
-            if self.block(access.device).is_some() {
+        let completion = match completion {
+            Completion::Notified { queue } if self.block(access.device).is_some() => {
                 self.notify_block(access.device, queue)?;
-                // The line the run loop raises for the notify must carry the
-                // reason the device gives for it, or the guest's ISR reads a
-                // bare line and cannot retire it.
-                self.transports[access.device].raise(INTERRUPT_USED_RING);
+                // The device owns the line from here: its worker raises no
+                // interrupt, and the run loop raises this window's line when
+                // [`Devices::pump_completions`] sees the entries published.
+                Completion::Handed { queue }
             }
-        }
+            completion => completion,
+        };
         Ok(Served {
             device: access.device,
             completion,
@@ -794,11 +860,9 @@ impl Devices {
     /// posted to it.
     ///
     /// The post returns here, before the worker's I/O or its `fsync` has run,
-    /// so the vCPU thread never waits for the device. The used ring entry the
-    /// worker publishes and the line the run loop raises for the notify are
-    /// therefore not ordered against each other; a guest that finds the line
-    /// high before its entry is there re-enters and finds the entry, which is
-    /// what a level-triggered line means.
+    /// so the vCPU thread never waits for the device. The worker's report
+    /// wakes the run loop's pump, which is what raises this window's line once
+    /// the used-ring entry the report describes is readable.
     fn notify_block(&mut self, index: usize, queue: u32) -> Result<(), AccessError> {
         let transport = &self.transports[index];
         let rings = transport
@@ -819,8 +883,13 @@ impl Devices {
             .get_mut(index)
             .and_then(Option::as_mut)
             .ok_or(AccessError::NoSuchDevice(index))?;
+        let hook: Option<CompletionHook> = self.completion_wake.clone().map(|wake| {
+            Arc::new(move || {
+                let _ = wake.send(());
+            }) as CompletionHook
+        });
         let started = block
-            .start_queue(layout)
+            .start_queue(layout, hook)
             .map_err(|source| AccessError::Block {
                 device: index,
                 source: Box::new(source),
@@ -1444,8 +1513,42 @@ mod tests {
             served,
             Served {
                 device: 0,
-                completion: Completion::Notified { queue: 0 },
+                completion: Completion::Handed { queue: 0 },
             }
+        );
+        assert_eq!(
+            devices
+                .transport(0)
+                .expect("the block transport")
+                .interrupt_status(),
+            0,
+            "the line waits for the entry it advertises"
+        );
+        // The worker publishes the entry after the store returned and reports
+        // it, which is when the pump raises the line. The test waits for the
+        // entry in guest memory and leaves the report for the pump.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut used = [0_u8; 2];
+        loop {
+            vm_memory::Bytes::read(
+                &memory,
+                &mut used,
+                vm_memory::GuestAddress(layout.device + 2),
+            )
+            .expect("the used index");
+            if u16::from_le_bytes(used) == 1 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker did not publish a used entry within ten seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(
+            devices.pump_completions(),
+            [0],
+            "the pump answers the window"
         );
         assert_eq!(
             devices
@@ -1455,22 +1558,314 @@ mod tests {
             INTERRUPT_USED_RING,
             "the line says why it is high"
         );
-        // The worker publishes the used entry after the store returned, so the
-        // test waits for it rather than reading it straight away.
-        let queue = devices
-            .block(0)
-            .and_then(BlockDevice::queue)
-            .expect("the queue started");
-        queue
-            .wait_for(1, std::time::Duration::from_secs(10))
-            .expect("the worker reports");
-        let mut used = [0_u8; 2];
-        vm_memory::Bytes::read(
+    }
+
+    #[test]
+    fn a_completion_wakes_the_run_loops_pump() {
+        // The pump blocks on this channel rather than polling, so a device that
+        // never sends is one whose line waits for the pump's next timeout. The
+        // send must follow the worker's report, not the notify: a send before
+        // the entry exists would wake the pump for nothing.
+        let (mut devices, memory, _directory) = block_devices(4 << 20);
+        let (wake, wakes) = mpsc::channel::<()>();
+        devices.install_completion_wake(wake);
+        let layout = block::QueueLayout {
+            descriptor: 0x1_0000,
+            driver: 0x2_0000,
+            device: 0x3_0000,
+            size: 8,
+        };
+        let header = block::RequestHeader {
+            request_type: block::RequestType::Flush,
+            sector: 0,
+        };
+        let chain = [
+            block::Descriptor {
+                address: 0x10_0000,
+                length: block::RequestHeader::SIZE as u32,
+                flags: block::DESCRIPTOR_NEXT,
+                next: 1,
+            },
+            block::Descriptor {
+                address: 0x11_0000,
+                length: 1,
+                flags: block::DESCRIPTOR_WRITE,
+                next: 0,
+            },
+        ];
+        vm_memory::Bytes::write(
             &memory,
-            &mut used,
-            vm_memory::GuestAddress(layout.device + 2),
+            &header.encode(),
+            vm_memory::GuestAddress(0x10_0000),
         )
-        .expect("the used index");
-        assert_eq!(u16::from_le_bytes(used), 1, "one entry is published");
+        .expect("the request header");
+        for (index, descriptor) in chain.iter().enumerate() {
+            vm_memory::Bytes::write(
+                &memory,
+                &descriptor.encode(),
+                vm_memory::GuestAddress(layout.descriptor + index as u64 * 16),
+            )
+            .expect("the descriptor");
+        }
+        for (offset, value) in [
+            (0x030, 0),
+            (0x038, 8),
+            (0x080, 0x1_0000),
+            (0x084, 0),
+            (0x090, 0x2_0000),
+            (0x094, 0),
+            (0x0a0, 0x3_0000),
+            (0x0a4, 0),
+            (0x044, 1),
+            (0x070, STATUS_DRIVER_OK),
+        ] {
+            devices
+                .store(BLOCK_WINDOW + offset, 4, value)
+                .expect("the driver startup store");
+        }
+        vm_memory::Bytes::write(
+            &memory,
+            &1_u16.to_le_bytes(),
+            vm_memory::GuestAddress(layout.driver + 2),
+        )
+        .expect("the available index");
+        vm_memory::Bytes::write(
+            &memory,
+            &0_u16.to_le_bytes(),
+            vm_memory::GuestAddress(layout.driver + 4),
+        )
+        .expect("the available ring");
+        devices
+            .store(BLOCK_WINDOW + 0x050, 4, 0)
+            .expect("the notify is served");
+        wakes
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the worker wakes the pump once its entry is published");
+    }
+
+    #[test]
+    fn a_worker_with_no_reader_keeps_serving_every_notification() {
+        // The queue's reports are drained by the run loop's pump and by no one
+        // else, so the worker must never wait for one to be read. Three
+        // notifications posted back to back, with no reader between them, all
+        // publish their used entries; a bounded report channel stops the worker
+        // on the second one and wedges the third request forever.
+        let (mut devices, memory, _directory) = block_devices(4 << 20);
+        let layout = block::QueueLayout {
+            descriptor: 0x1_0000,
+            driver: 0x2_0000,
+            device: 0x3_0000,
+            size: 8,
+        };
+        let header = block::RequestHeader {
+            request_type: block::RequestType::Flush,
+            sector: 0,
+        };
+        let chain = [
+            block::Descriptor {
+                address: 0x10_0000,
+                length: block::RequestHeader::SIZE as u32,
+                flags: block::DESCRIPTOR_NEXT,
+                next: 1,
+            },
+            block::Descriptor {
+                address: 0x11_0000,
+                length: 1,
+                flags: block::DESCRIPTOR_WRITE,
+                next: 0,
+            },
+        ];
+        vm_memory::Bytes::write(
+            &memory,
+            &header.encode(),
+            vm_memory::GuestAddress(0x10_0000),
+        )
+        .expect("the request header");
+        for (index, descriptor) in chain.iter().enumerate() {
+            vm_memory::Bytes::write(
+                &memory,
+                &descriptor.encode(),
+                vm_memory::GuestAddress(layout.descriptor + index as u64 * 16),
+            )
+            .expect("the descriptor");
+        }
+        for (offset, value) in [
+            (0x030, 0),
+            (0x038, 8),
+            (0x080, 0x1_0000),
+            (0x084, 0),
+            (0x090, 0x2_0000),
+            (0x094, 0),
+            (0x0a0, 0x3_0000),
+            (0x0a4, 0),
+            (0x044, 1),
+            (0x070, STATUS_DRIVER_OK),
+        ] {
+            devices
+                .store(BLOCK_WINDOW + offset, 4, value)
+                .expect("the driver startup store");
+        }
+        for available in 1_u16..=3 {
+            vm_memory::Bytes::write(
+                &memory,
+                &available.to_le_bytes(),
+                vm_memory::GuestAddress(layout.driver + 2),
+            )
+            .expect("the available index");
+            vm_memory::Bytes::write(
+                &memory,
+                &0_u16.to_le_bytes(),
+                vm_memory::GuestAddress(layout.driver + 4),
+            )
+            .expect("the available ring");
+            let served = devices
+                .store(BLOCK_WINDOW + 0x050, 4, 0)
+                .expect("the notify is served");
+            assert_eq!(served.completion, Completion::Handed { queue: 0 });
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut used = [0_u8; 2];
+        loop {
+            vm_memory::Bytes::read(
+                &memory,
+                &mut used,
+                vm_memory::GuestAddress(layout.device + 2),
+            )
+            .expect("the used index");
+            if u16::from_le_bytes(used) == 3 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker wedged before it served the third notification"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(devices.pump_completions(), [0]);
+    }
+
+    #[test]
+    fn a_completion_raises_the_used_ring_line_again_after_an_ack() {
+        // The guest acknowledges one entry, which lowers the line, and the
+        // next completion raises it again. A line raised at notify time would
+        // stay low here, because the entry the guest acknowledged was the only
+        // reason the line was high.
+        let (mut devices, memory, _directory) = block_devices(4 << 20);
+        let layout = block::QueueLayout {
+            descriptor: 0x1_0000,
+            driver: 0x2_0000,
+            device: 0x3_0000,
+            size: 8,
+        };
+        let header = block::RequestHeader {
+            request_type: block::RequestType::Flush,
+            sector: 0,
+        };
+        let chain = [
+            block::Descriptor {
+                address: 0x10_0000,
+                length: block::RequestHeader::SIZE as u32,
+                flags: block::DESCRIPTOR_NEXT,
+                next: 1,
+            },
+            block::Descriptor {
+                address: 0x11_0000,
+                length: 1,
+                flags: block::DESCRIPTOR_WRITE,
+                next: 0,
+            },
+        ];
+        vm_memory::Bytes::write(
+            &memory,
+            &header.encode(),
+            vm_memory::GuestAddress(0x10_0000),
+        )
+        .expect("the request header");
+        for (index, descriptor) in chain.iter().enumerate() {
+            vm_memory::Bytes::write(
+                &memory,
+                &descriptor.encode(),
+                vm_memory::GuestAddress(layout.descriptor + index as u64 * 16),
+            )
+            .expect("the descriptor");
+        }
+        for (offset, value) in [
+            (0x030, 0),
+            (0x038, 8),
+            (0x080, 0x1_0000),
+            (0x084, 0),
+            (0x090, 0x2_0000),
+            (0x094, 0),
+            (0x0a0, 0x3_0000),
+            (0x0a4, 0),
+            (0x044, 1),
+            (0x070, STATUS_DRIVER_OK),
+        ] {
+            devices
+                .store(BLOCK_WINDOW + offset, 4, value)
+                .expect("the driver startup store");
+        }
+        let notify = |devices: &mut Devices, available: u16, head: u16| {
+            vm_memory::Bytes::write(
+                &memory,
+                &available.to_le_bytes(),
+                vm_memory::GuestAddress(layout.driver + 2),
+            )
+            .expect("the available index");
+            vm_memory::Bytes::write(
+                &memory,
+                &head.to_le_bytes(),
+                vm_memory::GuestAddress(layout.driver + 4),
+            )
+            .expect("the available ring");
+            devices
+                .store(BLOCK_WINDOW + 0x050, 4, 0)
+                .expect("the notify is served");
+        };
+        let used_index = || {
+            let mut used = [0_u8; 2];
+            vm_memory::Bytes::read(
+                &memory,
+                &mut used,
+                vm_memory::GuestAddress(layout.device + 2),
+            )
+            .expect("the used index");
+            u16::from_le_bytes(used)
+        };
+        let wait_for_used = |count: u16| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while used_index() != count {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the worker did not publish {count} used entries within ten seconds"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+
+        notify(&mut devices, 1, 0);
+        wait_for_used(1);
+        assert_eq!(devices.pump_completions(), [0]);
+        assert_eq!(
+            store(&mut devices, BLOCK_WINDOW + 0x064, INTERRUPT_USED_RING),
+            Completion::Lowered,
+            "the acknowledge retires the one line the device raised"
+        );
+
+        notify(&mut devices, 2, 0);
+        assert_eq!(
+            value(&devices, BLOCK_WINDOW + 0x060),
+            0,
+            "a fresh notification raises nothing until its entry exists"
+        );
+        wait_for_used(2);
+        assert_eq!(devices.pump_completions(), [0]);
+        assert_eq!(used_index(), 2, "the second entry is published");
+        assert_eq!(
+            value(&devices, BLOCK_WINDOW + 0x060),
+            INTERRUPT_USED_RING,
+            "the second completion raises the line again"
+        );
     }
 }

@@ -149,7 +149,9 @@ fn vmm_block_async() {
         }),
         "the image is opened with the host cache bypassed"
     );
-    device.start_queue(layout()).expect("the worker starts");
+    device
+        .start_queue(layout(), None)
+        .expect("the worker starts");
     let queue = device.queue().expect("the queue");
     assert_ne!(
         queue.thread(),

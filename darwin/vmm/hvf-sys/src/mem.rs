@@ -297,12 +297,21 @@ impl fmt::Debug for GuestRam {
     }
 }
 
-// SAFETY: `GuestRam` owns an anonymous mapping that nothing else aliases once
-// `allocate` has released the temporary alias, and it holds no other address.
-// A thread that moves it writes the allocation only through `&mut self`, so
-// moving ownership across threads is the whole of what crosses: no thread
-// reads or writes the allocation concurrently with another. `Sync` is not
-// implemented, so a shared reference cannot cross a thread boundary.
+// SAFETY: `GuestRam` owns one anonymous mapping and holds no other address.
+// The value itself carries no mapping state a thread can observe: `munmap`
+// runs once, in `Drop`, on the thread that drops it.
+//
+// The mapping is also aliased elsewhere, on purpose. `guest_memory` answers a
+// `GuestMemoryMmap` that is `Send` and does not own the range it describes, so
+// a machine sends one view to the block device's worker thread while the vCPU
+// threads reach the same bytes through the hypervisor's mapping of the same
+// allocation. Every view is a set of raw, volatile accesses to memory the
+// guest itself shares, so the aliasing is the guest's own memory model rather
+// than two Rust references to one value: no view hands out a `&mut` to a byte
+// the guest owns, and the loader's writes through `GuestRam::as_mut_slice`
+// finish before a vCPU runs or a queue notify can reach the worker. `Sync`
+// stays unimplemented, so a shared reference to the `GuestRam` value does not
+// cross a thread boundary.
 unsafe impl Send for GuestRam {}
 
 impl Drop for GuestRam {

@@ -637,12 +637,14 @@ impl ExitHandler {
 
     /// Turns what a device answered a store into the action the loop takes.
     ///
-    /// A queue notification and the acknowledge that retires its line both
-    /// name the device, so the loop can raise or lower that device's SPI. Every
-    /// other completion is a plain record the guest resumes from.
+    /// A queue notification for a device with no queue behind it and the
+    /// acknowledge that retires a raised line both name the device, so the loop
+    /// can raise or lower that device's SPI. A notification a device took is
+    /// answered by the device's own line once its entries are published, and
+    /// every other completion is a plain record the guest resumes from.
     fn completion_action(served: Served) -> Result<ExitAction, ExitFault> {
         Ok(match served.completion {
-            Completion::Recorded => ExitAction::Resume,
+            Completion::Recorded | Completion::Handed { .. } => ExitAction::Resume,
             Completion::Notified { .. } => ExitAction::Notify {
                 device: served.device,
             },
@@ -1295,21 +1297,23 @@ mod tests {
             .handle(0, &exit, &mut context, &mut system)
             .expect("the notify is served");
 
-        assert_eq!(action, ExitAction::Notify { device: 0 });
+        assert_eq!(action, ExitAction::Resume);
         assert_eq!(context.value(Register::Pc), Some(0x4000_0204));
-        // The line the loop raises carries the reason the device gives for it,
-        // which is what the guest's ISR acknowledges.
+        // The device took the notification, so the line it advertises belongs
+        // to the device's worker and is raised when the entry exists; a line
+        // raised here would be acknowledged before its entry is readable.
         assert_eq!(
             system
                 .devices
                 .transport(0)
                 .expect("the block transport")
                 .interrupt_status(),
-            INTERRUPT_USED_RING
+            0
         );
         // The worker publishes the entry after the handler returned, so the
         // test waits for it, with a deadline, rather than reading it straight
-        // away.
+        // away. The completion itself is left for the pump to drain, because a
+        // report is what tells the pump the line is now due.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut used = [0_u8; 2];
         loop {
@@ -1324,6 +1328,16 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        // The pump the run loop drives answers the window whose entry is
+        // readable, and that answer is what raises the line.
+        assert_eq!(devices.pump_completions(), [0]);
+        assert_eq!(
+            devices
+                .transport(0)
+                .expect("the block transport")
+                .interrupt_status(),
+            INTERRUPT_USED_RING
+        );
     }
 
     #[test]

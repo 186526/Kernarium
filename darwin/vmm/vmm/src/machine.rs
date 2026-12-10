@@ -15,7 +15,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use hvf_sys::hv::{Gic as KernelGic, GicConfig};
@@ -46,6 +46,10 @@ pub const DEVICE_WINDOW_BASE: u64 = 0x0a00_0000;
 
 /// The largest queue the block device serves.
 const BLOCK_QUEUE_SIZE: u32 = block::QUEUE_SIZE;
+
+/// How long the completion pump waits for a report before it re-checks whether
+/// the run still needs it.
+const COMPLETION_PUMP_WAIT: Duration = Duration::from_millis(250);
 
 /// The block device the machine builds from `block_images`, and the window it
 /// occupies.
@@ -224,7 +228,6 @@ impl StopSignal {
 pub struct Machine {
     vm: Arc<Vm>,
     devices: Arc<Mutex<Devices>>,
-    table: DeviceTable,
     ram: GuestRam,
     gic: Arc<Mutex<Gic>>,
     kernel_gic: Option<Arc<KernelGic>>,
@@ -281,12 +284,9 @@ impl Machine {
             Err(error) => return Err(Error::Hypervisor(error)),
             Ok(_) => {}
         }
-        let (table, mut devices) = Self::build_devices(BlockPlan::of(&config)?)?;
+        let block = BlockPlan::of(&config)?;
         let ram = GuestRam::allocate(config.guest_ram_bytes).map_err(Error::Hypervisor)?;
-        devices.attach_memory(
-            ram.guest_memory(GUEST_RAM_BASE)
-                .map_err(Error::Hypervisor)?,
-        );
+        let devices = Self::wire_devices(block, &ram)?;
         let vm = Vm::create().map_err(Error::Hypervisor)?;
         let (kernel_gic, host) = kernel_gic()?;
         let gic = Gic::new(host, true, config.vcpu_count)?;
@@ -305,7 +305,6 @@ impl Machine {
         Ok(Machine {
             vm: Arc::new(vm),
             devices: Arc::new(Mutex::new(devices)),
-            table,
             ram,
             gic: Arc::new(Mutex::new(gic)),
             kernel_gic,
@@ -376,6 +375,18 @@ impl Machine {
             join,
             stop_timeout: self.config.stop_timeout,
         });
+        let (completion_wake, completion_wakes) = mpsc::channel::<()>();
+        self.devices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .install_completion_wake(completion_wake);
+        let pump = {
+            let shared = Arc::clone(&shared);
+            let count = self.config.vcpu_count as usize;
+            std::thread::Builder::new()
+                .name("virtio-blk-pump".to_owned())
+                .spawn(move || completion_pump(&shared, &completion_wakes, count))?
+        };
         let mut carriers = Vec::with_capacity(self.config.vcpu_count as usize);
         for index in 0..self.config.vcpu_count {
             let body = Arc::clone(&shared);
@@ -390,14 +401,17 @@ impl Machine {
                     for carrier in carriers {
                         let _ = carrier.join();
                     }
+                    let _ = pump.join();
                     return Err(Error::Hypervisor(error));
                 }
             }
         }
         let end = shared.wait_for_carriers(self.config.vcpu_count as usize);
-        for carrier in carriers {
-            carrier.join().map_err(Error::Hypervisor)?;
-        }
+        let joined = carriers
+            .into_iter()
+            .try_for_each(|carrier| carrier.join().map_err(Error::Hypervisor));
+        let _ = pump.join();
+        joined?;
         Ok(end)
     }
 
@@ -423,7 +437,12 @@ impl Machine {
                     gic_model: model,
                     boot_arguments: String::new(),
                     initrd: None,
-                    devices: self.device_table(),
+                    devices: self
+                        .devices
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .table()
+                        .clone(),
                 })?
             }
         };
@@ -434,22 +453,29 @@ impl Machine {
         Ok(layout)
     }
 
-    /// The device tree and the device windows one block plan asks for: a plan
-    /// installs its node and its window, an empty one both a tree with no
-    /// devices and no windows.
-    fn build_devices(block: Option<BlockPlan>) -> Result<(DeviceTable, Devices)> {
-        let Some(plan) = block else {
-            return Ok((DeviceTable::default(), Devices::new(std::iter::empty())));
+    /// The devices one block plan asks for: a plan installs its window, its
+    /// device and the tree entry the guest finds it by, and an empty plan
+    /// installs neither a window nor a device.
+    ///
+    /// The guest memory is attached here rather than by the caller, so a
+    /// `Devices` this answers is ready to serve a queue: a window with no
+    /// memory would answer a notify with [`crate::virtio_mmio::AccessError::MissingMemory`].
+    fn wire_devices(block: Option<BlockPlan>, ram: &GuestRam) -> Result<Devices> {
+        let mut devices = match block {
+            Some(plan) => {
+                let table = DeviceTable::new(vec![plan.node()])?;
+                let mut devices = Devices::new([(plan.window, plan.transport())]);
+                devices.install_block(0, plan.device);
+                devices.install_table(table);
+                devices
+            }
+            None => Devices::new(std::iter::empty()),
         };
-        let table = DeviceTable::new(vec![plan.node()])?;
-        let mut devices = Devices::new([(plan.window, plan.transport())]);
-        devices.install_block(0, plan.device);
-        Ok((table, devices))
-    }
-
-    /// The table the machine writes when it builds its own tree.
-    fn device_table(&self) -> DeviceTable {
-        self.table.clone()
+        devices.attach_memory(
+            ram.guest_memory(GUEST_RAM_BASE)
+                .map_err(Error::Hypervisor)?,
+        );
+        Ok(devices)
     }
 
     /// Asks the run to stop, which ends each running vCPU's exit and wakes
@@ -707,6 +733,38 @@ fn end_with(shared: &Shared, end: RunEnd) {
     drop(slot);
     shared.stopping.request();
     shared.ids.request_exit();
+}
+
+/// Drains the block devices' completion reports for as long as the run needs
+/// them, and raises the line of each window whose used-ring entries are
+/// readable.
+///
+/// The worker publishes its entries and reports without waiting for a reader,
+/// so this is the production consumer of every report: a report the guest has
+/// not acknowledged raises the line, and one that arrives after an
+/// acknowledgement raises it again. The pump waits for a report, re-checks the
+/// run between waits, and returns once every carrier has returned or the run is
+/// ending.
+fn completion_pump(shared: &Shared, wakes: &mpsc::Receiver<()>, carriers: usize) {
+    loop {
+        if shared.stopping.is_requested() || shared.ended() || shared.join.all_finished(carriers) {
+            return;
+        }
+        let _ = wakes.recv_timeout(COMPLETION_PUMP_WAIT);
+        let raised = {
+            let mut devices = shared
+                .devices
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            devices.pump_completions()
+        };
+        for device in raised {
+            if notify_device(shared, device).is_err() {
+                end_with(shared, RunEnd::Failed);
+                return;
+            }
+        }
+    }
 }
 
 /// One carrier thread's run loop.
@@ -1392,6 +1450,155 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_assembly_wires_the_block_window_and_serves_a_notify() {
+        // `Machine::create` cannot reach its own assembly on a host with no
+        // hypervisor, so this drives `wire_devices` with the plan the
+        // configuration produces. A window, a device, a tree entry or a
+        // memory view that the assembly stops installing fails here, as does
+        // an assembly whose window serves no notification.
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("root.img");
+        std::fs::write(&path, vec![0_u8; 4 << 20]).expect("the image");
+        let plan = BlockPlan::of(&MachineConfig {
+            block_images: vec![("root".to_owned(), path)],
+            ..MachineConfig::default()
+        })
+        .expect("the plan is built")
+        .expect("the configuration names an image");
+        let ram = GuestRam::allocate(16 << 20).expect("guest RAM is allocated");
+        let mut devices = Machine::wire_devices(Some(plan), &ram).expect("the devices are wired");
+
+        assert_eq!(devices.windows(), [DEVICE_WINDOW_BASE]);
+        assert_eq!(
+            devices.table().interrupt("block"),
+            Some(device_line(0).0),
+            "the tree names the line the run loop raises"
+        );
+
+        let memory = ram
+            .guest_memory(GUEST_RAM_BASE)
+            .expect("the guest memory view");
+        let layout = block::QueueLayout {
+            descriptor: GUEST_RAM_BASE + 0x1_0000,
+            driver: GUEST_RAM_BASE + 0x2_0000,
+            device: GUEST_RAM_BASE + 0x3_0000,
+            size: 8,
+        };
+        let header = block::RequestHeader {
+            request_type: block::RequestType::Flush,
+            sector: 0,
+        };
+        let chain = [
+            block::Descriptor {
+                address: GUEST_RAM_BASE + 0x10_0000,
+                length: block::RequestHeader::SIZE as u32,
+                flags: block::DESCRIPTOR_NEXT,
+                next: 1,
+            },
+            block::Descriptor {
+                address: GUEST_RAM_BASE + 0x11_0000,
+                length: 1,
+                flags: block::DESCRIPTOR_WRITE,
+                next: 0,
+            },
+        ];
+        vm_memory::Bytes::write(
+            &memory,
+            &header.encode(),
+            vm_memory::GuestAddress(chain[0].address),
+        )
+        .expect("the request header");
+        for (index, descriptor) in chain.iter().enumerate() {
+            vm_memory::Bytes::write(
+                &memory,
+                &descriptor.encode(),
+                vm_memory::GuestAddress(
+                    layout.descriptor + index as u64 * block::Descriptor::SIZE as u64,
+                ),
+            )
+            .expect("the descriptor");
+        }
+        vm_memory::Bytes::write(
+            &memory,
+            &1_u16.to_le_bytes(),
+            vm_memory::GuestAddress(layout.driver + 2),
+        )
+        .expect("the available index");
+        vm_memory::Bytes::write(
+            &memory,
+            &0_u16.to_le_bytes(),
+            vm_memory::GuestAddress(layout.driver + 4),
+        )
+        .expect("the available ring");
+
+        for (offset, value) in [
+            (0x030, 0),
+            (0x038, u32::from(layout.size)),
+            (0x080, layout.descriptor as u32),
+            (0x084, (layout.descriptor >> 32) as u32),
+            (0x090, layout.driver as u32),
+            (0x094, (layout.driver >> 32) as u32),
+            (0x0a0, layout.device as u32),
+            (0x0a4, (layout.device >> 32) as u32),
+            (0x044, 1),
+            (0x070, crate::virtio_mmio::STATUS_DRIVER_OK),
+        ] {
+            devices
+                .store(DEVICE_WINDOW_BASE + offset, 4, value)
+                .expect("the driver startup store");
+        }
+        let served = devices
+            .store(DEVICE_WINDOW_BASE + 0x050, 4, 0)
+            .expect("the notify is served");
+        assert_eq!(
+            served.completion,
+            crate::virtio_mmio::Completion::Handed { queue: 0 },
+            "the device took the notification"
+        );
+        assert_eq!(
+            devices
+                .transport(0)
+                .expect("the block transport")
+                .interrupt_status(),
+            0,
+            "the line waits for the entry"
+        );
+
+        // The worker publishes the entry behind the store, so the test waits
+        // for it in guest memory, with a deadline.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut used = [0_u8; 2];
+        loop {
+            vm_memory::Bytes::read(
+                &memory,
+                &mut used,
+                vm_memory::GuestAddress(layout.device + 2),
+            )
+            .expect("the used index");
+            if u16::from_le_bytes(used) == 1 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the worker did not publish a used entry within ten seconds"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            devices.pump_completions(),
+            [0],
+            "the pump answers the window whose entry is readable"
+        );
+        assert_eq!(
+            devices
+                .transport(0)
+                .expect("the block transport")
+                .interrupt_status(),
+            crate::virtio_mmio::INTERRUPT_USED_RING
+        );
+    }
+
+    #[test]
     fn a_device_table_entry_and_the_run_loop_agree_on_the_line() {
         // The tree builder refuses a window whose interrupt is outside the SPI
         // range, and the run loop derives the same number from the device
@@ -1542,33 +1749,41 @@ mod tests {
     }
 
     #[test]
-    fn a_configured_machine_reports_the_block_window_among_its_devices() {
-        let directory = tempfile::tempdir().expect("a temporary directory");
-        let root = directory.path().join("root.img");
-        std::fs::write(&root, vec![0_u8; 1 << 20]).expect("the root image");
-        let plan = BlockPlan::of(&MachineConfig {
-            block_images: vec![("root".to_owned(), root)],
-            ..MachineConfig::default()
-        })
-        .expect("the image opens");
-        let (table, devices) =
-            Machine::build_devices(plan).expect("one block window is a valid table");
-        // The run loop decodes a faulting address against these bases, so the
-        // window the node describes must be the one a device answers at.
-        assert_eq!(devices.windows(), [DEVICE_WINDOW_BASE]);
-        assert_eq!(table.interrupt("block"), Some(device_line(0).0));
-    }
-
-    #[test]
     fn a_machine_with_no_images_serves_no_window() {
         assert!(
             BlockPlan::of(&MachineConfig::default())
                 .expect("an empty configuration is valid")
                 .is_none()
         );
-        let (table, devices) = Machine::build_devices(None).expect("no devices is a valid table");
+        let ram = GuestRam::allocate(4 << 20).expect("guest RAM is allocated");
+        let devices = Machine::wire_devices(None, &ram).expect("no devices is a valid table");
         assert!(devices.windows().is_empty());
-        assert_eq!(table, DeviceTable::default());
+        assert_eq!(devices.table(), &DeviceTable::default());
+    }
+
+    #[test]
+    fn a_refused_image_is_reported_with_the_path_that_failed() {
+        // Every image is opened through the same device, so the error has to
+        // name the image the host refused rather than the device's first
+        // image, which is the one the configuration key names.
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let root = directory.path().join("root.img");
+        std::fs::write(&root, vec![0_u8; 1 << 20]).expect("the root image");
+        let missing = directory.path().join("data.img");
+        let error = Machine::create(MachineConfig {
+            guest_ram_bytes: 16 << 20,
+            block_images: vec![
+                ("root".to_owned(), root),
+                ("data".to_owned(), missing.clone()),
+            ],
+            ..MachineConfig::default()
+        })
+        .expect_err("the second image does not open");
+        let rendered = error.to_string();
+        assert!(
+            rendered.contains(&missing.display().to_string()),
+            "the failure names the image that failed: {rendered}"
+        );
     }
 
     #[test]
