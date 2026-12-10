@@ -1705,6 +1705,10 @@ mod tests {
                 .store(BLOCK_WINDOW + offset, 4, value)
                 .expect("the driver startup store");
         }
+        // Each notification waits for its own entry, so the worker serves one
+        // job at a time: writing every available index first would let one job
+        // serve every ring, and a worker met only once never shows the stop.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         for available in 1_u16..=3 {
             vm_memory::Bytes::write(
                 &memory,
@@ -1722,25 +1726,23 @@ mod tests {
                 .store(BLOCK_WINDOW + 0x050, 4, 0)
                 .expect("the notify is served");
             assert_eq!(served.completion, Completion::Handed { queue: 0 });
-        }
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut used = [0_u8; 2];
-        loop {
-            vm_memory::Bytes::read(
-                &memory,
-                &mut used,
-                vm_memory::GuestAddress(layout.device + 2),
-            )
-            .expect("the used index");
-            if u16::from_le_bytes(used) == 3 {
-                break;
+            let mut used = [0_u8; 2];
+            loop {
+                vm_memory::Bytes::read(
+                    &memory,
+                    &mut used,
+                    vm_memory::GuestAddress(layout.device + 2),
+                )
+                .expect("the used index");
+                if u16::from_le_bytes(used) == available {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the worker wedged before it served notification {available}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the worker wedged before it served the third notification"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(devices.pump_completions(), [0]);
     }
