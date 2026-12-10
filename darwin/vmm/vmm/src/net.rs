@@ -1281,6 +1281,107 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_frame_on_the_receive_queue_stops_the_drain_without_failing_it() {
+        // The production receive path is `drain_queue`, not `drain`: the
+        // transport calls it from a readiness and from a notify. A provider
+        // that refuses the first read must leave the posted chain and the
+        // cursor where they were, answer an empty batch, and return `Ok` so the
+        // run survives.
+        let provider = RefusingProvider::new(0);
+        provider
+            .pending
+            .lock()
+            .expect("the pending frames")
+            .push(vec![7_u8; 64]);
+        let device = refusing_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+        let layout = test_layout();
+        post_descriptor(
+            &memory,
+            layout,
+            0,
+            Descriptor {
+                address: 0x4000,
+                length: 2048,
+                flags: DESCRIPTOR_WRITE,
+                next: 0,
+            },
+        );
+        post_available(&memory, layout, 0);
+
+        let mut cursor = 0_u16;
+        let drained = device
+            .drain_queue(&memory, layout, &mut cursor)
+            .expect("the refusal is a per-frame outcome, not a failure");
+
+        assert_eq!(drained, Drain::default(), "no frame and no interrupt");
+        assert_eq!(cursor, 0, "the posted chain stays at the head");
+        assert_eq!(used_entries(&memory, layout), [], "no entry is published");
+        assert_eq!(
+            *provider.reads.lock().expect("the read count"),
+            0,
+            "the refused read serves nothing"
+        );
+        assert_eq!(
+            provider.pending.lock().expect("the pending frames").len(),
+            1,
+            "the frame stays queued for the next readiness"
+        );
+    }
+
+    #[test]
+    fn a_refused_frame_after_a_served_one_leaves_the_receive_cursor_on_the_refused_chain() {
+        // Two chains and a provider that serves one frame: the served chain
+        // returns through the used ring and advances the cursor, and the
+        // refused chain stays posted for the next readiness.
+        let provider = RefusingProvider::new(1);
+        provider
+            .pending
+            .lock()
+            .expect("the pending frames")
+            .extend([vec![8_u8; 64], vec![9_u8; 64]]);
+        let device = refusing_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+        let layout = test_layout();
+        for (head, address) in [(0_u16, 0x4000_u64), (1, 0x4800)] {
+            post_descriptor(
+                &memory,
+                layout,
+                head,
+                Descriptor {
+                    address,
+                    length: 2048,
+                    flags: DESCRIPTOR_WRITE,
+                    next: 0,
+                },
+            );
+            post_available(&memory, layout, head);
+        }
+
+        let mut cursor = 0_u16;
+        let drained = device
+            .drain_queue(&memory, layout, &mut cursor)
+            .expect("the refusal does not fail the drain");
+
+        assert_eq!(drained.frames, 1, "only the served frame returns");
+        assert_eq!(drained.interrupts, 1, "the served frame costs one line");
+        assert_eq!(cursor, 1, "the refused chain stays at the head");
+        assert_eq!(used_entries(&memory, layout), [(0, 76)]);
+        assert_eq!(
+            *provider.reads.lock().expect("the read count"),
+            1,
+            "one read served the frame and the next was refused"
+        );
+        assert_eq!(
+            provider.pending.lock().expect("the pending frames").len(),
+            1,
+            "the refused frame stays queued"
+        );
+    }
+
+    #[test]
     fn a_drain_on_a_stub_provider_leaves_the_queue_to_the_next_readiness() {
         let device = NetDevice::with_config(
             Provider,

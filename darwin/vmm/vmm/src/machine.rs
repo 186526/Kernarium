@@ -370,6 +370,15 @@ impl Machine {
             Ok(_) => {}
         }
         let block = BlockPlan::of(&config)?;
+        // Whether a block device precedes the network device fixes the second
+        // one's window and line. This host has no network device layer, so
+        // `NetPlan::of` refuses the configuration at `NetDevice::open` before
+        // it reaches the placement, and no test here can drive the argument.
+        // `a_net_plan_takes_the_window_after_the_block_device_and_the_second_line`
+        // pins the two answers; a host with the layer covers the wiring with a
+        // `Machine::create` test that sets `net` and `block_images` together
+        // and again without an image, and reads `Devices::windows` and
+        // `DeviceTable::interrupt("net")` from the machine it creates.
         let net = NetPlan::of(&config, block.is_some())?;
         let ram = GuestRam::allocate(config.guest_ram_bytes).map_err(Error::Hypervisor)?;
         let devices = Self::wire_devices(block, net, &ram)?;
@@ -478,11 +487,23 @@ impl Machine {
         // event queue is unavailable, such as one without the device layer,
         // has no descriptor to watch and starts no thread.
         let receiver = {
-            let descriptors = self
+            let descriptors = match self
                 .devices
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .net_irqs()?;
+                .net_irqs()
+            {
+                Ok(descriptors) => descriptors,
+                Err(error) => {
+                    // The pump already runs, and its own exit needs a stop
+                    // request: without one it would wait out its timeout and
+                    // keep the VM and the controller alive. The error names the
+                    // network device, so it is propagated as it is.
+                    shared.stopping.request();
+                    let _ = pump.join();
+                    return Err(error);
+                }
+            };
             if descriptors.is_empty() {
                 None
             } else {
@@ -912,9 +933,12 @@ fn completion_pump(shared: &Shared, wakes: &mpsc::Receiver<()>, carriers: usize)
 /// The wait carries the pump's timeout so a stop request is seen even when the
 /// provider has no frame. A readiness that delivers no frame rests for
 /// [`NET_IDLE_BACKOFF`], because the level-triggered descriptor stays readable
-/// until the frame that queued it is read. A host that cannot build the queue
-/// or watch a descriptor leaves the thread at once; its devices then serve only
-/// the notifications the guest posts.
+/// until the frame that queued it is read. That sleep is unexercised on a host
+/// without an event queue: `receive_events` leaves before the loop when
+/// `hvf_sys::event::EventQueue::new` answers unsupported, so only
+/// [`receive_backoff`]'s own test covers the decision. A host that cannot build
+/// the queue or watch a descriptor leaves the thread at once; its devices then
+/// serve only the notifications the guest posts.
 fn receive_events(shared: &Shared, descriptors: Vec<i32>, carriers: usize) {
     let queue = match hvf_sys::event::EventQueue::new() {
         Ok(queue) => queue,
