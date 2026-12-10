@@ -613,7 +613,7 @@ impl ExitHandler {
                     source,
                 })?;
             let value = match served.completion {
-                Completion::Value(value) => u64::from(value),
+                Completion::Value(value) => value,
                 Completion::DeviceConfig { offset } => {
                     return Err(ExitFault::DeviceConfig {
                         device: served.device,

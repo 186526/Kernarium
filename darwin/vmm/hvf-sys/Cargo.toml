@@ -13,3 +13,4 @@ publish.workspace = true
 bitflags.workspace = true
 libc.workspace = true
 thiserror.workspace = true
+vm-memory.workspace = true

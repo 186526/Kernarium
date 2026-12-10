@@ -54,6 +54,7 @@ dependencies = [
  "bitflags 2.13.2",
  "libc",
  "thiserror",
+ "vm-memory",
 ]
 
 [[package]]

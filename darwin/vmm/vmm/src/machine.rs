@@ -22,15 +22,16 @@ use hvf_sys::hv::{Gic as KernelGic, GicConfig};
 use hvf_sys::mem::GuestRam;
 use hvf_sys::{GuestRamRegion, InterruptType, MemoryFlags, Register, Vcpu, VcpuExit, VcpuId, Vm};
 
+use crate::block::{self, BlockDevice};
 use crate::exit::{
     ExitAction, ExitClass, ExitFault, ExitHandler, System, data_abort_has_syndrome,
     data_abort_is_cache_maintenance, data_abort_is_write, data_abort_register, data_abort_width,
 };
-use crate::fdt::{self, DeviceTable};
+use crate::fdt::{self, DeviceTable, Node};
 use crate::gic::{self, Gic, GicHost, GicModel, GicRegisterHost, MmioError, SpiLine};
 use crate::loader::{self, EntryRegisters, Image, Layout};
 use crate::psci::Psci;
-use crate::virtio_mmio::Devices;
+use crate::virtio_mmio::{Device, Devices};
 use crate::vtimer::{Park, TimerDelivery, TimerLine, UNARMED_TIMER_PARK, VirtualTimer};
 use crate::{Error, Result};
 
@@ -39,6 +40,73 @@ use crate::{Error, Result};
 /// The loader places the kernel at the same address, which
 /// `crate::loader::Layout::plan` takes as its base argument.
 pub const GUEST_RAM_BASE: u64 = 0x4000_0000;
+
+/// The guest-physical base of the block device's register window.
+pub const DEVICE_WINDOW_BASE: u64 = 0x0a00_0000;
+
+/// The largest queue the block device serves.
+const BLOCK_QUEUE_SIZE: u32 = block::QUEUE_SIZE;
+
+/// The block device the machine builds from `block_images`, and the window it
+/// occupies.
+struct BlockPlan {
+    /// The device itself, opened before the hypervisor is asked for anything.
+    device: BlockDevice,
+    /// The guest-physical base of the device's register window.
+    window: u64,
+}
+
+impl BlockPlan {
+    /// The block device the configuration asks for, or `None` when it names no
+    /// image.
+    ///
+    /// Every image is opened here, before the hypervisor is asked for
+    /// anything, so an image the host refuses ends the machine's creation with
+    /// no VM, mapping or worker behind it.
+    fn of(config: &MachineConfig) -> Result<Option<Self>> {
+        let Some((name, _)) = config.block_images.first() else {
+            return Ok(None);
+        };
+        let images = config
+            .block_images
+            .iter()
+            .map(|(_, path)| block::Image {
+                path: path.clone(),
+                read_only: false,
+            })
+            .collect::<Vec<_>>();
+        let device = BlockDevice::new(images).map_err(|source| Error::Device {
+            device: name.clone(),
+            source: Box::new(source),
+        })?;
+        Ok(Some(BlockPlan {
+            device,
+            window: DEVICE_WINDOW_BASE,
+        }))
+    }
+
+    /// What the transport reports about the device behind the window.
+    fn transport(&self) -> Device {
+        Device {
+            device_id: block::DEVICE_ID,
+            features: self.device.features(),
+            queue_count: 1,
+            queue_size: BLOCK_QUEUE_SIZE,
+        }
+    }
+
+    /// The tree entry the window is described by.
+    fn node(&self) -> Node {
+        Node::virtio_mmio(
+            "block",
+            fdt::MmioWindow {
+                base: self.window,
+                interrupt: device_line(0).0,
+            },
+            BLOCK_QUEUE_SIZE,
+        )
+    }
+}
 
 /// How the guest is configured.
 #[derive(Clone, Debug)]
@@ -149,17 +217,20 @@ impl StopSignal {
 /// The monitor's process-wide state for one guest.
 ///
 /// Fields drop in declaration order: the carriers are gone before the VM that
-/// carried them is released, and the RAM mapping outlives that VM.
+/// carried them is released, and the RAM mapping outlives that VM. The block
+/// device's guest-memory view borrows the mapping `ram` owns, so `devices` is
+/// declared before `ram` and drops first.
 #[derive(Debug)]
 pub struct Machine {
     vm: Arc<Vm>,
+    devices: Arc<Mutex<Devices>>,
+    table: DeviceTable,
     ram: GuestRam,
     gic: Arc<Mutex<Gic>>,
     kernel_gic: Option<Arc<KernelGic>>,
     timer: Arc<VirtualTimer>,
     handler: Arc<Mutex<ExitHandler>>,
     psci: Arc<Mutex<Psci>>,
-    devices: Arc<Mutex<Devices>>,
     ids: Arc<PublishedIds>,
     config: MachineConfig,
     stopping: StopSignal,
@@ -176,6 +247,9 @@ impl Machine {
     /// so a refused configuration leaves no VM, no mapping and no vCPU behind.
     /// No vCPU is created here: the library binds one to the thread that
     /// creates it, so each carrier creates its own at the start of a run.
+    ///
+    /// The block device is opened before guest RAM is allocated, so an image
+    /// the host refuses ends creation before any mapping exists.
     pub fn create(config: MachineConfig) -> Result<Self> {
         if config.vcpu_count == 0 {
             return Err(Error::InvalidConfiguration(
@@ -207,7 +281,21 @@ impl Machine {
             Err(error) => return Err(Error::Hypervisor(error)),
             Ok(_) => {}
         }
+        let block = BlockPlan::of(&config)?;
+        let (table, mut devices) = match block {
+            Some(plan) => {
+                let table = DeviceTable::new(vec![plan.node()])?;
+                let mut devices = Devices::new([(plan.window, plan.transport())]);
+                devices.install_block(0, plan.device);
+                (table, devices)
+            }
+            None => (DeviceTable::default(), Devices::new(std::iter::empty())),
+        };
         let ram = GuestRam::allocate(config.guest_ram_bytes).map_err(Error::Hypervisor)?;
+        devices.attach_memory(
+            ram.guest_memory(GUEST_RAM_BASE)
+                .map_err(Error::Hypervisor)?,
+        );
         let vm = Vm::create().map_err(Error::Hypervisor)?;
         let (kernel_gic, host) = kernel_gic()?;
         let gic = Gic::new(host, true, config.vcpu_count)?;
@@ -225,6 +313,8 @@ impl Machine {
         stopping.attach_ids(Arc::clone(&ids));
         Ok(Machine {
             vm: Arc::new(vm),
+            devices: Arc::new(Mutex::new(devices)),
+            table,
             ram,
             gic: Arc::new(Mutex::new(gic)),
             kernel_gic,
@@ -233,7 +323,6 @@ impl Machine {
                 ExitHandler::new(config.vcpu_count).with_timer(timer),
             )),
             psci: Arc::new(Mutex::new(Psci::new(config.vcpu_count))),
-            devices: Arc::new(Mutex::new(Devices::new(std::iter::empty()))),
             ids,
             config,
             stopping,
@@ -343,7 +432,7 @@ impl Machine {
                     gic_model: model,
                     boot_arguments: String::new(),
                     initrd: None,
-                    devices: DeviceTable::default(),
+                    devices: self.device_table(),
                 })?
             }
         };
@@ -352,6 +441,11 @@ impl Machine {
         loader::copy_into(&image, &file, &layout, memory)?;
         loader::write_tree(&tree, &layout, memory)?;
         Ok(layout)
+    }
+
+    /// The table the machine writes when it builds its own tree.
+    fn device_table(&self) -> DeviceTable {
+        self.table.clone()
     }
 
     /// Asks the run to stop, which ends each running vCPU's exit and wakes
@@ -1407,5 +1501,69 @@ mod tests {
             error,
             Error::Hypervisor(HvError::Unsupported { .. })
         ));
+    }
+
+    #[test]
+    fn the_configured_images_become_one_block_window_on_the_first_line() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let root = directory.path().join("root.img");
+        let data = directory.path().join("data.img");
+        std::fs::write(&root, vec![0_u8; 1 << 20]).expect("the root image");
+        std::fs::write(&data, vec![0_u8; 1 << 20]).expect("the data image");
+        let plan = BlockPlan::of(&MachineConfig {
+            block_images: vec![("root".to_owned(), root), ("data".to_owned(), data)],
+            ..MachineConfig::default()
+        })
+        .expect("the images open")
+        .expect("the configuration names images");
+        assert_eq!(plan.window, DEVICE_WINDOW_BASE);
+        // Both images reach the one device, which presents them back to back.
+        assert_eq!(plan.device.images().len(), 2);
+        assert_eq!(
+            plan.device.config().capacity,
+            (2 << 20) / block::SECTOR_SIZE,
+            "the capacity covers both images"
+        );
+        let node = plan.node();
+        assert_eq!(node.window.base, DEVICE_WINDOW_BASE);
+        assert_eq!(node.window.interrupt, device_line(0).0);
+        assert_eq!(node.queue_size, BLOCK_QUEUE_SIZE);
+        // The transport reports the block device type and the bits the device
+        // offers, which is what the guest negotiates against.
+        let transport = plan.transport();
+        assert_eq!(transport.device_id, block::DEVICE_ID);
+        assert_eq!(transport.features, plan.device.features());
+        assert_eq!(transport.queue_count, 1);
+        assert_eq!(transport.queue_size, BLOCK_QUEUE_SIZE);
+    }
+
+    #[test]
+    fn a_machine_with_no_images_serves_no_window() {
+        assert!(
+            BlockPlan::of(&MachineConfig::default())
+                .expect("an empty configuration is valid")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_refused_image_ends_creation_before_the_hypervisor_is_asked() {
+        // The path names no file, so opening it fails. Creation must report
+        // that failure rather than the `hv_vm_create` error this host would
+        // answer, because the image is opened first and nothing is mapped
+        // when it is refused.
+        let error = Machine::create(MachineConfig {
+            guest_ram_bytes: 16 << 20,
+            block_images: vec![(
+                "root".to_owned(),
+                PathBuf::from("/nonexistent/kernarium/block.img"),
+            )],
+            ..MachineConfig::default()
+        })
+        .expect_err("the image does not open");
+        match error {
+            Error::Device { device, .. } => assert_eq!(device, "root"),
+            other => panic!("the image failure was reported as {other}"),
+        }
     }
 }

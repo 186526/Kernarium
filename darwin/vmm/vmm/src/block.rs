@@ -58,6 +58,12 @@ pub const DESCRIPTOR_WRITE: u16 = 2;
 /// The longest serial number a `VIRTIO_BLK_T_GET_ID` request answers.
 pub const DEVICE_ID_LENGTH: usize = 20;
 
+/// The virtio device type the transport reports, `VIRTIO_ID_BLOCK`.
+pub const DEVICE_ID: u32 = 2;
+
+/// The largest queue size the device serves.
+pub const QUEUE_SIZE: u32 = 256;
+
 /// One device's backing image.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Image {
@@ -82,6 +88,19 @@ impl Config {
     /// The bytes the guest reads.
     pub fn encode(self) -> [u8; Self::SIZE] {
         self.capacity.to_le_bytes()
+    }
+
+    /// The `width` bytes a guest reads at `offset` into the configuration
+    /// space, zero past the bytes the device states and zero-extended to the
+    /// register width a load writes back.
+    pub fn value_at(self, offset: u64, width: usize) -> u64 {
+        let bytes = self.encode();
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        let mut value = [0_u8; 8];
+        for (index, byte) in value.iter_mut().enumerate().take(width) {
+            *byte = bytes.get(start.saturating_add(index)).copied().unwrap_or(0);
+        }
+        u64::from_le_bytes(value)
     }
 }
 
@@ -935,19 +954,21 @@ impl BlockDevice {
         &self.recorded
     }
 
-    /// Starts the queue's worker, which takes the images over. The worker
-    /// serves the readinesses the vCPU thread posts and leaves the ring
-    /// addresses fixed at `layout`.
-    pub fn start_queue(&mut self, layout: QueueLayout) -> Result<()> {
-        if self.queue.is_some() {
-            return Ok(());
+    /// Starts the queue's worker, which takes the images over, and answers the
+    /// queue's handle. The worker serves the readinesses the vCPU thread posts
+    /// and leaves the ring addresses fixed at `layout`.
+    ///
+    /// The second call answers the queue the first one started, so a driver
+    /// that notifies again reaches the worker it already woke.
+    pub fn start_queue(&mut self, layout: QueueLayout) -> Result<&BlockQueue> {
+        if self.queue.is_none() {
+            let backing = self
+                .backing
+                .take()
+                .ok_or_else(|| guest("the queue's worker already owns the images"))?;
+            self.queue = Some(BlockQueue::start(backing, self.serial.clone(), layout)?);
         }
-        let backing = self
-            .backing
-            .take()
-            .ok_or_else(|| guest("the queue's worker already owns the images"))?;
-        self.queue = Some(BlockQueue::start(backing, self.serial.clone(), layout)?);
-        Ok(())
+        Ok(self.queue.as_ref().expect("a queue that is present"))
     }
 
     /// The queue's handle, once [`BlockDevice::start_queue`] has run.
