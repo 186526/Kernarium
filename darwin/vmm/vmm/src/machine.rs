@@ -486,13 +486,18 @@ impl Machine {
         // thread, because the wait blocks until a frame arrives. A host whose
         // event queue is unavailable, such as one without the device layer,
         // has no descriptor to watch and starts no thread.
+        //
+        // The devices lock is taken in its own statement so the guard drops
+        // before the match below: the Err arm joins the pump, and the pump
+        // takes this lock just after its stop check, so a guard held across
+        // the join would deadlock it. The spawn-failure arm below runs after
+        // this statement, so it joins without the lock.
+        let net_irqs = {
+            let devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+            devices.net_irqs()
+        };
         let receiver = {
-            let descriptors = match self
-                .devices
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .net_irqs()
-            {
+            let descriptors = match net_irqs {
                 Ok(descriptors) => descriptors,
                 Err(error) => {
                     // The pump already runs, and its own exit needs a stop
