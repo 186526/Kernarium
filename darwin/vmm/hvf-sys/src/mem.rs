@@ -11,6 +11,8 @@ use std::fmt;
 use std::ptr;
 use std::slice;
 
+use vm_memory::{GuestAddress, GuestMemoryMmap, GuestRegionMmap, MmapRegion};
+
 use crate::hv::Error;
 
 /// The alignment `hv_vm_map` requires of a mapping: the host page size.
@@ -247,6 +249,42 @@ impl GuestRam {
         // SAFETY: as above, and `&mut self` keeps any other borrow out.
         unsafe { slice::from_raw_parts_mut(self.address, self.length) }
     }
+
+    /// The allocation as a guest memory map based at `guest_base`.
+    ///
+    /// A device that serves a queue reads and writes the rings the guest
+    /// placed in this RAM, so it needs the addresses the guest wrote, which
+    /// start at the guest-physical base the machine mapped the RAM at. The map
+    /// borrows the allocation: it releases nothing when dropped, and the
+    /// allocation must outlive every clone of it.
+    ///
+    /// The range is the live allocation, so the only refusal left is the
+    /// wrapper treating the range as an invalid mapping.
+    pub fn guest_memory(&self, guest_base: u64) -> Result<GuestMemoryMmap<()>, Error> {
+        fn refused<E>(_: E) -> Error {
+            Error::Failed {
+                call: "mmap",
+                code: libc::EINVAL as u64,
+            }
+        }
+        // SAFETY: the range is the allocation this value holds, aligned to
+        // `HOST_PAGE_SIZE` and therefore to the live host page size, and it is
+        // backed by the anonymous private mapping `allocate` made with these
+        // protections and flags. `MmapRegion` records the range without owning
+        // it, so dropping the map leaves the allocation to `GuestRam`.
+        let region = unsafe {
+            MmapRegion::build_raw(
+                self.address,
+                self.length,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_ANONYMOUS | libc::MAP_PRIVATE,
+            )
+        }
+        .map_err(refused)?;
+        let region =
+            GuestRegionMmap::new(region, GuestAddress(guest_base)).ok_or_else(|| refused(()))?;
+        GuestMemoryMmap::from_regions(vec![region]).map_err(refused)
+    }
 }
 
 impl fmt::Debug for GuestRam {
@@ -259,12 +297,21 @@ impl fmt::Debug for GuestRam {
     }
 }
 
-// SAFETY: `GuestRam` owns an anonymous mapping that nothing else aliases once
-// `allocate` has released the temporary alias, and it holds no other address.
-// A thread that moves it writes the allocation only through `&mut self`, so
-// moving ownership across threads is the whole of what crosses: no thread
-// reads or writes the allocation concurrently with another. `Sync` is not
-// implemented, so a shared reference cannot cross a thread boundary.
+// SAFETY: `GuestRam` owns one anonymous mapping and holds no other address.
+// The value itself carries no mapping state a thread can observe: `munmap`
+// runs once, in `Drop`, on the thread that drops it.
+//
+// The mapping is also aliased elsewhere, on purpose. `guest_memory` answers a
+// `GuestMemoryMmap` that is `Send` and does not own the range it describes, so
+// a machine sends one view to the block device's worker thread while the vCPU
+// threads reach the same bytes through the hypervisor's mapping of the same
+// allocation. Every view is a set of raw, volatile accesses to memory the
+// guest itself shares, so the aliasing is the guest's own memory model rather
+// than two Rust references to one value: no view hands out a `&mut` to a byte
+// the guest owns, and the loader's writes through `GuestRam::as_mut_slice`
+// finish before a vCPU runs or a queue notify can reach the worker. `Sync`
+// stays unimplemented, so a shared reference to the `GuestRam` value does not
+// cross a thread boundary.
 unsafe impl Send for GuestRam {}
 
 impl Drop for GuestRam {
@@ -342,6 +389,7 @@ impl fmt::Debug for HostRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vm_memory::{GuestMemoryBackend, GuestMemoryRegion};
 
     #[test]
     fn a_length_rounds_up_to_whole_host_pages() {
@@ -371,6 +419,26 @@ mod tests {
         assert!(ram.as_slice().iter().all(|byte| *byte == 0));
         ram.as_mut_slice()[0] = 0x5a;
         assert_eq!(ram.as_slice()[0], 0x5a);
+    }
+
+    #[test]
+    fn a_guest_memory_view_sees_the_allocation_it_wraps() {
+        let mut ram = GuestRam::allocate(2 * HOST_PAGE_SIZE as u64).expect("RAM is allocatable");
+        let memory = ram
+            .guest_memory(0x4000_0000)
+            .expect("the allocation is a guest memory map");
+        assert_eq!(
+            memory.iter().map(|region| region.len()).sum::<u64>(),
+            ram.length() as u64
+        );
+        vm_memory::Bytes::write(&memory, &[0x5a], vm_memory::GuestAddress(0x4000_0000))
+            .expect("the first byte is inside the mapping");
+        assert_eq!(ram.as_slice()[0], 0x5a);
+        ram.as_mut_slice()[1] = 0x7b;
+        let mut byte = [0_u8];
+        vm_memory::Bytes::read(&memory, &mut byte, vm_memory::GuestAddress(0x4000_0001))
+            .expect("the second byte is inside the mapping");
+        assert_eq!(byte[0], 0x7b);
     }
 
     #[test]

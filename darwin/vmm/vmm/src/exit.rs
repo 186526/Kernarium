@@ -613,7 +613,7 @@ impl ExitHandler {
                     source,
                 })?;
             let value = match served.completion {
-                Completion::Value(value) => u64::from(value),
+                Completion::Value(value) => value,
                 Completion::DeviceConfig { offset } => {
                     return Err(ExitFault::DeviceConfig {
                         device: served.device,
@@ -637,12 +637,14 @@ impl ExitHandler {
 
     /// Turns what a device answered a store into the action the loop takes.
     ///
-    /// A queue notification and the acknowledge that retires its line both
-    /// name the device, so the loop can raise or lower that device's SPI. Every
-    /// other completion is a plain record the guest resumes from.
+    /// A queue notification for a device with no queue behind it and the
+    /// acknowledge that retires a raised line both name the device, so the loop
+    /// can raise or lower that device's SPI. A notification a device took is
+    /// answered by the device's own line once its entries are published, and
+    /// every other completion is a plain record the guest resumes from.
     fn completion_action(served: Served) -> Result<ExitAction, ExitFault> {
         Ok(match served.completion {
-            Completion::Recorded => ExitAction::Resume,
+            Completion::Recorded | Completion::Handed { .. } => ExitAction::Resume,
             Completion::Notified { .. } => ExitAction::Notify {
                 device: served.device,
             },
@@ -762,9 +764,13 @@ mod tests {
     use hvf_sys::hv::Error as HvFault;
     use hvf_sys::time::{ParkCost, Ticks, Timebase};
 
+    use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+
     use super::*;
+    use crate::block::{self, BlockDevice};
     use crate::virtio_mmio::{
-        Device, INTERRUPT_CONFIG_CHANGE, MAGIC_VALUE, STATUS_DRIVER_OK, Served,
+        CONFIG_OFFSET, Device, INTERRUPT_CONFIG_CHANGE, INTERRUPT_USED_RING, MAGIC_VALUE,
+        STATUS_DRIVER_OK, Served,
     };
 
     const WINDOW: u64 = 0x0a00_0000;
@@ -1176,6 +1182,189 @@ mod tests {
 
         assert_eq!(action, ExitAction::Notify { device: 0 });
         assert_eq!(context.value(Register::Pc), Some(0x4000_0204));
+    }
+
+    /// A block device over one temporary image, its window at `WINDOW`, and
+    /// the guest memory its worker reads the rings through.
+    ///
+    /// The image and the memory outlive the device, so the test returns the
+    /// directory that holds the image and the memory the ring was placed in.
+    fn block_devices() -> (Devices, GuestMemoryMmap<()>, tempfile::TempDir) {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("block.img");
+        std::fs::write(&path, vec![0_u8; 4 << 20]).expect("the image");
+        let device = BlockDevice::new(vec![block::Image {
+            path,
+            read_only: false,
+        }])
+        .expect("the device opens");
+        let memory =
+            GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4 << 20)]).expect("guest memory");
+        let mut devices = devices();
+        devices.install_block(0, device);
+        devices.attach_memory(memory.clone());
+        (devices, memory, directory)
+    }
+
+    /// The startup stores a virtio driver writes before it notifies a queue:
+    /// the queue size, its ready flag, its three ring addresses and
+    /// `DRIVER_OK`. The rings point at the addresses `layout` names.
+    fn start_block_driver(devices: &mut Devices, layout: block::QueueLayout) {
+        for (offset, value) in [
+            (0x030, 0),
+            (0x038, u32::from(layout.size)),
+            (0x044, 1),
+            (0x080, layout.descriptor as u32),
+            (0x084, (layout.descriptor >> 32) as u32),
+            (0x090, layout.driver as u32),
+            (0x094, (layout.driver >> 32) as u32),
+            (0x0a0, layout.device as u32),
+            (0x0a4, (layout.device >> 32) as u32),
+            (0x070, STATUS_DRIVER_OK),
+        ] {
+            devices
+                .store(WINDOW + offset, 4, value)
+                .expect("the driver startup store");
+        }
+    }
+
+    #[test]
+    fn a_queue_notify_store_reaches_the_block_device_through_the_handler() {
+        // The handler is the only path a guest store takes, so the entry the
+        // worker publishes must appear when the store goes through
+        // `ExitHandler::handle` rather than straight into `Devices::store`.
+        let (mut devices, memory, _directory) = block_devices();
+        let layout = block::QueueLayout {
+            descriptor: 0x1_0000,
+            driver: 0x2_0000,
+            device: 0x3_0000,
+            size: 8,
+        };
+        start_block_driver(&mut devices, layout);
+        // One flush request: a header descriptor, then the status byte the
+        // device writes.
+        let header = block::RequestHeader {
+            request_type: block::RequestType::Flush,
+            sector: 0,
+        };
+        let chain = [
+            block::Descriptor {
+                address: 0x10_0000,
+                length: block::RequestHeader::SIZE as u32,
+                flags: block::DESCRIPTOR_NEXT,
+                next: 1,
+            },
+            block::Descriptor {
+                address: 0x11_0000,
+                length: 1,
+                flags: block::DESCRIPTOR_WRITE,
+                next: 0,
+            },
+        ];
+        Bytes::write(&memory, &header.encode(), GuestAddress(0x10_0000))
+            .expect("the request header");
+        for (index, descriptor) in chain.iter().enumerate() {
+            Bytes::write(
+                &memory,
+                &descriptor.encode(),
+                GuestAddress(layout.descriptor + index as u64 * block::Descriptor::SIZE as u64),
+            )
+            .expect("the descriptor");
+        }
+        Bytes::write(
+            &memory,
+            &1_u16.to_le_bytes(),
+            GuestAddress(layout.driver + 2),
+        )
+        .expect("the available index");
+        Bytes::write(
+            &memory,
+            &0_u16.to_le_bytes(),
+            GuestAddress(layout.driver + 4),
+        )
+        .expect("the available ring");
+
+        let syndrome = DABORT_ISS_ISV | (0b010 << 22) | (1 << 6) | (2 << 16);
+        let exit = data_abort(syndrome, WINDOW + 0x050);
+        let mut context = Recorder::new(exit)
+            .with_register(Register::Pc, 0x4000_0200)
+            .with_register(Register::X(2), 0);
+        let mut psci = Psci::new(1);
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(1)
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the notify is served");
+
+        assert_eq!(action, ExitAction::Resume);
+        assert_eq!(context.value(Register::Pc), Some(0x4000_0204));
+        // The device took the notification, so the line it advertises belongs
+        // to the device's worker and is raised when the entry exists; a line
+        // raised here would be acknowledged before its entry is readable.
+        assert_eq!(
+            system
+                .devices
+                .transport(0)
+                .expect("the block transport")
+                .interrupt_status(),
+            0
+        );
+        // The worker publishes the entry after the handler returned, so the
+        // test waits for it, with a deadline, rather than reading it straight
+        // away. The completion itself is left for the pump to drain, because a
+        // report is what tells the pump the line is now due.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut used = [0_u8; 2];
+        loop {
+            Bytes::read(&memory, &mut used, GuestAddress(layout.device + 2))
+                .expect("the used index");
+            if u16::from_le_bytes(used) == 1 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker did not publish a used entry within ten seconds"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // The pump the run loop drives answers the window whose entry is
+        // readable, and that answer is what raises the line.
+        assert_eq!(devices.pump_completions(), [0]);
+        assert_eq!(
+            devices
+                .transport(0)
+                .expect("the block transport")
+                .interrupt_status(),
+            INTERRUPT_USED_RING
+        );
+    }
+
+    #[test]
+    fn a_configuration_load_through_the_handler_answers_the_devices_capacity() {
+        // The configuration space of a block window is answered by the device,
+        // so the load reaches the target register as the eight bytes
+        // `block::Config` encodes instead of the `DeviceConfig` fault the run
+        // loop raises for a device with no answer.
+        let (mut devices, _memory, _directory) = block_devices();
+        let syndrome = DABORT_ISS_ISV | (0b010 << 22) | (3 << 16);
+        let exit = data_abort(syndrome, WINDOW + CONFIG_OFFSET);
+        let mut context = Recorder::new(exit).with_register(Register::Pc, 0x4000_0100);
+        let mut psci = Psci::new(1);
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(1)
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the load is served");
+
+        assert_eq!(action, ExitAction::Resume);
+        let capacity = (4_u64 << 20) / block::SECTOR_SIZE;
+        assert_eq!(
+            context.value(Register::X(3)),
+            Some(u64::from_le_bytes(capacity.to_le_bytes()))
+        );
+        assert_eq!(context.value(Register::Pc), Some(0x4000_0104));
     }
 
     #[test]
