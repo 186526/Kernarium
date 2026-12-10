@@ -281,16 +281,7 @@ impl Machine {
             Err(error) => return Err(Error::Hypervisor(error)),
             Ok(_) => {}
         }
-        let block = BlockPlan::of(&config)?;
-        let (table, mut devices) = match block {
-            Some(plan) => {
-                let table = DeviceTable::new(vec![plan.node()])?;
-                let mut devices = Devices::new([(plan.window, plan.transport())]);
-                devices.install_block(0, plan.device);
-                (table, devices)
-            }
-            None => (DeviceTable::default(), Devices::new(std::iter::empty())),
-        };
+        let (table, mut devices) = Self::build_devices(BlockPlan::of(&config)?)?;
         let ram = GuestRam::allocate(config.guest_ram_bytes).map_err(Error::Hypervisor)?;
         devices.attach_memory(
             ram.guest_memory(GUEST_RAM_BASE)
@@ -441,6 +432,19 @@ impl Machine {
         loader::copy_into(&image, &file, &layout, memory)?;
         loader::write_tree(&tree, &layout, memory)?;
         Ok(layout)
+    }
+
+    /// The device tree and the device windows one block plan asks for: a plan
+    /// installs its node and its window, an empty one both a tree with no
+    /// devices and no windows.
+    fn build_devices(block: Option<BlockPlan>) -> Result<(DeviceTable, Devices)> {
+        let Some(plan) = block else {
+            return Ok((DeviceTable::default(), Devices::new(std::iter::empty())));
+        };
+        let table = DeviceTable::new(vec![plan.node()])?;
+        let mut devices = Devices::new([(plan.window, plan.transport())]);
+        devices.install_block(0, plan.device);
+        Ok((table, devices))
     }
 
     /// The table the machine writes when it builds its own tree.
@@ -1538,12 +1542,33 @@ mod tests {
     }
 
     #[test]
+    fn a_configured_machine_reports_the_block_window_among_its_devices() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let root = directory.path().join("root.img");
+        std::fs::write(&root, vec![0_u8; 1 << 20]).expect("the root image");
+        let plan = BlockPlan::of(&MachineConfig {
+            block_images: vec![("root".to_owned(), root)],
+            ..MachineConfig::default()
+        })
+        .expect("the image opens");
+        let (table, devices) =
+            Machine::build_devices(plan).expect("one block window is a valid table");
+        // The run loop decodes a faulting address against these bases, so the
+        // window the node describes must be the one a device answers at.
+        assert_eq!(devices.windows(), [DEVICE_WINDOW_BASE]);
+        assert_eq!(table.interrupt("block"), Some(device_line(0).0));
+    }
+
+    #[test]
     fn a_machine_with_no_images_serves_no_window() {
         assert!(
             BlockPlan::of(&MachineConfig::default())
                 .expect("an empty configuration is valid")
                 .is_none()
         );
+        let (table, devices) = Machine::build_devices(None).expect("no devices is a valid table");
+        assert!(devices.windows().is_empty());
+        assert_eq!(table, DeviceTable::default());
     }
 
     #[test]
