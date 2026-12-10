@@ -430,16 +430,14 @@ impl PublishedIds {
 
     /// Ends the run of every vCPU whose carrier published an identifier.
     ///
-    /// The identifiers are copied and the lock released before any
-    /// hypervisor call: a stop request arrives on an arbitrary thread while
-    /// carriers take the same lock, and holding it across `hv_vcpus_exit`
-    /// would stall them.
+    /// The guard is held across every call. A carrier retracts its identifier
+    /// before it drops the vCPU, and `retract` needs this guard, so an
+    /// identifier still in the table is live at its call. The cost is one
+    /// `hv_vcpus_exit` per published vCPU while carriers wait for the same
+    /// lock; the call only marks the exit pending.
     fn request_exit(&self) {
-        let ids: Vec<VcpuId> = {
-            let ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            ids.iter().flatten().copied().collect()
-        };
-        for id in ids {
+        let ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for id in ids.iter().flatten() {
             let _ = id.request_exit();
         }
     }
