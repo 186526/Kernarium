@@ -50,7 +50,7 @@ fn vmm_machine_create() {
         vcpu_count: 2,
         ..MachineConfig::default()
     });
-    assert_eq!(machine.vcpus().len(), 2);
+    assert_eq!(machine.vcpu_count(), 2);
     assert_eq!(machine.guest_ram().length(), page_aligned_length(64 << 20));
     assert_eq!(machine.guest_ram().length() % (16 << 10), 0);
 }

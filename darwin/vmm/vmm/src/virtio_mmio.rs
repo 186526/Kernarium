@@ -267,6 +267,9 @@ pub enum Completion {
         /// The queue's index, as `QueueNotify` named it.
         queue: u32,
     },
+    /// The store cleared the last bit of the device's interrupt status, so the
+    /// line the run loop raised for it is now low.
+    Lowered,
     /// The access names the device's own configuration space, which the device
     /// answers, at this offset past `CONFIG_OFFSET`.
     DeviceConfig {
@@ -497,7 +500,11 @@ impl Transport {
             },
             Register::InterruptAck => {
                 self.interrupt_status &= !value;
-                Completion::Recorded
+                if self.interrupt_status == 0 {
+                    Completion::Lowered
+                } else {
+                    Completion::Recorded
+                }
             }
             Register::Status => {
                 self.set_status(value);
@@ -1083,6 +1090,12 @@ mod tests {
         assert_eq!(
             value(&devices, BLOCK_WINDOW + 0x060),
             INTERRUPT_CONFIG_CHANGE
+        );
+        // Clearing the last line the device raised lowers the line the run
+        // loop holds high.
+        assert_eq!(
+            store(&mut devices, BLOCK_WINDOW + 0x064, INTERRUPT_CONFIG_CHANGE),
+            Completion::Lowered
         );
 
         store(&mut devices, BLOCK_WINDOW + 0x038, 256);

@@ -322,9 +322,9 @@ pub fn spawn_vcpu(
             call: "pthread_attr_set_qos_class_np",
             code: 0,
         })?;
-        // SAFETY: storage for a C structure the next call initialises, and the
-        // `assume_init` below relies on that call having succeeded.
         let mut attribute = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+        // SAFETY: storage for a C structure this call initialises, and the
+        // `assume_init` below relies on the call having succeeded.
         let initialised = unsafe { libc::pthread_attr_init(attribute.as_mut_ptr()) };
         if initialised != 0 {
             return Err(Error::Failed {

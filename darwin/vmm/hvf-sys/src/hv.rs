@@ -794,6 +794,18 @@ impl Vm {
     }
 }
 
+// SAFETY: the value owns one process-wide hypervisor VM and nothing else. Its
+// only mutable state is `mapped_ranges`, an atomic, and every method that
+// reaches the VM takes `&self`, so moving the value to another thread moves no
+// borrow with it. `hv_vm_map`, `hv_vm_unmap` and `hv_vm_destroy` are documented
+// as callable from any thread of the process that created the VM.
+unsafe impl Send for Vm {}
+
+// SAFETY: as for `Send`, the VM's state is the process's and the atomic above
+// is the only value a `&self` method writes. Every call a shared reference
+// makes is one the library accepts from more than one thread at a time.
+unsafe impl Sync for Vm {}
+
 impl Drop for Vm {
     fn drop(&mut self) {
         #[cfg(not(hvf_backend = "stub"))]
@@ -813,9 +825,18 @@ impl Drop for Vm {
     }
 }
 
-/// One vCPU. Its methods run on the thread that calls [`Vcpu::run`], which is
-/// the owning vCPU thread: the interrupt injection is the caller's thread by
-/// the library's contract.
+/// One vCPU.
+///
+/// The library requires a vCPU to be created, run and destroyed on one thread:
+/// `hv_vcpu_create` binds the vCPU to the calling thread, `hv_vcpu_run` and the
+/// interrupt injection run there, and `Drop` calls `hv_vcpu_destroy` from the
+/// thread that drops the value. The thread that creates a vCPU therefore owns
+/// it for its whole life, which is why this type is neither `Send` nor `Sync`.
+/// A machine gives each vCPU its own carrier thread, and that carrier creates
+/// its vCPU, runs it and drops it.
+///
+/// A thread that is not the owner reaches a running vCPU through [`Vcpu::id`],
+/// which carries the identifier `hv_vcpus_exit` accepts from any thread.
 #[derive(Debug)]
 pub struct Vcpu {
     #[cfg(not(hvf_backend = "stub"))]
@@ -829,6 +850,19 @@ impl Vcpu {
     /// The vCPU's index within its VM.
     pub fn index(&self) -> u32 {
         self.index
+    }
+
+    /// The identifier another thread names this vCPU by.
+    ///
+    /// The value carries no borrow, so a machine keeps one per vCPU and lets a
+    /// thread that does not own the vCPU end its run.
+    pub fn id(&self) -> VcpuId {
+        VcpuId {
+            #[cfg(not(hvf_backend = "stub"))]
+            vcpu: self.vcpu,
+            #[cfg(hvf_backend = "stub")]
+            vcpu: 0,
+        }
     }
 
     /// The record the last run filled.
@@ -1000,6 +1034,48 @@ impl Vcpu {
         {
             let mut vcpu = self.vcpu;
             // SAFETY: the list holds one live vCPU identifier.
+            let code = unsafe { ffi::hv_vcpus_exit(&mut vcpu, 1) };
+            check("hv_vcpus_exit", code)
+        }
+        #[cfg(hvf_backend = "stub")]
+        {
+            Err(Error::Unsupported {
+                call: "hv_vcpus_exit",
+            })
+        }
+    }
+}
+
+/// One vCPU's identifier, which names it to `hv_vcpus_exit` from any thread.
+///
+/// A machine keeps one per vCPU so a thread that does not own the vCPU can end
+/// its run. The value names the vCPU and owns nothing: it stays usable while
+/// the vCPU exists, and the machine drops it no later than the vCPU.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VcpuId {
+    #[cfg_attr(hvf_backend = "stub", allow(dead_code))]
+    vcpu: u64,
+}
+
+impl VcpuId {
+    /// A placeholder identifier for tests that exercise the bookkeeping around
+    /// published identifiers without a hypervisor. It names no vCPU, so no
+    /// call may use it.
+    #[doc(hidden)]
+    pub fn for_test() -> Self {
+        VcpuId { vcpu: 0 }
+    }
+
+    /// Ends the vCPU's run, which is how a notification reaches a vCPU that is
+    /// inside `hv_vcpu_run`. A call for a vCPU that is not running is not an
+    /// error: the library records the request and the next run returns at once.
+    pub fn request_exit(self) -> Result<(), Error> {
+        #[cfg(not(hvf_backend = "stub"))]
+        {
+            let mut vcpu = self.vcpu;
+            // SAFETY: the list holds one live vCPU identifier, and the callee
+            // only reads the list; a stale identifier is the caller's to
+            // prevent, and the machine drops each identifier with its vCPU.
             let code = unsafe { ffi::hv_vcpus_exit(&mut vcpu, 1) };
             check("hv_vcpus_exit", code)
         }

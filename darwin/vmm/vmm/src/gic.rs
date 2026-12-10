@@ -21,9 +21,10 @@
 //! acknowledges the line, so the two never take a shared lock.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use crate::Error;
-use crate::exit::EC_SYSTEMREGISTERTRAP;
+use crate::exit::{EC_SYSTEMREGISTERTRAP, SystemRegisterHost};
 
 /// The distributor window's guest physical base, as `fdt.rs` places `/intc`.
 pub const DISTRIBUTOR_BASE: u64 = 0x0800_0000;
@@ -262,6 +263,15 @@ impl IccRegister {
             | (u64::from(op2) << 17)
             | (u64::from(crm) << 1)
     }
+
+    /// The register a trapped access's `ISS` encoding names, or `None` when
+    /// the trap names a register outside the CPU interface.
+    pub fn from_encoding(encoding: u32) -> Option<Self> {
+        let encoding = u64::from(encoding) & crate::exit::SYSREG_MASK;
+        Self::ALL
+            .into_iter()
+            .find(|register| register.encoding() == encoding)
+    }
 }
 
 /// What a trapped `MSR`/`MRS` names.
@@ -328,6 +338,41 @@ pub enum MmioError {
         /// The width the guest used.
         width: usize,
     },
+}
+
+/// The CPU interface as the exit handler reaches it.
+///
+/// A trapped `MSR`/`MRS` names one register of one vCPU, so the host binds the
+/// controller to the vCPU whose exit it serves and decodes the trap's
+/// encoding. A register outside the interface answers `None` and `false`, which
+/// the handler reports as an unimplemented register.
+#[derive(Debug)]
+pub struct GicRegisterHost<'a> {
+    gic: &'a mut Gic,
+    vcpu: u32,
+}
+
+impl<'a> GicRegisterHost<'a> {
+    /// The interface of vCPU `vcpu` on `gic`.
+    pub fn new(gic: &'a mut Gic, vcpu: u32) -> Self {
+        GicRegisterHost { gic, vcpu }
+    }
+}
+
+impl SystemRegisterHost for GicRegisterHost<'_> {
+    fn read(&mut self, register: u32) -> Option<u64> {
+        let register = IccRegister::from_encoding(register)?;
+        self.gic.read_system_register(self.vcpu, register).ok()
+    }
+
+    fn write(&mut self, register: u32, value: u64) -> bool {
+        let Some(register) = IccRegister::from_encoding(register) else {
+            return false;
+        };
+        self.gic
+            .write_system_register(self.vcpu, register, value)
+            .is_ok()
+    }
 }
 
 /// The distributor's global configuration.
@@ -452,6 +497,24 @@ pub struct Gic {
     redistributors: Vec<Redistributor>,
     cpu_interfaces: Vec<CpuInterface>,
     injected: Vec<AtomicBool>,
+    /// The lock a claim and a notification share, so a line asserted between a
+    /// claim's read and its mark is never lost.
+    injection_gate: Mutex<()>,
+    /// The pause a test installs between a claim's read and its mark.
+    #[cfg(test)]
+    claim_pause: ClaimPause,
+}
+
+/// The pause point a test installs inside a claim's read window.
+#[cfg(test)]
+#[derive(Default)]
+struct ClaimPause(Option<Box<dyn Fn() + Send + Sync>>);
+
+#[cfg(test)]
+impl std::fmt::Debug for ClaimPause {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ClaimPause")
+    }
 }
 
 impl Gic {
@@ -474,6 +537,9 @@ impl Gic {
             redistributors: (0..count).map(|_| Redistributor::new()).collect(),
             cpu_interfaces: (0..count).map(|_| CpuInterface::new()).collect(),
             injected: (0..count).map(|_| AtomicBool::new(false)).collect(),
+            injection_gate: Mutex::new(()),
+            #[cfg(test)]
+            claim_pause: ClaimPause::default(),
         })
     }
 
@@ -503,6 +569,29 @@ impl Gic {
         }
     }
 
+    /// Lowers a device's line, which retires a pending bit the guest has not
+    /// taken yet after the device cleared its own status.
+    pub fn deassert_line(&self, line: SpiLine) {
+        let intid = line.0 as usize;
+        if !(PRIVATE_COUNT..IMPLEMENTED_COUNT).contains(&intid) {
+            return;
+        }
+        if let Some(vcpu) = self.route(intid) {
+            self.set_pending(vcpu, intid, false);
+        }
+    }
+
+    /// Whether a line the vCPU has not taken is due for it, which is what a
+    /// parked carrier waits for.
+    ///
+    /// The answer is read without the injection gate: the park predicate runs
+    /// under the timer's condition mutex and only needs to know whether a
+    /// notification already recorded a pending bit, not to claim it.
+    pub fn deliverable(&self, vcpu: u32) -> bool {
+        self.index(vcpu)
+            .is_some_and(|index| self.first_deliverable(index).is_some())
+    }
+
     /// Records a private line asserted for one vCPU, which is how the virtual
     /// timer raises its own interrupt id.
     pub fn assert_private_line(&self, vcpu: u32, line: SpiLine) {
@@ -516,28 +605,54 @@ impl Gic {
         self.set_pending(index, intid, true);
     }
 
-    /// The line the vCPU must be woken for before its next run.
+    /// Records a private line lowered for one vCPU, which is how the virtual
+    /// timer retires its own interrupt id once the guest has taken it.
+    pub fn deassert_private_line(&self, vcpu: u32, line: SpiLine) {
+        let Some(index) = self.index(vcpu) else {
+            return;
+        };
+        let intid = line.0 as usize;
+        if intid >= PRIVATE_COUNT {
+            return;
+        }
+        self.set_pending(index, intid, false);
+    }
+
+    /// The line the vCPU must be woken for before its next run, claimed
+    /// together with the record that the wake-up is owed.
     ///
     /// One answer covers every queue that notified since the last wake-up, so
-    /// a caller issues at most one pending-interrupt call per run. The value
-    /// stays `Some` until [`Gic::mark_injected`] records the wake-up, and
-    /// becomes `Some` again once the guest acknowledges a line and another
-    /// stays pending.
-    pub fn injection_pending(&self, vcpu: u32) -> Option<SpiLine> {
+    /// a caller issues at most one pending-interrupt call per run. The claim
+    /// and a notification share [`Gic::injection_gate`], so a line asserted
+    /// between the claim's read and its mark is delivered on the next run
+    /// rather than lost. The value becomes `Some` again once the guest
+    /// acknowledges a line and another stays pending.
+    pub fn claim_injection(&self, vcpu: u32) -> Option<SpiLine> {
         let index = self.index(vcpu)?;
+        let _gate = self
+            .injection_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if self.injected[index].load(Ordering::Acquire) {
             return None;
         }
-        self.first_deliverable(index)
-            .map(|intid| SpiLine(intid as u32))
+        let line = self
+            .first_deliverable(index)
+            .map(|intid| SpiLine(intid as u32))?;
+        #[cfg(test)]
+        if let Some(pause) = &self.claim_pause.0 {
+            pause();
+        }
+        self.injected[index].store(true, Ordering::Release);
+        Some(line)
     }
 
-    /// Records that the vCPU's wake-up was delivered, so the next run does not
-    /// repeat it.
-    pub fn mark_injected(&self, vcpu: u32) {
-        if let Some(index) = self.index(vcpu) {
-            self.injected[index].store(true, Ordering::Release);
-        }
+    /// Installs the pause a claim runs between its read and its mark, which a
+    /// test uses to race a notification into that window instead of hoping a
+    /// plain two-thread loop hits it.
+    #[cfg(test)]
+    fn pause_claims(&mut self, pause: Box<dyn Fn() + Send + Sync>) {
+        self.claim_pause.0 = Some(pause);
     }
 
     /// Serves a load this vCPU made inside one of the model's windows.
@@ -736,16 +851,24 @@ impl Gic {
     }
 
     /// Sets or clears one line's pending bit in a vCPU's set.
+    ///
+    /// The update runs under [`Gic::injection_gate`], the lock a claim shares,
+    /// so a notification that arrives during a claim is either seen by that
+    /// claim or delivered on the next run; it is never cancelled by the
+    /// claim's own mark.
     fn set_pending(&self, vcpu: usize, intid: usize, pending: bool) {
+        let _gate = self
+            .injection_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let word = &self.redistributors[vcpu].pending[intid / 64];
         let mask = 1u64 << (intid % 64);
         if pending {
             word.fetch_or(mask, Ordering::AcqRel);
-            self.injected[vcpu].store(false, Ordering::Release);
         } else {
             word.fetch_and(!mask, Ordering::AcqRel);
-            self.injected[vcpu].store(false, Ordering::Release);
         }
+        self.injected[vcpu].store(false, Ordering::Release);
     }
 
     fn pending(&self, vcpu: usize, intid: usize) -> bool {
@@ -1869,16 +1992,16 @@ mod tests {
         // is stopped: one pending bit, one wake-up.
         gic.assert_line(SpiLine(48));
         gic.assert_line(SpiLine(48));
-        assert_eq!(gic.injection_pending(0), Some(SpiLine(48)));
-        gic.mark_injected(0);
-        assert_eq!(gic.injection_pending(0), None);
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+        assert_eq!(gic.claim_injection(0), None);
 
         assert_eq!(read_system(&mut gic, 0, IccRegister::Iar1El1), 48);
         assert_eq!(
             read_system(&mut gic, 0, IccRegister::Iar1El1),
             u64::from(SPURIOUS)
         );
-        assert_eq!(gic.injection_pending(0), None);
+        // The guest's own acknowledge clears the line, so no claim is due.
+        assert_eq!(gic.claim_injection(0), None);
     }
 
     #[test]
@@ -1889,9 +2012,8 @@ mod tests {
         // Two queues notify while the vCPU is stopped: one wake-up covers both.
         gic.assert_line(SpiLine(48));
         gic.assert_line(SpiLine(49));
-        assert_eq!(gic.injection_pending(0), Some(SpiLine(48)));
-        gic.mark_injected(0);
-        assert_eq!(gic.injection_pending(0), None);
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+        assert_eq!(gic.claim_injection(0), None);
 
         assert_eq!(read_system(&mut gic, 0, IccRegister::Iar1El1), 48);
         // The equal-priority line waits until the first one completes, and the
@@ -1900,19 +2022,89 @@ mod tests {
             read_system(&mut gic, 0, IccRegister::Iar1El1),
             u64::from(SPURIOUS)
         );
-        assert_eq!(gic.injection_pending(0), Some(SpiLine(49)));
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(49)));
         write_system(&mut gic, 0, IccRegister::Eoir1El1, 48);
         assert_eq!(read_system(&mut gic, 0, IccRegister::Iar1El1), 49);
-        assert_eq!(gic.injection_pending(0), None);
+        assert_eq!(gic.claim_injection(0), None);
     }
 
     #[test]
     fn a_line_the_guest_has_not_enabled_waits_for_the_guest() {
         let mut gic = userspace_v3(1);
         gic.assert_line(SpiLine(48));
-        assert_eq!(gic.injection_pending(0), None);
+        assert_eq!(gic.claim_injection(0), None);
         enable_spi(&mut gic, 0, 48);
-        assert_eq!(gic.injection_pending(0), Some(SpiLine(48)));
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+    }
+
+    #[test]
+    fn a_notification_after_a_claim_is_claimed_again() {
+        let mut gic = userspace_v3(1);
+        enable_spi(&mut gic, 0, 48);
+        gic.assert_line(SpiLine(48));
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+        // The notification arrives after the claim's mark: the next claim must
+        // see it, or the line is lost.
+        gic.assert_line(SpiLine(48));
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+    }
+
+    #[test]
+    fn a_notification_inside_a_claim_window_is_claimed_by_the_next_run() {
+        use std::sync::Arc;
+
+        // One line is asserted, then claimed. The pause below runs inside the
+        // claim's read window, after it read the pending bit and before it
+        // stores its mark. The notifying thread asserts the same line while
+        // that window is open.
+        //
+        // With the gate the notification blocks on it, so the window closes
+        // first and the notification's clear follows the claim's mark: the
+        // next claim answers the line. Without the gate the notification's
+        // clear lands before the mark, the mark overwrites it, and the next
+        // claim answers `None`: the second notification is lost. The pause's
+        // wait is a bound, so the gated case spends it and the ungated case
+        // returns as soon as the notification is through.
+        let mut gic = userspace_v3(1);
+        enable_spi(&mut gic, 0, 48);
+        gic.assert_line(SpiLine(48));
+
+        let window_open = Arc::new(AtomicBool::new(false));
+        let notified = Arc::new(AtomicBool::new(false));
+        gic.pause_claims(Box::new({
+            let window_open = Arc::clone(&window_open);
+            let notified = Arc::clone(&notified);
+            move || {
+                window_open.store(true, Ordering::SeqCst);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+                while !notified.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+            }
+        }));
+        let gic = Arc::new(gic);
+        let notifier = {
+            let gic = Arc::clone(&gic);
+            let window_open = Arc::clone(&window_open);
+            let notified = Arc::clone(&notified);
+            std::thread::spawn(move || {
+                while !window_open.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                gic.assert_line(SpiLine(48));
+                notified.store(true, Ordering::SeqCst);
+            })
+        };
+
+        assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+        notifier.join().expect("the notifying thread");
+
+        assert_eq!(
+            gic.claim_injection(0),
+            Some(SpiLine(48)),
+            "the line asserted inside the claim's window is claimed by the next run"
+        );
+        assert_eq!(gic.claim_injection(0), None);
     }
 
     #[test]

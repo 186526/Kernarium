@@ -18,12 +18,14 @@
 //! parked or idle vCPU is recorded and observed by the next run, which costs
 //! no hypervisor call.
 
+use std::sync::Arc;
+
 use hvf_sys::time::Instant;
 use hvf_sys::{ExitReason, HvError, Register, SystemRegister, Vcpu, VcpuExit};
 
 use crate::machine::RunEnd;
 use crate::psci::{CpuState, Psci, PsciAction};
-use crate::virtio_mmio::{AccessError, Completion, Devices};
+use crate::virtio_mmio::{AccessError, Completion, Devices, Served};
 use crate::vtimer::{
     CNTV_CTL_ENABLE, CNTV_CTL_IMASK, Park, TimerRegisters, UNARMED_TIMER_PARK, VirtualTimer,
 };
@@ -195,6 +197,19 @@ pub enum ExitAction {
     },
     /// The vCPU powered itself down and waits for `PSCI_CPU_ON`.
     Off,
+    /// A device notified one of its queues. The run loop raises the SPI the
+    /// device's window states; one assertion covers every queue that notified
+    /// since the last run.
+    Notify {
+        /// The index of the device that notified.
+        device: usize,
+    },
+    /// A device cleared the last bit of its interrupt status, so the line the
+    /// run loop raised may be lowered.
+    Lower {
+        /// The index of the device that acknowledged.
+        device: usize,
+    },
     /// Start the vCPU `mpidr` names at `entry`, with `context_id` in its `X0`.
     Start {
         /// The `MPIDR` affinity the guest asked for.
@@ -382,7 +397,7 @@ impl<'a> System<'a> {
 pub struct ExitHandler {
     states: Vec<VcpuState>,
     pending: Vec<bool>,
-    timer: Option<VirtualTimer>,
+    timer: Option<Arc<VirtualTimer>>,
 }
 
 impl Default for ExitHandler {
@@ -402,10 +417,14 @@ impl ExitHandler {
         }
     }
 
-    /// The same handler, deciding its parks against this host's timebase and
-    /// measured park cost.
-    pub fn with_timer(mut self, timer: VirtualTimer) -> Self {
-        self.timer = Some(timer);
+    /// The same handler, deciding its parks against the host timer it is
+    /// given.
+    ///
+    /// A machine passes the one timer its stop path wakes, so a park and a stop
+    /// share a condition; a caller that passes a timer of its own gets a park
+    /// that only its own wake requests end.
+    pub fn with_timer(mut self, timer: impl Into<Arc<VirtualTimer>>) -> Self {
+        self.timer = Some(timer.into());
         self
     }
 
@@ -579,16 +598,12 @@ impl ExitHandler {
                     width,
                     source,
                 })?;
-            match served.completion {
-                Completion::Recorded | Completion::Notified { .. } => {}
-                Completion::DeviceConfig { offset } => {
-                    return Err(ExitFault::DeviceConfig {
-                        device: served.device,
-                        offset,
-                    });
-                }
-                completion => return Err(ExitFault::UnexpectedCompletion { completion }),
-            }
+            // The store is served, so the guest resumes past it whatever the
+            // loop does with the line: a queue notification is not a retried
+            // access.
+            let action = Self::completion_action(served)?;
+            advance_pc(context)?;
+            return Ok(action);
         } else {
             let served = devices
                 .load(address, width)
@@ -618,6 +633,30 @@ impl ExitHandler {
         }
         advance_pc(context)?;
         Ok(ExitAction::Resume)
+    }
+
+    /// Turns what a device answered a store into the action the loop takes.
+    ///
+    /// A queue notification and the acknowledge that retires its line both
+    /// name the device, so the loop can raise or lower that device's SPI. Every
+    /// other completion is a plain record the guest resumes from.
+    fn completion_action(served: Served) -> Result<ExitAction, ExitFault> {
+        Ok(match served.completion {
+            Completion::Recorded => ExitAction::Resume,
+            Completion::Notified { .. } => ExitAction::Notify {
+                device: served.device,
+            },
+            Completion::Lowered => ExitAction::Lower {
+                device: served.device,
+            },
+            Completion::DeviceConfig { offset } => {
+                return Err(ExitFault::DeviceConfig {
+                    device: served.device,
+                    offset,
+                });
+            }
+            completion => return Err(ExitFault::UnexpectedCompletion { completion }),
+        })
     }
 
     /// Parks a `WFI`, and a `WFE` with no running peer to signal it.
@@ -724,7 +763,9 @@ mod tests {
     use hvf_sys::time::{ParkCost, Ticks, Timebase};
 
     use super::*;
-    use crate::virtio_mmio::{Device, MAGIC_VALUE};
+    use crate::virtio_mmio::{
+        Device, INTERRUPT_CONFIG_CHANGE, MAGIC_VALUE, STATUS_DRIVER_OK, Served,
+    };
 
     const WINDOW: u64 = 0x0a00_0000;
 
@@ -1095,6 +1136,106 @@ mod tests {
         assert_eq!(context.reads, [Register::X(2), Register::Pc]);
         // Only PC moves: a store writes no general-purpose register back.
         assert_eq!(context.writes, [Register::Pc]);
+    }
+
+    /// The transport a driver has negotiated and started, which is the state a
+    /// queue notify must be written in.
+    fn ready_devices() -> Devices {
+        let mut devices = devices();
+        for (offset, value) in [
+            (0x030, 0),
+            (0x038, 256),
+            (0x044, 1),
+            (0x070, STATUS_DRIVER_OK),
+        ] {
+            devices
+                .store(WINDOW + offset, 4, value)
+                .expect("the driver startup store");
+        }
+        devices
+    }
+
+    #[test]
+    fn a_queue_notify_store_advances_pc_before_the_loop_raises_the_line() {
+        // A virtio driver writes `QueueNotify` and must resume past it: the
+        // store was served, so leaving PC on it would trap the same address
+        // forever.
+        let syndrome = DABORT_ISS_ISV | (0b010 << 22) | (1 << 6) | (2 << 16);
+        let exit = data_abort(syndrome, WINDOW + 0x050);
+        let mut context = Recorder::new(exit)
+            .with_register(Register::Pc, 0x4000_0200)
+            .with_register(Register::X(2), 0);
+        let mut psci = Psci::new(1);
+        let mut devices = ready_devices();
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(1)
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the notify is served");
+
+        assert_eq!(action, ExitAction::Notify { device: 0 });
+        assert_eq!(context.value(Register::Pc), Some(0x4000_0204));
+    }
+
+    #[test]
+    fn an_acknowledge_that_lowers_a_line_advances_pc_too() {
+        let syndrome = DABORT_ISS_ISV | (0b010 << 22) | (1 << 6) | (2 << 16);
+        let exit = data_abort(syndrome, WINDOW + 0x064);
+        let mut context = Recorder::new(exit)
+            .with_register(Register::Pc, 0x4000_0200)
+            .with_register(Register::X(2), u64::from(INTERRUPT_CONFIG_CHANGE));
+        let mut psci = Psci::new(1);
+        let mut devices = devices();
+        devices
+            .transport_mut(0)
+            .expect("the block transport")
+            .raise(INTERRUPT_CONFIG_CHANGE);
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(1)
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the acknowledge is served");
+
+        assert_eq!(action, ExitAction::Lower { device: 0 });
+        assert_eq!(context.value(Register::Pc), Some(0x4000_0204));
+    }
+
+    #[test]
+    fn a_queue_notification_asks_the_loop_to_raise_that_device_line() {
+        assert_eq!(
+            ExitHandler::completion_action(Served {
+                device: 2,
+                completion: Completion::Notified { queue: 1 },
+            })
+            .expect("a notification is a served access"),
+            ExitAction::Notify { device: 2 }
+        );
+    }
+
+    #[test]
+    fn the_acknowledge_that_clears_a_device_status_asks_for_its_line_to_drop() {
+        assert_eq!(
+            ExitHandler::completion_action(Served {
+                device: 0,
+                completion: Completion::Lowered,
+            })
+            .expect("a lowered line is a served access"),
+            ExitAction::Lower { device: 0 }
+        );
+    }
+
+    #[test]
+    fn a_recorded_store_resumes_the_guest() {
+        assert_eq!(
+            ExitHandler::completion_action(Served {
+                device: 0,
+                completion: Completion::Recorded,
+            })
+            .expect("a recorded store is a served access"),
+            ExitAction::Resume
+        );
     }
 
     #[test]

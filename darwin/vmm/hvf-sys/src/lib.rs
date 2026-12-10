@@ -31,5 +31,5 @@ pub mod time;
 
 pub use hv::{
     Backend, Error as HvError, Exception, ExitReason, GuestRamRegion, InterruptType, MemoryFlags,
-    Register, SystemRegister, Vcpu, VcpuExit, Vm,
+    Register, SystemRegister, Vcpu, VcpuExit, VcpuId, Vm,
 };

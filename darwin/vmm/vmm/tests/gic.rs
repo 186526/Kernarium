@@ -207,16 +207,15 @@ fn vmm_gic_injection() {
 
     // One wake-up covers both notifications: the pending bit is set, not
     // counted, and the single answer is what the run loop injects.
-    assert_eq!(gic.injection_pending(0), Some(SpiLine(48)));
-    gic.mark_injected(0);
-    assert_eq!(gic.injection_pending(0), None);
+    assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
+    assert_eq!(gic.claim_injection(0), None);
 
     assert_eq!(acknowledge(&mut gic, 0), 48);
     assert_eq!(acknowledge(&mut gic, 0), u64::from(vmm::gic::SPURIOUS));
 
     // A second notification after the acknowledge asks for its own wake-up.
     gic.assert_line(SpiLine(48));
-    assert_eq!(gic.injection_pending(0), Some(SpiLine(48)));
+    assert_eq!(gic.claim_injection(0), Some(SpiLine(48)));
 }
 
 /// `vmm-fdt-matches-gic`: the tree a guest boots against states each device's

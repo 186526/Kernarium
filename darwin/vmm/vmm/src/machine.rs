@@ -1,32 +1,43 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The machine: one VM, its guest RAM, and one OS thread per vCPU.
+//! The machine: one VM, its guest RAM, and one carrier thread per vCPU.
 //!
-//! A machine is built from a [`MachineConfig`], runs every vCPU on its own
-//! carrier thread, and ends when the guest powers off, resets, or the caller
-//! asks it to stop. Guest RAM is allocated once, mapped with one `hv_vm_map`
-//! call per contiguous region, and the loader is the only writer to a region's
-//! pages before the guest starts.
+//! A machine is built from a [`MachineConfig`]. Building it creates the VM,
+//! maps guest RAM, installs the interrupt controller and measures the
+//! virtual-timer timebase; no vCPU exists until [`Machine::run`] starts one
+//! carrier thread per configured vCPU. The library binds a vCPU to the thread
+//! that calls `hv_vcpu_create`, so each carrier creates its own vCPU, runs it
+//! and drops it on the same thread, and [`Machine`] itself holds none.
+//!
+//! A run ends when the guest powers off or resets, or when the caller asks it
+//! to stop. A stop request ends each running vCPU at its next exit and wakes
+//! each parked one, so no carrier waits out its park before the run can join
+//! it.
 
-#[cfg(test)]
-use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
+use hvf_sys::hv::{Gic as KernelGic, GicConfig};
 use hvf_sys::mem::GuestRam;
-use hvf_sys::{GuestRamRegion, MemoryFlags, Vcpu, Vm};
+use hvf_sys::{GuestRamRegion, InterruptType, MemoryFlags, Register, Vcpu, VcpuExit, VcpuId, Vm};
 
-#[cfg(test)]
-use crate::loader::Layout;
+use crate::exit::{
+    ExitAction, ExitClass, ExitFault, ExitHandler, System, data_abort_has_syndrome,
+    data_abort_is_cache_maintenance, data_abort_is_write, data_abort_register, data_abort_width,
+};
+use crate::fdt::{self, DeviceTable};
+use crate::gic::{self, Gic, GicHost, GicModel, GicRegisterHost, MmioError, SpiLine};
+use crate::loader::{self, EntryRegisters, Image, Layout};
+use crate::psci::Psci;
+use crate::virtio_mmio::Devices;
+use crate::vtimer::{Park, TimerDelivery, TimerLine, UNARMED_TIMER_PARK, VirtualTimer};
 use crate::{Error, Result};
 
 /// The guest-physical address the RAM mapping starts at.
 ///
 /// The loader places the kernel at the same address, which
-/// `crate::loader::Layout::plan` takes as its base argument. The two values are
-/// one name once the loader crate is merged, and this constant becomes a
-/// re-export of that one.
+/// `crate::loader::Layout::plan` takes as its base argument.
 pub const GUEST_RAM_BASE: u64 = 0x4000_0000;
 
 /// How the guest is configured.
@@ -38,7 +49,7 @@ pub struct MachineConfig {
     pub vcpu_count: u32,
     /// The kernel artifact to load.
     pub kernel_path: PathBuf,
-    /// The device tree to place, or `None` to have the monitor write one.
+    /// The device tree to place, or `None` to have the machine write one.
     pub fdt_path: Option<PathBuf>,
     /// One listening socket path per vhost-user device.
     pub device_sockets: Vec<PathBuf>,
@@ -76,43 +87,95 @@ pub enum RunEnd {
 }
 
 /// A shared request that ends a run, readable without borrowing the machine.
+///
+/// The request ends a vCPU inside `hv_vcpu_run` at its next exit and wakes a
+/// parked one at once, so a stop never waits out a park. It also wakes the run
+/// that is waiting for its carriers, which is how the stop timeout starts at
+/// the request rather than at the run's start.
 #[derive(Clone, Debug, Default)]
-pub struct StopSignal(Arc<AtomicBool>);
+pub struct StopSignal {
+    stopping: Arc<AtomicBool>,
+    timer: Arc<OnceLock<Arc<VirtualTimer>>>,
+    ids: Arc<OnceLock<Arc<PublishedIds>>>,
+    join: Arc<Mutex<Option<Arc<CarrierJoin>>>>,
+}
 
 impl StopSignal {
-    /// Asks the run to end.
+    /// Asks the run to end: every parked vCPU wakes, and every running one
+    /// ends its exit.
+    ///
+    /// The request reaches the vCPUs through the identifiers their carriers
+    /// publish, so the FFI's stop path, which can call nothing else, ends a
+    /// guest that is inside `hv_vcpu_run`.
     pub fn request(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(timer) = self.timer.get() {
+            let _ = timer.wake_all();
+        }
+        if let Some(ids) = self.ids.get() {
+            ids.request_exit();
+        }
+        let join = self
+            .join
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(join) = join {
+            join.wake();
+        }
     }
 
     /// Whether the run has been asked to end.
     pub fn is_requested(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Wires the timer whose waiters a request wakes.
+    fn attach_timer(&self, timer: Arc<VirtualTimer>) {
+        let _ = self.timer.set(timer);
+    }
+
+    /// Wires the identifiers of the vCPUs a request ends.
+    fn attach_ids(&self, ids: Arc<PublishedIds>) {
+        let _ = self.ids.set(ids);
+    }
+
+    /// Wires the counter of the run in progress, which a request wakes.
+    fn attach_join(&self, join: Arc<CarrierJoin>) {
+        *self.join.lock().unwrap_or_else(PoisonError::into_inner) = Some(join);
     }
 }
 
 /// The monitor's process-wide state for one guest.
 ///
-/// Fields drop in declaration order: every vCPU is gone before the VM that
-/// carries it is released, and the RAM mapping outlives that VM.
+/// Fields drop in declaration order: the carriers are gone before the VM that
+/// carried them is released, and the RAM mapping outlives that VM.
 #[derive(Debug)]
 pub struct Machine {
-    vcpus: Vec<Vcpu>,
-    vm: Vm,
+    vm: Arc<Vm>,
     ram: GuestRam,
+    gic: Arc<Mutex<Gic>>,
+    kernel_gic: Option<Arc<KernelGic>>,
+    timer: Arc<VirtualTimer>,
+    handler: Arc<Mutex<ExitHandler>>,
+    psci: Arc<Mutex<Psci>>,
+    devices: Arc<Mutex<Devices>>,
+    ids: Arc<PublishedIds>,
     config: MachineConfig,
     stopping: StopSignal,
 }
 
 impl Machine {
-    /// Creates the VM, maps guest RAM and creates one vCPU per configured
-    /// count.
+    /// Creates the VM, maps guest RAM, installs the interrupt controller and
+    /// measures the virtual timer.
     ///
     /// Guest RAM is one allocation and reaches the hypervisor as one region,
     /// so every page the guest owns answers the same VM object.
     ///
     /// The configuration is checked before anything is allocated or mapped,
     /// so a refused configuration leaves no VM, no mapping and no vCPU behind.
+    /// No vCPU is created here: the library binds one to the thread that
+    /// creates it, so each carrier creates its own at the start of a run.
     pub fn create(config: MachineConfig) -> Result<Self> {
         if config.vcpu_count == 0 {
             return Err(Error::InvalidConfiguration(
@@ -124,18 +187,31 @@ impl Machine {
                 "the guest needs at least one byte of RAM".to_owned(),
             ));
         }
-        let max_vcpu_count = Vm::max_vcpu_count().map_err(Error::Hypervisor)?;
-        if config.vcpu_count > max_vcpu_count {
+        if config.vcpu_count > gic::MAX_VCPUS {
             return Err(Error::InvalidConfiguration(format!(
-                "the vCPU count {} exceeds the {max_vcpu_count} this host carries",
-                config.vcpu_count
+                "the vCPU count {} exceeds the {} a GIC serves",
+                config.vcpu_count,
+                gic::MAX_VCPUS
             )));
         }
-        // `ram` is declared first so that a return from here tears the VM down
-        // before it unmaps the pages the VM still has stage-2 mappings for.
-        // Locals drop in reverse declaration order, so the VM goes first.
+        match Vm::max_vcpu_count() {
+            Ok(ceiling) if config.vcpu_count > ceiling => {
+                return Err(Error::InvalidConfiguration(format!(
+                    "the vCPU count {} exceeds the {ceiling} this host carries",
+                    config.vcpu_count
+                )));
+            }
+            // The device backend of the pinned Hypervisor library carries no
+            // `hv_vm_get_max_vcpu_count`, so its answer is no ceiling.
+            Err(error) if error.is_unsupported() => {}
+            Err(error) => return Err(Error::Hypervisor(error)),
+            Ok(_) => {}
+        }
         let ram = GuestRam::allocate(config.guest_ram_bytes).map_err(Error::Hypervisor)?;
         let vm = Vm::create().map_err(Error::Hypervisor)?;
+        let (kernel_gic, host) = kernel_gic()?;
+        let gic = Gic::new(host, true, config.vcpu_count)?;
+        let timer = Arc::new(VirtualTimer::measured()?);
         let regions = [GuestRamRegion {
             guest_address: GUEST_RAM_BASE,
             host_address: ram.host_address(),
@@ -143,16 +219,24 @@ impl Machine {
             flags: MemoryFlags::READ | MemoryFlags::WRITE | MemoryFlags::EXECUTE,
         }];
         map_regions(&regions, |region| vm.map(region).map_err(Error::Hypervisor))?;
-        let mut vcpus = Vec::with_capacity(config.vcpu_count as usize);
-        for index in 0..config.vcpu_count {
-            vcpus.push(vm.create_vcpu(index).map_err(Error::Hypervisor)?);
-        }
+        let stopping = StopSignal::default();
+        stopping.attach_timer(Arc::clone(&timer));
+        let ids = Arc::new(PublishedIds::new(config.vcpu_count));
+        stopping.attach_ids(Arc::clone(&ids));
         Ok(Machine {
-            vcpus,
-            vm,
+            vm: Arc::new(vm),
             ram,
+            gic: Arc::new(Mutex::new(gic)),
+            kernel_gic,
+            timer: Arc::clone(&timer),
+            handler: Arc::new(Mutex::new(
+                ExitHandler::new(config.vcpu_count).with_timer(timer),
+            )),
+            psci: Arc::new(Mutex::new(Psci::new(config.vcpu_count))),
+            devices: Arc::new(Mutex::new(Devices::new(std::iter::empty()))),
+            ids,
             config,
-            stopping: StopSignal::default(),
+            stopping,
         })
     }
 
@@ -161,7 +245,7 @@ impl Machine {
         &self.config
     }
 
-    /// The VM the vCPUs belong to.
+    /// The VM the carriers create their vCPUs in.
     pub fn vm(&self) -> &Vm {
         &self.vm
     }
@@ -176,17 +260,102 @@ impl Machine {
         &mut self.ram
     }
 
-    /// The vCPUs, in index order.
-    pub fn vcpus(&self) -> &[Vcpu] {
-        &self.vcpus
+    /// The number of vCPUs a run creates.
+    ///
+    /// No [`Vcpu`] lives in the machine: the library binds a vCPU to the
+    /// thread that creates it, so the value belongs to its carrier thread for
+    /// its whole life.
+    pub fn vcpu_count(&self) -> u32 {
+        self.config.vcpu_count
     }
 
     /// Runs every vCPU until the guest ends.
+    ///
+    /// The image and the device tree are placed first, then one carrier thread
+    /// per vCPU is started. Each carrier creates its own vCPU, writes the boot
+    /// protocol's registers on the first one, runs the exit loop and drops the
+    /// vCPU on the same thread. The first end reason a carrier reports ends
+    /// every other carrier, and the carriers are joined before this returns.
     pub fn run(&mut self) -> Result<RunEnd> {
-        Err(Error::Unsupported("Machine::run"))
+        let layout = self.load()?;
+        let entries = EntryRegisters::for_layout(&layout);
+        let join = Arc::new(CarrierJoin::default());
+        self.stopping.attach_join(Arc::clone(&join));
+        let shared = Arc::new(Shared {
+            vm: Arc::clone(&self.vm),
+            gic: Arc::clone(&self.gic),
+            kernel_gic: self.kernel_gic.clone(),
+            timer: Arc::clone(&self.timer),
+            handler: Arc::clone(&self.handler),
+            psci: Arc::clone(&self.psci),
+            devices: Arc::clone(&self.devices),
+            ids: Arc::clone(&self.ids),
+            stopping: self.stopping.clone(),
+            starts: Mutex::new(vec![None; self.config.vcpu_count as usize]),
+            end: Mutex::new(None),
+            join,
+            stop_timeout: self.config.stop_timeout,
+        });
+        let mut carriers = Vec::with_capacity(self.config.vcpu_count as usize);
+        for index in 0..self.config.vcpu_count {
+            let body = Arc::clone(&shared);
+            let carriers_body = move || carrier(index, entries, &body);
+            match hvf_sys::thread::spawn_vcpu(index, carriers_body) {
+                Ok(carrier) => carriers.push(carrier),
+                Err(error) => {
+                    // The carriers already started would run until the guest
+                    // ends on its own, and joining them here would wait that
+                    // long. A stop request ends them at their next exit.
+                    shared.stopping.request();
+                    for carrier in carriers {
+                        let _ = carrier.join();
+                    }
+                    return Err(Error::Hypervisor(error));
+                }
+            }
+        }
+        let end = shared.wait_for_carriers(self.config.vcpu_count as usize);
+        for carrier in carriers {
+            carrier.join().map_err(Error::Hypervisor)?;
+        }
+        Ok(end)
     }
 
-    /// Asks the run to stop, which ends each vCPU's run at its next exit.
+    /// Reads the kernel, writes the image and the tree into guest memory, and
+    /// answers the layout they landed at.
+    fn load(&mut self) -> Result<Layout> {
+        let file = std::fs::read(&self.config.kernel_path).map_err(|error| {
+            Error::Load(format!("{}: {error}", self.config.kernel_path.display()))
+        })?;
+        let image = Image::from_elf(&file)?;
+        let tree = match &self.config.fdt_path {
+            Some(path) => std::fs::read(path)
+                .map_err(|error| Error::DeviceTree(format!("{}: {error}", path.display())))?,
+            None => {
+                let model = self
+                    .gic
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .model();
+                fdt::write(&fdt::Description {
+                    ram_size: self.config.guest_ram_bytes,
+                    vcpu_count: self.config.vcpu_count,
+                    gic_model: model,
+                    boot_arguments: String::new(),
+                    initrd: None,
+                    devices: DeviceTable::default(),
+                })?
+            }
+        };
+        let layout = Layout::plan(&image, GUEST_RAM_BASE, tree.len() as u64)?;
+        let memory = self.ram.as_mut_slice();
+        loader::copy_into(&image, &file, &layout, memory)?;
+        loader::write_tree(&tree, &layout, memory)?;
+        Ok(layout)
+    }
+
+    /// Asks the run to stop, which ends each running vCPU's exit and wakes
+    /// each parked one.
     pub fn stop(&self) {
         self.stopping.request();
     }
@@ -194,6 +363,735 @@ impl Machine {
     /// A handle that ends the run without borrowing the machine.
     pub fn stop_signal(&self) -> StopSignal {
         self.stopping.clone()
+    }
+}
+
+/// Installs the in-kernel GICv3 when the host carries `hv_gic_create`, and
+/// answers which controller serves when it does not.
+///
+/// The call must run after `hv_vm_create` and before the first
+/// `hv_vcpu_create`, which is why it is here and not in a carrier. A host
+/// without the call gets the userspace model, decided by the answer rather
+/// than by an SDK version.
+fn kernel_gic() -> Result<(Option<Arc<KernelGic>>, GicHost)> {
+    let mut config = match GicConfig::create() {
+        Ok(config) => config,
+        Err(error) if error.is_unsupported() => return Ok((None, GicHost::KernelUnavailable)),
+        Err(error) => return Err(Error::Hypervisor(error)),
+    };
+    config
+        .set_distributor_base(fdt::GICV3_DISTRIBUTOR_BASE)
+        .map_err(Error::Hypervisor)?;
+    config
+        .set_redistributor_base(fdt::GICV3_REDISTRIBUTOR_BASE)
+        .map_err(Error::Hypervisor)?;
+    match KernelGic::create(config) {
+        Ok(gic) => Ok((Some(Arc::new(gic)), GicHost::KernelAvailable)),
+        Err(error) if error.is_unsupported() => Ok((None, GicHost::KernelUnavailable)),
+        Err(error) => Err(Error::Hypervisor(error)),
+    }
+}
+
+/// The identifiers the carriers publish, so a stop request reaches a vCPU
+/// whose carrier is inside `hv_vcpu_run`.
+#[derive(Debug)]
+struct PublishedIds(Mutex<Vec<Option<VcpuId>>>);
+
+impl Default for PublishedIds {
+    fn default() -> Self {
+        PublishedIds::new(0)
+    }
+}
+
+impl PublishedIds {
+    /// The table a machine of `vcpu_count` vCPUs publishes into, one slot per
+    /// vCPU.
+    fn new(vcpu_count: u32) -> Self {
+        PublishedIds(Mutex::new(vec![None; vcpu_count as usize]))
+    }
+
+    /// Records the identifier of the vCPU carrier `index` created.
+    fn publish(&self, index: u32, id: VcpuId) {
+        let mut ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = index as usize;
+        if slot >= ids.len() {
+            ids.resize(slot + 1, None);
+        }
+        ids[slot] = Some(id);
+    }
+
+    /// Forgets the identifier of a carrier that is about to drop its vCPU.
+    fn retract(&self, index: u32) {
+        let mut ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(slot) = ids.get_mut(index as usize) {
+            *slot = None;
+        }
+    }
+
+    /// Ends the run of every vCPU whose carrier published an identifier.
+    ///
+    /// The guard is held across every call. A carrier retracts its identifier
+    /// before it drops the vCPU, and `retract` needs this guard, so an
+    /// identifier still in the table is live at its call. The cost is one
+    /// `hv_vcpus_exit` per published vCPU while carriers wait for the same
+    /// lock; the call only marks the exit pending.
+    fn request_exit(&self) {
+        let ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for id in ids.iter().flatten() {
+            let _ = id.request_exit();
+        }
+    }
+}
+
+/// The count of carriers that have returned, and the wait a run joins them by.
+///
+/// A stop request wakes the wait, so a run that is asked to stop starts its
+/// [`MachineConfig::stop_timeout`] at the request rather than at its start.
+#[derive(Debug, Default)]
+struct CarrierJoin {
+    finished: Mutex<usize>,
+    finished_signal: Condvar,
+}
+
+impl CarrierJoin {
+    /// Records that one carrier returned and wakes the run's joiner.
+    fn carrier_finished(&self) {
+        let mut finished = self.finished.lock().unwrap_or_else(PoisonError::into_inner);
+        *finished += 1;
+        self.finished_signal.notify_all();
+    }
+
+    /// Wakes the run's joiner without recording a return.
+    fn wake(&self) {
+        self.finished_signal.notify_all();
+    }
+
+    /// Whether every one of `count` carriers has returned.
+    fn all_finished(&self, count: usize) -> bool {
+        *self.finished.lock().unwrap_or_else(PoisonError::into_inner) >= count
+    }
+
+    /// Waits until every one of `count` carriers has returned, or until
+    /// `stopping` is set, whichever comes first.
+    fn wait_until_finished_or_stopped(&self, count: usize, stopping: &StopSignal) {
+        let mut finished = self.finished.lock().unwrap_or_else(PoisonError::into_inner);
+        while *finished < count && !stopping.is_requested() {
+            finished = self
+                .finished_signal
+                .wait(finished)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Waits up to `timeout` for every one of `count` carriers to return, and
+    /// answers whether they all did.
+    fn wait_for(&self, count: usize, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut finished = self.finished.lock().unwrap_or_else(PoisonError::into_inner);
+        while *finished < count {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (guard, _) = self
+                .finished_signal
+                .wait_timeout(finished, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner);
+            finished = guard;
+        }
+        true
+    }
+}
+
+/// Where `PSCI_CPU_ON` starts a vCPU.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct StartRequest {
+    entry: u64,
+    context_id: u64,
+}
+
+/// The state every carrier of one run shares.
+struct Shared {
+    vm: Arc<Vm>,
+    gic: Arc<Mutex<Gic>>,
+    kernel_gic: Option<Arc<KernelGic>>,
+    timer: Arc<VirtualTimer>,
+    handler: Arc<Mutex<ExitHandler>>,
+    psci: Arc<Mutex<Psci>>,
+    devices: Arc<Mutex<Devices>>,
+    ids: Arc<PublishedIds>,
+    stopping: StopSignal,
+    starts: Mutex<Vec<Option<StartRequest>>>,
+    end: Mutex<Option<RunEnd>>,
+    join: Arc<CarrierJoin>,
+    stop_timeout: Duration,
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Shared").finish_non_exhaustive()
+    }
+}
+
+impl Shared {
+    /// The controller the run installed, which decides how a line reaches the
+    /// guest.
+    fn model(&self) -> GicModel {
+        self.gic
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .model()
+    }
+
+    /// Whether a carrier has reported the run's end.
+    fn ended(&self) -> bool {
+        self.end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Whether `PSCI_CPU_ON` has asked for vCPU `index` to start.
+    fn start_requested(&self, index: u32) -> bool {
+        self.starts.lock().unwrap_or_else(PoisonError::into_inner)[index as usize].is_some()
+    }
+
+    /// Takes the start `PSCI_CPU_ON` left for vCPU `index`.
+    fn take_start(&self, index: u32) -> Option<StartRequest> {
+        self.starts.lock().unwrap_or_else(PoisonError::into_inner)[index as usize].take()
+    }
+
+    /// The number of vCPUs the run carries.
+    fn vcpu_count(&self) -> u32 {
+        self.starts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len() as u32
+    }
+
+    /// Records that `PSCI_CPU_ON` starts vCPU `index` with `request`.
+    fn set_start(&self, index: u32, request: StartRequest) {
+        self.starts.lock().unwrap_or_else(PoisonError::into_inner)[index as usize] = Some(request);
+    }
+
+    /// Records that a carrier returned and wakes the run's joiner.
+    fn carrier_finished(&self) {
+        self.join.carrier_finished();
+    }
+
+    /// Waits for the carriers to return, and reports the run's end.
+    ///
+    /// While nothing asks the run to end the wait has no bound, so a booting
+    /// guest is never cut short. Once a stop is requested the carriers have
+    /// [`MachineConfig::stop_timeout`] to leave, and a carrier still inside
+    /// its run after that is ended again before the join.
+    fn wait_for_carriers(&self, count: usize) -> RunEnd {
+        self.join
+            .wait_until_finished_or_stopped(count, &self.stopping);
+        if !self.join.all_finished(count) && !self.join.wait_for(count, self.stop_timeout) {
+            self.stopping.request();
+            self.ids.request_exit();
+        }
+        let end = self.end.lock().unwrap_or_else(PoisonError::into_inner);
+        match *end {
+            Some(end) => end,
+            None if self.stopping.is_requested() => RunEnd::Stopped,
+            None => RunEnd::Failed,
+        }
+    }
+}
+
+/// Records `end` as the run's end, ends every carrier that has not returned,
+/// and keeps the first reason reported.
+fn end_with(shared: &Shared, end: RunEnd) {
+    let mut slot = shared.end.lock().unwrap_or_else(PoisonError::into_inner);
+    slot.get_or_insert(end);
+    drop(slot);
+    shared.stopping.request();
+    shared.ids.request_exit();
+}
+
+/// One carrier thread's run loop.
+///
+/// The thread creates the vCPU itself, writes the boot protocol's registers on
+/// the machine's first vCPU, publishes the identifier a stop request reaches it
+/// by, runs the loop and drops the vCPU before it returns.
+fn carrier(index: u32, entries: EntryRegisters, shared: &Shared) {
+    let mut vcpu = match shared.vm.create_vcpu(index) {
+        Ok(vcpu) => vcpu,
+        Err(_) => {
+            end_with(shared, RunEnd::Failed);
+            shared.carrier_finished();
+            return;
+        }
+    };
+    if index == 0 && !write_entry_registers(&vcpu, entries) {
+        end_with(shared, RunEnd::Failed);
+        shared.carrier_finished();
+        return;
+    }
+    shared.ids.publish(index, vcpu.id());
+    run_carrier(index, &mut vcpu, shared);
+    shared.ids.retract(index);
+    shared.carrier_finished();
+    drop(vcpu);
+}
+
+/// Writes the registers the boot protocol sets on the machine's first vCPU.
+fn write_entry_registers(vcpu: &Vcpu, entries: EntryRegisters) -> bool {
+    [
+        (Register::Pc, entries.pc),
+        (Register::X(0), entries.x0),
+        (Register::X(1), entries.x1),
+        (Register::X(2), entries.x2),
+        (Register::X(3), entries.x3),
+        (Register::Pstate, entries.pstate),
+    ]
+    .iter()
+    .all(|(register, value)| vcpu.set_register(*register, *value).is_ok())
+}
+
+/// The exit loop of one carrier, from its first entry to its return.
+///
+/// A vCPU the machine did not boot runs only after `PSCI_CPU_ON` starts it, and
+/// returns to that wait after `PSCI_CPU_OFF` powers it down.
+fn run_carrier(index: u32, vcpu: &mut Vcpu, shared: &Shared) {
+    let model = shared.model();
+    let userspace = model != GicModel::KernelV3;
+    let mut delivery = TimerDelivery::new();
+    let mut started = index == 0;
+    loop {
+        if shared.stopping.is_requested() || shared.ended() {
+            return;
+        }
+        if !started {
+            park_until_started(index, vcpu, shared);
+            if shared.stopping.is_requested() || shared.ended() {
+                return;
+            }
+            match shared.take_start(index) {
+                Some(start) => {
+                    let written = vcpu.set_register(Register::Pc, start.entry).is_ok()
+                        && vcpu.set_register(Register::X(0), start.context_id).is_ok();
+                    if !written {
+                        end_with(shared, RunEnd::Failed);
+                        return;
+                    }
+                    started = true;
+                }
+                None => continue,
+            }
+        }
+        if userspace {
+            // One claim covers every queue that asserted before it; a line
+            // asserted after the claim clears the record again and is
+            // delivered on the next run.
+            let line = shared
+                .gic
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .claim_injection(index);
+            let waiting = shared
+                .handler
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .enter(index);
+            if waiting || line.is_some() {
+                if let Some(line) = line {
+                    if inject(vcpu, shared, model, line).is_err() {
+                        record_exit(index, shared);
+                        end_with(shared, RunEnd::Failed);
+                        return;
+                    }
+                }
+            }
+            if delivery.ensure_masked(vcpu).is_err() {
+                record_exit(index, shared);
+                end_with(shared, RunEnd::Failed);
+                return;
+            }
+        } else {
+            shared
+                .handler
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .enter(index);
+        }
+        if vcpu.run().is_err() {
+            record_exit(index, shared);
+            end_with(shared, RunEnd::Failed);
+            return;
+        }
+        let exit = vcpu.exit();
+        record_exit(index, shared);
+        let class = ExitClass::of(&exit);
+        if class == ExitClass::Canceled {
+            continue;
+        }
+        if userspace && class == ExitClass::DataAbort {
+            match serve_gic_window(index, vcpu, shared) {
+                GicAccess::Served => continue,
+                GicAccess::Unmapped => {}
+                GicAccess::Failed => {
+                    end_with(shared, RunEnd::Failed);
+                    return;
+                }
+            }
+        }
+        if userspace {
+            let line = TimerLineFor {
+                gic: &shared.gic,
+                kernel_gic: shared.kernel_gic.as_deref(),
+                index,
+            };
+            if delivery
+                .on_exit(class == ExitClass::VirtualTimer, vcpu, vcpu, &line)
+                .is_err()
+            {
+                end_with(shared, RunEnd::Failed);
+                return;
+            }
+        }
+        match handle_exit(index, vcpu, shared, &exit) {
+            Ok(ExitAction::Resume) => {}
+            Ok(ExitAction::Park { wait }) => park(index, vcpu, shared, fallback(wait)),
+            Ok(ExitAction::Off) => started = false,
+            Ok(ExitAction::Notify { device }) => {
+                if notify_device(shared, device).is_err() {
+                    end_with(shared, RunEnd::Failed);
+                    return;
+                }
+            }
+            Ok(ExitAction::Lower { device }) => {
+                if lower_device(shared, device).is_err() {
+                    end_with(shared, RunEnd::Failed);
+                    return;
+                }
+            }
+            Ok(ExitAction::Start {
+                mpidr,
+                entry,
+                context_id,
+            }) => {
+                let target = (mpidr & 0xff) as u32;
+                if target >= shared.vcpu_count() {
+                    end_with(shared, RunEnd::Failed);
+                    return;
+                }
+                shared.set_start(target, StartRequest { entry, context_id });
+                let _ = shared.timer.wake_all();
+            }
+            Ok(ExitAction::End(end)) => {
+                end_with(shared, end);
+                return;
+            }
+            Err(_) => {
+                end_with(shared, RunEnd::Failed);
+                return;
+            }
+        }
+    }
+}
+
+/// Records that the vCPU of carrier `index` has returned from its run.
+fn record_exit(index: u32, shared: &Shared) {
+    shared
+        .handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .exited(index);
+}
+
+/// Carries out the exit vCPU `index` returned with, against the machine state.
+///
+/// Every lock is taken in one order, `handler` then `psci`, `devices` and
+/// `gic`, and no other path takes two of them, so no carrier can deadlock
+/// against another.
+fn handle_exit(
+    index: u32,
+    vcpu: &mut Vcpu,
+    shared: &Shared,
+    exit: &VcpuExit,
+) -> std::result::Result<ExitAction, ExitFault> {
+    let handler = shared
+        .handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut psci = shared.psci.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut devices = shared
+        .devices
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut gic = shared.gic.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut host = GicRegisterHost::new(&mut gic, index);
+    let mut system = System::new(&mut psci, &mut devices, &mut host);
+    handler.handle(index, exit, vcpu, &mut system)
+}
+
+/// Whether a line is recorded for the vCPU at `index`, which is the second
+/// reason a park ends.
+///
+/// The GIC lock is taken under the timer's condition mutex, and no path takes
+/// the two in the other order, so a notification that asserts the line before
+/// it broadcasts is visible to the predicate the broadcast re-runs.
+fn line_waiting(gic: &Mutex<Gic>, index: u32) -> bool {
+    gic.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .deliverable(index)
+}
+
+/// Whether a park's wait may end: the run ended, a stop was requested, or a
+/// line is recorded for the vCPU.
+///
+/// This is the predicate `park` installs on the timer; a test drives it with a
+/// masked timer, because `park` itself needs a live `Vcpu` as the timer
+/// source.
+fn wake_requested(stopping: &StopSignal, ended: bool, gic: &Mutex<Gic>, index: u32) -> bool {
+    ended || stopping.is_requested() || line_waiting(gic, index)
+}
+
+/// Parks a vCPU for the wait its exit handler decided, and wakes it again.
+///
+/// A host whose timer registers cannot be read cannot block on them; the wait
+/// then falls back to the bound the handler computed, so the loop stays
+/// responsive to a line and to a stop request without spinning.
+fn park(index: u32, vcpu: &mut Vcpu, shared: &Shared, fallback: Duration) {
+    shared
+        .handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .park(index);
+    if !shared.stopping.is_requested() && !shared.ended() {
+        // A device notification records a pending line before it broadcasts,
+        // so the predicate answers that line too and the broadcast ends the
+        // wait. A stop request is the other reason to leave the park.
+        let ready = || wake_requested(&shared.stopping, shared.ended(), &shared.gic, index);
+        let waited = shared.timer.wait(&*vcpu, &ready);
+        match waited {
+            Ok(_) => {}
+            Err(error) if error.is_unsupported() => std::thread::sleep(fallback),
+            Err(_) => {
+                shared
+                    .handler
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .wake(index);
+                end_with(shared, RunEnd::Failed);
+                return;
+            }
+        }
+    }
+    shared
+        .handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .wake(index);
+}
+
+/// Parks a vCPU that has not been started, until `PSCI_CPU_ON` names it or the
+/// run ends.
+fn park_until_started(index: u32, vcpu: &Vcpu, shared: &Shared) {
+    shared
+        .handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .park(index);
+    if !shared.stopping.is_requested() && !shared.ended() && !shared.start_requested(index) {
+        let waited = shared.timer.wait(vcpu, &|| {
+            shared.stopping.is_requested() || shared.ended() || shared.start_requested(index)
+        });
+        match waited {
+            Ok(_) => {}
+            Err(error) if error.is_unsupported() => {
+                std::thread::sleep(fallback(Park::Bounded(UNARMED_TIMER_PARK)))
+            }
+            Err(_) => {
+                shared
+                    .handler
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .wake(index);
+                end_with(shared, RunEnd::Failed);
+                return;
+            }
+        }
+    }
+    shared
+        .handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .wake(index);
+}
+
+/// How long a park waits when the host's timer registers cannot be read.
+fn fallback(wait: Park) -> Duration {
+    match wait {
+        Park::Wait(duration) | Park::Bounded(duration) => duration,
+        Park::Spin(_) => Duration::from_micros(50),
+        Park::Indefinite => UNARMED_TIMER_PARK,
+    }
+}
+
+/// How a data abort against the interrupt controller's window was answered.
+enum GicAccess {
+    /// The controller window covered the access and the guest resumes.
+    Served,
+    /// The address is outside every window of this model.
+    Unmapped,
+    /// The access could not be carried out.
+    Failed,
+}
+
+/// Serves a data abort inside the interrupt controller's own window.
+///
+/// The controller's windows are the monitor's own, so they are decoded before
+/// the device windows see the same data abort.
+fn serve_gic_window(index: u32, vcpu: &mut Vcpu, shared: &Shared) -> GicAccess {
+    let exit = vcpu.exit();
+    let syndrome = exit.exception.syndrome;
+    if !data_abort_has_syndrome(syndrome) || data_abort_is_cache_maintenance(syndrome) {
+        return GicAccess::Unmapped;
+    }
+    let address = exit.exception.physical_address;
+    let width = data_abort_width(syndrome);
+    let target = data_abort_register(syndrome);
+    let mut gic = shared.gic.lock().unwrap_or_else(PoisonError::into_inner);
+    let read = if data_abort_is_write(syndrome) {
+        let value = if target == 31 {
+            0
+        } else {
+            match vcpu.get_register(Register::X(target)) {
+                Ok(value) => value,
+                Err(_) => return GicAccess::Failed,
+            }
+        };
+        match gic.mmio_write(index, address, width, value) {
+            Ok(()) => None,
+            Err(MmioError::Unmapped) | Err(MmioError::Width { .. }) => return GicAccess::Unmapped,
+            Err(MmioError::NoSuchVcpu(_)) => return GicAccess::Failed,
+        }
+    } else {
+        match gic.mmio_read(index, address, width) {
+            Ok(value) => Some(value),
+            Err(MmioError::Unmapped) | Err(MmioError::Width { .. }) => return GicAccess::Unmapped,
+            Err(MmioError::NoSuchVcpu(_)) => return GicAccess::Failed,
+        }
+    };
+    drop(gic);
+    if let Some(value) = read {
+        if target != 31 && vcpu.set_register(Register::X(target), value).is_err() {
+            return GicAccess::Failed;
+        }
+    }
+    let pc = match vcpu.get_register(Register::Pc) {
+        Ok(pc) => pc,
+        Err(_) => return GicAccess::Failed,
+    };
+    if vcpu.set_register(Register::Pc, pc.wrapping_add(4)).is_err() {
+        return GicAccess::Failed;
+    }
+    GicAccess::Served
+}
+
+/// Delivers one line to the vCPU before its run: an SPI through the in-kernel
+/// controller, or the virtual interrupt bit of the userspace model.
+///
+/// The caller claimed the line with [`Gic::claim_injection`], so a
+/// notification that arrives from here on is recorded again and injected on
+/// the next run rather than folded into this one.
+fn inject(
+    vcpu: &Vcpu,
+    shared: &Shared,
+    model: GicModel,
+    line: SpiLine,
+) -> std::result::Result<(), ()> {
+    match model {
+        GicModel::KernelV3 => {
+            let kernel = shared.kernel_gic.as_deref().ok_or(())?;
+            kernel.set_spi(line.0, true).map_err(|_| ())
+        }
+        GicModel::UserspaceV3 | GicModel::UserspaceV2 => vcpu
+            .set_pending_interrupt(InterruptType::Irq)
+            .map_err(|_| ()),
+    }
+}
+
+/// Delivers a device's used-ring notification as the SPI its window states.
+///
+/// The in-kernel controller raises the line itself; the userspace model
+/// records it in the redistributor's pending set and wakes every carrier, so
+/// the vCPU the line is routed to claims it before its next run. One
+/// assertion covers every queue of the device that notified since the last
+/// run, which is what J4 asks for.
+fn notify_device(shared: &Shared, device: usize) -> std::result::Result<(), ()> {
+    let line = device_line(device);
+    match shared.kernel_gic.as_deref() {
+        Some(kernel) => kernel.set_spi(line.0, true).map_err(|_| ()),
+        None => {
+            shared
+                .gic
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .assert_line(line);
+            // A parked carrier must re-check its claim, and one inside
+            // `hv_vcpu_run` must leave so the loop reaches the claim at all.
+            let _ = shared.timer.wake_all();
+            shared.ids.request_exit();
+            Ok(())
+        }
+    }
+}
+
+/// Lowers a device's line once the guest has handled the last status bit it
+/// raised.
+fn lower_device(shared: &Shared, device: usize) -> std::result::Result<(), ()> {
+    let line = device_line(device);
+    match shared.kernel_gic.as_deref() {
+        Some(kernel) => kernel.set_spi(line.0, false).map_err(|_| ()),
+        None => {
+            shared
+                .gic
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .deassert_line(line);
+            Ok(())
+        }
+    }
+}
+
+/// The SPI the machine's device table gives the device at `device`.
+///
+/// The table numbers devices in window order and starts their interrupts at
+/// [`fdt::FIRST_SPI`], so the nth device's line is `FIRST_SPI + n`. The same
+/// number must be the `interrupt` of that device's window in the tree, which
+/// is what the guest programs into its distributor.
+fn device_line(device: usize) -> SpiLine {
+    SpiLine(fdt::FIRST_SPI + device as u32)
+}
+
+/// The virtual timer's line as the controller the run installed takes it.
+struct TimerLineFor<'a> {
+    gic: &'a Mutex<Gic>,
+    kernel_gic: Option<&'a KernelGic>,
+    index: u32,
+}
+
+impl TimerLine for TimerLineFor<'_> {
+    fn set_timer_line(&self, asserted: bool) -> Result<()> {
+        match self.kernel_gic {
+            Some(kernel) => kernel
+                .set_spi(SpiLine::VIRTUAL_TIMER.0, asserted)
+                .map_err(Error::Hypervisor),
+            None => {
+                let gic = self.gic.lock().unwrap_or_else(PoisonError::into_inner);
+                if asserted {
+                    gic.assert_private_line(self.index, SpiLine::VIRTUAL_TIMER);
+                } else {
+                    gic.deassert_private_line(self.index, SpiLine::VIRTUAL_TIMER);
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -218,12 +1116,8 @@ where
 /// fill, which is the `.bss` it declares in its headers. The loader writes the
 /// file's bytes and leaves the rest as the allocation left it, so these are
 /// the ranges a caller may report rather than write.
-///
-/// This is the range formula only. The copy and zero step that consumes it
-/// belongs to M10's `loader.rs`, which does not carry one on this branch, so
-/// the tests below pin the formula and not what the loader writes.
 #[cfg(test)]
-pub fn zeroing_ranges(layout: &Layout) -> Vec<Range<u64>> {
+pub fn zeroing_ranges(layout: &Layout) -> Vec<std::ops::Range<u64>> {
     layout
         .placements
         .iter()
@@ -240,7 +1134,9 @@ mod tests {
     use hvf_sys::HvError;
 
     use super::*;
-    use crate::loader::{IMAGE_ALIGNMENT, Image, Segment};
+    use crate::fdt::Node;
+    use crate::loader::{IMAGE_ALIGNMENT, Segment};
+    use crate::vtimer::{CNTV_CTL_IMASK, TimerRegisters, TimerSource, Wake};
 
     #[test]
     fn a_configuration_with_no_vcpu_is_refused_before_anything_is_created() {
@@ -264,9 +1160,8 @@ mod tests {
 
     #[test]
     fn a_zeroed_range_is_the_tail_of_a_segment_its_file_does_not_fill() {
-        // This pins the range formula only. The copy and zero step that
-        // consumes it is missing from `loader.rs`, and M10 wires it there;
-        // until that lands nothing here observes what the loader writes.
+        // This pins the range formula only. `loader::copy_into` writes the
+        // same tail, and its own tests assert what it writes.
         let image = Image::new(
             vec![
                 Segment {
@@ -346,6 +1241,159 @@ mod tests {
         })
         .expect("every region is mapped");
         assert_eq!(mapped, vec![(0, 0x4000), (0x1_0000, 0x8000)]);
+    }
+
+    #[test]
+    fn every_index_of_a_sized_table_accepts_a_publish() {
+        // `Machine::create` cannot be reached on a host with no hypervisor, so
+        // this drives the table the run publishes into directly. The last
+        // index is the one an empty table panicked on.
+        let ids = PublishedIds::new(4);
+        for index in 0..4 {
+            ids.publish(index, VcpuId::for_test());
+        }
+        assert_eq!(
+            ids.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|slot| slot.is_some())
+                .count(),
+            4
+        );
+        ids.retract(3);
+        assert!(
+            ids.0.lock().unwrap_or_else(PoisonError::into_inner)[3].is_none(),
+            "a retracted identifier is forgotten"
+        );
+        // A request reaches every identifier still published, and none of the
+        // retracted ones.
+        ids.request_exit();
+        assert!(
+            ids.0.lock().unwrap_or_else(PoisonError::into_inner)[0].is_some(),
+            "a publish before the request stays published"
+        );
+    }
+
+    #[test]
+    fn a_publish_past_the_table_grows_it_instead_of_panicking() {
+        let ids = PublishedIds::new(1);
+        ids.publish(0, VcpuId::for_test());
+        ids.publish(3, VcpuId::for_test());
+        assert_eq!(
+            ids.0.lock().unwrap_or_else(PoisonError::into_inner).len(),
+            4,
+            "the table reaches the published index"
+        );
+    }
+
+    #[test]
+    fn each_device_window_states_its_own_interrupt() {
+        assert_eq!(device_line(0), SpiLine(fdt::FIRST_SPI));
+        assert_eq!(device_line(3), SpiLine(fdt::FIRST_SPI + 3));
+    }
+
+    #[test]
+    fn a_device_table_entry_and_the_run_loop_agree_on_the_line() {
+        // The tree builder refuses a window whose interrupt is outside the SPI
+        // range, and the run loop derives the same number from the device
+        // index, so a window built with `device_line` is one the tree accepts.
+        assert!(
+            DeviceTable::new(vec![Node::virtio_mmio(
+                "block",
+                fdt::MmioWindow {
+                    base: 0x0a00_0000,
+                    interrupt: device_line(0).0,
+                },
+                256,
+            )])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_recorded_line_ends_a_park_waiting_on_a_masked_timer() {
+        // `park` needs a live `Vcpu` as its timer source, which this host
+        // cannot create, so this drives the predicate `park` installs: a
+        // waiter on a masked timer, which parks with no timeout, and a
+        // notification that records a line and broadcasts. Dropping the line
+        // read from `wake_requested` leaves the waiter asleep and the channel
+        // silent.
+        //
+        // What this pins: the line term of the predicate composition and that
+        // a recorded line ends a real `VirtualTimer::wait`. What it does not
+        // pin: that `park` itself calls `wake_requested`, which needs a live
+        // `Vcpu`.
+        struct MaskedTimer;
+
+        impl TimerSource for MaskedTimer {
+            fn host_counter(&self) -> hvf_sys::time::Instant {
+                hvf_sys::time::Instant::now()
+            }
+
+            fn vtimer_offset(&self) -> std::result::Result<u64, HvError> {
+                Ok(0)
+            }
+
+            fn timer_registers(&self) -> std::result::Result<TimerRegisters, HvError> {
+                Ok(TimerRegisters {
+                    compare_value: 0,
+                    control: CNTV_CTL_IMASK,
+                })
+            }
+        }
+
+        let mut gic = Gic::new(GicHost::KernelUnavailable, true, 1).expect("a userspace GICv3");
+        gic.mmio_write(0, gic::DISTRIBUTOR_BASE, 4, 3)
+            .expect("the distributor enable");
+        gic.mmio_write(
+            0,
+            gic::DISTRIBUTOR_BASE + 0x100 + u64::from(fdt::FIRST_SPI / 32) * 4,
+            4,
+            u64::from(1u32 << (fdt::FIRST_SPI % 32)),
+        )
+        .expect("the SPI enable");
+        let gic = Arc::new(Mutex::new(gic));
+        let stopping = StopSignal::default();
+        let timer = Arc::new(
+            VirtualTimer::new(
+                hvf_sys::time::Timebase::read().expect("the host has a clock"),
+                hvf_sys::time::ParkCost::new(hvf_sys::time::Ticks::new(10_000)),
+            )
+            .expect("a condition"),
+        );
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let friend = std::thread::spawn({
+            let gic = Arc::clone(&gic);
+            let timer = Arc::clone(&timer);
+            let stopping = stopping.clone();
+            move || {
+                let wake = timer.wait(&MaskedTimer, &|| wake_requested(&stopping, false, &gic, 0));
+                sender
+                    .send(matches!(wake, Ok(Wake::Woken)))
+                    .expect("the test is listening");
+            }
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while timer.round_trips() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            timer.round_trips() > 0,
+            "the waiter never reached the condition"
+        );
+        gic.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .assert_line(SpiLine(fdt::FIRST_SPI));
+        timer.wake_all().expect("the broadcast");
+
+        let woken = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("a recorded line ends the wait");
+        assert!(woken, "the wait ended because the line was recorded");
+        friend.join().expect("the waiting thread");
     }
 
     #[test]
