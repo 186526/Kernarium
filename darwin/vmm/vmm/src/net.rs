@@ -7,12 +7,37 @@
 //! and one interrupt covers the whole batch. The transmit side recycles a batch
 //! of completions the way `VhostUserServer` does: every completion appends its
 //! used-ring entry, and one notification follows the batch.
+//!
+//! The receive queue's frames land in the buffers the driver posted: a frame
+//! is read only while a buffer is posted, because the provider dequeues a frame
+//! on every read, and the buffer returns to the guest through the used ring.
+//! The transmit queue's frames are read from the buffers the driver posted and
+//! written to the provider, which returns their buffers the same way.
+
+use std::sync::atomic::Ordering;
 
 use net_sys::{MacAddress, Provider};
-use vm_memory::GuestMemoryMmap;
+use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
 use crate::Result;
-use crate::block::{QueueLayout, Served, Used, publish_used};
+use crate::block::{
+    DESCRIPTOR_WRITE, Descriptor, QueueLayout, Served, Used, chain, load_u16, publish_used,
+};
+
+/// The virtio device type the transport reports, `VIRTIO_ID_NET`.
+pub const DEVICE_ID: u32 = 1;
+
+/// The largest queue size the device serves.
+pub const QUEUE_SIZE: u32 = 256;
+
+/// The number of queues the device serves, a receive and a transmit queue.
+pub const QUEUE_COUNT: u32 = 2;
+
+/// The receive queue's index, `virtqueue 0`.
+pub const RX_QUEUE: u32 = 0;
+
+/// The transmit queue's index, `virtqueue 1`.
+pub const TX_QUEUE: u32 = 1;
 
 /// `VIRTIO_NET_F_MAC`: the device offers the guest's hardware address.
 pub const FEATURE_MAC: u64 = 1 << 5;
@@ -81,6 +106,19 @@ impl Config {
             .copy_from_slice(&self.status.to_le_bytes());
         bytes
     }
+
+    /// The `width` bytes a guest reads at `offset` into the configuration
+    /// space, zero past the bytes the device states and zero-extended to the
+    /// register width a load writes back.
+    pub fn value_at(self, offset: u64, width: usize) -> u64 {
+        let bytes = self.encode();
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        let mut value = [0_u8; 8];
+        for (index, byte) in value.iter_mut().enumerate().take(width) {
+            *byte = bytes.get(start.saturating_add(index)).copied().unwrap_or(0);
+        }
+        u64::from_le_bytes(value)
+    }
 }
 
 /// The provider's four calls, as the front end uses them.
@@ -89,7 +127,10 @@ impl Config {
 /// device layer's entry points. A host without that layer gets the provider's
 /// stub, which answers `ENOTSUP`; this module's tests bind the trait to a
 /// provider they drive, so the batch semantics are still exercised there.
-pub trait Packets {
+///
+/// The transport stores the front end behind `Box<dyn Packets>`, so a provider
+/// must be sendable between the thread that opens it and the machine's own.
+pub trait Packets: Send + std::fmt::Debug {
     /// Opens the provider and answers its MAC address and MTU.
     fn open(&self) -> Result<(MacAddress, u32)>;
 
@@ -101,6 +142,24 @@ pub trait Packets {
 
     /// Writes one whole frame.
     fn write(&self, frame: &[u8]) -> Result<()>;
+}
+
+impl Packets for Box<dyn Packets> {
+    fn open(&self) -> Result<(MacAddress, u32)> {
+        (**self).open()
+    }
+
+    fn irq_fd(&self) -> Result<i32> {
+        (**self).irq_fd()
+    }
+
+    fn read(&self, buffer: &mut [u8]) -> Result<usize> {
+        (**self).read(buffer)
+    }
+
+    fn write(&self, frame: &[u8]) -> Result<()> {
+        (**self).write(frame)
+    }
 }
 
 impl Packets for Provider {
@@ -192,6 +251,19 @@ impl<P: Packets> NetDevice<P> {
     /// The feature bits this device offers.
     pub fn features(&self) -> u64 {
         FEATURE_MAC | FEATURE_STATUS | FEATURE_VERSION_1
+    }
+
+    /// The same device behind the erased provider the transport stores, which
+    /// lets one window table hold a device whatever provider it was opened
+    /// with.
+    pub fn erase(self) -> NetDevice<Box<dyn Packets>>
+    where
+        P: 'static,
+    {
+        NetDevice {
+            config: self.config,
+            provider: Box::new(self.provider),
+        }
     }
 
     /// The descriptor that becomes readable when the provider has frames.
@@ -301,12 +373,177 @@ impl<P: Packets> NetDevice<P> {
         }
         Ok(())
     }
+    /// Serves the receive queue's posted buffers, one provider frame per buffer.
+    ///
+    /// The driver publishes a chain per buffer, and the device reads a frame
+    /// only when a chain is available. The frame's twelve-byte header and its
+    /// bytes go into the chain's buffers, and one used-ring entry returns the
+    /// chain to the guest. A provider that answers no frame leaves the posted
+    /// chain untouched, so the next readiness serves it.
+    ///
+    /// A chain the device cannot write into ends the batch with the fault
+    /// reported; the frames served before it are published first. `cursor`
+    /// advances by the entries actually published, so a refused readiness can
+    /// be retried.
+    pub fn drain_queue(
+        &self,
+        memory: &GuestMemoryMmap<()>,
+        layout: QueueLayout,
+        cursor: &mut u16,
+    ) -> Result<Drain> {
+        if layout.size == 0 {
+            return Err(guest("the queue has no descriptors"));
+        }
+        let available = load_u16(memory, layout.available_index(), Ordering::Acquire)?;
+        if available.wrapping_sub(*cursor) > layout.size {
+            return Err(guest("the available ring advanced beyond the queue size"));
+        }
+        let mut drained = Drain::default();
+        let mut next = *cursor;
+        let outcome = self.receive_into_guest(memory, layout, available, &mut next, &mut drained);
+        publish_used(memory, layout, &drained.used)?;
+        *cursor = cursor.wrapping_add(u16::try_from(drained.used.len()).unwrap_or(u16::MAX));
+        outcome?;
+        if drained.frames > 0 {
+            drained.interrupts = 1;
+        }
+        Ok(drained)
+    }
+
+    /// Reads frames into `drained` while the driver has a chain posted,
+    /// reporting the first refusal. The entries collected before it stay in
+    /// `drained`.
+    fn receive_into_guest(
+        &self,
+        memory: &GuestMemoryMmap<()>,
+        layout: QueueLayout,
+        available: u16,
+        next: &mut u16,
+        drained: &mut Drain,
+    ) -> Result<()> {
+        let mut buffer = [0_u8; net_sys::FRAME_SIZE];
+        while *next != available {
+            let address = layout.available_ring() + u64::from(*next % layout.size) * 2;
+            let head = load_u16(memory, address, Ordering::Acquire)?;
+            let descriptors = chain(memory, layout, head)?;
+            if descriptors
+                .iter()
+                .any(|descriptor| descriptor.flags & DESCRIPTOR_WRITE == 0)
+            {
+                return Err(guest("a receive buffer is not device-writable"));
+            }
+            let capacity: usize = descriptors
+                .iter()
+                .map(|descriptor| usize::try_from(descriptor.length).unwrap_or(usize::MAX))
+                .sum();
+            let room = capacity
+                .checked_sub(FrameHeader::SIZE)
+                .ok_or_else(|| guest("a receive buffer is shorter than the frame header"))?;
+            let length = self
+                .provider
+                .read(&mut buffer[..room.min(net_sys::FRAME_SIZE)])?;
+            if length == 0 {
+                return Ok(());
+            }
+            write_frame(memory, &descriptors, &buffer[..length])?;
+            drained.used.push(Used {
+                head,
+                written: u32::try_from(FrameHeader::SIZE.saturating_add(length))
+                    .unwrap_or(u32::MAX),
+            });
+            drained.frames += 1;
+            *next = next.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Serves the transmit queue's posted chains, one provider frame per chain.
+    ///
+    /// Each chain's buffers carry a whole frame, header included. The batch is
+    /// written through [`NetDevice::transmit_batch`], which publishes one
+    /// used-ring entry per accepted frame. `cursor` advances by the entries the
+    /// batch published, even when the batch reports a refusal, so the refused
+    /// chain stays at the head of the next readiness.
+    pub fn transmit_queue(
+        &self,
+        memory: &GuestMemoryMmap<()>,
+        layout: QueueLayout,
+        cursor: &mut u16,
+    ) -> Result<Transmit> {
+        if layout.size == 0 {
+            return Err(guest("the queue has no descriptors"));
+        }
+        let available = load_u16(memory, layout.available_index(), Ordering::Acquire)?;
+        if available.wrapping_sub(*cursor) > layout.size {
+            return Err(guest("the available ring advanced beyond the queue size"));
+        }
+        let before = load_u16(memory, layout.used_index(), Ordering::Acquire)?;
+        let mut frames = Vec::new();
+        let mut next = *cursor;
+        while next != available {
+            let address = layout.available_ring() + u64::from(next % layout.size) * 2;
+            let head = load_u16(memory, address, Ordering::Acquire)?;
+            let descriptors = chain(memory, layout, head)?;
+            frames.push((head, read_frame(memory, &descriptors)?));
+            next = next.wrapping_add(1);
+        }
+        let batch = self.transmit_batch(memory, layout, frames);
+        let after = load_u16(memory, layout.used_index(), Ordering::Acquire)?;
+        *cursor = cursor.wrapping_add(after.wrapping_sub(before));
+        batch
+    }
 }
 
 /// The length of a frame the guest posted less the header every virtio-net
 /// frame carries, or `None` when the descriptor is shorter than that header.
 pub fn frame_payload_length(length: usize) -> Option<usize> {
     length.checked_sub(FrameHeader::SIZE)
+}
+
+fn guest(what: &str) -> crate::Error {
+    crate::Error::InvalidConfiguration(what.to_string())
+}
+
+/// Writes a frame's header and bytes across the chain's buffers, in order.
+fn write_frame(
+    memory: &GuestMemoryMmap<()>,
+    descriptors: &[Descriptor],
+    frame: &[u8],
+) -> Result<()> {
+    let mut framed = vec![0_u8; FrameHeader::SIZE];
+    framed.extend_from_slice(frame);
+    let mut position = 0_usize;
+    for descriptor in descriptors {
+        let length = usize::try_from(descriptor.length).unwrap_or(usize::MAX);
+        let slice = memory
+            .get_slice(GuestAddress(descriptor.address), length)
+            .map_err(|error| guest(&format!("the receive buffer: {error}")))?;
+        let start = position.min(framed.len());
+        let end = position.saturating_add(length).min(framed.len());
+        if end > start {
+            let part = slice
+                .subslice(0, end - start)
+                .map_err(|error| guest(&format!("the receive buffer: {error}")))?;
+            part.copy_from(&framed[start..end]);
+        }
+        position = position.saturating_add(length);
+    }
+    Ok(())
+}
+
+/// Reads a chain's buffers into one frame, in chain order.
+fn read_frame(memory: &GuestMemoryMmap<()>, descriptors: &[Descriptor]) -> Result<Vec<u8>> {
+    let mut frame = Vec::new();
+    for descriptor in descriptors {
+        let length = usize::try_from(descriptor.length).unwrap_or(usize::MAX);
+        let slice = memory
+            .get_slice(GuestAddress(descriptor.address), length)
+            .map_err(|error| guest(&format!("the transmit buffer: {error}")))?;
+        let start = frame.len();
+        frame.resize(start.saturating_add(length), 0);
+        slice.copy_to(&mut frame[start..]);
+    }
+    Ok(frame)
 }
 
 #[cfg(test)]
@@ -469,6 +706,295 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// Writes one descriptor into the table.
+    fn post_descriptor(
+        memory: &GuestMemoryMmap<()>,
+        layout: QueueLayout,
+        index: u16,
+        descriptor: Descriptor,
+    ) {
+        memory
+            .get_slice(
+                vm_memory::GuestAddress(
+                    layout.descriptor + u64::from(index) * Descriptor::SIZE as u64,
+                ),
+                Descriptor::SIZE,
+            )
+            .expect("the descriptor slot")
+            .copy_from(&descriptor.encode());
+    }
+
+    /// Posts one head in the available ring and advances its index.
+    fn post_available(memory: &GuestMemoryMmap<()>, layout: QueueLayout, head: u16) {
+        let mut index = [0_u8; 2];
+        memory
+            .get_slice(vm_memory::GuestAddress(layout.driver + 2), 2)
+            .expect("the available index")
+            .copy_to(&mut index);
+        let index = u16::from_le_bytes(index);
+        memory
+            .get_slice(
+                vm_memory::GuestAddress(layout.driver + 4 + u64::from(index % layout.size) * 2),
+                2,
+            )
+            .expect("the available ring")
+            .copy_from(&head.to_le_bytes());
+        memory
+            .get_slice(vm_memory::GuestAddress(layout.driver + 2), 2)
+            .expect("the available index")
+            .copy_from(&index.wrapping_add(1).to_le_bytes());
+    }
+
+    /// The bytes at `address`.
+    fn bytes_at(memory: &GuestMemoryMmap<()>, address: u64, length: usize) -> Vec<u8> {
+        let mut bytes = vec![0_u8; length];
+        memory
+            .get_slice(vm_memory::GuestAddress(address), length)
+            .expect("guest memory")
+            .copy_to(&mut bytes);
+        bytes
+    }
+
+    #[test]
+    fn one_posted_buffer_takes_exactly_one_frame() {
+        let provider = FakeProvider::default();
+        provider
+            .pending
+            .lock()
+            .expect("the pending frames")
+            .push(vec![0xab_u8; 64]);
+        let device = fake_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+        let layout = test_layout();
+        post_descriptor(
+            &memory,
+            layout,
+            0,
+            Descriptor {
+                address: 0x4000,
+                length: 2048,
+                flags: DESCRIPTOR_WRITE,
+                next: 0,
+            },
+        );
+        post_available(&memory, layout, 0);
+
+        let mut cursor = 0_u16;
+        let drained = device
+            .drain_queue(&memory, layout, &mut cursor)
+            .expect("the queue drains");
+
+        assert_eq!(drained.frames, 1);
+        assert_eq!(drained.interrupts, 1, "one interrupt covers the batch");
+        assert_eq!(
+            drained.used,
+            [Used {
+                head: 0,
+                written: 76,
+            }]
+        );
+        assert_eq!(
+            *provider.reads.lock().expect("the read count"),
+            1,
+            "one posted buffer costs one provider read"
+        );
+        assert_eq!(
+            bytes_at(&memory, 0x4000, 76),
+            [vec![0_u8; 12], vec![0xab_u8; 64]].concat(),
+            "the buffer carries the zero header and then the frame"
+        );
+        assert_eq!(cursor, 1);
+        assert_eq!(used_entries(&memory, layout), [(0, 76)]);
+    }
+
+    #[test]
+    fn a_second_frame_waits_when_only_one_buffer_is_posted() {
+        let provider = FakeProvider::default();
+        provider
+            .pending
+            .lock()
+            .expect("the pending frames")
+            .extend([vec![1_u8; 32], vec![2_u8; 32]]);
+        let device = fake_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+        let layout = test_layout();
+        post_descriptor(
+            &memory,
+            layout,
+            0,
+            Descriptor {
+                address: 0x4000,
+                length: 2048,
+                flags: DESCRIPTOR_WRITE,
+                next: 0,
+            },
+        );
+        post_available(&memory, layout, 0);
+
+        let mut cursor = 0_u16;
+        let first = device
+            .drain_queue(&memory, layout, &mut cursor)
+            .expect("the first readiness drains");
+        assert_eq!(first.frames, 1);
+        assert_eq!(
+            provider.pending.lock().expect("the pending frames").len(),
+            1,
+            "the frame behind the one posted buffer waits"
+        );
+
+        post_descriptor(
+            &memory,
+            layout,
+            1,
+            Descriptor {
+                address: 0x4800,
+                length: 2048,
+                flags: DESCRIPTOR_WRITE,
+                next: 0,
+            },
+        );
+        post_available(&memory, layout, 1);
+        let second = device
+            .drain_queue(&memory, layout, &mut cursor)
+            .expect("the second readiness drains");
+        assert_eq!(second.frames, 1);
+        assert_eq!(cursor, 2, "each served chain advances the cursor once");
+        assert!(
+            provider
+                .pending
+                .lock()
+                .expect("the pending frames")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_transmit_queue_writes_every_posted_chain_once() {
+        let provider = FakeProvider::default();
+        let device = fake_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+        let layout = test_layout();
+        for (index, length) in [(0_u16, 60_usize), (1, 40)] {
+            let address = 0x5000 + u64::from(index) * 0x100;
+            let mut frame = vec![0_u8; FrameHeader::SIZE];
+            frame.extend(std::iter::repeat(0x11_u8 + index as u8).take(length));
+            memory
+                .get_slice(vm_memory::GuestAddress(address), frame.len())
+                .expect("the transmit buffer")
+                .copy_from(&frame);
+            post_descriptor(
+                &memory,
+                layout,
+                index,
+                Descriptor {
+                    address,
+                    length: frame.len() as u32,
+                    flags: 0,
+                    next: 0,
+                },
+            );
+            post_available(&memory, layout, index);
+        }
+
+        let mut cursor = 0_u16;
+        let batch = device
+            .transmit_queue(&memory, layout, &mut cursor)
+            .expect("the batch is written");
+
+        assert_eq!(batch.frames, 2);
+        assert_eq!(batch.notifications, 1, "the batch costs one notification");
+        assert_eq!(cursor, 2);
+        assert_eq!(
+            *provider.frames.lock().expect("the frames"),
+            [vec![0x11_u8; 60], vec![0x12_u8; 40]],
+            "the provider sees the payload only"
+        );
+        assert_eq!(used_entries(&memory, layout), [(0, 60), (1, 40)]);
+    }
+
+    #[test]
+    fn a_partial_transmit_advances_past_the_chain_it_published() {
+        let provider = RefusingProvider::new(1);
+        let device = refusing_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+        let layout = test_layout();
+        for index in 0_u16..2 {
+            let address = 0x5000 + u64::from(index) * 0x100;
+            let frame = vec![0_u8; FrameHeader::SIZE + 60];
+            memory
+                .get_slice(vm_memory::GuestAddress(address), frame.len())
+                .expect("the transmit buffer")
+                .copy_from(&frame);
+            post_descriptor(
+                &memory,
+                layout,
+                index,
+                Descriptor {
+                    address,
+                    length: frame.len() as u32,
+                    flags: 0,
+                    next: 0,
+                },
+            );
+            post_available(&memory, layout, index);
+        }
+
+        let mut cursor = 0_u16;
+        let error = device
+            .transmit_queue(&memory, layout, &mut cursor)
+            .expect_err("the second frame is refused");
+
+        assert_eq!(error.to_string(), RefusingProvider::busy().to_string());
+        assert_eq!(
+            cursor, 1,
+            "the cursor advances by the entries the batch published"
+        );
+        assert_eq!(used_entries(&memory, layout), [(0, 60)]);
+    }
+
+    #[test]
+    fn a_posted_buffer_shorter_than_the_header_is_refused_before_a_read() {
+        let provider = FakeProvider::default();
+        provider
+            .pending
+            .lock()
+            .expect("the pending frames")
+            .push(vec![1_u8; 32]);
+        let device = fake_device(&provider);
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+        let layout = test_layout();
+        post_descriptor(
+            &memory,
+            layout,
+            0,
+            Descriptor {
+                address: 0x4000,
+                length: 11,
+                flags: DESCRIPTOR_WRITE,
+                next: 0,
+            },
+        );
+        post_available(&memory, layout, 0);
+
+        let mut cursor = 0_u16;
+        let error = device
+            .drain_queue(&memory, layout, &mut cursor)
+            .expect_err("an eleven-byte buffer cannot carry a frame");
+
+        assert!(error.to_string().contains("shorter than the frame header"));
+        assert_eq!(
+            *provider.reads.lock().expect("the read count"),
+            0,
+            "the provider is not read when the buffer cannot hold a frame"
+        );
+        assert_eq!(cursor, 0);
     }
 
     #[test]

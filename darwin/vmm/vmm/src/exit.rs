@@ -768,6 +768,7 @@ mod tests {
 
     use super::*;
     use crate::block::{self, BlockDevice};
+    use crate::net;
     use crate::virtio_mmio::{
         CONFIG_OFFSET, Device, INTERRUPT_CONFIG_CHANGE, INTERRUPT_USED_RING, MAGIC_VALUE,
         STATUS_DRIVER_OK, Served,
@@ -807,6 +808,71 @@ mod tests {
                 queue_size: 256,
             },
         )])
+    }
+
+    const NET_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 4];
+
+    /// A network provider the test drives without the device layer.
+    #[derive(Clone, Debug, Default)]
+    struct TestPackets {
+        state: std::sync::Arc<std::sync::Mutex<PacketState>>,
+    }
+
+    #[derive(Debug, Default)]
+    struct PacketState {
+        pending: Vec<Vec<u8>>,
+        written: Vec<Vec<u8>>,
+    }
+
+    impl TestPackets {
+        fn queue(&self, frame: Vec<u8>) {
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending
+                .push(frame);
+        }
+
+        fn written(&self) -> Vec<Vec<u8>> {
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .written
+                .clone()
+        }
+    }
+
+    impl net::Packets for TestPackets {
+        fn open(&self) -> crate::Result<(net_sys::MacAddress, u32)> {
+            Ok((net_sys::MacAddress::new(NET_MAC), 1500))
+        }
+
+        fn irq_fd(&self) -> crate::Result<i32> {
+            Ok(9)
+        }
+
+        fn read(&self, buffer: &mut [u8]) -> crate::Result<usize> {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.pending.is_empty() {
+                return Ok(0);
+            }
+            let frame = state.pending.remove(0);
+            let length = frame.len().min(buffer.len());
+            buffer[..length].copy_from_slice(&frame[..length]);
+            Ok(length)
+        }
+
+        fn write(&self, frame: &[u8]) -> crate::Result<()> {
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .written
+                .push(frame.to_vec());
+            Ok(())
+        }
     }
 
     struct NoSystemRegisters;
@@ -1363,6 +1429,224 @@ mod tests {
         assert_eq!(
             context.value(Register::X(3)),
             Some(u64::from_le_bytes(capacity.to_le_bytes()))
+        );
+        assert_eq!(context.value(Register::Pc), Some(0x4000_0104));
+    }
+
+    /// The two windows a network device is reached through, with the device
+    /// behind the second one and the guest memory it reads its rings through.
+    const NET_WINDOW: u64 = 0x0a00_0200;
+
+    fn net_devices(provider: &TestPackets) -> (Devices, GuestMemoryMmap<()>) {
+        let memory =
+            GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4 << 20)]).expect("guest memory");
+        let mut devices = Devices::new([
+            (
+                WINDOW,
+                Device {
+                    device_id: 2,
+                    features: 0,
+                    queue_count: 1,
+                    queue_size: 256,
+                },
+            ),
+            (
+                NET_WINDOW,
+                Device {
+                    device_id: net::DEVICE_ID,
+                    features: net::FEATURE_MAC | net::FEATURE_STATUS | net::FEATURE_VERSION_1,
+                    queue_count: net::QUEUE_COUNT,
+                    queue_size: net::QUEUE_SIZE,
+                },
+            ),
+        ]);
+        devices.install_net(
+            1,
+            crate::net::NetDevice::with_config(
+                provider.clone(),
+                net::Config {
+                    mac: net_sys::MacAddress::new(NET_MAC),
+                    status: net::STATUS_LINK_UP,
+                },
+            ),
+        );
+        devices.attach_memory(memory.clone());
+        (devices, memory)
+    }
+
+    /// The startup stores one net queue is driven through before its notify.
+    fn start_net_driver(devices: &mut Devices, queue: u32, layout: &block::QueueLayout) {
+        for (offset, value) in [
+            (0x030, queue),
+            (0x038, u32::from(layout.size)),
+            (0x080, layout.descriptor as u32),
+            (0x084, (layout.descriptor >> 32) as u32),
+            (0x090, layout.driver as u32),
+            (0x094, (layout.driver >> 32) as u32),
+            (0x0a0, layout.device as u32),
+            (0x0a4, (layout.device >> 32) as u32),
+            (0x044, 1),
+            (0x070, STATUS_DRIVER_OK),
+        ] {
+            devices
+                .store(NET_WINDOW + offset, 4, value)
+                .expect("the driver startup store");
+        }
+    }
+
+    #[test]
+    fn a_receive_notify_through_the_handler_returns_the_buffer_with_its_frame() {
+        // The notify is a store like any other, so the used entry its drain
+        // publishes must appear when the store goes through the handler and
+        // the guest must resume past it.
+        let provider = TestPackets::default();
+        provider.queue(vec![0x77_u8; 64]);
+        let (mut devices, memory) = net_devices(&provider);
+        let layout = block::QueueLayout {
+            descriptor: 0x1_0000,
+            driver: 0x2_0000,
+            device: 0x3_0000,
+            size: 8,
+        };
+        let descriptor = block::Descriptor {
+            address: 0x10_0000,
+            length: 2048,
+            flags: block::DESCRIPTOR_WRITE,
+            next: 0,
+        };
+        vm_memory::Bytes::write(
+            &memory,
+            &descriptor.encode(),
+            GuestAddress(layout.descriptor),
+        )
+        .expect("the descriptor");
+        vm_memory::Bytes::write(
+            &memory,
+            &1_u16.to_le_bytes(),
+            GuestAddress(layout.driver + 2),
+        )
+        .expect("the available index");
+        vm_memory::Bytes::write(
+            &memory,
+            &0_u16.to_le_bytes(),
+            GuestAddress(layout.driver + 4),
+        )
+        .expect("the available ring");
+        start_net_driver(&mut devices, net::RX_QUEUE, &layout);
+
+        let syndrome = DABORT_ISS_ISV | (0b010 << 22) | (1 << 6) | (2 << 16);
+        let exit = data_abort(syndrome, NET_WINDOW + 0x050);
+        let mut context = Recorder::new(exit)
+            .with_register(Register::Pc, 0x4000_0200)
+            .with_register(Register::X(2), u64::from(net::RX_QUEUE));
+        let mut psci = Psci::new(1);
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(1)
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the notify is served");
+
+        assert_eq!(action, ExitAction::Resume);
+        assert_eq!(context.value(Register::Pc), Some(0x4000_0204));
+        let mut used = [0_u8; 2];
+        vm_memory::Bytes::read(&memory, &mut used, GuestAddress(layout.device + 2))
+            .expect("the used index");
+        assert_eq!(u16::from_le_bytes(used), 1, "the entry is published");
+        assert_eq!(devices.pump_completions(), [1]);
+        assert_eq!(
+            devices
+                .transport(1)
+                .expect("the net transport")
+                .interrupt_status(),
+            INTERRUPT_USED_RING
+        );
+    }
+
+    #[test]
+    fn a_transmit_notify_through_the_handler_reaches_the_provider() {
+        let provider = TestPackets::default();
+        let (mut devices, memory) = net_devices(&provider);
+        let layout = block::QueueLayout {
+            descriptor: 0x1_0000,
+            driver: 0x2_0000,
+            device: 0x3_0000,
+            size: 8,
+        };
+        let mut frame = vec![0_u8; net::FrameHeader::SIZE];
+        frame.extend([0x33_u8; 60]);
+        vm_memory::Bytes::write(&memory, &frame, GuestAddress(0x10_0000)).expect("the frame");
+        let descriptor = block::Descriptor {
+            address: 0x10_0000,
+            length: frame.len() as u32,
+            flags: 0,
+            next: 0,
+        };
+        vm_memory::Bytes::write(
+            &memory,
+            &descriptor.encode(),
+            GuestAddress(layout.descriptor),
+        )
+        .expect("the descriptor");
+        vm_memory::Bytes::write(
+            &memory,
+            &1_u16.to_le_bytes(),
+            GuestAddress(layout.driver + 2),
+        )
+        .expect("the available index");
+        vm_memory::Bytes::write(
+            &memory,
+            &0_u16.to_le_bytes(),
+            GuestAddress(layout.driver + 4),
+        )
+        .expect("the available ring");
+        start_net_driver(&mut devices, net::TX_QUEUE, &layout);
+
+        let syndrome = DABORT_ISS_ISV | (0b010 << 22) | (1 << 6) | (2 << 16);
+        let exit = data_abort(syndrome, NET_WINDOW + 0x050);
+        let mut context = Recorder::new(exit)
+            .with_register(Register::Pc, 0x4000_0200)
+            .with_register(Register::X(2), u64::from(net::TX_QUEUE));
+        let mut psci = Psci::new(1);
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(1)
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the notify is served");
+
+        assert_eq!(action, ExitAction::Resume);
+        assert_eq!(provider.written(), [vec![0x33_u8; 60]]);
+        assert_eq!(devices.pump_completions(), [1]);
+    }
+
+    #[test]
+    fn a_net_configuration_load_answers_the_devices_bytes_instead_of_a_fault() {
+        // A window with a network device behind it answers its configuration
+        // space itself, so the load must reach the target register and never
+        // become the `DeviceConfig` fault the run loop has no answer for.
+        let provider = TestPackets::default();
+        let (mut devices, _memory) = net_devices(&provider);
+        let syndrome = DABORT_ISS_ISV | (0b011 << 22) | (3 << 16);
+        let exit = data_abort(syndrome, NET_WINDOW + CONFIG_OFFSET);
+        let mut context = Recorder::new(exit).with_register(Register::Pc, 0x4000_0100);
+        let mut psci = Psci::new(1);
+        let mut sysregs = NoSystemRegisters;
+        let mut system = System::new(&mut psci, &mut devices, &mut sysregs);
+
+        let action = ExitHandler::new(1)
+            .handle(0, &exit, &mut context, &mut system)
+            .expect("the load is served");
+
+        assert_eq!(action, ExitAction::Resume);
+        let expected = net::Config {
+            mac: net_sys::MacAddress::new(NET_MAC),
+            status: net::STATUS_LINK_UP,
+        }
+        .encode();
+        assert_eq!(
+            context.value(Register::X(3)),
+            Some(u64::from_le_bytes(expected))
         );
         assert_eq!(context.value(Register::Pc), Some(0x4000_0104));
     }
