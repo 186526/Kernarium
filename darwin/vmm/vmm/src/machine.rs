@@ -431,19 +431,8 @@ impl Machine {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .model();
-                fdt::write(&fdt::Description {
-                    ram_size: self.config.guest_ram_bytes,
-                    vcpu_count: self.config.vcpu_count,
-                    gic_model: model,
-                    boot_arguments: String::new(),
-                    initrd: None,
-                    devices: self
-                        .devices
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .table()
-                        .clone(),
-                })?
+                let devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+                Self::write_tree(&self.config, model, &devices)?
             }
         };
         let layout = Layout::plan(&image, GUEST_RAM_BASE, tree.len() as u64)?;
@@ -451,6 +440,20 @@ impl Machine {
         loader::copy_into(&image, &file, &layout, memory)?;
         loader::write_tree(&tree, &layout, memory)?;
         Ok(layout)
+    }
+
+    /// The tree a machine writes when the configuration names no blob, built
+    /// from the device table the assembly installed, so the guest finds the
+    /// devices the machine serves.
+    fn write_tree(config: &MachineConfig, model: GicModel, devices: &Devices) -> Result<Vec<u8>> {
+        fdt::write(&fdt::Description {
+            ram_size: config.guest_ram_bytes,
+            vcpu_count: config.vcpu_count,
+            gic_model: model,
+            boot_arguments: String::new(),
+            initrd: None,
+            devices: devices.table().clone(),
+        })
     }
 
     /// The devices one block plan asks for: a plan installs its window, its
@@ -1596,6 +1599,100 @@ mod tests {
                 .interrupt_status(),
             crate::virtio_mmio::INTERRUPT_USED_RING
         );
+    }
+
+    #[test]
+    fn a_written_tree_names_the_block_window_and_its_line() {
+        // `Machine::load` writes the tree through `write_tree` from the
+        // devices the assembly installed, and `load` has no caller a test can
+        // reach. This drives the same helper with the same devices, so a tree
+        // built from any other table, or one that moves the window or the
+        // line, fails here.
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("root.img");
+        std::fs::write(&path, vec![0_u8; 1 << 20]).expect("the image");
+        let config = MachineConfig {
+            block_images: vec![("root".to_owned(), path)],
+            ..MachineConfig::default()
+        };
+        let plan = BlockPlan::of(&config)
+            .expect("the plan is built")
+            .expect("the configuration names an image");
+        let ram = GuestRam::allocate(16 << 20).expect("guest RAM is allocated");
+        let devices = Machine::wire_devices(Some(plan), &ram).expect("the devices are wired");
+
+        let tree = Machine::write_tree(&config, GicModel::UserspaceV3, &devices)
+            .expect("the tree is written");
+        let properties = node_properties(&tree, "virtio_mmio@a000000");
+        let payload = |name: &str| {
+            properties
+                .iter()
+                .find(|(property, _)| property == name)
+                .map(|(_, payload)| payload.as_slice())
+                .unwrap_or_else(|| panic!("the node carries {name}"))
+        };
+        assert_eq!(payload("compatible"), b"virtio,mmio\0");
+        let mut register = Vec::new();
+        register.extend_from_slice(&DEVICE_WINDOW_BASE.to_be_bytes());
+        register.extend_from_slice(&crate::virtio_mmio::WINDOW_SIZE.to_be_bytes());
+        assert_eq!(payload("reg"), register, "the window's base and size");
+        let mut interrupts = Vec::new();
+        for cell in [
+            0,
+            device_line(0).0 - fdt::FIRST_SPI,
+            fdt::MMIO_INTERRUPT_FLAGS,
+        ] {
+            interrupts.extend_from_slice(&cell.to_be_bytes());
+        }
+        assert_eq!(
+            payload("interrupts"),
+            interrupts,
+            "the block line as the binding names it"
+        );
+    }
+
+    /// The properties of the named node in a written tree, read back from the
+    /// blob's structure block as `(name, payload)` pairs.
+    fn node_properties(blob: &[u8], wanted: &str) -> Vec<(String, Vec<u8>)> {
+        const BEGIN_NODE: u32 = 1;
+        const END_NODE: u32 = 2;
+        const PROP: u32 = 3;
+
+        fn word(blob: &[u8], offset: usize) -> u32 {
+            u32::from_be_bytes(blob[offset..offset + 4].try_into().expect("a whole word"))
+        }
+
+        let strings = word(blob, 12) as usize;
+        let name = blob
+            .windows(wanted.len())
+            .position(|window| window == wanted.as_bytes())
+            .expect("the blob carries the node name");
+        assert_eq!(
+            word(blob, name - 4),
+            BEGIN_NODE,
+            "the name is a node's, not a copy inside a property"
+        );
+        let mut offset = (name + wanted.len() + 4) & !3;
+        let mut properties = Vec::new();
+        loop {
+            match word(blob, offset) {
+                END_NODE => break,
+                PROP => {
+                    let length = word(blob, offset + 4) as usize;
+                    let name_offset = strings + word(blob, offset + 8) as usize;
+                    let name = &blob[name_offset..];
+                    let name = &name[..name.iter().position(|byte| *byte == 0).expect("a name")];
+                    let payload = offset + 12;
+                    properties.push((
+                        String::from_utf8(name.to_vec()).expect("a property name"),
+                        blob[payload..payload + length].to_vec(),
+                    ));
+                    offset = (payload + length + 3) & !3;
+                }
+                _ => panic!("a device node holds only properties"),
+            }
+        }
+        properties
     }
 
     #[test]
