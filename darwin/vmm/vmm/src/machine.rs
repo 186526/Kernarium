@@ -30,6 +30,7 @@ use crate::exit::{
 use crate::fdt::{self, DeviceTable, Node};
 use crate::gic::{self, Gic, GicHost, GicModel, GicRegisterHost, MmioError, SpiLine};
 use crate::loader::{self, EntryRegisters, Image, Layout};
+use crate::net::NetDevice;
 use crate::psci::Psci;
 use crate::virtio_mmio::{Device, Devices};
 use crate::vtimer::{Park, TimerDelivery, TimerLine, UNARMED_TIMER_PARK, VirtualTimer};
@@ -50,6 +51,15 @@ const BLOCK_QUEUE_SIZE: u32 = block::QUEUE_SIZE;
 /// How long the completion pump waits for a report before it re-checks whether
 /// the run still needs it.
 const COMPLETION_PUMP_WAIT: Duration = Duration::from_millis(250);
+
+/// How long the network receiver rests after a readiness it could not turn into
+/// frames.
+///
+/// The provider's descriptor is level-triggered: one byte per queued frame
+/// keeps it readable, and a device the driver has not started or has posted no
+/// buffer to would stay readable without a frame. The rest keeps that state
+/// from spinning the thread, at a cost of at most this delay on the next frame.
+const NET_IDLE_BACKOFF: Duration = Duration::from_millis(10);
 
 /// The block device the machine builds from `block_images`, and the window it
 /// occupies.
@@ -112,6 +122,78 @@ impl BlockPlan {
     }
 }
 
+/// The network device the machine builds when `net` is set, and the window it
+/// occupies.
+struct NetPlan {
+    /// The device itself, opened before the hypervisor is asked for anything.
+    device: NetDevice<Box<dyn crate::net::Packets>>,
+    /// The guest-physical base of the device's register window.
+    window: u64,
+    /// The device's index in the window table, which is what names its line.
+    index: usize,
+}
+
+impl NetPlan {
+    /// The network device the configuration asks for, or `None` when it asks
+    /// for none.
+    ///
+    /// The provider is opened here, before the hypervisor is asked for
+    /// anything, so a host without the device layer ends the machine's
+    /// creation with no VM or mapping behind it. The window follows the block
+    /// device's because a device table keeps its windows in ascending order.
+    fn of(config: &MachineConfig, has_block: bool) -> Result<Option<Self>> {
+        if !config.net {
+            return Ok(None);
+        }
+        let device = NetDevice::open().map_err(|source| Error::Device {
+            device: "net".to_owned(),
+            source: Box::new(source),
+        })?;
+        let (window, index) = Self::placement(has_block);
+        Ok(Some(NetPlan {
+            device: device.erase(),
+            window,
+            index,
+        }))
+    }
+
+    /// The window and the index the network device takes beside a block
+    /// device, or without one.
+    ///
+    /// The device table keeps its windows in order, so a machine with a block
+    /// device puts the network device behind the window after it and on the
+    /// line after it.
+    fn placement(has_block: bool) -> (u64, usize) {
+        if has_block {
+            (DEVICE_WINDOW_BASE + crate::virtio_mmio::WINDOW_SIZE, 1)
+        } else {
+            (DEVICE_WINDOW_BASE, 0)
+        }
+    }
+
+    /// What the transport reports about the device behind the window.
+    fn transport(&self) -> Device {
+        Device {
+            device_id: crate::net::DEVICE_ID,
+            features: self.device.features(),
+            queue_count: crate::net::QUEUE_COUNT,
+            queue_size: crate::net::QUEUE_SIZE,
+        }
+    }
+
+    /// The tree entry the window is described by.
+    fn node(&self) -> Node {
+        Node::virtio_mmio(
+            "net",
+            fdt::MmioWindow {
+                base: self.window,
+                interrupt: device_line(self.index).0,
+            },
+            crate::net::QUEUE_SIZE,
+        )
+    }
+}
+
 /// How the guest is configured.
 #[derive(Clone, Debug)]
 pub struct MachineConfig {
@@ -127,6 +209,8 @@ pub struct MachineConfig {
     pub device_sockets: Vec<PathBuf>,
     /// The guest's backing images, keyed by the device name they serve.
     pub block_images: Vec<(String, PathBuf)>,
+    /// Serve one virtio-net device on the window after the block device's.
+    pub net: bool,
     /// How long a stop request waits for the vCPUs to leave the guest.
     pub stop_timeout: Duration,
 }
@@ -140,6 +224,7 @@ impl Default for MachineConfig {
             fdt_path: None,
             device_sockets: Vec::new(),
             block_images: Vec::new(),
+            net: false,
             stop_timeout: Duration::from_secs(5),
         }
     }
@@ -285,8 +370,18 @@ impl Machine {
             Ok(_) => {}
         }
         let block = BlockPlan::of(&config)?;
+        // Whether a block device precedes the network device fixes the second
+        // one's window and line. This host has no network device layer, so
+        // `NetPlan::of` refuses the configuration at `NetDevice::open` before
+        // it reaches the placement, and no test here can drive the argument.
+        // `a_net_plan_takes_the_window_after_the_block_device_and_the_second_line`
+        // pins the two answers; a host with the layer covers the wiring with a
+        // `Machine::create` test that sets `net` and `block_images` together
+        // and again without an image, and reads `Devices::windows` and
+        // `DeviceTable::interrupt("net")` from the machine it creates.
+        let net = NetPlan::of(&config, block.is_some())?;
         let ram = GuestRam::allocate(config.guest_ram_bytes).map_err(Error::Hypervisor)?;
-        let devices = Self::wire_devices(block, &ram)?;
+        let devices = Self::wire_devices(block, net, &ram)?;
         let vm = Vm::create().map_err(Error::Hypervisor)?;
         let (kernel_gic, host) = kernel_gic()?;
         let gic = Gic::new(host, true, config.vcpu_count)?;
@@ -387,6 +482,54 @@ impl Machine {
                 .name("virtio-blk-pump".to_owned())
                 .spawn(move || completion_pump(&shared, &completion_wakes, count))?
         };
+        // The provider's interrupt descriptors are watched on their own
+        // thread, because the wait blocks until a frame arrives. A host whose
+        // event queue is unavailable, such as one without the device layer,
+        // has no descriptor to watch and starts no thread.
+        //
+        // The devices lock is taken in its own statement so the guard drops
+        // before the match below: the Err arm joins the pump, and the pump
+        // takes this lock just after its stop check, so a guard held across
+        // the join would deadlock it. The spawn-failure arm below runs after
+        // this statement, so it joins without the lock.
+        let net_irqs = {
+            let devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+            devices.net_irqs()
+        };
+        let receiver = {
+            let descriptors = match net_irqs {
+                Ok(descriptors) => descriptors,
+                Err(error) => {
+                    // The pump already runs, and its own exit needs a stop
+                    // request: without one it would wait out its timeout and
+                    // keep the VM and the controller alive. The error names the
+                    // network device, so it is propagated as it is.
+                    shared.stopping.request();
+                    let _ = pump.join();
+                    return Err(error);
+                }
+            };
+            if descriptors.is_empty() {
+                None
+            } else {
+                let receiver_shared = Arc::clone(&shared);
+                let count = self.config.vcpu_count as usize;
+                match std::thread::Builder::new()
+                    .name("virtio-net-rx".to_owned())
+                    .spawn(move || receive_events(&receiver_shared, descriptors, count))
+                {
+                    Ok(receiver) => Some(receiver),
+                    Err(error) => {
+                        // The pump already runs and would wait out its timeout
+                        // between checks forever; a stop request ends it at its
+                        // next check, and the join below waits for that.
+                        shared.stopping.request();
+                        let _ = pump.join();
+                        return Err(Error::Io(error));
+                    }
+                }
+            }
+        };
         let mut carriers = Vec::with_capacity(self.config.vcpu_count as usize);
         for index in 0..self.config.vcpu_count {
             let body = Arc::clone(&shared);
@@ -401,6 +544,9 @@ impl Machine {
                     for carrier in carriers {
                         let _ = carrier.join();
                     }
+                    if let Some(receiver) = receiver {
+                        let _ = receiver.join();
+                    }
                     let _ = pump.join();
                     return Err(Error::Hypervisor(error));
                 }
@@ -410,6 +556,9 @@ impl Machine {
         let joined = carriers
             .into_iter()
             .try_for_each(|carrier| carrier.join().map_err(Error::Hypervisor));
+        if let Some(receiver) = receiver {
+            let _ = receiver.join();
+        }
         let _ = pump.join();
         joined?;
         Ok(end)
@@ -463,17 +612,30 @@ impl Machine {
     /// The guest memory is attached here rather than by the caller, so a
     /// `Devices` this answers is ready to serve a queue: a window with no
     /// memory would answer a notify with [`crate::virtio_mmio::AccessError::MissingMemory`].
-    fn wire_devices(block: Option<BlockPlan>, ram: &GuestRam) -> Result<Devices> {
-        let mut devices = match block {
-            Some(plan) => {
-                let table = DeviceTable::new(vec![plan.node()])?;
-                let mut devices = Devices::new([(plan.window, plan.transport())]);
-                devices.install_block(0, plan.device);
-                devices.install_table(table);
-                devices
-            }
-            None => Devices::new(std::iter::empty()),
-        };
+    fn wire_devices(
+        block: Option<BlockPlan>,
+        net: Option<NetPlan>,
+        ram: &GuestRam,
+    ) -> Result<Devices> {
+        let mut nodes = Vec::new();
+        let mut windows = Vec::new();
+        if let Some(plan) = &block {
+            nodes.push(plan.node());
+            windows.push((plan.window, plan.transport()));
+        }
+        if let Some(plan) = &net {
+            nodes.push(plan.node());
+            windows.push((plan.window, plan.transport()));
+        }
+        let table = DeviceTable::new(nodes)?;
+        let mut devices = Devices::new(windows);
+        if let Some(plan) = block {
+            devices.install_block(0, plan.device);
+        }
+        if let Some(plan) = net {
+            devices.install_net(plan.index, plan.device);
+        }
+        devices.install_table(table);
         devices.attach_memory(
             ram.guest_memory(GUEST_RAM_BASE)
                 .map_err(Error::Hypervisor)?,
@@ -768,6 +930,75 @@ fn completion_pump(shared: &Shared, wakes: &mpsc::Receiver<()>, carriers: usize)
             }
         }
     }
+}
+
+/// Waits on the network providers' descriptors and drains the receive queue
+/// of every device a readiness belongs to.
+///
+/// The wait carries the pump's timeout so a stop request is seen even when the
+/// provider has no frame. A readiness that delivers no frame rests for
+/// [`NET_IDLE_BACKOFF`], because the level-triggered descriptor stays readable
+/// until the frame that queued it is read. That sleep is unexercised on a host
+/// without an event queue: `receive_events` leaves before the loop when
+/// `hvf_sys::event::EventQueue::new` answers unsupported, so only
+/// [`receive_backoff`]'s own test covers the decision. A host that cannot build
+/// the queue or watch a descriptor leaves the thread at once; its devices then
+/// serve only the notifications the guest posts.
+fn receive_events(shared: &Shared, descriptors: Vec<i32>, carriers: usize) {
+    let queue = match hvf_sys::event::EventQueue::new() {
+        Ok(queue) => queue,
+        Err(_) => return,
+    };
+    for fd in &descriptors {
+        let watch = hvf_sys::event::Watch {
+            fd: *fd,
+            filter: hvf_sys::event::Filter::Read,
+        };
+        if queue.add(watch).is_err() {
+            return;
+        }
+    }
+    let mut ready = vec![
+        hvf_sys::event::Ready {
+            fd: 0,
+            filter: hvf_sys::event::Filter::Read
+        };
+        descriptors.len()
+    ];
+    loop {
+        if shared.stopping.is_requested() || shared.ended() || shared.join.all_finished(carriers) {
+            return;
+        }
+        match queue.wait(&mut ready, Some(COMPLETION_PUMP_WAIT)) {
+            Ok(0) => continue,
+            Ok(_) => {}
+            Err(_) => return,
+        }
+        let received = {
+            let mut devices = shared
+                .devices
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            devices.receive()
+        };
+        match received {
+            Ok(served) => {
+                if let Some(backoff) = receive_backoff(served) {
+                    std::thread::sleep(backoff);
+                }
+            }
+            Err(_) => {
+                end_with(shared, RunEnd::Failed);
+                return;
+            }
+        }
+    }
+}
+
+/// The rest the receiver takes after a readiness that delivered `served`
+/// frames: one backoff when it delivered none, none when it made progress.
+fn receive_backoff(served: usize) -> Option<Duration> {
+    (served == 0).then_some(NET_IDLE_BACKOFF)
 }
 
 /// One carrier thread's run loop.
@@ -1297,6 +1528,42 @@ mod tests {
     use crate::loader::{IMAGE_ALIGNMENT, Segment};
     use crate::vtimer::{CNTV_CTL_IMASK, TimerRegisters, TimerSource, Wake};
 
+    /// A network provider the test drives without the device layer.
+    #[derive(Clone, Debug, Default)]
+    struct TestPackets {
+        state: std::sync::Arc<Mutex<PacketState>>,
+    }
+
+    #[derive(Debug, Default)]
+    struct PacketState {
+        pending: Vec<Vec<u8>>,
+    }
+
+    impl crate::net::Packets for TestPackets {
+        fn open(&self) -> Result<(net_sys::MacAddress, u32)> {
+            Ok((net_sys::MacAddress::new([0x02, 0, 0, 0, 0, 3]), 1500))
+        }
+
+        fn irq_fd(&self) -> Result<i32> {
+            Ok(9)
+        }
+
+        fn read(&self, buffer: &mut [u8]) -> Result<usize> {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.pending.is_empty() {
+                return Ok(0);
+            }
+            let frame = state.pending.remove(0);
+            let length = frame.len().min(buffer.len());
+            buffer[..length].copy_from_slice(&frame[..length]);
+            Ok(length)
+        }
+
+        fn write(&self, _frame: &[u8]) -> Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn a_configuration_with_no_vcpu_is_refused_before_anything_is_created() {
         let error = Machine::create(MachineConfig {
@@ -1469,7 +1736,8 @@ mod tests {
         .expect("the plan is built")
         .expect("the configuration names an image");
         let ram = GuestRam::allocate(16 << 20).expect("guest RAM is allocated");
-        let mut devices = Machine::wire_devices(Some(plan), &ram).expect("the devices are wired");
+        let mut devices =
+            Machine::wire_devices(Some(plan), None, &ram).expect("the devices are wired");
 
         assert_eq!(devices.windows(), [DEVICE_WINDOW_BASE]);
         assert_eq!(
@@ -1619,7 +1887,7 @@ mod tests {
             .expect("the plan is built")
             .expect("the configuration names an image");
         let ram = GuestRam::allocate(16 << 20).expect("guest RAM is allocated");
-        let devices = Machine::wire_devices(Some(plan), &ram).expect("the devices are wired");
+        let devices = Machine::wire_devices(Some(plan), None, &ram).expect("the devices are wired");
 
         let tree = Machine::write_tree(&config, GicModel::UserspaceV3, &devices)
             .expect("the tree is written");
@@ -1846,6 +2114,257 @@ mod tests {
     }
 
     #[test]
+    fn a_net_plan_takes_the_window_after_the_block_device_and_the_second_line() {
+        // The device table keeps its windows in ascending order, so a machine
+        // with both devices puts the network device behind the second window
+        // and on the second line. Neither answer is the block device's.
+        assert_eq!(
+            NetPlan::placement(true),
+            (DEVICE_WINDOW_BASE + crate::virtio_mmio::WINDOW_SIZE, 1)
+        );
+        assert_eq!(device_line(1), SpiLine(fdt::FIRST_SPI + 1));
+        // With no block device it takes the first window and the first line.
+        assert_eq!(NetPlan::placement(false), (DEVICE_WINDOW_BASE, 0));
+        assert_eq!(device_line(0), SpiLine(fdt::FIRST_SPI));
+    }
+
+    #[test]
+    fn a_net_plan_reports_the_network_devices_own_transport() {
+        let plan = NetPlan {
+            device: NetDevice::with_config(
+                TestPackets::default(),
+                crate::net::Config {
+                    mac: net_sys::MacAddress::new([0x02, 0, 0, 0, 0, 3]),
+                    status: crate::net::STATUS_LINK_UP,
+                },
+            )
+            .erase(),
+            window: DEVICE_WINDOW_BASE,
+            index: 0,
+        };
+        let transport = plan.transport();
+        assert_eq!(transport.device_id, crate::net::DEVICE_ID);
+        assert_eq!(transport.queue_count, crate::net::QUEUE_COUNT);
+        assert_eq!(transport.queue_size, crate::net::QUEUE_SIZE);
+        assert_eq!(transport.features, plan.device.features());
+        let node = plan.node();
+        assert_eq!(node.name, "net");
+        assert_eq!(node.window.base, DEVICE_WINDOW_BASE);
+        assert_eq!(node.window.interrupt, device_line(0).0);
+        assert_eq!(node.queue_size, crate::net::QUEUE_SIZE);
+    }
+
+    #[test]
+    fn a_machine_without_the_net_flag_wires_no_network_device() {
+        assert!(
+            NetPlan::of(&MachineConfig::default(), true)
+                .expect("an empty configuration is valid")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_machine_with_no_block_image_wires_the_network_device_alone() {
+        // The network device alone takes the first window and the first line:
+        // neither the block plan's window nor its line may appear, and the
+        // configuration space must answer from the installed device.
+        let plan = NetPlan {
+            device: NetDevice::with_config(
+                TestPackets::default(),
+                crate::net::Config {
+                    mac: net_sys::MacAddress::new([0x02, 0, 0, 0, 0, 3]),
+                    status: crate::net::STATUS_LINK_UP,
+                },
+            )
+            .erase(),
+            window: DEVICE_WINDOW_BASE,
+            index: 0,
+        };
+        let ram = GuestRam::allocate(16 << 20).expect("guest RAM is allocated");
+        let devices = Machine::wire_devices(None, Some(plan), &ram).expect("the devices are wired");
+
+        assert_eq!(devices.windows(), [DEVICE_WINDOW_BASE]);
+        assert_eq!(
+            devices.table().interrupt("net"),
+            Some(device_line(0).0),
+            "the tree names the line the run loop raises"
+        );
+        assert_eq!(device_line(0).0, 32, "the first device sits on FIRST_SPI");
+        let config = crate::net::Config {
+            mac: net_sys::MacAddress::new([0x02, 0, 0, 0, 0, 3]),
+            status: crate::net::STATUS_LINK_UP,
+        };
+        assert_eq!(
+            devices
+                .load(DEVICE_WINDOW_BASE + crate::virtio_mmio::CONFIG_OFFSET, 8)
+                .expect("the net window answers its configuration space")
+                .completion,
+            crate::virtio_mmio::Completion::Value(u64::from_le_bytes(config.encode())),
+            "the installed device answers its own configuration space"
+        );
+    }
+
+    #[test]
+    fn a_receiver_rests_only_after_a_readiness_that_delivered_no_frame() {
+        assert_eq!(receive_backoff(0), Some(NET_IDLE_BACKOFF));
+        assert_eq!(receive_backoff(1), None);
+        assert_eq!(receive_backoff(3), None);
+    }
+
+    #[test]
+    fn a_refused_network_device_ends_creation_before_the_hypervisor_is_asked() {
+        // This host has no device layer, so opening the provider fails. The
+        // failure must be the provider's, which means it happened before
+        // `hv_vm_create`; a hypervisor failure here would mean the device was
+        // opened after the VM.
+        let error = Machine::create(MachineConfig {
+            guest_ram_bytes: 16 << 20,
+            net: true,
+            ..MachineConfig::default()
+        })
+        .expect_err("this host has no network device layer");
+        match error {
+            Error::Device { device, .. } => assert_eq!(device, "net"),
+            other => panic!("the host failure is reported as the device's: {other}"),
+        }
+    }
+
+    #[test]
+    fn the_network_plans_window_and_line_reach_the_written_tree() {
+        // Two windows, the block device first: the tree names both in the
+        // order the table holds them, and each interrupt is its own line.
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("root.img");
+        std::fs::write(&path, vec![0_u8; 1 << 20]).expect("the image");
+        let config = MachineConfig {
+            block_images: vec![("root".to_owned(), path)],
+            ..MachineConfig::default()
+        };
+        let block = BlockPlan::of(&config)
+            .expect("the plan is built")
+            .expect("the configuration names an image");
+        let net = NetPlan {
+            device: NetDevice::with_config(
+                TestPackets::default(),
+                crate::net::Config {
+                    mac: net_sys::MacAddress::new([0x02, 0, 0, 0, 0, 3]),
+                    status: crate::net::STATUS_LINK_UP,
+                },
+            )
+            .erase(),
+            window: DEVICE_WINDOW_BASE + crate::virtio_mmio::WINDOW_SIZE,
+            index: 1,
+        };
+        let ram = GuestRam::allocate(16 << 20).expect("guest RAM is allocated");
+        let mut devices =
+            Machine::wire_devices(Some(block), Some(net), &ram).expect("the devices are wired");
+        assert_eq!(
+            devices.windows(),
+            [
+                DEVICE_WINDOW_BASE,
+                DEVICE_WINDOW_BASE + crate::virtio_mmio::WINDOW_SIZE
+            ]
+        );
+        assert_eq!(devices.table().interrupt("block"), Some(device_line(0).0));
+        assert_eq!(devices.table().interrupt("net"), Some(device_line(1).0));
+        assert_eq!(
+            devices
+                .load(
+                    DEVICE_WINDOW_BASE + crate::virtio_mmio::WINDOW_SIZE + 0x008,
+                    4
+                )
+                .expect("the net window answers its device id")
+                .completion,
+            crate::virtio_mmio::Completion::Value(u64::from(crate::net::DEVICE_ID))
+        );
+        let config = crate::net::Config {
+            mac: net_sys::MacAddress::new([0x02, 0, 0, 0, 0, 3]),
+            status: crate::net::STATUS_LINK_UP,
+        };
+        assert_eq!(
+            devices
+                .load(
+                    DEVICE_WINDOW_BASE
+                        + crate::virtio_mmio::WINDOW_SIZE
+                        + crate::virtio_mmio::CONFIG_OFFSET,
+                    8
+                )
+                .expect("the net window answers its configuration space")
+                .completion,
+            crate::virtio_mmio::Completion::Value(u64::from_le_bytes(config.encode())),
+            "the installed device answers its own configuration space"
+        );
+        // A notify only reaches the device through the memory the wiring
+        // attached, so serving one here is what the attachment buys.
+        let layout = block::QueueLayout {
+            descriptor: GUEST_RAM_BASE + 0x1_0000,
+            driver: GUEST_RAM_BASE + 0x2_0000,
+            device: GUEST_RAM_BASE + 0x3_0000,
+            size: 8,
+        };
+        for (offset, value) in [
+            (0x030, crate::net::RX_QUEUE),
+            (0x038, u32::from(layout.size)),
+            (0x080, (layout.descriptor & 0xffff_ffff) as u32),
+            (0x084, (layout.descriptor >> 32) as u32),
+            (0x090, (layout.driver & 0xffff_ffff) as u32),
+            (0x094, (layout.driver >> 32) as u32),
+            (0x0a0, (layout.device & 0xffff_ffff) as u32),
+            (0x0a4, (layout.device >> 32) as u32),
+            (0x044, 1),
+        ] {
+            devices
+                .store(
+                    DEVICE_WINDOW_BASE + crate::virtio_mmio::WINDOW_SIZE + offset,
+                    4,
+                    value,
+                )
+                .expect("the driver startup store");
+        }
+        devices
+            .store(
+                DEVICE_WINDOW_BASE + crate::virtio_mmio::WINDOW_SIZE + 0x070,
+                4,
+                crate::virtio_mmio::STATUS_DRIVER_OK,
+            )
+            .expect("the driver status");
+        let memory = ram
+            .guest_memory(GUEST_RAM_BASE)
+            .expect("the guest memory is attached");
+        let descriptor = block::Descriptor {
+            address: GUEST_RAM_BASE + 0x4_0000,
+            length: 2048,
+            flags: block::DESCRIPTOR_WRITE,
+            next: 0,
+        };
+        vm_memory::Bytes::write(
+            &memory,
+            &descriptor.encode(),
+            vm_memory::GuestAddress(layout.descriptor),
+        )
+        .expect("the descriptor");
+        vm_memory::Bytes::write(
+            &memory,
+            &0_u16.to_le_bytes(),
+            vm_memory::GuestAddress(layout.driver + 4),
+        )
+        .expect("the available ring");
+        vm_memory::Bytes::write(
+            &memory,
+            &1_u16.to_le_bytes(),
+            vm_memory::GuestAddress(layout.driver + 2),
+        )
+        .expect("the available index");
+        devices
+            .store(
+                DEVICE_WINDOW_BASE + crate::virtio_mmio::WINDOW_SIZE + 0x050,
+                4,
+                crate::net::RX_QUEUE,
+            )
+            .expect("the notify reaches the attached memory");
+    }
+
+    #[test]
     fn a_machine_with_no_images_serves_no_window() {
         assert!(
             BlockPlan::of(&MachineConfig::default())
@@ -1853,7 +2372,7 @@ mod tests {
                 .is_none()
         );
         let ram = GuestRam::allocate(4 << 20).expect("guest RAM is allocated");
-        let devices = Machine::wire_devices(None, &ram).expect("no devices is a valid table");
+        let devices = Machine::wire_devices(None, None, &ram).expect("no devices is a valid table");
         assert!(devices.windows().is_empty());
         assert_eq!(devices.table(), &DeviceTable::default());
     }

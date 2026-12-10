@@ -170,6 +170,9 @@ unsafe fn machine_config(config: *const UmlHvfConfig) -> Result<MachineConfig, c
         fdt_path,
         device_sockets,
         block_images,
+        // `struct uml_hvf_config` has no flag for the network device yet, so
+        // the C host keeps it off.
+        net: false,
         stop_timeout: Duration::from_millis(config.stop_timeout_millis),
     })
 }

@@ -236,23 +236,23 @@ pub struct QueueLayout {
 }
 
 impl QueueLayout {
-    fn available_index(self) -> u64 {
+    pub(crate) fn available_index(self) -> u64 {
         self.driver + 2
     }
 
-    fn available_ring(self) -> u64 {
+    pub(crate) fn available_ring(self) -> u64 {
         self.driver + 4
     }
 
-    fn used_index(self) -> u64 {
+    pub(crate) fn used_index(self) -> u64 {
         self.device + 2
     }
 
-    fn used_ring(self) -> u64 {
+    pub(crate) fn used_ring(self) -> u64 {
         self.device + 4
     }
 
-    fn descriptor_address(self, index: u16) -> u64 {
+    pub(crate) fn descriptor_address(self, index: u16) -> u64 {
         self.descriptor + u64::from(index) * Descriptor::SIZE as u64
     }
 }
@@ -759,7 +759,11 @@ fn guest(what: &str) -> Error {
 }
 
 /// The chain's descriptors, from `head` along each `next` link.
-fn chain(memory: &GuestMemoryMmap<()>, layout: QueueLayout, head: u16) -> Result<Vec<Descriptor>> {
+pub(crate) fn chain(
+    memory: &GuestMemoryMmap<()>,
+    layout: QueueLayout,
+    head: u16,
+) -> Result<Vec<Descriptor>> {
     let mut descriptors = Vec::new();
     let mut index = head;
     loop {
@@ -845,14 +849,14 @@ pub(crate) fn publish_used(
 
 /// A 16-bit ring field the guest has published, read so the guest's writes
 /// ahead of it are visible.
-fn load_u16(memory: &GuestMemoryMmap<()>, address: u64, order: Ordering) -> Result<u16> {
+pub(crate) fn load_u16(memory: &GuestMemoryMmap<()>, address: u64, order: Ordering) -> Result<u16> {
     memory
         .load::<u16>(GuestAddress(address), order)
         .map_err(|error| guest(&format!("the ring: {error}")))
 }
 
 /// A 16-bit ring field the device publishes, stored with `order`.
-fn store_u16(
+pub(crate) fn store_u16(
     memory: &GuestMemoryMmap<()>,
     address: u64,
     value: u16,
@@ -863,7 +867,11 @@ fn store_u16(
         .map_err(|error| guest(&format!("the ring: {error}")))
 }
 
-fn read_bytes(memory: &GuestMemoryMmap<()>, address: u64, bytes: &mut [u8]) -> Result<()> {
+pub(crate) fn read_bytes(
+    memory: &GuestMemoryMmap<()>,
+    address: u64,
+    bytes: &mut [u8],
+) -> Result<()> {
     let slice = memory
         .get_slice(GuestAddress(address), bytes.len())
         .map_err(|error| guest(&format!("the ring: {error}")))?;
@@ -871,7 +879,7 @@ fn read_bytes(memory: &GuestMemoryMmap<()>, address: u64, bytes: &mut [u8]) -> R
     Ok(())
 }
 
-fn write_bytes(memory: &GuestMemoryMmap<()>, address: u64, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_bytes(memory: &GuestMemoryMmap<()>, address: u64, bytes: &[u8]) -> Result<()> {
     let slice = memory
         .get_slice(GuestAddress(address), bytes.len())
         .map_err(|error| guest(&format!("the ring: {error}")))?;
