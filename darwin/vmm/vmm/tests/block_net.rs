@@ -10,13 +10,16 @@
 //! only the function the runner names.
 
 use std::fs;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use hvf_sys::file::{Command, RecordedCall};
 use hvf_sys::{HvError, Vm};
 use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
-use vmm::block::{BlockDevice, Descriptor, Image, QueueLayout, RequestHeader, RequestType};
+use vmm::block::{
+    BlockDevice, CompletionHook, Descriptor, Image, QueueLayout, RequestHeader, RequestType,
+};
 
 /// The `hv_return_t` a host without a hypervisor reports.
 const HV_UNSUPPORTED: u64 = 0xfae9_400f;
@@ -93,31 +96,81 @@ fn publish_flush(memory: &GuestMemoryMmap<()>, published: u16) {
     write_guest(memory, layout.driver + 2, &published.to_le_bytes());
 }
 
-/// Waits, with a hard bound, until the worker has flushed `count` readinesses.
-///
-/// The worker raises its flush count before it reports the readiness, so a
-/// count of two against a one-slot report channel means the worker is blocked
-/// on the second report and cannot serve a third job.
-fn wait_until_flushed(device: &BlockDevice, count: usize) {
-    let queue = device.queue().expect("the queue");
-    let deadline = Instant::now() + WAIT;
-    while queue.flush_count() < count {
-        assert!(
-            Instant::now() < deadline,
-            "the worker flushed {} of {count} readinesses in {WAIT:?}",
-            queue.flush_count()
-        );
-        thread::sleep(Duration::from_millis(1));
+/// Holds the worker in its completion hook and lets it through one completion
+/// at a time, so a check made while it is held sees exactly the work the
+/// worker has done.
+#[derive(Debug, Default)]
+struct CompletionGate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct GateState {
+    /// The completions the worker published and reached the hook with.
+    arrivals: usize,
+    /// How many arrivals the test has let through.
+    passed: usize,
+}
+
+impl CompletionGate {
+    /// The hook for `BlockDevice::start_queue`. It records the arrival, waits,
+    /// with a hard bound, until the test lets that many arrivals through, and
+    /// never blocks the report itself.
+    fn hook(self: &Arc<Self>) -> CompletionHook {
+        let gate = Arc::clone(self);
+        Arc::new(move || {
+            let mut state = gate.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.arrivals += 1;
+            gate.changed.notify_all();
+            let deadline = Instant::now() + WAIT;
+            while state.passed < state.arrivals {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                state = gate
+                    .changed
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }) as CompletionHook
+    }
+
+    /// Waits, with a hard bound, until the worker has reached the hook `count`
+    /// times.
+    fn wait_until_arrived(&self, count: usize) {
+        let deadline = Instant::now() + WAIT;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while state.arrivals < count {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "the worker reached the hook {} of {count} times",
+                state.arrivals
+            );
+            state = self
+                .changed
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// Lets the next arrival through.
+    fn pass(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.passed += 1;
+        self.changed.notify_all();
     }
 }
 
 /// The check-hvf test: queueing a readiness never waits for the worker.
 ///
-/// The worker reports one completion at a time, so it blocks once two
-/// readinesses are served and neither report has been read. The test reaches
-/// that state, kicks a third readiness, and requires the kick to return while
-/// the worker is blocked on the second report. Every readiness then reports
-/// from the worker's own thread.
+/// The worker never waits for a report to be read: the test holds it in the
+/// hook after each completion, so a kick made while two reports are unread
+/// returns anyway. Every readiness then reports from the worker's own thread.
 #[test]
 fn vmm_block_async() {
     match Vm::create() {
@@ -149,8 +202,9 @@ fn vmm_block_async() {
         }),
         "the image is opened with the host cache bypassed"
     );
+    let gate = Arc::new(CompletionGate::default());
     device
-        .start_queue(layout(), None)
+        .start_queue(layout(), Some(gate.hook()))
         .expect("the worker starts");
     let queue = device.queue().expect("the queue");
     assert_ne!(
@@ -161,22 +215,35 @@ fn vmm_block_async() {
 
     let memory = guest_memory();
     place_flush(&memory);
-    // One readiness at a time, so no job can see two published entries: the
-    // first report is buffered, and the second is what the worker blocks on.
-    for published in 1..=2 {
-        publish_flush(&memory, published);
-        queue.kick(memory.clone()).expect("the readiness is queued");
-        wait_until_flushed(&device, usize::from(published));
-    }
+    // The worker stops in the hook after its first report, so the second
+    // readiness is published and queued while it is held: the first report is
+    // still unread, and the kick returns anyway.
+    publish_flush(&memory, 1);
+    queue.kick(memory.clone()).expect("the readiness is queued");
+    gate.wait_until_arrived(1);
+    publish_flush(&memory, 2);
+    queue.kick(memory.clone()).expect("the readiness is queued");
+    assert_eq!(
+        queue.flush_count(),
+        1,
+        "the second kick returned before the worker served it"
+    );
 
+    // Held after its second report with two reports now unread: the third
+    // kick returns too, which is what a bounded channel could not do.
+    gate.pass();
+    gate.wait_until_arrived(2);
     publish_flush(&memory, 3);
     queue.kick(memory.clone()).expect("the readiness is queued");
     assert_eq!(
         queue.flush_count(),
         2,
-        "the kick returned while the worker was blocked on its second report"
+        "the third kick returned with two reports unread"
     );
 
+    gate.pass();
+    gate.wait_until_arrived(3);
+    gate.pass();
     let completions = queue.wait_for(3, WAIT).expect("every readiness reports");
     for completion in completions {
         assert!(completion.flushed, "the flush ran on the worker");
