@@ -191,8 +191,8 @@ the registration enforces with a `vmm-cargo` resource lock. Each test is a
 
 The configure needs the accepted `hvf-6.18` kernel artifact:
 `kernel/common/artifacts/KernelArtifact.cmake:5-8` stops it with `Artifact
-metadata is missing` until `kernel/hvf-6.18/artifacts/accepted-4k.env`
-exists.
+metadata is missing` when `kernel/hvf-6.18/artifacts/accepted-4k.env` is
+absent from the tree.
 
 A host that answers `HV_UNSUPPORTED` (`0xfae9400f`) or `HV_DENIED`
 (`0xfae94007`) to `hv_vm_create` reports CTest's skip status, and a host that

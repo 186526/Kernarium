@@ -106,9 +106,9 @@ symbol lists beside it, and `patches/metadata.env` with a one-row
 release (`6.18`) whose tree the family builds. The build runs on a Linux host
 that cross-compiles for `arm64`; the Darwin host-tool adaptations under
 `kernel/common/patches` exist for a macOS host and are not used.
-The accepted artifact is `artifacts/accepted-4k.env`, which the family gains
-with its first accepted build; `kernel/CMakeLists.txt:40-49` imports it
-through `UML_HVF_618_KERNEL_ARTIFACT_DIR`. The line is `6.18`, the same line
+The accepted artifact is `artifacts/accepted-4k.env`, which records release
+`6.18.60-gf45ed76d6791`; `kernel/CMakeLists.txt:40-49` imports it through
+`UML_HVF_618_KERNEL_ARTIFACT_DIR`. The line is `6.18`, the same line
 the UML mode builds, so one release series covers both artifacts.
 
 Guest RAM is `hvf_sys::mem::GuestRam`: one 16 KiB-aligned anonymous
