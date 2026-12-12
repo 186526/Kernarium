@@ -31,7 +31,12 @@ use crate::exit::ExitHandler;
 use crate::gic::{self, Gic, GicModel};
 use crate::loader::{self, EntryRegisters, Image, Layout};
 use crate::psci::Psci;
-use crate::run::{carrier, completion_pump, kernel_gic, map_regions, receive_events};
+use crate::run::{
+    CallWatch, RunWake, call_descriptors, carrier, completion_pump, kernel_gic, map_regions,
+    receive_events,
+};
+use crate::vhost_user::Connection;
+use crate::vhost_user::frontend::Frontend;
 use crate::virtio_mmio::Devices;
 use crate::vtimer::VirtualTimer;
 use crate::{Error, Result};
@@ -171,6 +176,7 @@ pub struct Machine {
     handler: Arc<Mutex<ExitHandler>>,
     psci: Arc<Mutex<Psci>>,
     ids: Arc<PublishedIds>,
+    frontends: Vec<Frontend>,
     config: MachineConfig,
     stopping: StopSignal,
 }
@@ -236,7 +242,11 @@ impl Machine {
         let vm = Vm::create().map_err(Error::Hypervisor)?;
         let (kernel_gic, host) = kernel_gic()?;
         let gic = Gic::new(host, true, config.vcpu_count)?;
-        let timer = Arc::new(VirtualTimer::measured()?);
+        let timer = Arc::new(VirtualTimer::measured()?.with_vcpus(config.vcpu_count)?);
+        let mut frontends = Vec::with_capacity(config.device_sockets.len());
+        for path in &config.device_sockets {
+            frontends.push(Frontend::adopt(Connection::connect(path)?)?);
+        }
         let regions = [GuestRamRegion {
             guest_address: GUEST_RAM_BASE,
             host_address: ram.host_address(),
@@ -260,6 +270,7 @@ impl Machine {
             )),
             psci: Arc::new(Mutex::new(Psci::new(config.vcpu_count))),
             ids,
+            frontends,
             config,
             stopping,
         })
@@ -381,6 +392,50 @@ impl Machine {
                 }
             }
         };
+        // The front end's call descriptors are watched on one thread beside the
+        // network receiver: one thread serves every queue, so no queue gets a
+        // thread of its own. A host whose event queue is unavailable, or a
+        // machine with no device socket, has nothing to watch and starts no
+        // thread (`CallWatch::new` answers `None` for both).
+        //
+        // The descriptors come from the front ends this machine attached in
+        // `create`, so a running machine watches what the device servers
+        // notify, not a copy a caller made.
+        let calls = call_descriptors(&self.frontends, self.config.vcpu_count)?;
+        let watcher = match CallWatch::new(calls) {
+            Some(mut watch) => {
+                let count = self.config.vcpu_count as usize;
+                let mut wake = RunWake {
+                    timer: Arc::clone(&self.timer),
+                    ids: Arc::clone(&self.ids),
+                };
+                let ending = {
+                    let shared = Arc::clone(&shared);
+                    move || {
+                        shared.stopping.is_requested()
+                            || shared.ended()
+                            || shared.join.all_finished(count)
+                    }
+                };
+                let handler = Arc::clone(&self.handler);
+                match std::thread::Builder::new()
+                    .name("vhost-call-watch".to_owned())
+                    .spawn(move || {
+                        let _ = watch.watch(&ending, &handler, &mut wake);
+                    }) {
+                    Ok(watcher) => Some(watcher),
+                    Err(error) => {
+                        shared.stopping.request();
+                        if let Some(receiver) = receiver {
+                            let _ = receiver.join();
+                        }
+                        let _ = pump.join();
+                        return Err(Error::Io(error));
+                    }
+                }
+            }
+            None => None,
+        };
         let mut carriers = Vec::with_capacity(self.config.vcpu_count as usize);
         for index in 0..self.config.vcpu_count {
             let body = Arc::clone(&shared);
@@ -398,6 +453,9 @@ impl Machine {
                     if let Some(receiver) = receiver {
                         let _ = receiver.join();
                     }
+                    if let Some(watcher) = watcher {
+                        let _ = watcher.join();
+                    }
                     let _ = pump.join();
                     return Err(Error::Hypervisor(error));
                 }
@@ -409,6 +467,9 @@ impl Machine {
             .try_for_each(|carrier| carrier.join().map_err(Error::Hypervisor));
         if let Some(receiver) = receiver {
             let _ = receiver.join();
+        }
+        if let Some(watcher) = watcher {
+            let _ = watcher.join();
         }
         let _ = pump.join();
         joined?;
@@ -486,6 +547,19 @@ impl PublishedIds {
         let mut ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(slot) = ids.get_mut(index as usize) {
             *slot = None;
+        }
+    }
+
+    /// Ends the run of vCPU `index`, if its carrier published an identifier.
+    ///
+    /// The watcher calls this for the one vCPU a call belongs to. A carrier
+    /// retracts its identifier before it drops the vCPU, so an identifier still
+    /// in the slot is live at its call; an index with no identifier is a vCPU
+    /// that has not started or has already returned, and needs no exit.
+    pub(crate) fn request_exit_at(&self, index: u32) {
+        let ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(id) = ids.get(index as usize).copied().flatten() {
+            let _ = id.request_exit();
         }
     }
 
