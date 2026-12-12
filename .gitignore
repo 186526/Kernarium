@@ -3,6 +3,9 @@
 /.build
 # Swift package build and index directories, such as AndariumCore's
 .build/
+# Cargo's default build tree when cargo runs directly in darwin/vmm. build.sh
+# and the CMake target pass --build-dir, so only a direct run writes here.
+/darwin/vmm/target
 
 # Local root filesystem image
 *.erofs
