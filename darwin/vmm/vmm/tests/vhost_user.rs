@@ -112,11 +112,31 @@ impl Peer {
         &self.path
     }
 
-    /// Connects a front end with `queue_count` queues and serves its socket.
-    fn connect(&self, queue_count: u32) -> Frontend {
-        let frontend = Frontend::connect(&self.path, queue_count).expect("a front end connection");
+    /// Connects a front end and serves its socket.
+    ///
+    /// The dial happens first and the peer accepts it before the front end
+    /// reads the device's `GET_QUEUE_NUM`: one connection serves one device,
+    /// and a server that answered nothing would send the handshake into a
+    /// socket no one is reading. The queue count comes from the answers, so a
+    /// caller names it through [`Answers`] rather than through a constructor.
+    fn connect(&self) -> Frontend {
+        let connection = Connection::connect(&self.path).expect("a front end connection");
         self.serve_next();
+        let frontend = Frontend::adopt(connection).expect("a front end");
+        self.drain_handshake();
         frontend
+    }
+
+    /// Drops the queue-count handshake from the transcript.
+    ///
+    /// `Frontend::adopt` reads the device's queue count before it returns, so
+    /// the first request every served connection records is `GET_QUEUE_NUM`.
+    /// The tests after the connect check their own request as the first
+    /// record.
+    fn drain_handshake(&self) {
+        let mut state = self.wait_for(1);
+        assert_eq!(state.records[0].request, Request::GetQueueNum.code());
+        state.records.remove(0);
     }
 
     /// Accepts the connection a successful connect has already queued and
@@ -327,7 +347,7 @@ fn temp_memory_file() -> File {
 #[test]
 fn vmm_vhost_user_connect() {
     let peer = Peer::start(Answers::default());
-    let frontend = peer.connect(1);
+    let frontend = peer.connect();
     assert_eq!(frontend.connection().path(), peer.path());
     assert_eq!(frontend.queues().len(), 1);
     assert_eq!(peer.accepted(), 1);
@@ -347,7 +367,7 @@ fn vmm_vhost_user_connect() {
 #[test]
 fn vmm_vhost_user_kick() {
     let peer = Peer::start(Answers::default());
-    let mut frontend = peer.connect(1);
+    let mut frontend = peer.connect();
 
     frontend.set_vring_kick(0).expect("the kick descriptor");
     {
@@ -406,7 +426,7 @@ fn vmm_vhost_user_kick() {
 #[test]
 fn vmm_vhost_user_call() {
     let peer = Peer::start(Answers::default());
-    let mut frontend = peer.connect(1);
+    let mut frontend = peer.connect();
 
     frontend.set_vring_call(0).expect("the call descriptor");
     let state = peer.wait_for(1);
@@ -421,6 +441,21 @@ fn vmm_vhost_user_call() {
     write_socket(descriptor, &7_u64.to_le_bytes()[4..]);
     assert_eq!(frontend.drain_calls(0).expect("the drain"), 1);
 
+    /* The reader the watch thread holds is the queue's own reading end, so a
+     * notification the watcher takes is gone from the front end's drain: one
+     * readiness counts one call, and the drain that follows counts only what
+     * the watcher left behind. */
+    write_socket(descriptor, &10_u64.to_le_bytes());
+    let mut watched = frontend.queues()[0]
+        .call_reader()
+        .expect("the reading end the watch thread holds");
+    let mut one = [0_u8; CALL_NOTIFICATION_SIZE];
+    watched
+        .read_exact(&mut one)
+        .expect("the watcher's one notification");
+    assert_eq!(one, 10_u64.to_le_bytes());
+    drop(watched);
+
     write_socket(descriptor, &8_u64.to_le_bytes());
     write_socket(descriptor, &9_u64.to_le_bytes());
     drop(state);
@@ -431,7 +466,7 @@ fn vmm_vhost_user_call() {
 #[test]
 fn vmm_mem_table_translate() {
     let peer = Peer::start(Answers::default());
-    let mut frontend = peer.connect(1);
+    let mut frontend = peer.connect();
     let backing = temp_memory_file();
 
     assert!(matches!(
@@ -496,9 +531,12 @@ fn vmm_mem_table_translate() {
 
 #[test]
 fn every_front_end_request_reaches_a_peer() {
-    let peer = Peer::start(Answers::default());
-    let answers = Answers::default();
-    let mut frontend = peer.connect(2);
+    let answers = Answers {
+        queue_num: 2,
+        ..Answers::default()
+    };
+    let peer = Peer::start(answers.clone());
+    let mut frontend = peer.connect();
     let backing = temp_memory_file();
     let mut transcript = peer.transcript();
 

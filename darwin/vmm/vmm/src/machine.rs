@@ -27,11 +27,16 @@ use hvf_sys::mem::GuestRam;
 use hvf_sys::{GuestRamRegion, MemoryFlags, VcpuId, Vm};
 
 use crate::assembly::{BlockPlan, NetPlan};
-use crate::exit::ExitHandler;
+use crate::exit::{ExitHandler, PendingLines};
 use crate::gic::{self, Gic, GicModel};
 use crate::loader::{self, EntryRegisters, Image, Layout};
 use crate::psci::Psci;
-use crate::run::{carrier, completion_pump, kernel_gic, map_regions, receive_events};
+use crate::run::{
+    CallWatch, RunWake, call_descriptors, carrier, completion_pump, end_with, kernel_gic,
+    map_regions, receive_events,
+};
+use crate::vhost_user::Connection;
+use crate::vhost_user::frontend::Frontend;
 use crate::virtio_mmio::Devices;
 use crate::vtimer::VirtualTimer;
 use crate::{Error, Result};
@@ -169,8 +174,10 @@ pub struct Machine {
     kernel_gic: Option<Arc<KernelGic>>,
     timer: Arc<VirtualTimer>,
     handler: Arc<Mutex<ExitHandler>>,
+    pending: Arc<PendingLines>,
     psci: Arc<Mutex<Psci>>,
     ids: Arc<PublishedIds>,
+    frontends: Vec<Frontend>,
     config: MachineConfig,
     stopping: StopSignal,
 }
@@ -236,7 +243,11 @@ impl Machine {
         let vm = Vm::create().map_err(Error::Hypervisor)?;
         let (kernel_gic, host) = kernel_gic()?;
         let gic = Gic::new(host, true, config.vcpu_count)?;
-        let timer = Arc::new(VirtualTimer::measured()?);
+        let timer = Arc::new(VirtualTimer::measured()?.with_vcpus(config.vcpu_count)?);
+        let mut frontends = Vec::with_capacity(config.device_sockets.len());
+        for path in &config.device_sockets {
+            frontends.push(Frontend::adopt(Connection::connect(path)?)?);
+        }
         let regions = [GuestRamRegion {
             guest_address: GUEST_RAM_BASE,
             host_address: ram.host_address(),
@@ -248,6 +259,7 @@ impl Machine {
         stopping.attach_timer(Arc::clone(&timer));
         let ids = Arc::new(PublishedIds::new(config.vcpu_count));
         stopping.attach_ids(Arc::clone(&ids));
+        let pending = Arc::new(PendingLines::new(config.vcpu_count));
         Ok(Machine {
             vm: Arc::new(vm),
             devices: Arc::new(Mutex::new(devices)),
@@ -256,10 +268,14 @@ impl Machine {
             kernel_gic,
             timer: Arc::clone(&timer),
             handler: Arc::new(Mutex::new(
-                ExitHandler::new(config.vcpu_count).with_timer(timer),
+                ExitHandler::new(config.vcpu_count)
+                    .with_pending(Arc::clone(&pending))
+                    .with_timer(timer),
             )),
+            pending,
             psci: Arc::new(Mutex::new(Psci::new(config.vcpu_count))),
             ids,
+            frontends,
             config,
             stopping,
         })
@@ -312,6 +328,7 @@ impl Machine {
             kernel_gic: self.kernel_gic.clone(),
             timer: Arc::clone(&self.timer),
             handler: Arc::clone(&self.handler),
+            pending: Arc::clone(&self.pending),
             psci: Arc::clone(&self.psci),
             devices: Arc::clone(&self.devices),
             ids: Arc::clone(&self.ids),
@@ -355,8 +372,7 @@ impl Machine {
                     // request: without one it would wait out its timeout and
                     // keep the VM and the controller alive. The error names the
                     // network device, so it is propagated as it is.
-                    shared.stopping.request();
-                    let _ = pump.join();
+                    stop_started(&shared, pump, None, None);
                     return Err(error);
                 }
             };
@@ -373,12 +389,67 @@ impl Machine {
                     Err(error) => {
                         // The pump already runs and would wait out its timeout
                         // between checks forever; a stop request ends it at its
-                        // next check, and the join below waits for that.
-                        shared.stopping.request();
-                        let _ = pump.join();
+                        // next check, and the join waits for that.
+                        stop_started(&shared, pump, None, None);
                         return Err(Error::Io(error));
                     }
                 }
+            }
+        };
+        // The front end's call descriptors are watched on one thread beside the
+        // network receiver: one thread serves every queue, so no queue gets a
+        // thread of its own. A machine with no device socket has nothing to
+        // watch and starts no thread, and a host whose event queue is
+        // unavailable starts none either. A descriptor the host refuses to
+        // watch fails the run: the calls it carries would never be served.
+        //
+        // The descriptors come from the front ends this machine attached in
+        // `create`, so a running machine watches what the device servers
+        // notify, not a copy a caller made.
+        let calls = match call_descriptors(&self.frontends, self.config.vcpu_count) {
+            Ok(calls) => calls,
+            Err(error) => {
+                stop_started(&shared, pump, receiver, None);
+                return Err(error);
+            }
+        };
+        let watcher = match CallWatch::new(calls) {
+            Ok(Some(mut watch)) => {
+                let count = self.config.vcpu_count as usize;
+                let mut wake = RunWake {
+                    timer: Arc::clone(&self.timer),
+                    ids: Arc::clone(&self.ids),
+                };
+                let ending = {
+                    let shared = Arc::clone(&shared);
+                    move || {
+                        shared.stopping.is_requested()
+                            || shared.ended()
+                            || shared.join.all_finished(count)
+                    }
+                };
+                let handler = Arc::clone(&self.handler);
+                // A watcher that stops on an error serves no further call, so
+                // the run fails rather than booting on with a dead watcher.
+                let watched = Arc::clone(&shared);
+                match std::thread::Builder::new()
+                    .name("vhost-call-watch".to_owned())
+                    .spawn(move || {
+                        if watch.watch(&ending, &handler, &mut wake).is_err() {
+                            end_with(&watched, RunEnd::Failed);
+                        }
+                    }) {
+                    Ok(watcher) => Some(watcher),
+                    Err(error) => {
+                        stop_started(&shared, pump, receiver, None);
+                        return Err(Error::Io(error));
+                    }
+                }
+            }
+            Ok(None) => None,
+            Err(error) => {
+                stop_started(&shared, pump, receiver, None);
+                return Err(Error::Hypervisor(error));
             }
         };
         let mut carriers = Vec::with_capacity(self.config.vcpu_count as usize);
@@ -390,15 +461,13 @@ impl Machine {
                 Err(error) => {
                     // The carriers already started would run until the guest
                     // ends on its own, and joining them here would wait that
-                    // long. A stop request ends them at their next exit.
+                    // long. A stop request ends them at their next exit; the
+                    // pump, receiver and watcher leave on the same request.
                     shared.stopping.request();
                     for carrier in carriers {
                         let _ = carrier.join();
                     }
-                    if let Some(receiver) = receiver {
-                        let _ = receiver.join();
-                    }
-                    let _ = pump.join();
+                    stop_started(&shared, pump, receiver, watcher);
                     return Err(Error::Hypervisor(error));
                 }
             }
@@ -409,6 +478,9 @@ impl Machine {
             .try_for_each(|carrier| carrier.join().map_err(Error::Hypervisor));
         if let Some(receiver) = receiver {
             let _ = receiver.join();
+        }
+        if let Some(watcher) = watcher {
+            let _ = watcher.join();
         }
         let _ = pump.join();
         joined?;
@@ -453,6 +525,30 @@ impl Machine {
     }
 }
 
+/// Stops a run that failed before its carriers started, and joins the threads
+/// it started.
+///
+/// The pump, the network receiver and the call watcher all leave on a stop
+/// request, and each of their waits is bounded, so the joins return once the
+/// request is seen. Joining them is what keeps a leaked thread from touching
+/// guest memory after the failed run returns and the caller drops the
+/// machine, which unmaps that memory.
+fn stop_started(
+    shared: &Shared,
+    pump: std::thread::JoinHandle<()>,
+    receiver: Option<std::thread::JoinHandle<()>>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+) {
+    shared.stopping.request();
+    if let Some(receiver) = receiver {
+        let _ = receiver.join();
+    }
+    if let Some(watcher) = watcher {
+        let _ = watcher.join();
+    }
+    let _ = pump.join();
+}
+
 /// The identifiers the carriers publish, so a stop request reaches a vCPU
 /// whose carrier is inside `hv_vcpu_run`.
 #[derive(Debug)]
@@ -486,6 +582,19 @@ impl PublishedIds {
         let mut ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(slot) = ids.get_mut(index as usize) {
             *slot = None;
+        }
+    }
+
+    /// Ends the run of vCPU `index`, if its carrier published an identifier.
+    ///
+    /// The watcher calls this for the one vCPU a call belongs to. A carrier
+    /// retracts its identifier before it drops the vCPU, so an identifier still
+    /// in the slot is live at its call; an index with no identifier is a vCPU
+    /// that has not started or has already returned, and needs no exit.
+    pub(crate) fn request_exit_at(&self, index: u32) {
+        let ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(id) = ids.get(index as usize).copied().flatten() {
+            let _ = id.request_exit();
         }
     }
 
@@ -578,6 +687,9 @@ pub(crate) struct Shared {
     pub(crate) kernel_gic: Option<Arc<KernelGic>>,
     pub(crate) timer: Arc<VirtualTimer>,
     pub(crate) handler: Arc<Mutex<ExitHandler>>,
+    /// The bits `handler` records a line in, shared so a park predicate reads
+    /// them without the handler's lock.
+    pub(crate) pending: Arc<PendingLines>,
     pub(crate) psci: Arc<Mutex<Psci>>,
     pub(crate) devices: Arc<Mutex<Devices>>,
     pub(crate) ids: Arc<PublishedIds>,

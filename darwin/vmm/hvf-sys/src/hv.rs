@@ -15,7 +15,7 @@
 //! library defines neither. Both kinds are resolved through `dlsym` instead: a
 //! declaration would keep the iOS slice from linking, and would make `dyld`
 //! refuse to load the binary on a macOS host older than 15.0, before any probe
-//! could run. Each resolved address is kept in a [`OnceLock`], so a host that
+//! could run. Each resolved address is kept in a `OnceLock`, so a host that
 //! answers null once is asked once.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
@@ -105,7 +105,7 @@ pub enum Error {
 impl Error {
     /// Maps a non-zero raw `hv_return_t` to the variant that carries it.
     ///
-    /// [`check`] calls this only for a code that is not [`HV_SUCCESS`], so a
+    /// `check` calls this only for a code that is not [`HV_SUCCESS`], so a
     /// zero here stays a [`Error::Failed`] with the raw value rather than
     /// silently reading as success.
     pub fn from_return_code(call: &'static str, code: u64) -> Self {

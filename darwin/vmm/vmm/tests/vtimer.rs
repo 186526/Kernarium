@@ -59,7 +59,7 @@ fn vmm_wfi_threshold() {
     // A deadline inside the measured cost: the wait spins and never parks.
     arm_timer(&vcpu, cost / 2);
     let inside = timer
-        .wait(&vcpu, &|| false)
+        .wait(0, &vcpu, &|| false)
         .expect("the wait inside the cost is made");
     assert_eq!(inside, Wake::Expired);
     assert_eq!(
@@ -77,7 +77,7 @@ fn vmm_wfi_threshold() {
         .max(timebase.to_ticks(Duration::from_millis(1)));
     arm_timer(&vcpu, above);
     let outside = timer
-        .wait(&vcpu, &|| false)
+        .wait(0, &vcpu, &|| false)
         .expect("the wait outside the cost is made");
     assert_eq!(outside, Wake::Expired);
     assert_eq!(

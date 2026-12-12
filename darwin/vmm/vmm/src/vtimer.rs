@@ -11,12 +11,12 @@
 //! A deadline closer than one park-and-wake round trip spins instead, and the
 //! cost is measured on the host that runs the mode rather than fixed here.
 //!
-//! The park is one `pthread_cond_timedwait_relative_np` on a condition the
-//! notification thread signals and the stop path broadcasts. The registers are
-//! read before each wait, so a deadline the guest arms or moves is followed;
-//! a signal that a stale set of registers would have ended early is re-read
-//! rather than reported as an expiry, so a racing notification costs one wake
-//! and no lost interrupt.
+//! The park is one `pthread_cond_timedwait_relative_np` on a condition per
+//! vCPU: the watcher signals the one whose queue the line belongs to, and the
+//! stop path broadcasts all of them. The registers are read before each wait,
+//! so a deadline the guest arms or moves is followed; a signal that a stale set
+//! of registers would have ended early is re-read rather than reported as an
+//! expiry, so a racing notification costs one wake and no lost interrupt.
 //!
 //! The controller the guest talks to may be in userspace, so an expiry is
 //! delivered as an `HV_EXIT_REASON_VTIMER_ACTIVATED` exit: the mask is set
@@ -171,7 +171,7 @@ pub trait TimerLine {
 pub struct VirtualTimer {
     timebase: Timebase,
     park_cost: ParkCost,
-    condition: Condition,
+    conditions: Vec<Condition>,
     round_trips: AtomicU64,
 }
 
@@ -188,13 +188,31 @@ impl fmt::Debug for VirtualTimer {
 
 impl VirtualTimer {
     /// Builds the timer with the timebase and measured park cost of this host.
+    ///
+    /// One condition is created, which serves a machine of one vCPU; a machine
+    /// of more calls [`with_vcpus`](Self::with_vcpus) so each carrier parks on
+    /// its own.
     pub fn new(timebase: Timebase, park_cost: ParkCost) -> Result<Self> {
         Ok(VirtualTimer {
             timebase,
             park_cost,
-            condition: Condition::new()?,
+            conditions: vec![Condition::new()?],
             round_trips: AtomicU64::new(0),
         })
+    }
+
+    /// Gives the timer one condition per vCPU, so a signal reaches the vCPU it
+    /// names rather than one arbitrary waiter.
+    ///
+    /// A count of zero is treated as one: a machine always has at least one
+    /// vCPU, and a timer with no condition could not park anything.
+    pub fn with_vcpus(mut self, vcpu_count: u32) -> Result<Self> {
+        let count = vcpu_count.max(1) as usize;
+        while self.conditions.len() < count {
+            self.conditions.push(Condition::new()?);
+        }
+        self.conditions.truncate(count);
+        Ok(self)
     }
 
     /// Builds the timer from this host's own clock and a measurement of its
@@ -225,15 +243,35 @@ impl VirtualTimer {
         self.round_trips.load(Ordering::Relaxed)
     }
 
-    /// Wakes one waiter, which the notification thread calls after it records
-    /// a pending line.
-    pub fn wake(&self) -> Result<()> {
-        Ok(self.condition.signal()?)
+    /// Wakes the vCPU parked at `index`, which the watcher calls after it
+    /// records a pending line for that vCPU.
+    ///
+    /// Each vCPU has its own condition, so this releases exactly the carrier
+    /// the line belongs to. An index the timer does not carry is refused
+    /// rather than widened to another vCPU: waking the wrong one would leave
+    /// the signalled vCPU asleep and deliver the line late.
+    pub fn signal(&self, index: u32) -> Result<()> {
+        let condition = self.condition_at(index)?;
+        Ok(condition.signal()?)
     }
 
-    /// Wakes every waiter, which the stop path calls.
+    /// Wakes every waiter, which a broadcast notification and the stop path
+    /// call.
     pub fn wake_all(&self) -> Result<()> {
-        Ok(self.condition.broadcast()?)
+        for condition in &self.conditions {
+            condition.broadcast()?;
+        }
+        Ok(())
+    }
+
+    /// The condition vCPU `index` parks on.
+    fn condition_at(&self, index: u32) -> Result<&Condition> {
+        self.conditions.get(index as usize).ok_or_else(|| {
+            crate::Error::InvalidConfiguration(format!(
+                "vCPU {index} is outside the {} the timer serves",
+                self.conditions.len()
+            ))
+        })
     }
 
     /// The branch a park takes for these registers and counter reading.
@@ -262,21 +300,28 @@ impl VirtualTimer {
     /// Parks until the guest's timer expires, a notification is recorded or
     /// the run is asked to stop.
     ///
-    /// `wake_requested` answers whether either of the first two is recorded;
-    /// it runs under the condition's mutex, so it must not call [`wake`] or
-    /// [`wake_all`](Self::wake_all). A notification or a stop ends the wait
-    /// without reading the registers and answers [`Wake::Woken`]. Only a wait
-    /// that ended because the bound computed from those registers elapsed reads
-    /// them again, so a deadline the guest moved or disabled while it waited
-    /// also answers [`Wake::Woken`], and only a deadline that has arrived is
-    /// reported as [`Wake::Expired`]. Masking is not an exit of its own: an
-    /// `IMASK`-set timer whose compare value has passed still answers
-    /// [`Wake::Expired`].
+    /// `index` names the vCPU that is parking, whose condition this wait
+    /// blocks on. `wake_requested` answers whether either of the first two is
+    /// recorded. It runs while that condition's mutex is held, and
+    /// [`signal`](Self::signal) and [`wake_all`](Self::wake_all) take the same
+    /// mutex before signalling, so the predicate itself must not call either:
+    /// the mutex is not recursive, so that call would deadlock the waiter on
+    /// its own condition. A signal from another thread, such as the stop
+    /// path's broadcast, takes the mutex first and is what a predicate reads.
+    /// A notification or a stop ends the wait without reading the registers
+    /// and answers [`Wake::Woken`]. Only a wait that ended because the bound
+    /// computed from those registers elapsed reads them again, so a deadline
+    /// the guest moved or disabled while it waited also answers
+    /// [`Wake::Woken`], and only a deadline that has arrived is reported as
+    /// [`Wake::Expired`]. Masking is not an exit of its own: an `IMASK`-set
+    /// timer whose compare value has passed still answers [`Wake::Expired`].
     pub fn wait(
         &self,
+        index: u32,
         source: &dyn TimerSource,
         wake_requested: &dyn Fn() -> bool,
     ) -> Result<Wake> {
+        let condition = self.condition_at(index)?;
         let vtimer_offset = source.vtimer_offset()?;
         loop {
             if wake_requested() {
@@ -286,17 +331,19 @@ impl VirtualTimer {
             let registers = source.timer_registers()?;
             match self.park(registers, counter) {
                 Park::Indefinite => {
-                    if self.park_once(None, wake_requested)? == WaitOutcome::Ready {
+                    if self.park_once(condition, None, wake_requested)? == WaitOutcome::Ready {
                         return Ok(Wake::Woken);
                     }
                 }
                 Park::Bounded(timeout) => {
-                    if self.park_once(Some(timeout), wake_requested)? == WaitOutcome::Ready {
+                    if self.park_once(condition, Some(timeout), wake_requested)?
+                        == WaitOutcome::Ready
+                    {
                         return Ok(Wake::Woken);
                     }
                 }
                 Park::Wait(timeout) => {
-                    return match self.park_once(Some(timeout), wake_requested)? {
+                    return match self.park_once(condition, Some(timeout), wake_requested)? {
                         WaitOutcome::Ready => Ok(Wake::Woken),
                         WaitOutcome::TimedOut => self.expired_or_moved(source, vtimer_offset),
                     };
@@ -307,7 +354,7 @@ impl VirtualTimer {
                         SpinEnd::Expired => return Ok(Wake::Expired),
                         SpinEnd::BudgetSpent(remaining) => {
                             let timeout = self.timebase.to_duration(remaining);
-                            return match self.park_once(Some(timeout), wake_requested)? {
+                            return match self.park_once(condition, Some(timeout), wake_requested)? {
                                 WaitOutcome::Ready => Ok(Wake::Woken),
                                 WaitOutcome::TimedOut => {
                                     self.expired_or_moved(source, vtimer_offset)
@@ -339,11 +386,12 @@ impl VirtualTimer {
     /// One condition wait, counted as the park round trip it is.
     fn park_once(
         &self,
+        condition: &Condition,
         timeout: Option<Duration>,
         wake_requested: &dyn Fn() -> bool,
     ) -> Result<WaitOutcome> {
         self.round_trips.fetch_add(1, Ordering::Relaxed);
-        Ok(self.condition.wait(timeout, wake_requested)?)
+        Ok(condition.wait(timeout, wake_requested)?)
     }
 
     /// Spins on the counter read until the deadline passes or the cost of a
@@ -644,11 +692,11 @@ mod tests {
         let thread = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(20));
             flag.store(true, Ordering::SeqCst);
-            signaller.wake().expect("the signal is made");
+            signaller.signal(0).expect("the signal is made");
         });
         let start = std::time::Instant::now();
         let wake = timer
-            .wait(&source, &|| ready.load(Ordering::SeqCst))
+            .wait(0, &source, &|| ready.load(Ordering::SeqCst))
             .expect("the wait is made");
         thread.join().expect("the signaller finishes");
         assert_eq!(wake, Wake::Woken);
@@ -714,7 +762,7 @@ mod tests {
         // Ten ticks of park cost, and a deadline four ticks ahead, reached on
         // the fifth counter reading.
         let source = StubSource::new(100, 1, armed(104));
-        let wake = timer.wait(&source, &|| false).expect("the wait is made");
+        let wake = timer.wait(0, &source, &|| false).expect("the wait is made");
         assert_eq!(wake, Wake::Expired);
         assert_eq!(timer.round_trips(), 0);
         assert!(source.reads.get() >= 5);
@@ -734,16 +782,93 @@ mod tests {
         let thread = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(20));
             flag.store(true, Ordering::SeqCst);
-            signaller.wake().expect("the signal is made");
+            signaller.signal(0).expect("the signal is made");
         });
         let start = std::time::Instant::now();
         let wake = timer
-            .wait(&source, &|| ready.load(Ordering::SeqCst))
+            .wait(0, &source, &|| ready.load(Ordering::SeqCst))
             .expect("the wait is made");
         thread.join().expect("the signaller finishes");
         assert_eq!(wake, Wake::Woken);
         assert!(timer.round_trips() >= 1);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_signal_wakes_the_vcpu_it_names_and_no_other() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // Two vCPUs park on a masked timer, which has no deadline of its own,
+        // so only a signal ends either wait. The signal names vCPU 1: it must
+        // end that wait and leave vCPU 0 asleep, or a call would reach the
+        // wrong core and the target would wait out its bound.
+        let timer = Arc::new(timer().with_vcpus(2).expect("two conditions"));
+        let first = Arc::new(AtomicBool::new(false));
+        let second = Arc::new(AtomicBool::new(false));
+        let (woken, wakes) = std::sync::mpsc::channel();
+        let parks: Vec<std::thread::JoinHandle<()>> = [0_u32, 1]
+            .into_iter()
+            .map(|index| {
+                let timer = Arc::clone(&timer);
+                let ready = Arc::clone(if index == 0 { &first } else { &second });
+                let woken = woken.clone();
+                std::thread::spawn(move || {
+                    // The registers never change and the counter never
+                    // advances, so the park has no deadline to end on.
+                    let source = StubSource::new(
+                        0,
+                        0,
+                        TimerRegisters {
+                            compare_value: 0,
+                            control: CNTV_CTL_ENABLE | CNTV_CTL_IMASK,
+                        },
+                    );
+                    let wake = timer
+                        .wait(index, &source, &|| ready.load(Ordering::SeqCst))
+                        .expect("the wait is made");
+                    woken.send((index, wake)).expect("the test listens");
+                })
+            })
+            .collect();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while timer.round_trips() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            timer.round_trips() >= 2,
+            "both vCPUs reached their conditions"
+        );
+
+        second.store(true, Ordering::SeqCst);
+        timer.signal(1).expect("the signal is made");
+        let (index, wake) = wakes
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the named vCPU wakes");
+        assert_eq!(index, 1);
+        assert_eq!(wake, Wake::Woken);
+        assert!(wakes.try_recv().is_err(), "the other vCPU is still parked");
+
+        first.store(true, Ordering::SeqCst);
+        timer.signal(0).expect("the second signal");
+        let (index, _) = wakes
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the other vCPU wakes");
+        assert_eq!(index, 0);
+        for park in parks {
+            park.join().expect("a parked carrier");
+        }
+    }
+
+    #[test]
+    fn a_signal_for_a_vcpu_the_timer_does_not_carry_is_refused() {
+        let timer = timer();
+        assert!(timer.signal(1).is_err(), "one condition serves vCPU 0");
+        assert!(
+            timer
+                .wait(1, &StubSource::new(0, 0, armed(10)), &|| false)
+                .is_err()
+        );
     }
 
     #[test]
@@ -782,7 +907,7 @@ mod tests {
         let source = MovingSource {
             reads: Cell::new(0),
         };
-        let wake = timer.wait(&source, &|| false).expect("the wait is made");
+        let wake = timer.wait(0, &source, &|| false).expect("the wait is made");
         assert_eq!(wake, Wake::Woken);
         assert_eq!(timer.round_trips(), 1);
     }
@@ -817,7 +942,7 @@ mod tests {
         let source = ArrivingSource {
             reads: Cell::new(0),
         };
-        let wake = timer.wait(&source, &|| false).expect("the wait is made");
+        let wake = timer.wait(0, &source, &|| false).expect("the wait is made");
         assert_eq!(wake, Wake::Expired);
         assert_eq!(timer.round_trips(), 1);
     }
@@ -865,7 +990,7 @@ mod tests {
             reads: Cell::new(0),
             planning_reads: Cell::new(0),
         };
-        let wake = timer.wait(&source, &|| false).expect("the wait is made");
+        let wake = timer.wait(0, &source, &|| false).expect("the wait is made");
         assert_eq!(wake, Wake::Expired);
         // One round trip: the bound, and no second park from a stale read.
         assert_eq!(timer.round_trips(), 1);

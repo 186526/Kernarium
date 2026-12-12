@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The one event queue every device notification and the stop request reach
-//! the run loop through.
+//! The event queue the device notifications reach the run loop through.
 //!
 //! One OS thread blocks in `kevent` on this queue. A descriptor becomes ready
 //! there, the thread records the target vCPU's pending line, and then wakes
 //! that vCPU the way its state calls for.
 //!
-//! This module supplies the queue and its calls only: the thread that blocks
-//! in [`EventQueue::wait`] and the run loop's use of it are later work, and
-//! nothing here starts a thread.
+//! This module supplies the queue and its calls only. The thread that blocks in
+//! [`EventQueue::wait`] is the call watcher in `vmm/src/run.rs`, which
+//! `Machine::run` starts for the vhost-user front end's call descriptors; the
+//! network receiver runs its own queue thread beside it. Nothing here starts a
+//! thread.
 //!
 //! `kqueue(2)` and `kevent(2)` are Darwin calls. A host that does not carry
 //! them answers [`Error::Unsupported`] the way the stub hypervisor backend

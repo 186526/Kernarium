@@ -70,6 +70,13 @@ pub const MAXIMUM_VIRTQUEUE_SIZE: u16 = 256;
 /// The largest chain or descriptor table the front end walks.
 pub const MAXIMUM_DESCRIPTORS: usize = 64;
 
+/// The largest number of queues one device can have.
+///
+/// A `SET_VRING_*` request names its queue in the low byte of the queue index,
+/// so a device that answered more than this could not be configured for the
+/// queues past it.
+pub const MAXIMUM_QUEUES: u64 = 256;
+
 /// The flags and producer index a split ring starts with.
 pub const SPLIT_RING_HEADER_SIZE: usize = 4;
 
@@ -676,11 +683,34 @@ pub struct Frontend {
 
 impl Frontend {
     /// Connects to the device server listening on `path` and creates the
-    /// notification pair of each of its `queue_count` queues.
-    pub fn connect(path: &Path, queue_count: u32) -> Result<Self> {
-        let connection = Connection::connect(path)?;
+    /// notification pair of each queue the device answers.
+    ///
+    /// A caller that must reach a listening server once, such as the machine,
+    /// builds its [`Connection`] and passes it to [`adopt`](Self::adopt): this
+    /// constructor is that path with the connect included.
+    pub fn connect(path: &Path) -> Result<Self> {
+        Self::adopt(Connection::connect(path)?)
+    }
+
+    /// Runs the protocol handshake on an established connection and creates
+    /// the notification pair of each queue the device answers.
+    ///
+    /// The queue count comes from the device's `GET_QUEUE_NUM`, so the front
+    /// end creates the pairs a device with any queue count needs; `vsock` has
+    /// three and `battery` one. A device that answers a count this front end
+    /// cannot configure is refused by name rather than given a default.
+    pub fn adopt(connection: Connection) -> Result<Self> {
+        let queue_count = negotiated_queue_count(&connection)?;
+        if queue_count == 0 || queue_count > MAXIMUM_QUEUES {
+            return Err(Error::Device {
+                device: connection.path().display().to_string(),
+                source: Box::new(Error::InvalidConfiguration(format!(
+                    "the device answered {queue_count} queues, which is outside 1..={MAXIMUM_QUEUES}"
+                ))),
+            });
+        }
         let mut queues = Vec::new();
-        for index in 0..queue_count {
+        for index in 0..queue_count as u32 {
             queues.push(Queue::new(index)?);
         }
         Ok(Frontend {
@@ -1033,6 +1063,34 @@ impl Frontend {
             source: Box::new(Error::InvalidConfiguration(message)),
         }
     }
+}
+
+/// The queue count the device on `connection` answers.
+///
+/// `GET_QUEUE_NUM` is part of the protocol's feature discovery: the device
+/// server handles it before `SET_FEATURES` and `SET_PROTOCOL_FEATURES`, so a
+/// front end learns how many queues exist before it creates their notification
+/// pairs. A device that answers something other than an eight-byte number is
+/// refused against its own socket.
+fn negotiated_queue_count(connection: &Connection) -> Result<u64> {
+    let request = Request::GetQueueNum;
+    let failed = |message: String| Error::Device {
+        device: connection.path().display().to_string(),
+        source: Box::new(Error::InvalidConfiguration(message)),
+    };
+    send_frame(connection.stream(), &Header::new(request, 0), &[], &[])?;
+    let (header, body) = receive_frame(connection.stream())?;
+    if !header.is_reply() || header.request() != request {
+        return Err(failed(format!(
+            "GET_QUEUE_NUM was answered with {:?}",
+            header.request()
+        )));
+    }
+    let answer: [u8; 8] = body
+        .as_slice()
+        .try_into()
+        .map_err(|_| failed(format!("GET_QUEUE_NUM answered {} bytes", body.len())))?;
+    Ok(u64::from_le_bytes(answer))
 }
 
 #[cfg(test)]
