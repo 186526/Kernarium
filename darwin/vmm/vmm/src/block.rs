@@ -1149,6 +1149,12 @@ mod tests {
     use super::*;
     use std::sync::{Condvar, Mutex, PoisonError};
 
+    use hvf_sys::mem::GuestRam;
+
+    use crate::assembly::BlockPlan;
+    use crate::machine::{DEVICE_WINDOW_BASE, GUEST_RAM_BASE, Machine, MachineConfig};
+    use crate::virtio_mmio::{CONFIG_OFFSET, INTERRUPT_USED_RING, STATUS_DRIVER_OK};
+
     fn image(path: &str, read_only: bool) -> Image {
         Image {
             path: PathBuf::from(path),
@@ -1361,7 +1367,11 @@ mod tests {
 
     /// The used ring's index and the entries below it.
     fn used_entries(memory: &GuestMemoryMmap<()>) -> Vec<(u16, u32)> {
-        let layout = layout();
+        used_entries_at(memory, layout())
+    }
+
+    /// The same, for a queue negotiated at `layout`.
+    fn used_entries_at(memory: &GuestMemoryMmap<()>, layout: QueueLayout) -> Vec<(u16, u32)> {
         let index = read_guest(memory, layout.device + 2, 2);
         let index = u16::from_le_bytes([index[0], index[1]]);
         (0..index)
@@ -1729,6 +1739,300 @@ mod tests {
             payload[512..],
             "the request's second half lands in the second image"
         );
+    }
+
+    /// One chain posted behind the block window: its request header, its data
+    /// buffer and its status byte, each at the slot and buffer area the chain
+    /// names.
+    struct PostedChain {
+        header: RequestHeader,
+        data_length: u32,
+        /// Whether the chain's data descriptor is device-writable, which a
+        /// read needs and a write must not set.
+        device_writes_data: bool,
+        descriptor_base: u16,
+        buffer_base: u64,
+    }
+
+    impl PostedChain {
+        /// Writes the chain into `memory` and answers its data and status
+        /// addresses.
+        fn place(&self, memory: &GuestMemoryMmap<()>, layout: QueueLayout) -> (u64, u64) {
+            let data_at = self.buffer_base + 0x1000;
+            let status_at = self.buffer_base + 0x2000;
+            write_guest(memory, self.buffer_base, &self.header.encode());
+            let chain = [
+                Descriptor {
+                    address: self.buffer_base,
+                    length: RequestHeader::SIZE as u32,
+                    flags: DESCRIPTOR_NEXT,
+                    next: self.descriptor_base + 1,
+                },
+                Descriptor {
+                    address: data_at,
+                    length: self.data_length,
+                    flags: if self.device_writes_data {
+                        DESCRIPTOR_NEXT | DESCRIPTOR_WRITE
+                    } else {
+                        DESCRIPTOR_NEXT
+                    },
+                    next: self.descriptor_base + 2,
+                },
+                Descriptor {
+                    address: status_at,
+                    length: 1,
+                    flags: DESCRIPTOR_WRITE,
+                    next: 0,
+                },
+            ];
+            for (position, descriptor) in chain.iter().enumerate() {
+                write_guest(
+                    memory,
+                    layout.descriptor
+                        + u64::from(self.descriptor_base + position as u16)
+                            * Descriptor::SIZE as u64,
+                    &descriptor.encode(),
+                );
+            }
+            (data_at, status_at)
+        }
+    }
+
+    /// The window a machine's configured images are served through: the device
+    /// the assembly builds from two configured images answers its configuration
+    /// space and serves a read and a write the guest posted behind its one
+    /// window.
+    ///
+    /// `Machine::create` cannot reach its own assembly on a host with no
+    /// hypervisor, so this drives `BlockPlan::of` and `Machine::wire_devices`
+    /// the way the machine does, then speaks to the device through the window
+    /// registers as the run loop does.
+    #[test]
+    fn the_configured_images_are_served_through_the_one_block_window() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let root_path = directory.path().join("root.img");
+        let data_path = directory.path().join("data.img");
+        // Each of the root image's four sectors carries its own byte, so a
+        // read that lands on the wrong sector answers visibly.
+        let root: Vec<u8> = (0..2048).map(|index| 0x11 + (index / 512) as u8).collect();
+        std::fs::write(&root_path, &root).expect("the root image");
+        std::fs::write(&data_path, [0_u8; 2048]).expect("the data image");
+        let config = MachineConfig {
+            guest_ram_bytes: 16 << 20,
+            block_images: vec![
+                ("root".to_owned(), root_path),
+                ("data".to_owned(), data_path.clone()),
+            ],
+            ..MachineConfig::default()
+        };
+        let plan = BlockPlan::of(&config)
+            .expect("the images open")
+            .expect("the configuration names images");
+        let ram = GuestRam::allocate(config.guest_ram_bytes).expect("guest RAM is allocated");
+        let mut devices =
+            Machine::wire_devices(Some(plan), None, &ram).expect("the devices are wired");
+        assert_eq!(
+            devices.windows(),
+            [DEVICE_WINDOW_BASE],
+            "two images share the one block window"
+        );
+        let memory = ram
+            .guest_memory(GUEST_RAM_BASE)
+            .expect("the guest memory view");
+        let layout = QueueLayout {
+            descriptor: GUEST_RAM_BASE + 0x1_0000,
+            driver: GUEST_RAM_BASE + 0x2_0000,
+            device: GUEST_RAM_BASE + 0x3_0000,
+            size: 8,
+        };
+
+        // The guest reads sector 1 of the root image and writes 0x33 over
+        // sector 0 of the data image, which is sector 4 of the flat extent.
+        let read_chain = PostedChain {
+            header: RequestHeader {
+                request_type: RequestType::Read,
+                sector: 1,
+            },
+            data_length: 512,
+            device_writes_data: true,
+            descriptor_base: 0,
+            buffer_base: GUEST_RAM_BASE + 0x10_0000,
+        };
+        let write_chain = PostedChain {
+            header: RequestHeader {
+                request_type: RequestType::Write,
+                sector: 4,
+            },
+            data_length: 512,
+            device_writes_data: false,
+            descriptor_base: 3,
+            buffer_base: GUEST_RAM_BASE + 0x20_0000,
+        };
+        let (read_at, read_status) = read_chain.place(&memory, layout);
+        let (write_at, write_status) = write_chain.place(&memory, layout);
+        memory
+            .get_slice(GuestAddress(write_at), 512)
+            .expect("the write's buffer")
+            .copy_from(&[0x33_u8; 512]);
+        write_guest(&memory, layout.driver + 4, &[0, 0, 3, 0]);
+        write_guest(&memory, layout.driver + 2, &2_u16.to_le_bytes());
+
+        for (offset, value) in [
+            (0x030, 0),
+            (0x038, u32::from(layout.size)),
+            (0x080, (layout.descriptor & 0xffff_ffff) as u32),
+            (0x084, (layout.descriptor >> 32) as u32),
+            (0x090, (layout.driver & 0xffff_ffff) as u32),
+            (0x094, (layout.driver >> 32) as u32),
+            (0x0a0, (layout.device & 0xffff_ffff) as u32),
+            (0x0a4, (layout.device >> 32) as u32),
+            (0x044, 1),
+            (0x070, STATUS_DRIVER_OK),
+        ] {
+            devices
+                .store(DEVICE_WINDOW_BASE + offset, 4, value)
+                .expect("the driver startup store");
+        }
+        assert_eq!(
+            devices
+                .load(DEVICE_WINDOW_BASE + CONFIG_OFFSET, 8)
+                .expect("the configuration space")
+                .completion,
+            crate::virtio_mmio::Completion::Value(8),
+            "the window reports both images as one eight-sector extent"
+        );
+
+        let served = devices
+            .store(DEVICE_WINDOW_BASE + 0x050, 4, 0)
+            .expect("the notify is served");
+        assert_eq!(
+            served.completion,
+            crate::virtio_mmio::Completion::Handed { queue: 0 },
+            "the device took the notification"
+        );
+        // The worker publishes the entries behind the store, so the test waits
+        // for them in guest memory, with a deadline.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut used = [0_u8; 2];
+        loop {
+            memory
+                .get_slice(GuestAddress(layout.device + 2), 2)
+                .expect("the used index")
+                .copy_to(&mut used);
+            if u16::from_le_bytes(used) == 2 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the worker did not publish both used entries within ten seconds"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            used_entries_at(&memory, layout),
+            [(0, 513), (3, 1)],
+            "both chains complete, the read counting its 512 bytes and a status byte"
+        );
+        // The worker stores the used index before it reports on its channel, so
+        // the pump is polled until it has the report, with a deadline.
+        let raised = loop {
+            let raised = devices.pump_completions();
+            if !raised.is_empty() {
+                break raised;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the worker did not report within ten seconds of publishing its entries"
+            );
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(
+            raised,
+            [0],
+            "the pump answers the window whose entries are readable"
+        );
+        assert_eq!(
+            devices
+                .transport(0)
+                .expect("the block transport")
+                .interrupt_status(),
+            INTERRUPT_USED_RING
+        );
+
+        let mut read = vec![0_u8; 512];
+        memory
+            .get_slice(GuestAddress(read_at), 512)
+            .expect("the read's buffer")
+            .copy_to(&mut read);
+        assert_eq!(
+            read, [0x12_u8; 512],
+            "the read returns the root image's second sector"
+        );
+        for status_at in [read_status, write_status] {
+            let mut status = [0xff_u8; 1];
+            memory
+                .get_slice(GuestAddress(status_at), 1)
+                .expect("a status byte")
+                .copy_to(&mut status);
+            assert_eq!(status, [STATUS_OK]);
+        }
+        assert_eq!(
+            &std::fs::read(&data_path).expect("the data image")[..512],
+            [0x33_u8; 512],
+            "the write lands in the data image, the extent's second half"
+        );
+        assert_eq!(
+            devices
+                .transport(0)
+                .expect("the block transport")
+                .device()
+                .features,
+            FEATURE_FLUSH | FEATURE_VERSION_1,
+            "two writable images offer flush but not the read-only bit"
+        );
+    }
+
+    /// Every image the device opens records `F_NOCACHE` with value 1, the call
+    /// that keeps the host VFS from holding a second copy of the blocks the
+    /// guest page cache holds.
+    ///
+    /// `F_NOCACHE` is a vnode flag, so no later `fcntl` reads it back; the
+    /// wrapper's recorded calls are the only evidence that the option was set.
+    #[test]
+    fn every_configured_image_is_opened_with_the_host_cache_bypassed() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let root_path = directory.path().join("root.img");
+        let data_path = directory.path().join("data.img");
+        std::fs::write(&root_path, [0_u8; 2048]).expect("the read-only image");
+        std::fs::write(&data_path, [0_u8; 2048]).expect("the writable image");
+        let device = BlockDevice::new(vec![
+            Image {
+                path: root_path,
+                read_only: true,
+            },
+            Image {
+                path: data_path,
+                read_only: false,
+            },
+        ])
+        .expect("the device opens");
+
+        let no_cache = RecordedCall {
+            command: hvf_sys::file::Command::NoCache,
+            argument: Some(1),
+        };
+        assert_eq!(
+            device.recorded_calls().len(),
+            2,
+            "one recorded set per configured image"
+        );
+        for (index, calls) in device.recorded_calls().iter().enumerate() {
+            assert_eq!(
+                calls.first(),
+                Some(&no_cache),
+                "image {index} is opened with the host cache bypassed"
+            );
+        }
     }
 
     /// Holds the worker in its completion hook and lets it through one
