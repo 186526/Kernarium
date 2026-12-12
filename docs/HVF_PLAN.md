@@ -675,12 +675,15 @@ items named beside it.
   Apple silicon Mac answers `hv_vm_create` with the public
   `com.apple.security.hypervisor` entitlement.
 - Whether HVF traps the `ICC_*` system registers on an iPadOS 16.x device is
-  unmeasured, and so is whether `ID_AA64PFR0_EL1.GIC` reports the
-  system-register interface there. `check-hvf` runs on macOS, so a device
-  measurement is the only way to settle both: deploy the workspace's test
-  binary to the device once and record the exit class each `ICC_*` access
-  produces. A boot that never reaches `irq-gic-v3`'s probe is the signal that
-  the field reads zero, which selects the userspace `GICC` window instead.
+  unmeasured. The pinned shim declines every `ICC_*` access from its own
+  system-register trap handler, so UTM ships the in-kernel GICv3 path as a
+  guest-driver dependency rather than a measured host fact; `check-hvf` runs
+  on macOS, so a device measurement is still the only way to settle it.
+- `ID_AA64PFR0_EL1.GIC` is not a host property on iOS. The pinned shim masks
+  the field to zero and serves guest reads from that copy under
+  `HCR_EL2.TID3`, and `hv_vcpu_set_sys_reg` stores whatever the monitor
+  writes back. `Machine::create` writes nothing, so the guest reads zero
+  while `gic.rs` is told the system-register interface reports one.
 - The Apple SDK ships only with Xcode, whose installer requires macOS, so a
   Linux host links no Mach-O binary and runs no `check-hvf` test. The Rust
   Apple targets are a separate matter: `rustup target add` fetches each
