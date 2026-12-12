@@ -18,13 +18,19 @@ everything else has landed:
 - The other items are independent. Each names the file it changes and its own
   `Verify:` command, and none of them waits for another to land first.
 
-Every test an item's `Verify:` line names already exists, and so does every
-`check-hvf` entry, including the ones E4, H1, H2, H3 and J1 named:
-`darwin/vmm/vmm/tests/run_loop.rs` and `vmm-run-loop` in
-`tests/integration/hvf/CMakeLists.txt` and `run_vmm_test.py`'s `CHECKS`, the
-machine-level block and net tests in `machine.rs`, the launcher socket test in
-`tests/tooling/vmm/test_hvf_launcher_sockets.py`, and the `EventQueue` test
-that waits on two descriptors.
+The `check-hvf` registrations exist, and so do the `EventQueue` unit test that
+waits on two descriptors (`hvf-sys/src/event.rs:452`) and H3's launcher test
+(`tests/tooling/vmm/test_hvf_launcher_sockets.py:77`). Every name in
+`tests/integration/hvf/CMakeLists.txt` and `run_vmm_test.py`'s `CHECKS`
+resolves to a test function in `darwin/vmm/vmm/tests/`. Three items still owe
+the tests their `Verify:` lines describe. H1 places no `RequestType::Read` or
+`RequestType::Write` behind a window; the only request any test puts there is
+`RequestType::Flush`. H2 has no machine-carried net window reaching
+`transmit_batch`: `the_network_plans_window_and_line_reach_the_written_tree`
+drives one `RX_QUEUE` notify through the wired window, and the transmit and
+used-ring assertions run against `net.rs`'s queue service directly. J1 names a
+`vmm-vhost-user-call` assertion of one `kevent` return and one pending-bit
+write, which the test does not make.
 
 ## A. Build integration and layer ownership
 
@@ -65,7 +71,7 @@ and the network imports, and `vmm-ffi` exports the entry points `vmm`
 provides, so one crate holding both directions would make `vmm` and that
 crate depend on each other. `vmm` and `vmm-cli` declare
 `#![forbid(unsafe_code)]` and hold no `unsafe` block at all. Guest RAM is
-`hvf_sys::mem::GuestRam` (`machine.rs:22`, allocated at `:383`): one
+`hvf_sys::mem::GuestRam` (`machine.rs:26`, allocated at `:234`): one
 16 KiB-aligned anonymous allocation per machine, which the `mem` module gives
 one VM object on macOS, where `hv_vm_map` requires it. The `mmap`, `vm_remap`
 and `munmap` calls behind it are the `unsafe` that stays inside the bindings,
@@ -109,15 +115,15 @@ values in two arms of the one `match` in `Error::from_return_code`
 
 The guest RAM, exit, PSCI, vTimer, GIC, loader and tree modules exist and are
 tested, and the run loop has landed: `Machine::run`
-(`darwin/vmm/vmm/src/machine.rs:453-566`) places the image and the tree, starts
+(`darwin/vmm/vmm/src/machine.rs:304-416`) places the image and the tree, starts
 one carrier per vCPU through `hvf_sys::thread::spawn_vcpu`, runs each vCPU's
 exits until the guest ends, and joins every carrier before it returns. The
-stop path is `StopSignal::request` (`:267-283`), which wakes every parked vCPU
+stop path is `StopSignal::request` (`:118-134`), which wakes every parked vCPU
 and ends every running one, and the per-run injection is the userspace
-model's claim in `run_carrier` (`:1048`). The in-kernel GICv3 is installed by
-`kernel_gic` (`:665-682`), which asks `hv_gic_create` between `hv_vm_create`
-and the first `hv_vcpu_create` and falls back to the userspace model on a host
-that answers `Unsupported`. `vmm-run-loop` is registered in
+model's claim in `run_carrier` (`run.rs:225-361`). The in-kernel GICv3 is
+installed by `kernel_gic` (`run.rs:51-68`), which asks `hv_gic_create` between
+`hv_vm_create` and the first `hv_vcpu_create` and falls back to the userspace
+model on a host that answers `Unsupported`. `vmm-run-loop` is registered in
 `tests/integration/hvf/CMakeLists.txt` and `run_vmm_test.py`'s `CHECKS`.
 
 - [ ] E4. `vmm/src/gic.rs` uses the in-kernel GICv3 where the host has one:
@@ -199,13 +205,13 @@ implement and test their queue service — `block.rs` serves a readiness through
 `net.rs` drains and transmits a batch in `drain` (`:283`) and
 `transmit_batch` (`:343`) — and both are wired to the machine.
 `Machine::create` builds a `BlockDevice` from `MachineConfig.block_images`
-(`machine.rs:80-100`) and a `NetDevice` from `MachineConfig.net`
-(`:144-158`), `Machine::wire_devices` (`:615-644`) installs each device behind
-its `virtio,mmio` window with the tree entry naming it, and a store to a
-window's `QueueNotify` register hands that queue to its device
-(`virtio_mmio.rs:960-969`). A block completion raises its window's line from
-the pump (`machine.rs:913-933`), and a network frame reaches the guest from
-the receiver (`:947-996`).
+(`assembly.rs:44-64`) and a `NetDevice` from `MachineConfig.net`
+(`assembly.rs:108-122`), `Machine::wire_devices` (`assembly.rs:187-216`)
+installs each device behind its `virtio,mmio` window with the tree entry
+naming it, and a store to a window's `QueueNotify` register hands that queue
+to its device (`virtio_mmio.rs:960-969`). A block completion raises its
+window's line from the pump (`run.rs:90-110`), and a network frame reaches the
+guest from the receiver (`run.rs:124-173`).
 
 - [ ] H1. `vmm/src/block.rs` serves one read-only raw image and one writable
       raw image over virtio-blk, with the flush and read-only feature bits the
@@ -362,7 +368,7 @@ they describe.
       (`vmm/src/vhost_user/frontend.rs:859-879`), and the tests
       `vmm-vhost-user-kick` and `vmm-vhost-user-call` exist. `hvf-sys` binds
       `kqueue` and `kevent` (`hvf-sys/src/event.rs`), and `receive_events`
-      (`machine.rs:947-996`) watches the network descriptors on it; the call
+      (`run.rs:124-173`) watches the network descriptors on it; the call
       descriptors `Frontend::drain_calls` reads and the kick `Frontend::kick`
       writes have no thread yet.
       The descriptor is a `socketpair` pair, not `eventfd`: Darwin has no
