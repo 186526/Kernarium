@@ -6,9 +6,10 @@
 //! there, the thread records the target vCPU's pending line, and then wakes
 //! that vCPU the way its state calls for.
 //!
-//! This module supplies the queue and its calls only: the thread that blocks
-//! in [`EventQueue::wait`] and the run loop's use of it are later work, and
-//! nothing here starts a thread.
+//! This module supplies the queue and its calls only. The thread that blocks in
+//! [`EventQueue::wait`] is the run loop's watch thread in `vmm/src/run.rs`,
+//! which serves the call descriptors of the vhost-user front end; nothing here
+//! starts a thread.
 //!
 //! `kqueue(2)` and `kevent(2)` are Darwin calls. A host that does not carry
 //! them answers [`Error::Unsupported`] the way the stub hypervisor backend

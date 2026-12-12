@@ -14,11 +14,19 @@
 //! hypervisor: only the accessors a handler calls reach the vCPU.
 //!
 //! The handler also keeps one state per vCPU. A line that arrives for a vCPU
-//! inside `hv_vcpu_run` ends that run with `hv_vcpus_exit`; a line for a
-//! parked or idle vCPU is recorded and observed by the next run, which costs
-//! no hypervisor call.
+//! inside `hv_vcpu_run` ends that run with `hv_vcpus_exit`; a line for a parked
+//! vCPU is recorded, and its condition signalled, so that wait returns; a line
+//! for an idle vCPU is recorded and observed by its next run, which costs no
+//! hypervisor call.
+//!
+//! Two callers reach that state: a carrier's exit loop, through
+//! [`ExitContext`], and the thread that watches the call descriptors, through
+//! [`WakeTarget`]. Both record the vCPU's pending bit, which is why it is
+//! atomic: the watch sets it while a carrier clears it on its way into
+//! `hv_vcpu_run`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use hvf_sys::time::Instant;
 use hvf_sys::{ExitReason, HvError, Register, SystemRegister, Vcpu, VcpuExit};
@@ -325,6 +333,24 @@ pub trait ExitContext {
     fn request_exit(&mut self) -> Result<(), HvError>;
 }
 
+/// The vCPU calls an exit handler makes for a line that arrives from outside
+/// the carrier's own loop.
+///
+/// [`ExitContext`] carries the calls a handler makes on the vCPU whose exit it
+/// is carrying out; this carries the two that reach another vCPU, which is
+/// what the thread watching the call descriptors has. A test supplies a
+/// recording implementation so the wake a readiness causes is asserted without
+/// a hypervisor; the run supplies the machine's identifiers and timer.
+pub trait WakeTarget {
+    /// Ends vCPU `index`'s run, which is how a line reaches a vCPU that is
+    /// inside `hv_vcpu_run`.
+    fn request_exit(&mut self, index: u32) -> crate::Result<()>;
+
+    /// Signals the condition vCPU `index` parks on, which is how a line
+    /// reaches a parked vCPU without a hypervisor call.
+    fn signal_park(&mut self, index: u32) -> crate::Result<()>;
+}
+
 impl ExitContext for Vcpu {
     fn run(&mut self) -> Result<(), HvError> {
         Vcpu::run(self)
@@ -396,7 +422,7 @@ impl<'a> System<'a> {
 #[derive(Debug)]
 pub struct ExitHandler {
     states: Vec<VcpuState>,
-    pending: Vec<bool>,
+    pending: Vec<AtomicBool>,
     timer: Option<Arc<VirtualTimer>>,
 }
 
@@ -412,7 +438,7 @@ impl ExitHandler {
     pub fn new(vcpu_count: u32) -> Self {
         ExitHandler {
             states: vec![VcpuState::Exited; vcpu_count as usize],
-            pending: vec![false; vcpu_count as usize],
+            pending: (0..vcpu_count).map(|_| AtomicBool::new(false)).collect(),
             timer: None,
         }
     }
@@ -440,15 +466,21 @@ impl ExitHandler {
 
     /// Whether a line recorded for vCPU `index` waits for its next run.
     pub fn pending(&self, index: u32) -> Option<bool> {
-        self.pending.get(index as usize).copied()
+        self.pending
+            .get(index as usize)
+            .map(|pending| pending.load(Ordering::Acquire))
     }
 
     /// Records that vCPU `index` is about to enter `hv_vcpu_run`, and answers
     /// whether a line waits to be observed by that run. The GIC model owns the
     /// line; the loop injects it before the run when this answers true.
+    ///
+    /// The bit is cleared with a swap against the watch thread's fetch-or, so
+    /// a line recorded as this vCPU enters its run is either observed by that
+    /// run or reported to the next `enter`, and never lost between the two.
     pub fn enter(&mut self, index: u32) -> bool {
         self.states[index as usize] = VcpuState::InGuest;
-        std::mem::take(&mut self.pending[index as usize])
+        self.pending[index as usize].swap(false, Ordering::AcqRel)
     }
 
     /// Records that vCPU `index` has returned from `hv_vcpu_run`.
@@ -467,6 +499,21 @@ impl ExitHandler {
         self.states[index as usize] = VcpuState::Exited;
     }
 
+    /// Records a line for vCPU `index` and answers what its state calls for.
+    ///
+    /// The bit is set before the state is read, which is the order a wake
+    /// needs: a carrier that enters `hv_vcpu_run` between the two sees the bit
+    /// in its own [`enter`](Self::enter) and injects the line before the run
+    /// rather than after it.
+    fn record(&self, index: u32) -> Wake {
+        self.pending[index as usize].fetch_or(true, Ordering::AcqRel);
+        match self.states[index as usize] {
+            VcpuState::InGuest => Wake::RequestExit,
+            VcpuState::Parked => Wake::WakeParked,
+            VcpuState::Exited => Wake::Deferred,
+        }
+    }
+
     /// Records a line for vCPU `index` and wakes it.
     ///
     /// A vCPU inside `hv_vcpu_run` ends that run here with `hv_vcpus_exit`. A
@@ -478,14 +525,32 @@ impl ExitHandler {
         index: u32,
         context: &mut C,
     ) -> Result<Wake, ExitFault> {
-        self.pending[index as usize] = true;
-        let wake = match self.states[index as usize] {
-            VcpuState::InGuest => Wake::RequestExit,
-            VcpuState::Parked => Wake::WakeParked,
-            VcpuState::Exited => Wake::Deferred,
-        };
+        let wake = self.record(index);
         if wake == Wake::RequestExit {
             context.request_exit()?;
+        }
+        Ok(wake)
+    }
+
+    /// Records a line for vCPU `index` and wakes it through `target`.
+    ///
+    /// This is [`notify`](Self::notify) for a caller that reaches another
+    /// vCPU rather than the one whose exit it is carrying out, which is the
+    /// thread watching the call descriptors. The recording is the same, so a
+    /// readiness and an in-flight exit cannot both claim the same line. A
+    /// parked target has its condition signalled and an idle one is left for
+    /// its next run, which is [`Wake::Deferred`].
+    ///
+    /// The caller holds this handler's lock across the call. No path takes the
+    /// condition's mutex or the GIC's and then this one, so a park signal made
+    /// here cannot close a cycle against the carrier that is inside
+    /// [`VirtualTimer::wait`](crate::vtimer::VirtualTimer::wait).
+    pub fn serve<C: WakeTarget>(&mut self, index: u32, target: &mut C) -> crate::Result<Wake> {
+        let wake = self.record(index);
+        match wake {
+            Wake::RequestExit => target.request_exit(index)?,
+            Wake::WakeParked => target.signal_park(index)?,
+            Wake::Deferred => {}
         }
         Ok(wake)
     }

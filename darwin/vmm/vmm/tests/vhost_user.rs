@@ -421,6 +421,21 @@ fn vmm_vhost_user_call() {
     write_socket(descriptor, &7_u64.to_le_bytes()[4..]);
     assert_eq!(frontend.drain_calls(0).expect("the drain"), 1);
 
+    /* The reader the watch thread holds is the queue's own reading end, so a
+     * notification the watcher takes is gone from the front end's drain: one
+     * readiness counts one call, and the drain that follows counts only what
+     * the watcher left behind. */
+    write_socket(descriptor, &10_u64.to_le_bytes());
+    let mut watched = frontend.queues()[0]
+        .call_reader()
+        .expect("the reading end the watch thread holds");
+    let mut one = [0_u8; CALL_NOTIFICATION_SIZE];
+    watched
+        .read_exact(&mut one)
+        .expect("the watcher's one notification");
+    assert_eq!(one, 10_u64.to_le_bytes());
+    drop(watched);
+
     write_socket(descriptor, &8_u64.to_le_bytes());
     write_socket(descriptor, &9_u64.to_le_bytes());
     drop(state);

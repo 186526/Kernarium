@@ -10,21 +10,30 @@
 //! The first end reason a carrier reports ends every other carrier, and the run
 //! joins them all. A stop request reaches a vCPU inside `hv_vcpu_run` through
 //! the identifiers its carrier published, and wakes a parked one at once.
+//!
+//! The thread beside the receivers watches each call descriptor of the
+//! vhost-user front end on the same event queue. One readiness there sets the
+//! target vCPU's pending bit and wakes it by its state, which is what
+//! [`CallWatch`] does.
 
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
+use hvf_sys::event::{EventQueue, Filter, Ready, Watch};
 use hvf_sys::hv::{Gic as KernelGic, GicConfig};
 use hvf_sys::{GuestRamRegion, InterruptType, Register, Vcpu, VcpuExit};
 
 use crate::exit::{
-    ExitAction, ExitClass, ExitFault, System, data_abort_has_syndrome,
+    ExitAction, ExitClass, ExitFault, ExitHandler, System, WakeTarget, data_abort_has_syndrome,
     data_abort_is_cache_maintenance, data_abort_is_write, data_abort_register, data_abort_width,
 };
 use crate::fdt;
 use crate::gic::{Gic, GicHost, GicModel, GicRegisterHost, MmioError, SpiLine};
 use crate::loader::EntryRegisters;
 use crate::machine::{RunEnd, Shared, StartRequest, StopSignal};
+use crate::vhost_user::{CALL_NOTIFICATION_SIZE, drain_notifications};
 use crate::vtimer::{Park, TimerDelivery, TimerLine, UNARMED_TIMER_PARK};
 use crate::{Error, Result};
 
@@ -109,8 +118,178 @@ pub(crate) fn completion_pump(shared: &Shared, wakes: &mpsc::Receiver<()>, carri
     }
 }
 
-/// Waits on the network providers' descriptors and drains the receive queue
-/// of every device a readiness belongs to.
+/// The call descriptors the watch thread holds, with the vCPU each one wakes.
+///
+/// The front end creates one queue per device queue, and the machine routes a
+/// device's queue to a vCPU. This holds that routing, reads a descriptor's
+/// notifications and hands each one to the exit handler, which records it
+/// against the target and calls back through [`WakeTarget`] to wake it.
+///
+/// The run that starts the thread owns this type; until the machine hands it
+/// the front end's call descriptors it is reached only by the tests.
+#[allow(dead_code)]
+pub(crate) struct CallReaders {
+    readers: Vec<CallReader>,
+}
+
+/// One call descriptor and the vCPU its notifications wake.
+#[allow(dead_code)]
+struct CallReader {
+    index: u32,
+    stream: UnixStream,
+    calls: [u8; CALL_NOTIFICATION_SIZE],
+    calls_read: usize,
+}
+
+#[allow(dead_code)]
+impl CallReader {
+    fn new(index: u32, stream: UnixStream) -> Self {
+        CallReader {
+            index,
+            stream,
+            calls: [0; CALL_NOTIFICATION_SIZE],
+            calls_read: 0,
+        }
+    }
+
+    /// The descriptor the event queue watches.
+    fn fd(&self) -> i32 {
+        self.stream.as_raw_fd()
+    }
+
+    /// Reads every notification the server has written, and reports how many
+    /// whole ones it found.
+    fn drain(&mut self) -> std::io::Result<usize> {
+        drain_notifications(&self.stream, &mut self.calls, &mut self.calls_read)
+    }
+}
+
+#[allow(dead_code)]
+impl CallReaders {
+    /// The readers for the `(vCPU index, call descriptor)` pairs the front end
+    /// handed over.
+    pub(crate) fn new(calls: Vec<(u32, UnixStream)>) -> Self {
+        CallReaders {
+            readers: calls
+                .into_iter()
+                .map(|(index, stream)| CallReader::new(index, stream))
+                .collect(),
+        }
+    }
+
+    /// The descriptors to watch, one per call reader.
+    pub(crate) fn descriptors(&self) -> Vec<i32> {
+        self.readers.iter().map(CallReader::fd).collect()
+    }
+
+    /// Serves one ready descriptor: reads its notifications and, when it
+    /// found one, records a line for the target vCPU and wakes it.
+    ///
+    /// A readiness for a descriptor with nothing left to read serves nothing:
+    /// the bytes were already counted by an earlier readiness, so a call is
+    /// never signalled twice. The answer is the number of notifications the
+    /// readiness delivered.
+    pub(crate) fn serve_ready<C: WakeTarget>(
+        &mut self,
+        fd: i32,
+        handler: &Mutex<ExitHandler>,
+        target: &mut C,
+    ) -> Result<usize> {
+        let Some(reader) = self.readers.iter_mut().find(|reader| reader.fd() == fd) else {
+            return Ok(0);
+        };
+        let index = reader.index;
+        let notifications = reader.drain().map_err(Error::Io)?;
+        if notifications > 0 {
+            handler
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .serve(index, target)?;
+        }
+        Ok(notifications)
+    }
+}
+
+/// The thread that watches the call descriptors on the run's event queue.
+///
+/// One OS thread blocks in [`EventQueue::wait`] on every call descriptor, so a
+/// device's notification reaches the vCPU that serves its queue without the
+/// device waiting on the run loop. A readiness serves the descriptor it names
+/// through [`CallReaders::serve_ready`]; a timeout carries the pump's bound so
+/// a stop request is seen even when no device notifies.
+///
+/// The run starts this thread once the machine carries the front end's call
+/// descriptors; until then it is reached only by the tests.
+#[allow(dead_code)]
+pub(crate) struct CallWatch {
+    queue: EventQueue,
+    readers: CallReaders,
+}
+
+#[allow(dead_code)]
+impl CallWatch {
+    /// The watch for the call descriptors, or `None` on a host whose event
+    /// queue is unavailable.
+    pub(crate) fn new(calls: Vec<(u32, UnixStream)>) -> Option<Self> {
+        let queue = EventQueue::new().ok()?;
+        let readers = CallReaders::new(calls);
+        for fd in readers.descriptors() {
+            let watch = Watch {
+                fd,
+                filter: Filter::Read,
+            };
+            if queue.add(watch).is_err() {
+                return None;
+            }
+        }
+        Some(CallWatch { queue, readers })
+    }
+
+    /// Serves the descriptors the queue reported ready, as
+    /// [`CallReaders::serve_ready`] does for one.
+    pub(crate) fn serve_ready<C: WakeTarget>(
+        &mut self,
+        ready: &[Ready],
+        handler: &Mutex<ExitHandler>,
+        target: &mut C,
+    ) -> Result<()> {
+        for event in ready {
+            self.readers.serve_ready(event.fd, handler, target)?;
+        }
+        Ok(())
+    }
+
+    /// Watches the call descriptors until the run ends.
+    pub(crate) fn watch<C: WakeTarget>(
+        &mut self,
+        shared: &Shared,
+        carriers: usize,
+        target: &mut C,
+    ) -> Result<()> {
+        let mut ready = vec![
+            Ready {
+                fd: 0,
+                filter: Filter::Read
+            };
+            self.readers.descriptors().len()
+        ];
+        loop {
+            if shared.stopping.is_requested()
+                || shared.ended()
+                || shared.join.all_finished(carriers)
+            {
+                return Ok(());
+            }
+            match self.queue.wait(&mut ready, Some(COMPLETION_PUMP_WAIT)) {
+                Ok(0) => continue,
+                Ok(count) => self.serve_ready(&ready[..count], &shared.handler, target)?,
+                Err(error) => return Err(Error::Hypervisor(error)),
+            }
+        }
+    }
+}
+
+/// The network receiver's wait, unchanged from its own thread.
 ///
 /// The wait carries the pump's timeout so a stop request is seen even when the
 /// provider has no frame. A readiness that delivers no frame rests for
@@ -679,6 +858,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
@@ -832,5 +1012,116 @@ mod tests {
         assert_eq!(receive_backoff(0), Some(NET_IDLE_BACKOFF));
         assert_eq!(receive_backoff(1), None);
         assert_eq!(receive_backoff(3), None);
+    }
+
+    /// A wake target that records which vCPU each call reached.
+    #[derive(Default)]
+    struct RecordingWake {
+        exits: Vec<u32>,
+        parks: Vec<u32>,
+    }
+
+    impl WakeTarget for RecordingWake {
+        fn request_exit(&mut self, index: u32) -> Result<()> {
+            self.exits.push(index);
+            Ok(())
+        }
+
+        fn signal_park(&mut self, index: u32) -> Result<()> {
+            self.parks.push(index);
+            Ok(())
+        }
+    }
+
+    /// A call descriptor pair whose server end is ready to write.
+    fn call_pair(index: u32) -> (u32, UnixStream, UnixStream) {
+        let mut queue = crate::vhost_user::Queue::new(index).expect("a queue");
+        let reader = queue.call_reader().expect("the reading end");
+        let server = queue.take_call_descriptor().expect("the server end");
+        (index, reader, server)
+    }
+
+    #[test]
+    fn one_call_readiness_wakes_one_vcpu_and_a_drained_call_wakes_none() {
+        let (_, reader, mut server) = call_pair(0);
+        let fd = reader.as_raw_fd();
+        let mut readers = CallReaders::new(vec![(0, reader)]);
+        let handler = Mutex::new(ExitHandler::new(2));
+        let mut target = RecordingWake::default();
+
+        // The target is inside its run: one readiness ends it.
+        assert!(!handler.lock().unwrap().enter(0));
+        server
+            .write_all(&7_u64.to_le_bytes())
+            .expect("one notification");
+        assert_eq!(
+            readers
+                .serve_ready(fd, &handler, &mut target)
+                .expect("the readiness"),
+            1
+        );
+        assert_eq!(target.exits, [0]);
+        assert!(target.parks.is_empty());
+        assert_eq!(handler.lock().unwrap().pending(0), Some(true));
+
+        // The call was drained by that readiness, so a second one for the same
+        // descriptor has nothing to count and signals nothing.
+        assert_eq!(
+            readers
+                .serve_ready(fd, &handler, &mut target)
+                .expect("the drained readiness"),
+            0
+        );
+        assert_eq!(target.exits, [0]);
+        assert!(target.parks.is_empty());
+    }
+
+    #[test]
+    fn a_call_readiness_for_a_parked_vcpu_signals_its_condition() {
+        let (_, reader, mut server) = call_pair(1);
+        let fd = reader.as_raw_fd();
+        let mut readers = CallReaders::new(vec![(1, reader)]);
+        let handler = Mutex::new(ExitHandler::new(2));
+        let mut target = RecordingWake::default();
+
+        handler.lock().unwrap().park(1);
+        server
+            .write_all(&9_u64.to_le_bytes())
+            .expect("one notification");
+        assert_eq!(
+            readers
+                .serve_ready(fd, &handler, &mut target)
+                .expect("the readiness"),
+            1
+        );
+        assert_eq!(target.parks, [1]);
+        assert!(target.exits.is_empty());
+        assert_eq!(handler.lock().unwrap().pending(1), Some(true));
+    }
+
+    #[test]
+    fn a_call_readiness_for_an_idle_vcpu_records_the_line_without_a_wake() {
+        let (_, reader, mut server) = call_pair(0);
+        let fd = reader.as_raw_fd();
+        let mut readers = CallReaders::new(vec![(0, reader)]);
+        let handler = Mutex::new(ExitHandler::new(1));
+        let mut target = RecordingWake::default();
+
+        server
+            .write_all(&1_u64.to_le_bytes())
+            .expect("one notification");
+        assert_eq!(
+            readers
+                .serve_ready(fd, &handler, &mut target)
+                .expect("the readiness"),
+            1
+        );
+        assert!(target.exits.is_empty());
+        assert!(target.parks.is_empty());
+        assert_eq!(handler.lock().unwrap().pending(0), Some(true));
+        // The run that observes the line takes it, and the next one is told
+        // there is nothing to inject.
+        assert!(handler.lock().unwrap().enter(0));
+        assert!(!handler.lock().unwrap().enter(0));
     }
 }
