@@ -8,8 +8,8 @@
 # The CMake product is not covered here. Its Apple toolchain requires the
 # macOS 27.0 SDK (cmake/toolchains/Apple.cmake:14) and a private dependency
 # prefix built from the sources pinned in dependencies/manifest.tsv, neither
-# of which a hosted runner carries. Those stay on the Apple build host, per
-# AGENTS.md "Validation".
+# of which a hosted runner carries; the Apple-host campaigns in
+# docs/testing.md stay opt-in for the same reason.
 name: rust-vmm
 
 on:
@@ -41,8 +41,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The workspace is edition 2024; 1.85.0 is the version every recorded
-      # run in docs used, so the workflow pins it rather than tracking stable.
+      # The workspace pins 1.85.0 in darwin/vmm/rust-toolchain.toml, and
+      # darwin/vmm/build.sh names the same release, so the workflow installs
+      # that version rather than tracking stable.
       - name: Install the pinned toolchain
         run: |
           rustup toolchain install 1.85.0 --profile minimal --component rustfmt,clippy
