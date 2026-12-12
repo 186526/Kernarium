@@ -72,11 +72,16 @@ run_cargo clippy --workspace --locked -- -D warnings ||
 # rustdoc ships with rustc, so this needs no component the host may lack. A doc
 # warning fails the check: a link to a private item or an unresolved name is a
 # defect of the published documentation, and nothing else in the suite reads it.
-# The setting is scoped to this command: exported, it would also reach the test
-# run's doctest phase below and report a doc warning as a test failure.
+# The subshell keeps the setting off the test run's doctest phase below, where
+# it would report a doc warning as a test failure. A prefix assignment does not
+# do that here: bash before 5.1 leaves the variable set after a function call,
+# and macOS ships bash 3.2 as /bin/sh.
 printf '%s\n' "$TEST_NAME: cargo doc --workspace --locked --no-deps"
-RUSTDOCFLAGS="-D warnings" run_cargo doc --workspace --locked --no-deps ||
-	fail "cargo doc reported a warning"
+(
+	RUSTDOCFLAGS="-D warnings"
+	export RUSTDOCFLAGS
+	run_cargo doc --workspace --locked --no-deps
+) || fail "cargo doc reported a warning"
 
 printf '%s\n' "$TEST_NAME: cargo test --locked"
 run_cargo test --locked || fail "cargo test failed"
