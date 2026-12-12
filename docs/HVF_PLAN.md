@@ -25,12 +25,14 @@ waits on two descriptors (`hvf-sys/src/event.rs:452`) and H3's launcher test
 resolves to a test function in `darwin/vmm/vmm/tests/`. Three items still owe
 the tests their `Verify:` lines describe. H1 places no `RequestType::Read` or
 `RequestType::Write` behind a window; the only request any test puts there is
-`RequestType::Flush`. H2 has no machine-carried net window reaching
-`transmit_batch`: `the_network_plans_window_and_line_reach_the_written_tree`
-drives one `RX_QUEUE` notify through the wired window, and the transmit and
-used-ring assertions run against `net.rs`'s queue service directly. J1 names a
-`vmm-vhost-user-call` assertion of one `kevent` return and one pending-bit
-write, which the test does not make.
+`RequestType::Flush`. H2 lacks one link: no test carries a `wire_devices`-built
+net window through a `TX_QUEUE` notify. The window-and-provider half is
+covered, by `a_transmit_notify_writes_the_provider_and_publishes_a_used_entry`
+(`virtio_mmio.rs:2332`) and
+`a_transmit_notify_through_the_handler_reaches_the_provider`
+(`exit.rs:1583`), but both assemble their `Devices` from a local helper rather
+than from `Machine::wire_devices`. J1 names a `vmm-vhost-user-call` assertion
+of one `kevent` return and one pending-bit write, which the test does not make.
 
 ## A. Build integration and layer ownership
 
@@ -202,8 +204,9 @@ Neither device is on the vhost-user seam. A standard arm64 kernel binds
 virtio-blk and virtio-net, so both are front ends inside the VMM. Both files
 implement and test their queue service — `block.rs` serves a readiness through
 `serve_job` (`:543`) from the worker `start_queue` (`:985`) starts, and
-`net.rs` drains and transmits a batch in `drain` (`:283`) and
-`transmit_batch` (`:343`) — and both are wired to the machine.
+`net.rs` serves one in `drain_queue` (`:399`) and `transmit_queue` (`:485`)
+over the batch calls `drain` (`:283`) and `transmit_batch` (`:343`) — and both
+are wired to the machine.
 `Machine::create` builds a `BlockDevice` from `MachineConfig.block_images`
 (`assembly.rs:44-64`) and a `NetDevice` from `MachineConfig.net`
 (`assembly.rs:108-122`), `Machine::wire_devices` (`assembly.rs:187-216`)
@@ -265,8 +268,11 @@ guest from the receiver (`run.rs:124-173`).
       `vmm-ffi`. `NetDevice` holds the descriptors and the four calls through
       `open`, `irq_fd`, `drain` and `transmit_batch`; the machine builds it
       from `MachineConfig.net`, and a store to a queue's notify register
-      hands that queue to `drain` or `transmit_batch`
-      (`virtio_mmio.rs:960-969`).
+      hands that queue to `drain_queue` for the receive queue or
+      `transmit_queue` for the transmit queue (`virtio_mmio.rs:1013-1042`).
+      `transmit_queue` publishes through `transmit_batch`; `drain_queue` reads
+      the chain itself and does not pass through `drain`, which only the
+      `net.rs` tests call.
       One readiness of `darwin_uml_net_irq_fd` drains the provider: the loop
       calls `darwin_uml_net_read` until it answers zero, fills every
       available descriptor the guest posted, and injects one interrupt for

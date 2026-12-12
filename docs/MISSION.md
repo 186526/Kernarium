@@ -46,11 +46,11 @@ and an `arch/arm64` kernel has no CPU engine in its path.
 
 ## The HVF runtime is new
 
-The monitor is `darwin/vmm/vmm/src`, divided into `machine`, `exit`, `psci`,
-`vtimer`, `gic`, `fdt`, `loader`, `virtio_mmio`, `vhost_user`, `block` and
-`net`, with `vm-fdt` providing the device tree, `hvf-sys`'s `mem` module the
-guest RAM, and `vm-memory` the views the block and net front ends reach guest
-memory through.
+The monitor is `darwin/vmm/vmm/src`, divided into `machine`, `assembly`, `run`,
+`exit`, `psci`, `vtimer`, `gic`, `fdt`, `loader`, `virtio_mmio`, `vhost_user`,
+`block` and `net`, with `vm-fdt` providing the device tree, `hvf-sys`'s `mem`
+module the guest RAM, and `vm-memory` the views the block and net front ends
+reach guest memory through.
 One piece is still missing:
 
 - **The vhost-user front end's attachment.** `vmm/src/vhost_user` connects,
