@@ -521,8 +521,8 @@ fn guest(what: &str) -> crate::Error {
     crate::Error::InvalidConfiguration(what.to_string())
 }
 
-/// Records a frame the provider refused, which stops the batch that met it
-/// without ending the run.
+/// Logs a frame the provider refused. What the refusal does to the caller's
+/// batch is decided where it is handled, not here.
 fn refused(error: &crate::Error) {
     log::warn!("virtio-net: the provider refused a frame: {error}");
 }
