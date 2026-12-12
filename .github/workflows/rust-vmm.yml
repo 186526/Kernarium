@@ -140,9 +140,12 @@ jobs:
       # denies this lint itself and is compiled by the Linux job's workspace
       # clippy. `net-sys` is checked here because its unsafe items sit under
       # `net_provider = "linked"`, which only darwin/vmm/build.sh sets.
+      #
+      # `--all-targets` is required, not redundant: `#[cfg(test)]` modules
+      # hold unsafe blocks too, and only `--all-targets` compiles them.
       - name: Every unsafe block and impl carries a SAFETY comment
         run: |
-          cargo clippy -p hvf-sys -p vmm --locked \
+          cargo clippy -p hvf-sys -p vmm --all-targets --locked \
             --target aarch64-apple-darwin \
             -- -D clippy::undocumented_unsafe_blocks
           NET_SYS_PROVIDER=linked cargo clippy -p net-sys --locked \
