@@ -35,7 +35,7 @@ use std::io;
 
 pub use exit::{ExitAction, ExitClass};
 pub use gic::{GicHost, GicModel};
-pub use machine::{Machine, MachineConfig, RunEnd};
+pub use machine::{BlockImage, Machine, MachineConfig, RunEnd};
 
 /// A failure the monitor reports to its caller.
 #[derive(Debug, thiserror::Error)]

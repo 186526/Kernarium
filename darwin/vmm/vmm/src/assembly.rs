@@ -40,21 +40,23 @@ impl BlockPlan {
     ///
     /// Every image is opened here, before the hypervisor is asked for
     /// anything, so an image the host refuses ends the machine's creation with
-    /// no VM, mapping or worker behind it.
+    /// no VM, mapping or worker behind it. Each image keeps the access mode its
+    /// configuration gives it, which is what the device's feature bits and its
+    /// write refusal are decided from.
     pub(crate) fn of(config: &MachineConfig) -> Result<Option<Self>> {
-        let Some((name, _)) = config.block_images.first() else {
+        let Some(first) = config.block_images.first() else {
             return Ok(None);
         };
         let images = config
             .block_images
             .iter()
-            .map(|(_, path)| block::Image {
-                path: path.clone(),
-                read_only: false,
+            .map(|image| block::Image {
+                path: image.path.clone(),
+                read_only: image.read_only,
             })
             .collect::<Vec<_>>();
         let device = BlockDevice::new(images).map_err(|source| Error::Device {
-            device: name.clone(),
+            device: first.name.clone(),
             source: Box::new(source),
         })?;
         Ok(Some(BlockPlan {
@@ -230,6 +232,17 @@ mod tests {
     use crate::machine::Machine;
     use crate::net::NetDevice;
     use crate::run::device_line;
+
+    /// A writable configured image, which every test here but the read-only
+    /// one configures.
+    fn image(name: &str, path: &std::path::Path) -> crate::machine::BlockImage {
+        crate::machine::BlockImage {
+            name: name.to_owned(),
+            path: path.to_path_buf(),
+            read_only: false,
+        }
+    }
+
     /// A network provider the test drives without the device layer.
     #[derive(Clone, Debug, Default)]
     struct TestPackets {
@@ -277,7 +290,7 @@ mod tests {
         let path = directory.path().join("root.img");
         std::fs::write(&path, vec![0_u8; 4 << 20]).expect("the image");
         let plan = BlockPlan::of(&MachineConfig {
-            block_images: vec![("root".to_owned(), path)],
+            block_images: vec![image("root", &path)],
             ..MachineConfig::default()
         })
         .expect("the plan is built")
@@ -427,7 +440,7 @@ mod tests {
         let path = directory.path().join("root.img");
         std::fs::write(&path, vec![0_u8; 1 << 20]).expect("the image");
         let config = MachineConfig {
-            block_images: vec![("root".to_owned(), path)],
+            block_images: vec![image("root", &path)],
             ..MachineConfig::default()
         };
         let plan = BlockPlan::of(&config)
@@ -518,7 +531,7 @@ mod tests {
         std::fs::write(&root, vec![0_u8; 1 << 20]).expect("the root image");
         std::fs::write(&data, vec![0_u8; 1 << 20]).expect("the data image");
         let plan = BlockPlan::of(&MachineConfig {
-            block_images: vec![("root".to_owned(), root), ("data".to_owned(), data)],
+            block_images: vec![image("root", &root), image("data", &data)],
             ..MachineConfig::default()
         })
         .expect("the images open")
@@ -542,6 +555,30 @@ mod tests {
         assert_eq!(transport.features, plan.device.features());
         assert_eq!(transport.queue_count, 1);
         assert_eq!(transport.queue_size, BLOCK_QUEUE_SIZE);
+    }
+
+    #[test]
+    fn a_configuration_of_read_only_images_offers_the_read_only_feature() {
+        // The feature bit is decided from the configured access modes, so a
+        // configuration that names only read-only images reaches the guest as
+        // a device that offers `VIRTIO_BLK_F_RO`.
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("root.img");
+        std::fs::write(&path, vec![0_u8; 1 << 20]).expect("the image");
+        let plan = BlockPlan::of(&MachineConfig {
+            block_images: vec![crate::machine::BlockImage {
+                name: "root".to_owned(),
+                path,
+                read_only: true,
+            }],
+            ..MachineConfig::default()
+        })
+        .expect("the image opens")
+        .expect("the configuration names an image");
+        assert_eq!(
+            plan.transport().features,
+            block::FEATURE_FLUSH | block::FEATURE_VERSION_1 | block::FEATURE_READ_ONLY
+        );
     }
 
     #[test]
@@ -643,7 +680,7 @@ mod tests {
         let path = directory.path().join("root.img");
         std::fs::write(&path, vec![0_u8; 1 << 20]).expect("the image");
         let config = MachineConfig {
-            block_images: vec![("root".to_owned(), path)],
+            block_images: vec![image("root", &path)],
             ..MachineConfig::default()
         };
         let block = BlockPlan::of(&config)

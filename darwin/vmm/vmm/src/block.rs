@@ -1152,8 +1152,8 @@ mod tests {
     use hvf_sys::mem::GuestRam;
 
     use crate::assembly::BlockPlan;
-    use crate::machine::{DEVICE_WINDOW_BASE, GUEST_RAM_BASE, Machine, MachineConfig};
-    use crate::virtio_mmio::{CONFIG_OFFSET, INTERRUPT_USED_RING, STATUS_DRIVER_OK};
+    use crate::machine::{BlockImage, DEVICE_WINDOW_BASE, GUEST_RAM_BASE, Machine, MachineConfig};
+    use crate::virtio_mmio::{CONFIG_OFFSET, Devices, INTERRUPT_USED_RING, STATUS_DRIVER_OK};
 
     fn image(path: &str, read_only: bool) -> Image {
         Image {
@@ -1820,8 +1820,16 @@ mod tests {
         let config = MachineConfig {
             guest_ram_bytes: 16 << 20,
             block_images: vec![
-                ("root".to_owned(), root_path),
-                ("data".to_owned(), data_path.clone()),
+                BlockImage {
+                    name: "root".to_owned(),
+                    path: root_path,
+                    read_only: false,
+                },
+                BlockImage {
+                    name: "data".to_owned(),
+                    path: data_path.clone(),
+                    read_only: false,
+                },
             ],
             ..MachineConfig::default()
         };
@@ -1877,22 +1885,7 @@ mod tests {
         write_guest(&memory, layout.driver + 4, &[0, 0, 3, 0]);
         write_guest(&memory, layout.driver + 2, &2_u16.to_le_bytes());
 
-        for (offset, value) in [
-            (0x030, 0),
-            (0x038, u32::from(layout.size)),
-            (0x080, (layout.descriptor & 0xffff_ffff) as u32),
-            (0x084, (layout.descriptor >> 32) as u32),
-            (0x090, (layout.driver & 0xffff_ffff) as u32),
-            (0x094, (layout.driver >> 32) as u32),
-            (0x0a0, (layout.device & 0xffff_ffff) as u32),
-            (0x0a4, (layout.device >> 32) as u32),
-            (0x044, 1),
-            (0x070, STATUS_DRIVER_OK),
-        ] {
-            devices
-                .store(DEVICE_WINDOW_BASE + offset, 4, value)
-                .expect("the driver startup store");
-        }
+        start_driver(&mut devices, layout);
         assert_eq!(
             devices
                 .load(DEVICE_WINDOW_BASE + CONFIG_OFFSET, 8)
@@ -1910,46 +1903,11 @@ mod tests {
             crate::virtio_mmio::Completion::Handed { queue: 0 },
             "the device took the notification"
         );
-        // The worker publishes the entries behind the store, so the test waits
-        // for them in guest memory, with a deadline.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut used = [0_u8; 2];
-        loop {
-            memory
-                .get_slice(GuestAddress(layout.device + 2), 2)
-                .expect("the used index")
-                .copy_to(&mut used);
-            if u16::from_le_bytes(used) == 2 {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the worker did not publish both used entries within ten seconds"
-            );
-            thread::sleep(Duration::from_millis(1));
-        }
+        await_entries(&mut devices, &memory, layout, 2);
         assert_eq!(
             used_entries_at(&memory, layout),
             [(0, 513), (3, 1)],
             "both chains complete, the read counting its 512 bytes and a status byte"
-        );
-        // The worker stores the used index before it reports on its channel, so
-        // the pump is polled until it has the report, with a deadline.
-        let raised = loop {
-            let raised = devices.pump_completions();
-            if !raised.is_empty() {
-                break raised;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the worker did not report within ten seconds of publishing its entries"
-            );
-            thread::sleep(Duration::from_millis(1));
-        };
-        assert_eq!(
-            raised,
-            [0],
-            "the pump answers the window whose entries are readable"
         );
         assert_eq!(
             devices
@@ -1989,6 +1947,196 @@ mod tests {
                 .features,
             FEATURE_FLUSH | FEATURE_VERSION_1,
             "two writable images offer flush but not the read-only bit"
+        );
+    }
+
+    /// The registers a driver stores before it notifies its queue, at the
+    /// rings `layout` names.
+    fn start_driver(devices: &mut Devices, layout: QueueLayout) {
+        for (offset, value) in [
+            (0x030, 0),
+            (0x038, u32::from(layout.size)),
+            (0x080, (layout.descriptor & 0xffff_ffff) as u32),
+            (0x084, (layout.descriptor >> 32) as u32),
+            (0x090, (layout.driver & 0xffff_ffff) as u32),
+            (0x094, (layout.driver >> 32) as u32),
+            (0x0a0, (layout.device & 0xffff_ffff) as u32),
+            (0x0a4, (layout.device >> 32) as u32),
+            (0x044, 1),
+            (0x070, STATUS_DRIVER_OK),
+        ] {
+            devices
+                .store(DEVICE_WINDOW_BASE + offset, 4, value)
+                .expect("the driver startup store");
+        }
+    }
+
+    /// Waits, with a deadline, until the worker has published `count` used
+    /// entries and the pump has reported the window they are readable through.
+    fn await_entries(
+        devices: &mut Devices,
+        memory: &GuestMemoryMmap<()>,
+        layout: QueueLayout,
+        count: u16,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut used = [0_u8; 2];
+        loop {
+            memory
+                .get_slice(GuestAddress(layout.device + 2), 2)
+                .expect("the used index")
+                .copy_to(&mut used);
+            if u16::from_le_bytes(used) == count {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the worker did not publish both used entries within ten seconds"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        // The worker stores the used index before it reports on its channel, so
+        // the pump is polled until it has the report, with a deadline.
+        loop {
+            if !devices.pump_completions().is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the worker did not report within ten seconds of publishing its entries"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// H1's window test: a configuration that names one read-only and one
+    /// writable image builds one block window, a read placed behind it returns
+    /// the read-only image's bytes, and a write placed behind it is answered
+    /// with `STATUS_IO_ERROR` without reaching the medium.
+    ///
+    /// The device offers the read-only bit only when no image is writable, so a
+    /// mixed device offers flush alone: the bit describes the device, and a
+    /// mixed device that set it would tell the guest to refuse its own
+    /// writable image.
+    ///
+    /// Both requests are placed behind the window rather than on the device,
+    /// so each answer travels the path a guest's request does: the window's
+    /// notify store, the queue's worker, the used ring and the status byte.
+    #[test]
+    fn a_read_only_image_refuses_a_write_through_the_one_block_window() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let root_path = directory.path().join("root.img");
+        let data_path = directory.path().join("data.img");
+        // The root image's four sectors each carry their own byte, so a read
+        // that lands on the wrong sector answers visibly.
+        let root: Vec<u8> = (0..2048).map(|index| 0x21 + (index / 512) as u8).collect();
+        std::fs::write(&root_path, &root).expect("the read-only image");
+        std::fs::write(&data_path, [0_u8; 2048]).expect("the writable image");
+        let config = MachineConfig {
+            guest_ram_bytes: 16 << 20,
+            block_images: vec![
+                BlockImage {
+                    name: "root".to_owned(),
+                    path: root_path.clone(),
+                    read_only: true,
+                },
+                BlockImage {
+                    name: "data".to_owned(),
+                    path: data_path,
+                    read_only: false,
+                },
+            ],
+            ..MachineConfig::default()
+        };
+        let plan = BlockPlan::of(&config)
+            .expect("the images open")
+            .expect("the configuration names images");
+        let ram = GuestRam::allocate(config.guest_ram_bytes).expect("guest RAM is allocated");
+        let mut devices =
+            Machine::wire_devices(Some(plan), None, &ram).expect("the devices are wired");
+        assert_eq!(devices.windows(), [DEVICE_WINDOW_BASE]);
+        let memory = ram
+            .guest_memory(GUEST_RAM_BASE)
+            .expect("the guest memory view");
+        let layout = QueueLayout {
+            descriptor: GUEST_RAM_BASE + 0x1_0000,
+            driver: GUEST_RAM_BASE + 0x2_0000,
+            device: GUEST_RAM_BASE + 0x3_0000,
+            size: 8,
+        };
+
+        // The guest reads sector 2 of the read-only image and writes 0x44 over
+        // sector 0 of it.
+        let read_chain = PostedChain {
+            header: RequestHeader {
+                request_type: RequestType::Read,
+                sector: 2,
+            },
+            data_length: 512,
+            device_writes_data: true,
+            descriptor_base: 0,
+            buffer_base: GUEST_RAM_BASE + 0x10_0000,
+        };
+        let write_chain = PostedChain {
+            header: RequestHeader {
+                request_type: RequestType::Write,
+                sector: 0,
+            },
+            data_length: 512,
+            device_writes_data: false,
+            descriptor_base: 3,
+            buffer_base: GUEST_RAM_BASE + 0x20_0000,
+        };
+        let (read_at, read_status) = read_chain.place(&memory, layout);
+        let (write_at, write_status) = write_chain.place(&memory, layout);
+        memory
+            .get_slice(GuestAddress(write_at), 512)
+            .expect("the write's buffer")
+            .copy_from(&[0x44_u8; 512]);
+        write_guest(&memory, layout.driver + 4, &[0, 0, 3, 0]);
+        write_guest(&memory, layout.driver + 2, &2_u16.to_le_bytes());
+
+        start_driver(&mut devices, layout);
+        assert_eq!(
+            devices
+                .transport(0)
+                .expect("the block transport")
+                .device()
+                .features,
+            FEATURE_FLUSH | FEATURE_VERSION_1,
+            "a device with one writable image offers flush but not the read-only bit"
+        );
+        let served = devices
+            .store(DEVICE_WINDOW_BASE + 0x050, 4, 0)
+            .expect("the notify is served");
+        assert_eq!(
+            served.completion,
+            crate::virtio_mmio::Completion::Handed { queue: 0 },
+            "the device took the notification"
+        );
+        await_entries(&mut devices, &memory, layout, 2);
+
+        let mut read = vec![0_u8; 512];
+        memory
+            .get_slice(GuestAddress(read_at), 512)
+            .expect("the read's buffer")
+            .copy_to(&mut read);
+        assert_eq!(
+            read, [0x23_u8; 512],
+            "the read returns the read-only image's third sector"
+        );
+        for (status_at, expected) in [(read_status, STATUS_OK), (write_status, STATUS_IO_ERROR)] {
+            let mut status = [0xff_u8; 1];
+            memory
+                .get_slice(GuestAddress(status_at), 1)
+                .expect("a status byte")
+                .copy_to(&mut status);
+            assert_eq!(status, [expected]);
+        }
+        assert_eq!(
+            std::fs::read(&root_path).expect("the read-only image"),
+            root,
+            "the refused write leaves the read-only image untouched"
         );
     }
 

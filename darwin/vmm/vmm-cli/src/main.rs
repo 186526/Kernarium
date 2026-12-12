@@ -15,15 +15,18 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Duration;
 
-use vmm::{Machine, MachineConfig, RunEnd};
+use vmm::{BlockImage, Machine, MachineConfig, RunEnd};
 
 /// What standard error names when the command line is wrong.
 const USAGE: &str = "usage: hvf-vmm --kernel <path> [--ram-mib <mib>] [--vcpus <count>] \
                      [--fdt <path>] [--device-socket <path>]... \
-                     [--block-image <name>=<path>]... [--stop-timeout-ms <millis>]";
+                     [--block-image <name>=<path>[:ro]]... [--stop-timeout-ms <millis>]";
 
 /// The number of bytes in a MiB.
 const MIB: u64 = 1024 * 1024;
+
+/// The suffix a `--block-image` value carries when the guest may not write it.
+const READ_ONLY_SUFFIX: &str = ":ro";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -126,15 +129,24 @@ fn number<T: FromStr>(name: &'static str, text: &str) -> Result<T, ArgumentError
     })
 }
 
-/// Splits a `name=path` block image.
-fn block_image(text: &str) -> Result<(String, PathBuf), ArgumentError> {
+/// Splits a `name=path` block image, with an optional `:ro` suffix that makes
+/// the guest read the image and refuse to write it.
+fn block_image(text: &str) -> Result<BlockImage, ArgumentError> {
     let (name, path) = text
         .split_once('=')
         .ok_or_else(|| ArgumentError::MalformedBlockImage(text.to_owned()))?;
+    let (path, read_only) = match path.strip_suffix(READ_ONLY_SUFFIX) {
+        Some(path) => (path, true),
+        None => (path, false),
+    };
     if name.is_empty() || path.is_empty() {
         return Err(ArgumentError::MalformedBlockImage(text.to_owned()));
     }
-    Ok((name.to_owned(), PathBuf::from(path)))
+    Ok(BlockImage {
+        name: name.to_owned(),
+        path: PathBuf::from(path),
+        read_only,
+    })
 }
 
 /// A command line the monitor cannot accept.
@@ -245,8 +257,16 @@ mod tests {
         assert_eq!(
             config.block_images,
             vec![
-                ("root".to_owned(), PathBuf::from("/img/rootfs.ext4")),
-                ("data".to_owned(), PathBuf::from("/img/data.ext4")),
+                BlockImage {
+                    name: "root".to_owned(),
+                    path: PathBuf::from("/img/rootfs.ext4"),
+                    read_only: false,
+                },
+                BlockImage {
+                    name: "data".to_owned(),
+                    path: PathBuf::from("/img/data.ext4"),
+                    read_only: false,
+                },
             ]
         );
         assert_eq!(config.stop_timeout, Duration::from_millis(250));
@@ -320,8 +340,33 @@ mod tests {
 
     #[test]
     fn a_block_image_split_at_its_first_equals_keeps_the_rest_in_the_path() {
-        let (name, path) = block_image("root=/img/with=equals.ext4").expect("valid image");
-        assert_eq!(name, "root");
-        assert_eq!(path, PathBuf::from("/img/with=equals.ext4"));
+        let image = block_image("root=/img/with=equals.ext4").expect("valid image");
+        assert_eq!(image.name, "root");
+        assert_eq!(image.path, PathBuf::from("/img/with=equals.ext4"));
+        assert!(
+            !image.read_only,
+            "an image without the suffix stays writable"
+        );
+    }
+
+    #[test]
+    fn a_read_only_suffix_makes_the_image_read_only_and_leaves_the_path_alone() {
+        let image = block_image("root=/img/rootfs.ext4:ro").expect("valid image");
+        assert_eq!(image.name, "root");
+        assert_eq!(image.path, PathBuf::from("/img/rootfs.ext4"));
+        assert!(image.read_only);
+    }
+
+    #[test]
+    fn a_suffix_without_a_path_after_it_is_refused() {
+        let text = "root=:ro";
+        let error = parse_arguments(&arguments(&[
+            "--kernel",
+            "/img/linux",
+            "--block-image",
+            text,
+        ]))
+        .expect_err("a read-only image with no path");
+        assert_eq!(error, ArgumentError::MalformedBlockImage(text.to_owned()));
     }
 }

@@ -18,13 +18,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use vmm::machine::StopSignal;
-use vmm::{Error, Machine, MachineConfig, RunEnd};
+use vmm::{BlockImage, Error, Machine, MachineConfig, RunEnd};
 
 /// `UML_HVF_VMM_OK` and the failures `uml_hvf_vmm.h` numbers, returned negated.
 const OK: c_int = 0;
 const INVALID_ARGUMENT: c_int = 1;
 const UNSUPPORTED: c_int = 3;
 const RUNTIME_ERROR: c_int = 4;
+
+/// `UML_HVF_BLOCK_IMAGE_READ_ONLY`: the guest may not write the image.
+const BLOCK_IMAGE_READ_ONLY: u64 = 1 << 0;
 
 /// `enum uml_hvf_run_end_kind`.
 const RUN_END_POWER_OFF: c_int = 0;
@@ -158,7 +161,11 @@ unsafe fn machine_config(config: *const UmlHvfConfig) -> Result<MachineConfig, c
                 let name = unsafe { required_string(image.name) }?;
                 // SAFETY: the path is non-null and NUL-terminated.
                 let path = unsafe { required_string(image.path) }?;
-                Ok((name, PathBuf::from(path)))
+                Ok(BlockImage {
+                    name,
+                    path: PathBuf::from(path),
+                    read_only: image.flags & BLOCK_IMAGE_READ_ONLY != 0,
+                })
             })
             .collect::<Result<Vec<_>, _>>()?
     };
@@ -196,6 +203,7 @@ pub struct UmlHvfConfig {
 pub struct UmlHvfBlockImage {
     name: *const c_char,
     path: *const c_char,
+    flags: u64,
 }
 
 #[unsafe(no_mangle)]
