@@ -2,12 +2,14 @@
 //! The check-hvf test `vmm-block-async`.
 //!
 //! `tests/integration/hvf/run_vmm_test.py` runs `vmm_block_async` with
-//! `--exact` and `--nocapture`. A host whose hypervisor answers
-//! `HV_UNSUPPORTED` or `HV_DENIED` cannot create a VM; the body prints the code
-//! and leaves with status zero before the harness reports, which the runner
-//! reads as "skipped" rather than "failed". The device semantics themselves are
-//! covered by the unit tests in `block.rs` and `net.rs`, so this target holds
-//! only the function the runner names.
+//! `--exact` and `--nocapture`. The body makes every assertion that needs no
+//! VM first, so a host with no hypervisor still proves the asynchronous
+//! contract before the gate. A host whose hypervisor answers `HV_UNSUPPORTED`
+//! or `HV_DENIED` cannot create a VM; the body prints the code and leaves with
+//! status zero before the harness reports, which the runner reads as "skipped"
+//! rather than "failed". The device semantics themselves are covered by the
+//! unit tests in `block.rs` and `net.rs`, so this target holds only the
+//! function the runner names.
 
 use std::fs;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -168,11 +170,24 @@ impl CompletionGate {
 
 /// The check-hvf test: queueing a readiness never waits for the worker.
 ///
-/// The worker never waits for a report to be read: the test holds it in the
-/// hook after each completion, so a kick made while two reports are unread
-/// returns anyway. Every readiness then reports from the worker's own thread.
+/// Every assertion that needs no VM runs first, so a host without a hypervisor
+/// still runs and reports the asynchronous contract. The VM is then created on
+/// a host that has one, because the check is named for a real vCPU's
+/// `QueueNotify` exit: that exit reaches the device through the same kick this
+/// body exercises, so it must return before the worker's `fsync` as well. A
+/// host whose hypervisor answers HV_UNSUPPORTED or HV_DENIED prints the code
+/// and leaves with status zero, which the runner reads as skipped.
 #[test]
 fn vmm_block_async() {
+    // Every assertion here holds without a VM, so a host without a hypervisor
+    // still proves the contract, and a broken one fails the check instead of
+    // being skipped.
+    async_contract_without_a_vm();
+
+    // A host whose hypervisor answers HV_UNSUPPORTED or HV_DENIED cannot
+    // create a VM; the body prints the code and leaves with status zero before
+    // the harness reports, which the runner reads as skipped rather than
+    // failed.
     match Vm::create() {
         Ok(_) => {}
         Err(HvError::Unsupported { .. }) => {
@@ -185,7 +200,14 @@ fn vmm_block_async() {
         }
         Err(other) => panic!("the VM could not be created: {other}"),
     }
+}
 
+/// The part of the check a host without a hypervisor can run.
+///
+/// The worker never waits for a report to be read: the test holds it in the
+/// hook after each completion, so a kick made while two reports are unread
+/// returns anyway. Every readiness then reports from the worker's own thread.
+fn async_contract_without_a_vm() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let path = directory.path().join("flush.img");
     fs::write(&path, vec![0x5a_u8; 4 << 20]).expect("the image");
