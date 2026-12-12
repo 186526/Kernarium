@@ -18,12 +18,21 @@ everything else has landed:
 - The other items are independent. Each names the file it changes and its own
   `Verify:` command, and none of them waits for another to land first.
 
-The tests an item verifies already exist, except the ones five items add:
-E4 lands `darwin/vmm/vmm/tests/run_loop.rs` and registers `vmm-run-loop` in
-`tests/integration/hvf/CMakeLists.txt` and `run_vmm_test.py`'s `CHECKS`, H1
-and H2 each add the machine-level test that drives a request through a device
-window, H3 adds a tooling test that starts the launcher against a fake VMM,
-and J1 adds the `EventQueue` unit test that waits on two descriptors.
+The `check-hvf` registrations exist, and so do the `EventQueue` unit test that
+waits on two descriptors (`hvf-sys/src/event.rs:452`) and H3's launcher test
+(`tests/tooling/vmm/test_hvf_launcher_sockets.py:77`). Every name in
+`tests/integration/hvf/CMakeLists.txt` and `run_vmm_test.py`'s `CHECKS`
+resolves to a test function in `darwin/vmm/vmm/tests/`. Three items still owe
+the tests their `Verify:` lines describe. H1 places no `RequestType::Read` or
+`RequestType::Write` behind a window; the only request any test puts there is
+`RequestType::Flush`. H2 lacks one link: no test carries a `wire_devices`-built
+net window through a `TX_QUEUE` notify. The window-and-provider half is
+covered, by `a_transmit_notify_writes_the_provider_and_publishes_a_used_entry`
+(`virtio_mmio.rs:2332`) and
+`a_transmit_notify_through_the_handler_reaches_the_provider`
+(`exit.rs:1583`), but both assemble their `Devices` from a local helper rather
+than from `Machine::wire_devices`. J1 names a `vmm-vhost-user-call` assertion
+of one `kevent` return and one pending-bit write, which the test does not make.
 
 ## A. Build integration and layer ownership
 
@@ -64,7 +73,7 @@ and the network imports, and `vmm-ffi` exports the entry points `vmm`
 provides, so one crate holding both directions would make `vmm` and that
 crate depend on each other. `vmm` and `vmm-cli` declare
 `#![forbid(unsafe_code)]` and hold no `unsafe` block at all. Guest RAM is
-`hvf_sys::mem::GuestRam` (`machine.rs:17`, allocated at `:137`): one
+`hvf_sys::mem::GuestRam` (`machine.rs:26`, allocated at `:234`): one
 16 KiB-aligned anonymous allocation per machine, which the `mem` module gives
 one VM object on macOS, where `hv_vm_map` requires it. The `mmap`, `vm_remap`
 and `munmap` calls behind it are the `unsafe` that stays inside the bindings,
@@ -107,13 +116,17 @@ values in two arms of the one `match` in `Error::from_return_code`
 ## E. Virtual machine core
 
 The guest RAM, exit, PSCI, vTimer, GIC, loader and tree modules exist and are
-tested, and `Machine::run` (`darwin/vmm/vmm/src/machine.rs:185-187`) still
-answers `Error::Unsupported("Machine::run")`, so no run loop exists yet. The
-loop body, the stop path, the in-kernel GIC wiring E4 describes and the
-per-run injection are missing. E4's run loop lands with the `vmm-run-loop`
-test (`darwin/vmm/vmm/tests/run_loop.rs`), and its registration in
-`tests/integration/hvf/CMakeLists.txt` and `run_vmm_test.py`'s `CHECKS`
-arrives with it. Until they land, a `check-hvf` boot test cannot pass.
+tested, and the run loop has landed: `Machine::run`
+(`darwin/vmm/vmm/src/machine.rs:304-416`) places the image and the tree, starts
+one carrier per vCPU through `hvf_sys::thread::spawn_vcpu`, runs each vCPU's
+exits until the guest ends, and joins every carrier before it returns. The
+stop path is `StopSignal::request` (`:118-134`), which wakes every parked vCPU
+and ends every running one, and the per-run injection is the userspace
+model's claim in `run_carrier` (`run.rs:225-361`). The in-kernel GICv3 is
+installed by `kernel_gic` (`run.rs:51-68`), which asks `hv_gic_create` between
+`hv_vm_create` and the first `hv_vcpu_create` and falls back to the userspace
+model on a host that answers `Unsupported`. `vmm-run-loop` is registered in
+`tests/integration/hvf/CMakeLists.txt` and `run_vmm_test.py`'s `CHECKS`.
 
 - [ ] E4. `vmm/src/gic.rs` uses the in-kernel GICv3 where the host has one:
       `hv_gic_config_create`, `hv_gic_config_set_distributor_base`,
@@ -124,9 +137,10 @@ arrives with it. Until they land, a `check-hvf` boot test cannot pass.
       `hvf-sys` resolves each through `dlsym` as group D states; a host that
       answers null for any of them takes the userspace GIC instead. The mode
       asks `hv_gic_create` at startup rather than testing an SDK version.
-      `GicModel::KernelV3` exists, but no caller outside `hvf-sys` asks the
-      host for a configuration, which is what this item adds.
-      The item also lands the run loop: `Machine::run` runs each vCPU's exits
+      The call site and its fallback to the userspace model landed with
+      `Machine::create`; a host that carries the calls is what this item's
+      evidence still needs.
+      The item also landed the run loop: `Machine::run` runs each vCPU's exits
       to the end the guest asked for, and `darwin/vmm/vmm/tests/run_loop.rs`
       registers as the `vmm-run-loop` check in
       `tests/integration/hvf/CMakeLists.txt` and `run_vmm_test.py`'s
@@ -189,13 +203,17 @@ grows each ring extent by one `u16` only when the feature is negotiated
 Neither device is on the vhost-user seam. A standard arm64 kernel binds
 virtio-blk and virtio-net, so both are front ends inside the VMM. Both files
 implement and test their queue service — `block.rs` serves a readiness through
-`serve_job` (`:515`) from the worker `start_queue` (`:941`) starts, and
-`net.rs` drains and transmits a batch in `drain` (`:211`) and
-`transmit_batch` (`:264`) — and neither reaches a guest yet: nothing
-constructs a `BlockDevice` from `MachineConfig.block_images`
-(`machine.rs:46`), nothing constructs a `NetDevice` at all, no exit path
-routes a queue notification into either queue, and nothing places the devices
-in the machine's `virtio,mmio` windows.
+`serve_job` (`:543`) from the worker `start_queue` (`:985`) starts, and
+`net.rs` serves one in `drain_queue` (`:399`) and `transmit_queue` (`:485`),
+the latter over `transmit_batch` (`:343`) — and both are wired to the machine.
+`Machine::create` builds a `BlockDevice` from `MachineConfig.block_images`
+(`assembly.rs:44-64`) and a `NetDevice` from `MachineConfig.net`
+(`assembly.rs:108-122`), `Machine::wire_devices` (`assembly.rs:187-216`)
+installs each device behind its `virtio,mmio` window with the tree entry
+naming it, and a store to a window's `QueueNotify` register hands that queue
+to its device (`virtio_mmio.rs:960-969`). A block completion raises its
+window's line from the pump (`run.rs:90-110`), and a network frame reaches the
+guest from the receiver (`run.rs:124-173`).
 
 - [ ] H1. `vmm/src/block.rs` serves one read-only raw image and one writable
       raw image over virtio-blk, with the flush and read-only feature bits the
@@ -228,9 +246,9 @@ in the machine's `virtio,mmio` windows.
       `F_NOCACHE` is a vnode flag, so `fcntl(fd, F_GETFL)` does not read it
       back; the wrapper records every `fcntl` it issues so the test can
       assert the call.
-      The device is not reachable from a guest until the machine builds it
-      from `MachineConfig.block_images` and maps its window, which is this
-      item's work; the queue service above it exists and is tested.
+      The machine builds the device from `MachineConfig.block_images` and
+      maps its window. What remains is a real guest reading and writing
+      through that window.
       Verify: a machine built from a `MachineConfig` that names two images
       exposes one block window, and a test places a read and a write behind it
       and reads the results back through `VolatileSlice`; the recorded call
@@ -247,9 +265,13 @@ in the machine's `virtio,mmio` windows.
       `#![forbid(unsafe_code)]`, and `vmm -> net-sys` is the only edge into
       the device layer, which is what keeps `vmm` out of a cycle with
       `vmm-ffi`. `NetDevice` holds the descriptors and the four calls through
-      `open`, `irq_fd`, `drain` and `transmit_batch`; what it lacks is the
-      machine-side construction and the exit path that routes a queue
-      readiness into `drain` and `transmit_batch`.
+      `open`, `irq_fd`, `drain` and `transmit_batch`; the machine builds it
+      from `MachineConfig.net`, and a store to a queue's notify register
+      hands that queue to `drain_queue` for the receive queue or
+      `transmit_queue` for the transmit queue (`virtio_mmio.rs:1013-1042`).
+      `transmit_queue` publishes through `transmit_batch`; `drain_queue` reads
+      the chain itself and does not pass through `drain`, which only the
+      `net.rs` tests call.
       One readiness of `darwin_uml_net_irq_fd` drains the provider: the loop
       calls `darwin_uml_net_read` until it answers zero, fills every
       available descriptor the guest posted, and injects one interrupt for
@@ -343,18 +365,17 @@ request and the device that serves it, and none of them changes a protocol.
 All but one have landed: range-wide `hv_vm_map`, the per-exit register set,
 the per-run line assertion, the vTimer mask, and the per-vCPU state are in
 `machine.rs`, `exit.rs`, `gic.rs` and `vtimer.rs`, with `ensure_masked`
-(`vtimer.rs:414`) and `VcpuState` (`exit.rs:213-219`) holding the two shapes
+(`vtimer.rs:414`) and `VcpuState` (`exit.rs:226-235`) holding the two shapes
 they describe.
 
 - [ ] J1. The front end already passes a notification descriptor it created
       for each queue in `SET_VRING_KICK` and `SET_VRING_CALL`
-      (`vmm/src/vhost_user/frontend.rs:857-879`), and the tests
-      `vmm-vhost-user-kick` and `vmm-vhost-user-call` exist. What is missing
-      is the `hvf-sys` side and the thread that drains it:
-      `hvf-sys/src/event.rs:59-79` answers `Unsupported{"kqueue"}` and
-      `Unsupported{"kevent"}` from `EventQueue::new`, `add`, `remove` and
-      `wait`, and nothing outside that file uses `EventQueue`, so no OS
-      thread exists.
+      (`vmm/src/vhost_user/frontend.rs:859-879`), and the tests
+      `vmm-vhost-user-kick` and `vmm-vhost-user-call` exist. `hvf-sys` binds
+      `kqueue` and `kevent` (`hvf-sys/src/event.rs`), and `receive_events`
+      (`run.rs:124-173`) watches the network descriptors on it; the call
+      descriptors `Frontend::drain_calls` reads and the kick `Frontend::kick`
+      writes have no thread yet.
       The descriptor is a `socketpair` pair, not `eventfd`: Darwin has no
       `eventfd(2)`, and a socketpair is what `VhostUserServer` can read and
       write the same way.
@@ -384,7 +405,7 @@ they describe.
       device notification becomes visible: it drains each ready
       descriptor, sets the target vCPU's pending bit with an atomic
       fetch-or, and then wakes that vCPU by its recorded state
-      (`exit.rs:213-229`), calling `hv_vcpus_exit` while the target is in the
+      (`exit.rs:476-491`), calling `hv_vcpus_exit` while the target is in the
       guest and signalling its park condition while it is parked. A kick
       descriptor is not in this
       set: the VMM writes kicks and reads calls, so a kick is watched by

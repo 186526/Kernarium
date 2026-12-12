@@ -46,26 +46,19 @@ and an `arch/arm64` kernel has no CPU engine in its path.
 
 ## The HVF runtime is new
 
-The monitor is `darwin/vmm/vmm/src`, divided into `machine`, `exit`, `psci`,
-`vtimer`, `gic`, `fdt`, `loader`, `virtio_mmio`, `vhost_user`, `block` and
-`net`, with `vm-fdt` providing the device tree, `hvf-sys`'s `mem` module the
-guest RAM, and `vm-memory` the views the block and net front ends reach guest
-memory through.
-Four pieces are still missing:
+The monitor is `darwin/vmm/vmm/src`, divided into `machine`, `assembly`, `run`,
+`exit`, `psci`, `vtimer`, `gic`, `fdt`, `loader`, `virtio_mmio`, `vhost_user`,
+`block` and `net`, with `vm-fdt` providing the device tree, `hvf-sys`'s `mem`
+module the guest RAM, and `vm-memory` the views the block and net front ends
+reach guest memory through.
+One piece is still missing:
 
-- **The run loop.** `Machine::run` answers `Error::Unsupported`, so no vCPU
-  runs yet. The loop body, the stop path and the per-run interrupt injection
-  are what it needs.
-- **The in-kernel GIC.** `GicModel::KernelV3` exists, but nothing outside the
-  bindings asks the host for a GIC configuration, so `hv_gic_create` is never
-  called.
-- **The block and network wiring.** `block.rs` and `net.rs` implement and
-  test their queue service, but nothing builds a device from
-  `MachineConfig.block_images`, routes a queue notification into either
-  queue, or places the devices in the machine's `virtio,mmio` windows, so
-  neither reaches a guest request yet.
-- **The listening launcher.** Nothing starts the one listening socket per
-  device that the C++ transport accepts.
+- **The vhost-user front end's attachment.** `vmm/src/vhost_user` connects,
+  publishes a region through `SET_MEM_TABLE` and drives each queue, and its
+  only caller is the integration test. `MachineConfig.device_sockets` carries
+  one path per device that nothing dials, and `hvf_sys::mem::GuestRam` is an
+  anonymous mapping with no descriptor to publish, so no vhost-user device
+  reaches a guest yet.
 
 Guest RAM is mapped into the virtual machine with `hv_vm_map`, at 16 KiB
 granularity, the host page of every Apple product.
