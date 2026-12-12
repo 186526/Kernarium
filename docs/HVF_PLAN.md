@@ -294,11 +294,11 @@ guest from the receiver (`run.rs:124-173`).
       rather than one each. `net.rs` repeats that shape on its own exit
       path; it does not run inside the C++ server.
       Verify: a machine that carries a net window routes one readiness into
-      `drain` and one completion into `transmit_batch`, and `cargo test -p vmm`
-      with stubbed entry points observes a transmit reaching
-      `darwin_uml_net_write`, observes a receive interrupt injected once for
-      several packets drained in one readiness, and observes the used ring
-      published once for a batch of transmits.
+      `drain_queue` and one completion into `transmit_batch`, and
+      `cargo test -p vmm` with stubbed entry points observes a transmit
+      reaching `darwin_uml_net_write`, observes a receive interrupt injected
+      once for several packets drained in one readiness, and observes the
+      used ring published once for a batch of transmits.
 
 - [ ] H3. The launcher starts one listening socket per device, passes each
       path to the VMM, and stops the VMM before it closes a socket. The
