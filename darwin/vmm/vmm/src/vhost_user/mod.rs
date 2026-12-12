@@ -151,8 +151,11 @@ impl Queue {
     ///
     /// A read may end between two notifications, so the bytes of one are kept
     /// until its last byte arrives rather than counted from a partial read.
+    /// A pair whose server closed also answers 0, because there is nothing
+    /// left to read; the closure is reported to the watcher through
+    /// [`Drained::closed`], and this answer keeps its count.
     pub fn drain_calls(&mut self) -> io::Result<usize> {
-        drain_notifications(&self.call, &mut self.calls, &mut self.calls_read)
+        Ok(drain_notifications(&self.call, &mut self.calls, &mut self.calls_read)?.notifications)
     }
 
     /// The reading end of the call pair, handed to the thread that watches it.
@@ -176,24 +179,44 @@ impl Queue {
     }
 }
 
-/// Reads the used-ring notifications on `stream` and reports how many it
-/// found, keeping a notification split across two reads in `calls` until its
-/// last byte arrives.
+/// What one drain of a call descriptor found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Drained {
+    /// How many whole notifications the drain counted.
+    pub(crate) notifications: usize,
+    /// Whether the peer had closed, so no further notification can arrive.
+    pub(crate) closed: bool,
+}
+
+/// Reads the used-ring notifications on `stream`, and reports how many it
+/// found and whether the peer had closed.
 ///
 /// This is the body both readers run: the queue's own
 /// [`drain_calls`](Queue::drain_calls) and the thread that watches the call
 /// descriptor, which owns a clone of the same socket.
+///
+/// A closed peer must not pass for an idle one. The call pair has exactly one
+/// writer, the device server, so end-of-file means no notification can ever
+/// arrive on it again. A socket in that state stays readable under
+/// `EVFILT_READ`, so a caller that waits on it again wakes at once and spins;
+/// the watcher therefore ends the run instead of treating the readiness as
+/// nothing to serve.
 pub(crate) fn drain_notifications(
     stream: &UnixStream,
     calls: &mut [u8; CALL_NOTIFICATION_SIZE],
     calls_read: &mut usize,
-) -> io::Result<usize> {
+) -> io::Result<Drained> {
     let mut stream = stream;
     let mut scratch = [0_u8; 64];
     let mut notifications = 0;
     loop {
         match stream.read(&mut scratch) {
-            Ok(0) => return Ok(notifications),
+            Ok(0) => {
+                return Ok(Drained {
+                    notifications,
+                    closed: true,
+                });
+            }
             Ok(count) => {
                 let mut copied = 0;
                 while copied < count {
@@ -210,7 +233,10 @@ pub(crate) fn drain_notifications(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                return Ok(notifications);
+                return Ok(Drained {
+                    notifications,
+                    closed: false,
+                });
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),

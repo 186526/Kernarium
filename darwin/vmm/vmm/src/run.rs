@@ -37,7 +37,7 @@ use crate::gic::{Gic, GicHost, GicModel, GicRegisterHost, MmioError, SpiLine};
 use crate::loader::EntryRegisters;
 use crate::machine::{PublishedIds, RunEnd, Shared, StartRequest, StopSignal};
 use crate::vhost_user::frontend::Frontend;
-use crate::vhost_user::{CALL_NOTIFICATION_SIZE, drain_notifications};
+use crate::vhost_user::{CALL_NOTIFICATION_SIZE, Drained, drain_notifications};
 use crate::vtimer::{Park, TimerDelivery, TimerLine, UNARMED_TIMER_PARK, VirtualTimer};
 use crate::{Error, Result};
 
@@ -191,8 +191,8 @@ impl CallReader {
     }
 
     /// Reads every notification the server has written, and reports how many
-    /// whole ones it found.
-    fn drain(&mut self) -> std::io::Result<usize> {
+    /// whole ones it found and whether the server has closed.
+    fn drain(&mut self) -> std::io::Result<Drained> {
         drain_notifications(&self.stream, &mut self.calls, &mut self.calls_read)
     }
 }
@@ -221,6 +221,12 @@ impl CallReaders {
     /// the bytes were already counted by an earlier readiness, so a call is
     /// never signalled twice. The answer is the number of notifications the
     /// readiness delivered.
+    ///
+    /// A descriptor whose server has closed answers a `UnexpectedEof` error
+    /// rather than zero. The pair has exactly one writer, so no notification
+    /// can arrive there again, and a socket at end of file stays readable: a
+    /// caller that waited on it again would wake at once and spin. The
+    /// watcher ends the run on that error.
     fn serve_ready<C: WakeTarget>(
         &mut self,
         fd: i32,
@@ -231,14 +237,17 @@ impl CallReaders {
             return Ok(0);
         };
         let index = reader.index;
-        let notifications = reader.drain().map_err(Error::Io)?;
-        if notifications > 0 {
+        let drained = reader.drain().map_err(Error::Io)?;
+        if drained.closed {
+            return Err(Error::Io(std::io::ErrorKind::UnexpectedEof.into()));
+        }
+        if drained.notifications > 0 {
             handler
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .serve(index, target)?;
         }
-        Ok(notifications)
+        Ok(drained.notifications)
     }
 }
 
@@ -335,6 +344,16 @@ impl<Q: ReadyQueue> CallWatch<Q> {
     ///
     /// A wait that times out serves nothing and asks `ending` again, which is
     /// how a stop request is seen when no device notifies.
+    ///
+    /// A descriptor whose server has closed ends the watch with an error
+    /// rather than a readiness that serves nothing. The alternative, resting
+    /// the loop the way the network receiver does, would only trade the spin
+    /// for one idle wake per rest: the pair has no writer left, so the
+    /// notification this watcher exists to deliver cannot arrive on that
+    /// queue again, and a machine that keeps running without it would serve
+    /// every other queue through a watcher that is woken by a dead one. The
+    /// caller records the run as failed, so a device server that restarts
+    /// ends the machine instead of being absorbed.
     pub(crate) fn watch<C: WakeTarget>(
         &mut self,
         ending: &dyn Fn() -> bool,
@@ -1543,6 +1562,67 @@ mod tests {
         assert_eq!(queue_vcpu(0, 2), 0);
         assert_eq!(queue_vcpu(3, 2), 1);
         assert_eq!(queue_vcpu(3, 8), 3);
+    }
+
+    #[test]
+    fn a_closed_call_descriptor_ends_the_watch_instead_of_spinning() {
+        // Dropping the server end of a real call pair makes the reading end
+        // answer end of file, and a socket at end of file stays readable: a
+        // watcher that treated the readiness as nothing to serve would wait
+        // again and wake at once, spinning the single thread that serves every
+        // call queue. The queue here reports the descriptor ready forever, so
+        // a watcher without the fix never returns. The watch must end with an
+        // error, which is what makes the machine record the run as failed.
+        struct AlwaysReady {
+            fd: i32,
+            waits: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        impl ReadyQueue for AlwaysReady {
+            fn add(&self, _watch: Watch) -> std::result::Result<(), HvError> {
+                Ok(())
+            }
+
+            fn wait(
+                &self,
+                ready: &mut [Ready],
+                _timeout: Option<Duration>,
+            ) -> std::result::Result<usize, HvError> {
+                self.waits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if ready.is_empty() {
+                    return Ok(0);
+                }
+                ready[0] = Ready {
+                    fd: self.fd,
+                    filter: Filter::Read,
+                };
+                Ok(1)
+            }
+        }
+
+        let (_, reader, server) = call_pair(0);
+        let fd = reader.as_raw_fd();
+        let waits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let queue = AlwaysReady {
+            fd,
+            waits: Arc::clone(&waits),
+        };
+        let mut watch = CallWatch::with_queue(queue, vec![(0, reader)])
+            .expect("the queue takes the descriptor")
+            .expect("the call descriptor to watch");
+        let handler = Mutex::new(ExitHandler::new(1));
+        let mut target = RecordingWake::default();
+        drop(server);
+
+        let result = watch.watch(&|| false, &handler, &mut target);
+
+        let error = result.expect_err("a closed call descriptor fails the watch");
+        assert!(matches!(error, Error::Io(_)), "the error names the closure");
+        assert_eq!(
+            waits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the watcher stopped at the closure rather than waiting again"
+        );
     }
 
     #[test]
