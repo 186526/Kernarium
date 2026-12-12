@@ -50,6 +50,17 @@ pub const GUEST_RAM_BASE: u64 = 0x4000_0000;
 /// The guest-physical base of the block device's register window.
 pub const DEVICE_WINDOW_BASE: u64 = 0x0a00_0000;
 
+/// One raw image the block device serves, and how the guest may use it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlockImage {
+    /// The device name the image is served under.
+    pub name: String,
+    /// The image's path on the host.
+    pub path: PathBuf,
+    /// Whether the guest may only read the image.
+    pub read_only: bool,
+}
+
 /// How the guest is configured.
 #[derive(Clone, Debug)]
 pub struct MachineConfig {
@@ -63,8 +74,8 @@ pub struct MachineConfig {
     pub fdt_path: Option<PathBuf>,
     /// One listening socket path per vhost-user device.
     pub device_sockets: Vec<PathBuf>,
-    /// The guest's backing images, keyed by the device name they serve.
-    pub block_images: Vec<(String, PathBuf)>,
+    /// The guest's backing images, in the order the device presents them.
+    pub block_images: Vec<BlockImage>,
     /// Serve one virtio-net device on the window after the block device's.
     pub net: bool,
     /// How long a stop request waits for the vCPUs to leave the guest.
@@ -963,8 +974,16 @@ mod tests {
         let error = Machine::create(MachineConfig {
             guest_ram_bytes: 16 << 20,
             block_images: vec![
-                ("root".to_owned(), root),
-                ("data".to_owned(), missing.clone()),
+                BlockImage {
+                    name: "root".to_owned(),
+                    path: root,
+                    read_only: false,
+                },
+                BlockImage {
+                    name: "data".to_owned(),
+                    path: missing.clone(),
+                    read_only: false,
+                },
             ],
             ..MachineConfig::default()
         })
@@ -984,10 +1003,11 @@ mod tests {
         // when it is refused.
         let error = Machine::create(MachineConfig {
             guest_ram_bytes: 16 << 20,
-            block_images: vec![(
-                "root".to_owned(),
-                PathBuf::from("/nonexistent/kernarium/block.img"),
-            )],
+            block_images: vec![BlockImage {
+                name: "root".to_owned(),
+                path: PathBuf::from("/nonexistent/kernarium/block.img"),
+                read_only: false,
+            }],
             ..MachineConfig::default()
         })
         .expect_err("the image does not open");

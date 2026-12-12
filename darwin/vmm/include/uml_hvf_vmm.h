@@ -31,7 +31,15 @@ enum uml_hvf_run_end_kind {
 struct uml_hvf_block_image {
 	const char *name;
 	const char *path;
+	/* UML_HVF_BLOCK_IMAGE_READ_ONLY when the guest may read the image but
+	 * not write it. A caller that leaves this zero keeps the earlier
+	 * behaviour, where every image is writable. */
+	uint64_t flags;
 };
+
+/* `struct uml_hvf_block_image.flags`: the guest may read the image and the
+ * device refuses every write into it. */
+#define UML_HVF_BLOCK_IMAGE_READ_ONLY (UINT64_C(1) << 0)
 
 /* Copied by the create call. Every string and the two arrays remain valid
  * only for the duration of that call. */
