@@ -7,16 +7,9 @@ that lands is deleted from this file; the result is stated in the owning
 document instead.
 
 A group is a reading unit, not a build order. The order below is the order a
-reader needs the material. The dependency list is short because almost
-everything else has landed:
-
-- `I4` before anything that runs `check-hvf` or configures `macos-hvf`. The
-  preset selects the `hvf-6.18` product, and
-  `kernel/common/artifacts/KernelArtifact.cmake:5-8` stops the configure with
-  `Artifact metadata is missing` until
-  `kernel/hvf-6.18/artifacts/accepted-4k.env` exists.
-- The other items are independent. Each names the file it changes and its own
-  `Verify:` command, and none of them waits for another to land first.
+reader needs the material. Every item is independent: each names the file it
+changes and its own `Verify:` command, and none of them waits for another to
+land first.
 
 The `check-hvf` registrations exist, and so do the `EventQueue` unit test that
 waits on two descriptors (`hvf-sys/src/event.rs:452`) and H3's launcher test
@@ -316,10 +309,17 @@ block and `verify_elf` skips the bridge-import check. Its family-aware
 `CONFIG_ARM64_4K_PAGES`, and `verify_elf_geometry` holds the arm64 geometry.
 `kernel/CMakeLists.txt:5-8` lists the product and `:40-49` imports the
 accepted artifact through `UML_HVF_618_KERNEL_ARTIFACT_DIR`.
-`kernel/hvf-6.18/` holds nine files: `README.md`, `build/build-kernel.sh`,
-`build/publish-artifact.py`, `config/cross.env`, `config/hvf.fragment`,
-`config/hvf-forbidden-options.txt`, `config/hvf-required-builtins.txt`,
-`patches/metadata.env` and `patches/series/series.tsv`.
+`kernel/hvf-6.18/` holds ten files: `README.md`, `artifacts/accepted-4k.env`,
+`build/build-kernel.sh`, `build/publish-artifact.py`, `config/cross.env`,
+`config/hvf.fragment`, `config/hvf-forbidden-options.txt`,
+`config/hvf-required-builtins.txt`, `patches/metadata.env` and
+`patches/series/series.tsv`. `artifacts/accepted-4k.env` records release id
+`hvf-a1` for release `6.18.60-gf45ed76d6791`, in the shape
+`kernel/mainline-6.18/artifacts/accepted-4k.env` uses and without its two
+bridge ABI fields. Embedding this kernel in an app archive is a separate
+change: `scripts/check-embedded-artifacts.py` names one framework per existing
+kernel, and the artifact reaches the VMM binary through `kernel/CMakeLists.txt`
+alone.
 
 The family carries no kernel patch. The shared series is UML-only: it holds
 the `arch/um` changes plus the Darwin devices and host-tool adaptations the
@@ -343,19 +343,6 @@ Two build conditions make the zero-patch claim true rather than nominal.
 - The configuration keeps `CONFIG_RELOCATABLE=y`. `arch/arm64/Makefile:15-21`
   then links the image as a shared object, which is what makes the artifact a
   `ET_DYN` aarch64 image — the format `PAYLOAD_SPECS` requires.
-
-- [ ] I4. `kernel/hvf-6.18/artifacts/accepted-4k.env` records the family,
-      `arm64` slice, release and tree, in the shape
-      `kernel/mainline-6.18/artifacts/accepted-4k.env` uses. The file appears
-      only with an accepted build. Embedding this kernel in an app archive is
-      a separate change: `scripts/check-embedded-artifacts.py:160-191` and the
-      framework packaging name one framework per existing kernel, and this
-      plan consumes the artifact through `kernel/CMakeLists.txt` for the VMM
-      binary only.
-      Verify: `ctest --test-dir .build/presets/macos-tooling -R
-      '^kernel-artifact-contract$' --output-on-failure`, then a configure
-      with `-DUML_KERNEL_PRODUCT=hvf-6.18` resolves
-      `UML_HVF_618_KERNEL_ARTIFACT_DIR`.
 
 ## J. Run-loop cost
 

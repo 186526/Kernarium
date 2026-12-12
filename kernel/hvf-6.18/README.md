@@ -55,7 +55,8 @@ metadata.
 
 `artifacts/accepted-4k.env` records the accepted publication in the shape
 [`../mainline-6.18/artifacts/accepted-4k.env`](../mainline-6.18/artifacts/accepted-4k.env)
-uses, minus its two bridge ABI fields, and exists only once a build is
-accepted. `kernel/CMakeLists.txt` selects it through
+uses, minus its two bridge ABI fields. It names release `6.18.60-gf45ed76d6791`
+from upstream tree `9231c4adacfb0401b6383f598da2eecf873c6f8f`, published as
+`hvf-6.18-arm64-4k-hvf-a1`. `kernel/CMakeLists.txt` selects it through
 `UML_HVF_618_KERNEL_ARTIFACT_DIR` when `UML_KERNEL_PRODUCT=hvf-6.18`, which the
 VMM binary uses.
