@@ -231,6 +231,13 @@ worklog.
 - Prefer one owning document and links from other locations. Delete superseded
   documents instead of retaining duplicate status summaries.
 - Documentation that a patch adds to another project follows the same rules.
+- Wrap Markdown prose in tracked documentation at 80 columns in each line a
+  change adds or modifies. `docs/optimization-history.md`, `docs/testing.md`,
+  `docs/architecture.md` and `docs/README.md` already hold over a thousand
+  longer lines, mostly table rows, and a retroactive rewrite would bury real
+  changes. A table row is exempt, because it cannot wrap without shortening
+  its cells, and so is a token that cannot break, such as a link whose
+  destination is itself too long.
 - Keep project documentation under `docs/` or beside the subsystem it owns.
   The repository root is reserved for `AGENTS.md`, the one-line `CLAUDE.md`
   compatibility link, `LICENSE` and `LICENSES/`, `.github/` (where GitHub

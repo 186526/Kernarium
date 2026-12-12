@@ -282,7 +282,7 @@ guest from the receiver (`run.rs:124-173`).
       reported rather than retried, because the next read would return the
       same frame. The kernel side already has this shape in
       `darwin_net_poll`
-      (`kernel/common/patches/um-receive-Darwin-user-network-frames-with-NAPI.patch`),
+      (`um-receive-Darwin-user-network-frames-with-NAPI.patch`),
       which stops on `length <= 0`, so the host copies a loop the kernel
       already runs.
       The transmit side recycles completions in a batch as well, in the
