@@ -10,9 +10,14 @@
 //!
 //! The module list below is complete: a change that fills one module owns that
 //! file alone and adds no module.
+//!
+//! `machine` owns the configuration, the machine's lifecycle and the shared run
+//! state; `run` owns the carriers, their exit loop and the threads beside them;
+//! `assembly` owns the device plans, their wiring and the written tree.
 
 #![forbid(unsafe_code)]
 
+pub mod assembly;
 pub mod block;
 pub mod exit;
 pub mod fdt;
@@ -21,6 +26,7 @@ pub mod loader;
 pub mod machine;
 pub mod net;
 pub mod psci;
+pub mod run;
 pub mod vhost_user;
 pub mod virtio_mmio;
 pub mod vtimer;
