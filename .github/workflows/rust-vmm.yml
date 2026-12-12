@@ -2,8 +2,8 @@
 #
 # The Rust VMM workspace is host-independent: it builds and tests on Linux and
 # on Apple hosts alike, and its Apple-target checks need only the Rust target
-# std, not an Apple SDK. That makes it the one part of this repository a
-# hosted runner can verify.
+# std, not an Apple SDK. That makes the Rust workspace the one part of the
+# product this workflow can build and test on a hosted runner.
 #
 # The CMake product is not covered here. Its Apple toolchain requires the
 # macOS 27.0 SDK (cmake/toolchains/Apple.cmake:14) and a private dependency
@@ -136,10 +136,15 @@ jobs:
           key: cargo-unsafe-${{ hashFiles('darwin/vmm/Cargo.lock') }}
           restore-keys: cargo-unsafe-
 
-      # The Apple slices are the only ones whose unsafe blocks this lint can
-      # see; the Linux build compiles a different subset through the same cfg.
+      # `vmm` and `vmm-cli` forbid unsafe code and hold none, and `vmm-ffi`
+      # denies this lint itself and is compiled by the Linux job's workspace
+      # clippy. `net-sys` is checked here because its unsafe items sit under
+      # `net_provider = "linked"`, which only darwin/vmm/build.sh sets.
       - name: Every unsafe block and impl carries a SAFETY comment
         run: |
           cargo clippy -p hvf-sys -p vmm --locked \
+            --target aarch64-apple-darwin \
+            -- -D clippy::undocumented_unsafe_blocks
+          NET_SYS_PROVIDER=linked cargo clippy -p net-sys --locked \
             --target aarch64-apple-darwin \
             -- -D clippy::undocumented_unsafe_blocks
