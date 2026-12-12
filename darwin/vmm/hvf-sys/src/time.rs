@@ -630,13 +630,13 @@ mod tests {
         // remainders however busy the host is. Every bound below reads that
         // sum from the run it judges.
         //
-        // Two of the bounds are theorems and hold on any host. The wall floor:
-        // a call that returns in less than `16 * sample` did not make the
+        // The wall floor and the ceiling are theorems and hold on any host.
+        // A call that returns in less than `16 * sample` did not make the
         // waits, or made them for a shorter timeout than it promised, and no
-        // host is that fast. The ceiling: the shortest of sixteen non-negative
-        // remainders never exceeds their average, so a report of the whole
-        // wait, which adds the timeout to the remainder, sits over the average,
-        // while a correct report sits under it with a factor of two to spare.
+        // host is that fast. The shortest of sixteen non-negative remainders
+        // never exceeds their average, so a report of the whole wait, which
+        // adds the timeout to the remainder, sits over the average, while a
+        // correct report sits under it with a factor of two to spare.
         //
         // The floor on the report is not a theorem, and it asserts only what
         // the arithmetic gives: a report of one tick means the measurement
