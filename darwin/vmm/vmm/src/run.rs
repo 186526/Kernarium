@@ -11,10 +11,12 @@
 //! joins them all. A stop request reaches a vCPU inside `hv_vcpu_run` through
 //! the identifiers its carrier published, and wakes a parked one at once.
 //!
-//! The thread beside the receivers watches each call descriptor of the
-//! vhost-user front end on the same event queue. One readiness there sets the
-//! target vCPU's pending bit and wakes it by its state, which is what
-//! [`CallWatch`] does.
+//! Two threads block on an event queue, each on a queue of its own: the
+//! network receiver watches the providers' readiness descriptors, and the call
+//! watcher watches each call descriptor of the vhost-user front end. No device
+//! queue gets a thread of its own; one watcher serves every call queue. A
+//! readiness there sets the target vCPU's pending bit and wakes it by its
+//! state, which is what [`CallWatch`] does.
 
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -26,8 +28,9 @@ use hvf_sys::hv::{Gic as KernelGic, GicConfig};
 use hvf_sys::{GuestRamRegion, InterruptType, Register, Vcpu, VcpuExit};
 
 use crate::exit::{
-    ExitAction, ExitClass, ExitFault, ExitHandler, System, WakeTarget, data_abort_has_syndrome,
-    data_abort_is_cache_maintenance, data_abort_is_write, data_abort_register, data_abort_width,
+    ExitAction, ExitClass, ExitFault, ExitHandler, PendingLines, System, WakeTarget,
+    data_abort_has_syndrome, data_abort_is_cache_maintenance, data_abort_is_write,
+    data_abort_register, data_abort_width,
 };
 use crate::fdt;
 use crate::gic::{Gic, GicHost, GicModel, GicRegisterHost, MmioError, SpiLine};
@@ -654,7 +657,7 @@ fn handle_exit(
     handler.handle(index, exit, vcpu, &mut system)
 }
 
-/// Whether a line is recorded for the vCPU at `index`, which is the second
+/// Whether a line is recorded for the vCPU at `index`, which is the third
 /// reason a park ends.
 ///
 /// The GIC lock is taken under the timer's condition mutex, and no path takes
@@ -666,14 +669,30 @@ fn line_waiting(gic: &Mutex<Gic>, index: u32) -> bool {
         .deliverable(index)
 }
 
-/// Whether a park's wait may end: the run ended, a stop was requested, or a
-/// line is recorded for the vCPU.
+/// Whether a park's wait may end: the run ended, a stop was requested, the
+/// handler recorded a call for the vCPU, or a GIC line is deliverable.
 ///
 /// This is the predicate `park` installs on the timer; a test drives it with a
 /// masked timer, because `park` itself needs a live `Vcpu` as the timer
 /// source.
-fn wake_requested(stopping: &StopSignal, ended: bool, gic: &Mutex<Gic>, index: u32) -> bool {
-    ended || stopping.is_requested() || line_waiting(gic, index)
+///
+/// The pending bit is read without the handler's lock, which is what keeps
+/// this predicate out of a lock cycle: `ExitHandler::serve` holds the
+/// handler's mutex and then signals a timer condition, while this predicate
+/// runs under that condition's mutex. Taking the handler's mutex here would
+/// order the two locks in opposite directions on the two threads, so the bits
+/// are atomic and read directly.
+fn wake_requested(
+    stopping: &StopSignal,
+    ended: bool,
+    pending: &PendingLines,
+    gic: &Mutex<Gic>,
+    index: u32,
+) -> bool {
+    ended
+        || stopping.is_requested()
+        || pending.waiting(index) == Some(true)
+        || line_waiting(gic, index)
 }
 
 /// Parks a vCPU for the wait its exit handler decided, and wakes it again.
@@ -688,10 +707,19 @@ fn park(index: u32, vcpu: &mut Vcpu, shared: &Shared, fallback: Duration) {
         .unwrap_or_else(PoisonError::into_inner)
         .park(index);
     if !shared.stopping.is_requested() && !shared.ended() {
-        // A device notification records a pending line before it broadcasts,
-        // so the predicate answers that line too and the broadcast ends the
-        // wait. A stop request is the other reason to leave the park.
-        let ready = || wake_requested(&shared.stopping, shared.ended(), &shared.gic, index);
+        // A call records the handler's pending bit and then signals, and a
+        // device notification records a GIC line before it broadcasts, so the
+        // predicate answers either and the signal ends the wait. A stop
+        // request is the third reason to leave the park.
+        let ready = || {
+            wake_requested(
+                &shared.stopping,
+                shared.ended(),
+                &shared.pending,
+                &shared.gic,
+                index,
+            )
+        };
         let waited = shared.timer.wait(index, &*vcpu, &ready);
         match waited {
             Ok(_) => {}
@@ -1076,14 +1104,16 @@ mod tests {
             .expect("a condition"),
         );
 
+        let pending = Arc::new(PendingLines::new(1));
         let (sender, receiver) = std::sync::mpsc::channel();
         let friend = std::thread::spawn({
             let gic = Arc::clone(&gic);
             let timer = Arc::clone(&timer);
             let stopping = stopping.clone();
+            let pending = Arc::clone(&pending);
             move || {
                 let wake = timer.wait(0, &MaskedTimer, &|| {
-                    wake_requested(&stopping, false, &gic, 0)
+                    wake_requested(&stopping, false, &pending, &gic, 0)
                 });
                 sender
                     .send(matches!(wake, Ok(Wake::Woken)))
@@ -1319,6 +1349,135 @@ mod tests {
             1,
             "the watcher registers one watch per call descriptor"
         );
+    }
+
+    /// A wake target that signals the run's timer, as the production target
+    /// does, and records the signals.
+    ///
+    /// Setting a flag first is what makes the test able to fail: the timer's
+    /// predicate is the real one, so the signal alone must end the wait.
+    struct TimerWake {
+        timer: Arc<VirtualTimer>,
+        signalled: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl WakeTarget for TimerWake {
+        fn request_exit(&mut self, _index: u32) -> Result<()> {
+            Err(Error::InvalidConfiguration(
+                "a parked target is signalled, not exited".to_owned(),
+            ))
+        }
+
+        fn signal_park(&mut self, index: u32) -> Result<()> {
+            self.signalled
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.timer.signal(index)
+        }
+    }
+
+    #[test]
+    fn a_call_ends_a_real_park_on_a_masked_timer() {
+        // The defect this pins: `ExitHandler::serve` writes the handler's
+        // pending bit, and the park predicate read only the GIC and the stop
+        // signal. On a masked timer the park has no timeout, so the signal was
+        // consumed and the vCPU stayed asleep. This parks a real
+        // `VirtualTimer::wait` on a masked timer, delivers a call through the
+        // real `CallWatch`, and requires the wait to answer `Woken` well inside
+        // the bound; without the pending term in the predicate the wait runs
+        // to that bound and the test fails.
+        struct MaskedTimer;
+
+        impl TimerSource for MaskedTimer {
+            fn host_counter(&self) -> hvf_sys::time::Instant {
+                hvf_sys::time::Instant::now()
+            }
+
+            fn vtimer_offset(&self) -> std::result::Result<u64, HvError> {
+                Ok(0)
+            }
+
+            fn timer_registers(&self) -> std::result::Result<TimerRegisters, HvError> {
+                Ok(TimerRegisters {
+                    compare_value: 0,
+                    control: CNTV_CTL_IMASK,
+                })
+            }
+        }
+
+        let timer = Arc::new(
+            VirtualTimer::new(
+                hvf_sys::time::Timebase::read().expect("the host has a clock"),
+                hvf_sys::time::ParkCost::new(hvf_sys::time::Ticks::new(10_000)),
+            )
+            .expect("a condition"),
+        );
+        let gic = Arc::new(Mutex::new(
+            Gic::new(GicHost::KernelUnavailable, true, 1).expect("a GICv3"),
+        ));
+        let stopping = StopSignal::default();
+        let pending = Arc::new(PendingLines::new(1));
+
+        let (_, reader, mut server) = call_pair(0);
+        let fd = reader.as_raw_fd();
+        let ready = Ready {
+            fd,
+            filter: Filter::Read,
+        };
+        let queue = ScriptedQueue::scripted(vec![vec![ready]]);
+        let waits = queue.waits();
+        let mut watch = CallWatch::with_queue(queue, vec![(0, reader)])
+            .expect("a watch over the call descriptor");
+        let handler = Mutex::new(ExitHandler::new(1).with_pending(Arc::clone(&pending)));
+
+        let woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn({
+            let timer = Arc::clone(&timer);
+            let pending = Arc::clone(&pending);
+            let stopping = stopping.clone();
+            let gic = Arc::clone(&gic);
+            move || {
+                let wake = timer.wait(0, &MaskedTimer, &|| {
+                    wake_requested(&stopping, false, &pending, &gic, 0)
+                });
+                sender
+                    .send(matches!(wake, Ok(Wake::Woken)))
+                    .expect("the test is listening");
+            }
+        });
+        // The timer counts a round trip when it reaches the condition, which
+        // is what says the waiter is parked before the call arrives.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while timer.round_trips() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            timer.round_trips() > 0,
+            "the waiter never reached the condition"
+        );
+
+        server
+            .write_all(&13_u64.to_le_bytes())
+            .expect("one notification");
+        handler.lock().unwrap().park(0);
+        let mut target = TimerWake {
+            timer: Arc::clone(&timer),
+            signalled: Arc::clone(&woken),
+        };
+        let served = Instant::now();
+        watch_until(&mut watch, &waits, 2, &handler, &mut target);
+        assert!(woken.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(
+            served.elapsed() < Duration::from_secs(1),
+            "the watcher served the call without waiting out a park"
+        );
+
+        let woke = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("a call ends the park on a masked timer");
+        assert!(woke, "the wait ended because a call was recorded");
+        waiter.join().expect("the waiting thread");
+        assert_eq!(pending.waiting(0), Some(true));
     }
 
     #[test]

@@ -302,9 +302,12 @@ impl VirtualTimer {
     ///
     /// `index` names the vCPU that is parking, whose condition this wait
     /// blocks on. `wake_requested` answers whether either of the first two is
-    /// recorded; it runs under that condition's mutex, so it must not call
-    /// [`signal`](Self::signal) or [`wake_all`](Self::wake_all). A
-    /// notification or a stop ends the wait without reading the registers and
+    /// recorded; it runs under that condition's mutex, so the predicate
+    /// itself must not call [`signal`](Self::signal) or
+    /// [`wake_all`](Self::wake_all). A signal from another thread, such as the
+    /// stop path's broadcast, is made without that mutex and is what a
+    /// predicate reads. A notification or a stop ends the wait without reading
+    /// the registers and
     /// answers [`Wake::Woken`]. Only a wait that ended because the bound
     /// computed from those registers elapsed reads them again, so a deadline
     /// the guest moved or disabled while it waited also answers

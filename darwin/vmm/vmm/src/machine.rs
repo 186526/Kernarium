@@ -27,7 +27,7 @@ use hvf_sys::mem::GuestRam;
 use hvf_sys::{GuestRamRegion, MemoryFlags, VcpuId, Vm};
 
 use crate::assembly::{BlockPlan, NetPlan};
-use crate::exit::ExitHandler;
+use crate::exit::{ExitHandler, PendingLines};
 use crate::gic::{self, Gic, GicModel};
 use crate::loader::{self, EntryRegisters, Image, Layout};
 use crate::psci::Psci;
@@ -174,6 +174,7 @@ pub struct Machine {
     kernel_gic: Option<Arc<KernelGic>>,
     timer: Arc<VirtualTimer>,
     handler: Arc<Mutex<ExitHandler>>,
+    pending: Arc<PendingLines>,
     psci: Arc<Mutex<Psci>>,
     ids: Arc<PublishedIds>,
     frontends: Vec<Frontend>,
@@ -258,6 +259,7 @@ impl Machine {
         stopping.attach_timer(Arc::clone(&timer));
         let ids = Arc::new(PublishedIds::new(config.vcpu_count));
         stopping.attach_ids(Arc::clone(&ids));
+        let pending = Arc::new(PendingLines::new(config.vcpu_count));
         Ok(Machine {
             vm: Arc::new(vm),
             devices: Arc::new(Mutex::new(devices)),
@@ -266,8 +268,11 @@ impl Machine {
             kernel_gic,
             timer: Arc::clone(&timer),
             handler: Arc::new(Mutex::new(
-                ExitHandler::new(config.vcpu_count).with_timer(timer),
+                ExitHandler::new(config.vcpu_count)
+                    .with_pending(Arc::clone(&pending))
+                    .with_timer(timer),
             )),
+            pending,
             psci: Arc::new(Mutex::new(Psci::new(config.vcpu_count))),
             ids,
             frontends,
@@ -323,6 +328,7 @@ impl Machine {
             kernel_gic: self.kernel_gic.clone(),
             timer: Arc::clone(&self.timer),
             handler: Arc::clone(&self.handler),
+            pending: Arc::clone(&self.pending),
             psci: Arc::clone(&self.psci),
             devices: Arc::clone(&self.devices),
             ids: Arc::clone(&self.ids),
@@ -652,6 +658,9 @@ pub(crate) struct Shared {
     pub(crate) kernel_gic: Option<Arc<KernelGic>>,
     pub(crate) timer: Arc<VirtualTimer>,
     pub(crate) handler: Arc<Mutex<ExitHandler>>,
+    /// The bits `handler` records a line in, shared so a park predicate reads
+    /// them without the handler's lock.
+    pub(crate) pending: Arc<PendingLines>,
     pub(crate) psci: Arc<Mutex<Psci>>,
     pub(crate) devices: Arc<Mutex<Devices>>,
     pub(crate) ids: Arc<PublishedIds>,
