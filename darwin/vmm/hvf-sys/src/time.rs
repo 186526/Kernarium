@@ -628,23 +628,29 @@ mod tests {
         // states that identity exactly: sixteen waits of `sample` plus the
         // remainders they leave, so `wall - 16 * sample` is the sum of those
         // remainders however busy the host is. Every bound below reads that
-        // sum from the run it judges, which is what keeps them true under
-        // contention.
+        // sum from the run it judges.
         //
-        // A call that returns in less than `16 * sample` did not make the
-        // waits, or made them for a shorter timeout than it promised; no host
-        // is that fast. A call that reports the whole wait adds the timeout to
-        // the remainder it reports, and the remainder of the same run does not
-        // contain it, so the report exceeds the average remainder. A call that
-        // reports nothing, a constant, or a difference read backwards reports
-        // far under the average remainder.
+        // Two of the bounds are theorems and hold on any host. The wall floor:
+        // a call that returns in less than `16 * sample` did not make the
+        // waits, or made them for a shorter timeout than it promised, and no
+        // host is that fast. The ceiling: the shortest of sixteen non-negative
+        // remainders never exceeds their average, so a report of the whole
+        // wait, which adds the timeout to the remainder, sits over the average,
+        // while a correct report sits under it with a factor of two to spare.
         //
-        // The shortest sample is deliberately not held close to the average
-        // from below: when the host is busy it can catch the one moment the
-        // run queue is empty, and a minimum taken in a second set of waits is
-        // another such draw. Comparing two minima is what made an earlier
-        // version of this test fail on a loaded host, because the two diverge
-        // by more than an order of magnitude.
+        // The floor on the report is not a theorem, and it asserts only what
+        // the arithmetic gives: a report of one tick means the measurement
+        // kept nothing, and a higher report means it kept something. A ratio
+        // of the average cannot be made true on every host, because one
+        // starved wait inflates the average to milliseconds while the shortest
+        // of the sixteen stays near the call's own cost, and starvation has no
+        // bound. An earlier version held the report to a hundredth of the
+        // average: it passed 60 runs at twelve busy loops on the test's core,
+        // failed 1 run in 60 at 256 loops and 2 in 40 at 384, every failure on
+        // that floor. The ceiling is what catches a measurement that reports
+        // its own timeout; the floor catches one that keeps nothing, and it
+        // does not catch a report that under-reports by a factor while staying
+        // above one tick.
         //
         // The samples are written out here rather than taken from
         // `ParkCost::SAMPLE`: a measurement that shortened its own sample
@@ -653,16 +659,11 @@ mod tests {
         const SAMPLE: Duration = Duration::from_micros(50);
         const LONG_SAMPLE: Duration = Duration::from_millis(5);
         const SAMPLES: u32 = 16;
-        // How far under the average the shortest sample may sit. The wrong
-        // answers below report one tick, which is orders of magnitude under
-        // any average this host produces, while a loaded host was measured
-        // pulling the shortest sample to under a twentieth of the average.
-        const UNDER: u32 = 100;
-        // How far over it may sit. The shortest of the sixteen remainders
-        // never exceeds their own average, so a correct report passes this
-        // bound whatever the host does. A whole wait reports the timeout on
-        // top of the remainder, measured at twenty times the average on an
-        // unloaded host and nine times on a loaded one.
+        // How far over the average a report may sit. The shortest of the
+        // sixteen remainders never exceeds their own average, so a correct
+        // report passes this bound whatever the host does. A whole wait
+        // reports the timeout on top of the remainder, measured at about
+        // twenty times the average on this host.
         const OVER: u32 = 2;
 
         let timebase = Timebase::read().expect("the host has a clock");
@@ -685,10 +686,11 @@ mod tests {
                  as well as the call"
             );
             assert!(
-                cost * UNDER >= average,
-                "the measured park cost {cost:?} at a {sample:?} sample is under \
-                 1/{UNDER} of the {average:?} the waits took on average beyond \
-                 their timeouts: the measurement dropped most of the wait"
+                cost > tick || average <= tick,
+                "the measured park cost {cost:?} at a {sample:?} sample is the one \
+                 tick a measurement falls back to when it keeps nothing, while the \
+                 waits took {average:?} on average beyond their timeouts: the \
+                 measurement dropped the wait"
             );
         };
 
