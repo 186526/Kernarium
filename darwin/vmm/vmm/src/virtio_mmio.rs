@@ -2226,6 +2226,163 @@ mod tests {
         .expect("the available ring");
     }
 
+    /// Posts one transmit chain at `address` carrying a whole frame, header
+    /// included, as the driver does before it notifies the queue.
+    fn post_net_frame(
+        memory: &GuestMemoryMmap<()>,
+        layout: &block::QueueLayout,
+        head: u16,
+        address: u64,
+        frame: &[u8],
+    ) {
+        vm_memory::Bytes::write(memory, frame, vm_memory::GuestAddress(address))
+            .expect("the frame");
+        let descriptor = block::Descriptor {
+            address,
+            length: frame.len() as u32,
+            flags: 0,
+            next: 0,
+        };
+        vm_memory::Bytes::write(
+            memory,
+            &descriptor.encode(),
+            vm_memory::GuestAddress(layout.descriptor + u64::from(head) * 16),
+        )
+        .expect("the descriptor");
+        vm_memory::Bytes::write(
+            memory,
+            &(head + 1).to_le_bytes(),
+            vm_memory::GuestAddress(layout.driver + 2),
+        )
+        .expect("the available index");
+        vm_memory::Bytes::write(
+            memory,
+            &head.to_le_bytes(),
+            vm_memory::GuestAddress(layout.driver + 4 + u64::from(head) * 2),
+        )
+        .expect("the available ring");
+    }
+
+    #[test]
+    fn a_readiness_drains_several_frames_before_it_raises_one_line() {
+        // One readiness of the provider's descriptor serves every frame whose
+        // buffer the guest posted, publishes every used entry in the same pass,
+        // and raises the line once for the whole batch. The driver reads a
+        // second line only after the first is acknowledged.
+        let provider = TestPackets::new();
+        for byte in [0xa1_u8, 0xa2, 0xa3] {
+            provider.queue(vec![byte; 64]);
+        }
+        let (mut devices, memory) = net_devices(&provider);
+        let layout = net_layout();
+        start_net_queue(&mut devices, net::RX_QUEUE, &layout);
+        store(&mut devices, NET_WINDOW + 0x070, STATUS_DRIVER_OK);
+        for (head, address) in [(0_u16, 0x10_0000_u64), (1, 0x12_0000), (2, 0x14_0000)] {
+            post_net_buffer(&memory, &layout, head, address);
+        }
+
+        let served = devices
+            .receive()
+            .expect("the readiness drains the provider");
+        assert_eq!(served, 3, "every posted buffer takes one frame");
+        assert_eq!(
+            provider.reads(),
+            3,
+            "one read serves each posted buffer, and the drain stops when none is left"
+        );
+        assert_eq!(
+            used_entries(&memory, &layout),
+            [(0, 76), (1, 76), (2, 76)],
+            "every buffer returns with the header and its frame"
+        );
+        assert_eq!(
+            devices
+                .transport(1)
+                .expect("the net transport")
+                .interrupt_status(),
+            0,
+            "the frame batch raises nothing until the entries are pumped"
+        );
+        assert_eq!(
+            devices.pump_completions(),
+            [1],
+            "the pump answers the net window once for the whole batch"
+        );
+        assert_eq!(
+            devices
+                .transport(1)
+                .expect("the net transport")
+                .interrupt_status(),
+            INTERRUPT_USED_RING,
+            "one line covers the three frames"
+        );
+        assert_eq!(
+            store(&mut devices, NET_WINDOW + 0x064, INTERRUPT_USED_RING),
+            Completion::Lowered,
+            "one acknowledge retires the batch's line"
+        );
+        assert!(
+            devices.pump_completions().is_empty(),
+            "nothing is left to raise"
+        );
+    }
+
+    #[test]
+    fn a_transmit_notify_writes_the_posted_batch_and_publishes_one_wake() {
+        // One notify of the transmit queue carries every chain the driver
+        // posted: each frame reaches the provider without its virtio-net
+        // header, one used ring holds one entry per frame, and the device wakes
+        // the pump once for the batch rather than once per frame.
+        let provider = TestPackets::new();
+        let (mut devices, memory) = net_devices(&provider);
+        let (wake, wakes) = mpsc::channel();
+        devices.install_completion_wake(wake);
+        let layout = net_layout();
+        start_net_queue(&mut devices, net::TX_QUEUE, &layout);
+        store(&mut devices, NET_WINDOW + 0x070, STATUS_DRIVER_OK);
+        for (head, address, payload) in [
+            (0_u16, 0x10_0000_u64, 0x31_u8),
+            (1, 0x11_0000, 0x32),
+            (2, 0x12_0000, 0x33),
+        ] {
+            let mut frame = vec![0_u8; net::FrameHeader::SIZE];
+            frame.extend([payload; 60]);
+            post_net_frame(&memory, &layout, head, address, &frame);
+        }
+
+        let served = devices
+            .store(NET_WINDOW + 0x050, 4, net::TX_QUEUE)
+            .expect("the notify is served");
+        assert_eq!(
+            served,
+            Served {
+                device: 1,
+                completion: Completion::Handed { queue: 1 },
+            }
+        );
+        assert_eq!(
+            provider.written(),
+            [vec![0x31_u8; 60], vec![0x32_u8; 60], vec![0x33_u8; 60]],
+            "the provider sees each frame's payload without the header"
+        );
+        assert_eq!(
+            used_entries(&memory, &layout),
+            [(0, 60), (1, 60), (2, 60)],
+            "the batch publishes one entry per frame in send order"
+        );
+        assert_eq!(wakes.try_recv(), Ok(()), "the batch wakes the pump once");
+        assert_eq!(
+            wakes.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "the batch costs one wake, not one per frame"
+        );
+        assert_eq!(
+            devices.pump_completions(),
+            [1],
+            "the pump raises the window"
+        );
+    }
+
     fn used_entries(memory: &GuestMemoryMmap<()>, layout: &block::QueueLayout) -> Vec<(u16, u32)> {
         let mut index = [0_u8; 2];
         vm_memory::Bytes::read(

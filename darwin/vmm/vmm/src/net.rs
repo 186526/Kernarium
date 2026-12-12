@@ -274,12 +274,12 @@ impl<P: Packets> NetDevice<P> {
     /// Reads frames until the provider answers none, publishes their used-ring
     /// entries once, and raises one interrupt for the whole batch.
     ///
-    /// A frame the provider refuses ends the drain without an error: the
-    /// frames read before the refusal are published first, so the guest learns
-    /// their buffers returned, and the next readiness asks the provider again.
-    /// A frame a congested provider drops is what TCP's own retransmission
-    /// recovers, so it must not end the run. A fault in the used ring is
-    /// reported instead, because it is the more urgent of the two.
+    /// A frame the provider refuses with a "not now" ends the drain without an
+    /// error: the frames read before the refusal are published first, so the
+    /// guest learns their buffers returned, and the next readiness asks the
+    /// provider again. A frame a congested provider drops is what TCP's own
+    /// retransmission recovers, so it must not end the run. Any other refusal
+    /// is reported, and so is a fault in the used ring.
     pub fn drain(
         &self,
         memory: &GuestMemoryMmap<()>,
@@ -299,6 +299,8 @@ impl<P: Packets> NetDevice<P> {
     /// Reads frames into `drained` until the provider answers none or refuses
     /// one, which is logged and stops the drain. The entries collected before
     /// the refusal stay in `drained`, so the caller completes those frames.
+    /// A refusal the next read would repeat is reported; one that may clear
+    /// leaves the frame to the next readiness.
     fn receive_frames(
         &self,
         drained: &mut Drain,
@@ -308,10 +310,7 @@ impl<P: Packets> NetDevice<P> {
         loop {
             let length = match self.provider.read(&mut buffer) {
                 Ok(length) => length,
-                Err(error) => {
-                    refused(&error);
-                    return Ok(());
-                }
+                Err(error) => return stop_on_refusal(error),
             };
             if length == 0 {
                 return Ok(());
@@ -391,11 +390,14 @@ impl<P: Packets> NetDevice<P> {
     /// chain to the guest. A provider that answers no frame leaves the posted
     /// chain untouched, so the next readiness serves it.
     ///
-    /// A provider that refuses a frame ends the drain without an error, and the
-    /// chain stays posted for the next readiness, which reads it then. A chain
-    /// the device cannot write into ends the batch with the fault reported; the
-    /// frames served before it are published first. `cursor` advances by the
-    /// entries actually published, so a refused readiness can be retried.
+    /// A provider that refuses a frame with a "not now" ends the drain without
+    /// an error, and the chain stays posted for the next readiness, which reads
+    /// it then. Any other refusal, such as the `EMSGSIZE` a frame longer than
+    /// the buffer answers, is reported after the entries the drain published,
+    /// because the next read would meet the same frame. A chain the device
+    /// cannot write into ends the batch with the fault reported; the frames
+    /// served before it are published first. `cursor` advances by the entries
+    /// actually published, so a refused readiness can be retried.
     pub fn drain_queue(
         &self,
         memory: &GuestMemoryMmap<()>,
@@ -455,10 +457,7 @@ impl<P: Packets> NetDevice<P> {
                 .read(&mut buffer[..room.min(net_sys::FRAME_SIZE)])
             {
                 Ok(length) => length,
-                Err(error) => {
-                    refused(&error);
-                    return Ok(());
-                }
+                Err(error) => return stop_on_refusal(error),
             };
             if length == 0 {
                 return Ok(());
@@ -526,6 +525,31 @@ fn guest(what: &str) -> crate::Error {
 /// without ending the run.
 fn refused(error: &crate::Error) {
     log::warn!("virtio-net: the provider refused a frame: {error}");
+}
+
+/// Decides what a provider's refusal does to the drain that met it.
+///
+/// The provider answers "not now" on a ring that stays full or a build with no
+/// network layer, and a drain that stops there is retried by the next
+/// readiness. Every other answer, such as the `-EMSGSIZE` a frame longer than
+/// the buffer gets, is the same on the next read, so it is reported.
+fn stop_on_refusal(error: crate::Error) -> Result<()> {
+    refused(&error);
+    if is_not_now(&error) {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+/// Whether `error` is a refusal the next readiness may retry: a provider that
+/// is busy, or a build with no provider behind the entry points.
+fn is_not_now(error: &crate::Error) -> bool {
+    match error {
+        crate::Error::Io(error) => error.kind() == std::io::ErrorKind::WouldBlock,
+        crate::Error::Network(error) => error.is_not_supported(),
+        _ => false,
+    }
 }
 
 /// Writes a frame's header and bytes across the chain's buffers, in order.
@@ -1120,8 +1144,7 @@ mod tests {
     }
 
     /// A provider that serves `limit` frames and then refuses the next one with
-    /// `EAGAIN`, which is what the slirp provider answers when its queue stays
-    /// full or a frame is longer than the caller's buffer.
+    /// `EAGAIN`, which is what a provider answers when its ring stays full.
     #[derive(Debug)]
     struct RefusingProvider {
         limit: usize,
@@ -1141,7 +1164,7 @@ mod tests {
         }
 
         fn busy() -> crate::Error {
-            crate::Error::Io(std::io::Error::from_raw_os_error(11))
+            crate::Error::Io(std::io::Error::from(std::io::ErrorKind::WouldBlock))
         }
     }
 
@@ -1378,6 +1401,101 @@ mod tests {
             provider.pending.lock().expect("the pending frames").len(),
             1,
             "the refused frame stays queued"
+        );
+    }
+
+    /// A provider whose reads refuse the posted frame outright, with a hard
+    /// error the next read would meet again. That is the class the slirp
+    /// provider's `-EMSGSIZE` belongs to. The frame stays queued, and the read
+    /// count shows whether the drain asked twice.
+    #[derive(Debug, Default)]
+    struct OversizeProvider {
+        pending: std::sync::Mutex<Vec<Vec<u8>>>,
+        reads: std::sync::Mutex<usize>,
+    }
+
+    impl Packets for &OversizeProvider {
+        fn open(&self) -> Result<(MacAddress, u32)> {
+            Ok((MacAddress::new([0x02, 0, 0, 0, 0, 7]), 1500))
+        }
+
+        fn irq_fd(&self) -> Result<i32> {
+            Ok(7)
+        }
+
+        fn read(&self, _buffer: &mut [u8]) -> Result<usize> {
+            *self.reads.lock().expect("the read count") += 1;
+            if self.pending.lock().expect("the pending frames").is_empty() {
+                return Ok(0);
+            }
+            // A `net_sys::Error` has no public constructor, so the fake states
+            // the same class through the `Io` variant: a refusal the next read
+            // repeats, unlike `WouldBlock`.
+            Err(crate::Error::Io(std::io::Error::from(
+                std::io::ErrorKind::InvalidInput,
+            )))
+        }
+
+        fn write(&self, _frame: &[u8]) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_frame_the_provider_cannot_deliver_ends_the_drain_with_its_error() {
+        // The slirp provider answers `-EMSGSIZE` for a frame longer than the
+        // buffer, and never `-EAGAIN` on that path, so the next read meets the
+        // same frame. The drain reports the refusal instead of returning an
+        // empty batch the caller retries, and the posted chain stays where it
+        // was because nothing was delivered.
+        let provider = OversizeProvider::default();
+        provider
+            .pending
+            .lock()
+            .expect("the pending frames")
+            .push(vec![1_u8; 64]);
+        let device = NetDevice::with_config(
+            &provider,
+            Config {
+                mac: MacAddress::new([0x02, 0, 0, 0, 0, 7]),
+                status: STATUS_LINK_UP,
+            },
+        );
+        let memory = GuestMemoryMmap::from_ranges(&[(vm_memory::GuestAddress(0), 0x1_0000)])
+            .expect("guest memory");
+        let layout = test_layout();
+        post_descriptor(
+            &memory,
+            layout,
+            0,
+            Descriptor {
+                address: 0x4000,
+                length: 2048,
+                flags: DESCRIPTOR_WRITE,
+                next: 0,
+            },
+        );
+        post_available(&memory, layout, 0);
+
+        let mut cursor = 0_u16;
+        let error = device
+            .drain_queue(&memory, layout, &mut cursor)
+            .expect_err("the refused frame is reported, not retried");
+        assert!(
+            error.to_string().contains("invalid input"),
+            "the error carries the provider's answer: {error}"
+        );
+        assert_eq!(
+            *provider.reads.lock().expect("the read count"),
+            1,
+            "the provider is asked once, because the next read answers the same frame"
+        );
+        assert_eq!(cursor, 0, "nothing was delivered");
+        assert_eq!(used_entries(&memory, layout), [], "no entry is published");
+        assert_eq!(
+            provider.pending.lock().expect("the pending frames").len(),
+            1,
+            "the frame stays queued for the guest that posts a larger buffer"
         );
     }
 
