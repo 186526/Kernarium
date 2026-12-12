@@ -174,7 +174,7 @@ pub(crate) fn receive_events(shared: &Shared, descriptors: Vec<i32>, carriers: u
 
 /// The rest the receiver takes after a readiness that delivered `served`
 /// frames: one backoff when it delivered none, none when it made progress.
-pub(crate) fn receive_backoff(served: usize) -> Option<Duration> {
+fn receive_backoff(served: usize) -> Option<Duration> {
     (served == 0).then_some(NET_IDLE_BACKOFF)
 }
 
@@ -413,12 +413,7 @@ fn line_waiting(gic: &Mutex<Gic>, index: u32) -> bool {
 /// This is the predicate `park` installs on the timer; a test drives it with a
 /// masked timer, because `park` itself needs a live `Vcpu` as the timer
 /// source.
-pub(crate) fn wake_requested(
-    stopping: &StopSignal,
-    ended: bool,
-    gic: &Mutex<Gic>,
-    index: u32,
-) -> bool {
+fn wake_requested(stopping: &StopSignal, ended: bool, gic: &Mutex<Gic>, index: u32) -> bool {
     ended || stopping.is_requested() || line_waiting(gic, index)
 }
 

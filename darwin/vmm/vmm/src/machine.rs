@@ -287,7 +287,7 @@ impl Machine {
 
     /// The number of vCPUs a run creates.
     ///
-    /// No [`Vcpu`] lives in the machine: the library binds a vCPU to the
+    /// No `Vcpu` lives in the machine: the library binds a vCPU to the
     /// thread that creates it, so the value belongs to its carrier thread for
     /// its whole life.
     pub fn vcpu_count(&self) -> u32 {
@@ -516,7 +516,7 @@ pub(crate) struct CarrierJoin {
 
 impl CarrierJoin {
     /// Records that one carrier returned and wakes the run's joiner.
-    pub(crate) fn carrier_finished(&self) {
+    fn carrier_finished(&self) {
         let mut finished = self.finished.lock().unwrap_or_else(PoisonError::into_inner);
         *finished += 1;
         self.finished_signal.notify_all();
