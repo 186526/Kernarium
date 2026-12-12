@@ -180,8 +180,7 @@ impl ParkCost {
     /// check that precedes the first `pthread_cond_timedwait_relative_np`.
     const SAMPLE: Duration = Duration::from_micros(50);
 
-    /// Measures one park-and-wake round trip on this host, sampling
-    /// [`Self::SAMPLE`].
+    /// Measures one park-and-wake round trip on this host, sampling `SAMPLE`.
     pub fn measure(timebase: Timebase) -> Result<Self, Error> {
         Self::measure_with_sample(timebase, Self::SAMPLE)
     }

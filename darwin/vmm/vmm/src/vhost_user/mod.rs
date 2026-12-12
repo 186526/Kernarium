@@ -153,7 +153,7 @@ impl Queue {
     /// until its last byte arrives rather than counted from a partial read.
     /// A pair whose server closed also answers 0, because there is nothing
     /// left to read; the closure is reported to the watcher through
-    /// [`Drained::closed`], and this answer keeps its count.
+    /// `Drained::closed`, and this answer keeps its count.
     pub fn drain_calls(&mut self) -> io::Result<usize> {
         Ok(drain_notifications(&self.call, &mut self.calls, &mut self.calls_read)?.notifications)
     }

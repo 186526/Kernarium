@@ -623,7 +623,7 @@ impl Gic {
     ///
     /// One answer covers every queue that notified since the last wake-up, so
     /// a caller issues at most one pending-interrupt call per run. The claim
-    /// and a notification share [`Gic::injection_gate`], so a line asserted
+    /// and a notification share `injection_gate`, so a line asserted
     /// between the claim's read and its mark is delivered on the next run
     /// rather than lost. The value becomes `Some` again once the guest
     /// acknowledges a line and another stays pending.

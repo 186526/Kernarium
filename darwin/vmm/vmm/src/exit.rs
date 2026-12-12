@@ -23,7 +23,7 @@
 //! [`ExitContext`], and the thread that watches the call descriptors, through
 //! [`WakeTarget`]. Both record the vCPU's pending bit, which is why it is
 //! atomic: the watch sets it while a carrier clears it on its way into
-//! `hv_vcpu_run`. The bits live in [`PendingLines`], which a park predicate
+//! `hv_vcpu_run`. The bits live in `PendingLines`, which a park predicate
 //! reads without the handler's lock.
 
 use std::sync::Arc;

@@ -16,7 +16,7 @@
 //! watcher watches each call descriptor of the vhost-user front end. No device
 //! queue gets a thread of its own; one watcher serves every call queue. A
 //! readiness there sets the target vCPU's pending bit and wakes it by its
-//! state, which is what [`CallWatch`] does.
+//! state, which is what `CallWatch` does.
 
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;

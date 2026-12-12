@@ -1,9 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Check the HVF Rust workspace in darwin/vmm: formatting, the lint set the
-# whole workspace must stay clean under, and the unit tests that need no
-# hypervisor. A host without cargo, the pinned toolchain, rustfmt or clippy
-# skips the test, and so does a tree whose workspace does not exist yet.
+# whole workspace must stay clean under, the documentation it publishes, and
+# the unit tests that need no hypervisor. A host without cargo, the pinned
+# toolchain, rustfmt or clippy skips the test, and so does a tree whose
+# workspace does not exist yet.
 set -eu
 
 REPOSITORY=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
@@ -67,6 +68,15 @@ run_cargo fmt --check || fail "cargo fmt --check reported unformatted sources"
 printf '%s\n' "$TEST_NAME: cargo clippy --workspace --locked -- -D warnings"
 run_cargo clippy --workspace --locked -- -D warnings ||
 	fail "cargo clippy reported a warning"
+
+# rustdoc ships with rustc, so this needs no component the host may lack. A doc
+# warning fails the check: a link to a private item or an unresolved name is a
+# defect of the published documentation, and nothing else in the suite reads it.
+printf '%s\n' "$TEST_NAME: cargo doc --workspace --locked --no-deps"
+RUSTDOCFLAGS="-D warnings"
+export RUSTDOCFLAGS
+run_cargo doc --workspace --locked --no-deps ||
+	fail "cargo doc reported a warning"
 
 printf '%s\n' "$TEST_NAME: cargo test --locked"
 run_cargo test --locked || fail "cargo test failed"
