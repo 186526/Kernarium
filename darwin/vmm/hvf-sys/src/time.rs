@@ -180,23 +180,29 @@ impl ParkCost {
     /// check that precedes the first `pthread_cond_timedwait_relative_np`.
     const SAMPLE: Duration = Duration::from_micros(50);
 
-    /// Measures one park-and-wake round trip on this host.
+    /// Measures one park-and-wake round trip on this host, sampling
+    /// [`Self::SAMPLE`].
+    pub fn measure(timebase: Timebase) -> Result<Self, Error> {
+        Self::measure_with_sample(timebase, Self::SAMPLE)
+    }
+
+    /// Measures the round trip around a wait that asks for `sample`.
     ///
-    /// A sample times a wait that asks for [`Self::SAMPLE`] and subtracts it:
+    /// A sample times the wait and subtracts the ticks `sample` accounts for:
     /// the remainder is the call's own cost, the mutex and the scheduler's
     /// wake-up around the timeout. The shortest of several samples is the
     /// round trip with the least scheduler disturbance, and a host whose
     /// counter is too coarse to divide the difference gets one tick.
-    pub fn measure(timebase: Timebase) -> Result<Self, Error> {
+    fn measure_with_sample(timebase: Timebase, sample: Duration) -> Result<Self, Error> {
         const SAMPLES: u32 = 16;
         let condition = Condition::new()?;
-        let sample = timebase.to_ticks(Self::SAMPLE);
+        let sample_ticks = timebase.to_ticks(sample);
         let mut best = u64::MAX;
         for _ in 0..SAMPLES {
             let start = Instant::now();
-            let _ = condition.wait(Some(Self::SAMPLE), &|| false)?;
+            let _ = condition.wait(Some(sample), &|| false)?;
             let elapsed = Instant::now().ticks_since(start);
-            best = best.min(elapsed.saturating_sub(sample));
+            best = best.min(elapsed.saturating_sub(sample_ticks));
         }
         Ok(ParkCost(Ticks(best.max(1))))
     }
@@ -616,32 +622,86 @@ mod tests {
 
     #[test]
     fn the_measured_park_cost_is_the_wait_less_the_timeout_it_asked_for() {
-        // What makes the measurement correct is the arithmetic: each sample
-        // asks for 50 us, enters the wait, and subtracts the ticks that
-        // timeout accounts for, so the remainder is the call's own cost. The
-        // sample this replaces asked for a 1 ns timeout and timed the call
-        // from before the deadline check, so it returned on that check and
-        // measured the check itself: about 3 us here, against a real 50 us
-        // park of about 60 us.
+        // The property is arithmetic, not a claim about how fast this host
+        // wakes a condition variable: each sample subtracts the timeout it
+        // asked for, so what remains is the call's own cost. The wall time
+        // states that identity exactly: sixteen waits of `sample` plus the
+        // remainders they leave, so `wall - 16 * sample` is the sum of those
+        // remainders however busy the host is. Every bound below reads that
+        // sum from the run it judges.
         //
-        // The floor below is a heuristic that separates those two orders of
-        // magnitude, not a bound the measurement promises: it is above the
-        // early return and below a genuine park on the Linux hosts this runs
-        // on, and a host whose wake-up is cheaper than it would have to
-        // measure the early return in the same run instead.
-        const FLOOR: Duration = Duration::from_micros(20);
+        // The wall floor and the ceiling are theorems and hold on any host.
+        // A call that returns in less than `16 * sample` did not make the
+        // waits, or made them for a shorter timeout than it promised, and no
+        // host is that fast. The shortest of sixteen non-negative remainders
+        // never exceeds their average, so a report of the whole wait, which
+        // adds the timeout to the remainder, sits over the average, while a
+        // correct report sits under it with a factor of two to spare.
+        //
+        // The floor on the report is not a theorem, and it asserts only what
+        // the arithmetic gives: a report of one tick means the measurement
+        // kept nothing, and a higher report means it kept something. A ratio
+        // of the average cannot be made true on every host, because one
+        // starved wait inflates the average to milliseconds while the shortest
+        // of the sixteen stays near the call's own cost, and starvation has no
+        // bound. An earlier version held the report to a hundredth of the
+        // average: it passed 60 runs at twelve busy loops on the test's core,
+        // failed 1 run in 60 at 256 loops and 2 in 40 at 384, every failure on
+        // that floor. The ceiling is what catches a measurement that reports
+        // its own timeout; the floor catches one that keeps nothing, and it
+        // does not catch a report that under-reports by a factor while staying
+        // above one tick.
+        //
+        // The samples are written out here rather than taken from
+        // `ParkCost::SAMPLE`: a measurement that shortened its own sample
+        // would shorten the wall it promised with it, and the two would agree
+        // on the wrong value.
+        const SAMPLE: Duration = Duration::from_micros(50);
+        const LONG_SAMPLE: Duration = Duration::from_millis(5);
+        const SAMPLES: u32 = 16;
+        // How far over the average a report may sit. The shortest of the
+        // sixteen remainders never exceeds their own average, so a correct
+        // report passes this bound whatever the host does. A whole wait
+        // reports the timeout on top of the remainder, measured at about
+        // twenty times the average on this host.
+        const OVER: u32 = 2;
+
         let timebase = Timebase::read().expect("the host has a clock");
-        let cost = timebase.to_duration(
-            ParkCost::measure(timebase)
-                .expect("the host waits")
-                .ticks()
-                .get(),
-        );
-        assert!(
-            cost > FLOOR,
-            "the measured park cost is {cost:?}, which an early return from \
-             the deadline check reports and a real 50 us park cannot"
-        );
+        let reported = |cost: ParkCost| timebase.to_duration(cost.ticks().get());
+        let tick = timebase.to_duration(1);
+
+        let check = |sample: Duration, cost: Duration, wall: Duration| {
+            let promised = sample * SAMPLES;
+            assert!(
+                wall >= promised,
+                "measuring the park cost at a {sample:?} sample took {wall:?}, less \
+                 than the {promised:?} the {SAMPLES} samples it promises account for"
+            );
+            let average = wall.saturating_sub(promised) / SAMPLES;
+            assert!(
+                cost <= (average * OVER).max(tick),
+                "the measured park cost {cost:?} at a {sample:?} sample is over \
+                 {OVER} times the {average:?} the waits took on average beyond \
+                 their timeouts: the measurement reports the timeout it asked for \
+                 as well as the call"
+            );
+            assert!(
+                cost > tick || average <= tick,
+                "the measured park cost {cost:?} at a {sample:?} sample is the one \
+                 tick a measurement falls back to when it keeps nothing, while the \
+                 waits took {average:?} on average beyond their timeouts: the \
+                 measurement dropped the wait"
+            );
+        };
+
+        let started = std::time::Instant::now();
+        let measured = reported(ParkCost::measure(timebase).expect("the host waits"));
+        check(SAMPLE, measured, started.elapsed());
+
+        let started = std::time::Instant::now();
+        let long =
+            reported(ParkCost::measure_with_sample(timebase, LONG_SAMPLE).expect("the host waits"));
+        check(LONG_SAMPLE, long, started.elapsed());
     }
 
     #[test]
