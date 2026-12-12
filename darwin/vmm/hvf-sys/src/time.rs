@@ -295,13 +295,19 @@ struct AppleCondition {
     condition: std::cell::UnsafeCell<libc::pthread_cond_t>,
 }
 
-// SAFETY: the pthread pair is only used through the calls below, which the
-// platform documents as safe to make from any thread that follows the
-// lock/wait discipline this type enforces.
 #[cfg(target_vendor = "apple")]
+// SAFETY: a pthread mutex and condition are not tied to the thread that
+// creates them, and this type reaches the pair only through the calls below,
+// which the platform documents as safe from any thread that follows the
+// lock/wait discipline the type enforces. The type's own API takes that mutex
+// for every access it exposes, so a value moved to another thread carries no
+// state that is read without synchronisation.
 unsafe impl Send for AppleCondition {}
-// SAFETY: as above; the mutex serialises every access to the pair.
 #[cfg(target_vendor = "apple")]
+// SAFETY: `Send` for the reason above, and the mutex serialises every access:
+// `wait` holds it across the predicate and the condition wait, `signal` and
+// `broadcast` take it before signalling, and `unlock` is called only by the
+// thread that locked it.
 unsafe impl Sync for AppleCondition {}
 
 #[cfg(target_vendor = "apple")]
