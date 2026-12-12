@@ -32,8 +32,8 @@ use crate::gic::{self, Gic, GicModel};
 use crate::loader::{self, EntryRegisters, Image, Layout};
 use crate::psci::Psci;
 use crate::run::{
-    CallWatch, RunWake, call_descriptors, carrier, completion_pump, kernel_gic, map_regions,
-    receive_events,
+    CallWatch, RunWake, call_descriptors, carrier, completion_pump, end_with, kernel_gic,
+    map_regions, receive_events,
 };
 use crate::vhost_user::Connection;
 use crate::vhost_user::frontend::Frontend;
@@ -372,8 +372,7 @@ impl Machine {
                     // request: without one it would wait out its timeout and
                     // keep the VM and the controller alive. The error names the
                     // network device, so it is propagated as it is.
-                    shared.stopping.request();
-                    let _ = pump.join();
+                    stop_started(&shared, pump, None, None);
                     return Err(error);
                 }
             };
@@ -390,9 +389,8 @@ impl Machine {
                     Err(error) => {
                         // The pump already runs and would wait out its timeout
                         // between checks forever; a stop request ends it at its
-                        // next check, and the join below waits for that.
-                        shared.stopping.request();
-                        let _ = pump.join();
+                        // next check, and the join waits for that.
+                        stop_started(&shared, pump, None, None);
                         return Err(Error::Io(error));
                     }
                 }
@@ -400,16 +398,23 @@ impl Machine {
         };
         // The front end's call descriptors are watched on one thread beside the
         // network receiver: one thread serves every queue, so no queue gets a
-        // thread of its own. A host whose event queue is unavailable, or a
-        // machine with no device socket, has nothing to watch and starts no
-        // thread (`CallWatch::new` answers `None` for both).
+        // thread of its own. A machine with no device socket has nothing to
+        // watch and starts no thread, and a host whose event queue is
+        // unavailable starts none either. A descriptor the host refuses to
+        // watch fails the run: the calls it carries would never be served.
         //
         // The descriptors come from the front ends this machine attached in
         // `create`, so a running machine watches what the device servers
         // notify, not a copy a caller made.
-        let calls = call_descriptors(&self.frontends, self.config.vcpu_count)?;
+        let calls = match call_descriptors(&self.frontends, self.config.vcpu_count) {
+            Ok(calls) => calls,
+            Err(error) => {
+                stop_started(&shared, pump, receiver, None);
+                return Err(error);
+            }
+        };
         let watcher = match CallWatch::new(calls) {
-            Some(mut watch) => {
+            Ok(Some(mut watch)) => {
                 let count = self.config.vcpu_count as usize;
                 let mut wake = RunWake {
                     timer: Arc::clone(&self.timer),
@@ -424,23 +429,28 @@ impl Machine {
                     }
                 };
                 let handler = Arc::clone(&self.handler);
+                // A watcher that stops on an error serves no further call, so
+                // the run fails rather than booting on with a dead watcher.
+                let watched = Arc::clone(&shared);
                 match std::thread::Builder::new()
                     .name("vhost-call-watch".to_owned())
                     .spawn(move || {
-                        let _ = watch.watch(&ending, &handler, &mut wake);
+                        if watch.watch(&ending, &handler, &mut wake).is_err() {
+                            end_with(&watched, RunEnd::Failed);
+                        }
                     }) {
                     Ok(watcher) => Some(watcher),
                     Err(error) => {
-                        shared.stopping.request();
-                        if let Some(receiver) = receiver {
-                            let _ = receiver.join();
-                        }
-                        let _ = pump.join();
+                        stop_started(&shared, pump, receiver, None);
                         return Err(Error::Io(error));
                     }
                 }
             }
-            None => None,
+            Ok(None) => None,
+            Err(error) => {
+                stop_started(&shared, pump, receiver, None);
+                return Err(Error::Hypervisor(error));
+            }
         };
         let mut carriers = Vec::with_capacity(self.config.vcpu_count as usize);
         for index in 0..self.config.vcpu_count {
@@ -451,18 +461,13 @@ impl Machine {
                 Err(error) => {
                     // The carriers already started would run until the guest
                     // ends on its own, and joining them here would wait that
-                    // long. A stop request ends them at their next exit.
+                    // long. A stop request ends them at their next exit; the
+                    // pump, receiver and watcher leave on the same request.
                     shared.stopping.request();
                     for carrier in carriers {
                         let _ = carrier.join();
                     }
-                    if let Some(receiver) = receiver {
-                        let _ = receiver.join();
-                    }
-                    if let Some(watcher) = watcher {
-                        let _ = watcher.join();
-                    }
-                    let _ = pump.join();
+                    stop_started(&shared, pump, receiver, watcher);
                     return Err(Error::Hypervisor(error));
                 }
             }
@@ -518,6 +523,30 @@ impl Machine {
     pub fn stop_signal(&self) -> StopSignal {
         self.stopping.clone()
     }
+}
+
+/// Stops a run that failed before its carriers started, and joins the threads
+/// it started.
+///
+/// The pump, the network receiver and the call watcher all leave on a stop
+/// request, and each of their waits is bounded, so the joins return once the
+/// request is seen. Joining them is what keeps a leaked thread from touching
+/// guest memory after the failed run returns and the caller drops the
+/// machine, which unmaps that memory.
+fn stop_started(
+    shared: &Shared,
+    pump: std::thread::JoinHandle<()>,
+    receiver: Option<std::thread::JoinHandle<()>>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+) {
+    shared.stopping.request();
+    if let Some(receiver) = receiver {
+        let _ = receiver.join();
+    }
+    if let Some(watcher) = watcher {
+        let _ = watcher.join();
+    }
+    let _ = pump.join();
 }
 
 /// The identifiers the carriers publish, so a stop request reaches a vCPU

@@ -82,7 +82,7 @@ pub(crate) fn kernel_gic() -> Result<(Option<Arc<KernelGic>>, GicHost)> {
 
 /// Records `end` as the run's end, ends every carrier that has not returned,
 /// and keeps the first reason reported.
-fn end_with(shared: &Shared, end: RunEnd) {
+pub(crate) fn end_with(shared: &Shared, end: RunEnd) {
     let mut slot = shared.end.lock().unwrap_or_else(PoisonError::into_inner);
     slot.get_or_insert(end);
     drop(slot);
@@ -265,25 +265,46 @@ pub(crate) struct CallWatch<Q: ReadyQueue> {
 }
 
 impl CallWatch<EventQueue> {
-    /// The watch for the call descriptors, or `None` on a host whose event
-    /// queue is unavailable or when there is no call descriptor to watch.
+    /// The watch for the call descriptors, or `None` when there is nothing to
+    /// watch on this host.
     ///
-    /// A watch with no descriptor is refused rather than started: a wait with
-    /// no room for a ready event returns at once without entering `kevent`, so
-    /// such a thread would spin a core. The machine guards the network
-    /// receiver the same way.
-    pub(crate) fn new(calls: Vec<(u32, UnixStream)>) -> Option<Self> {
-        let queue = EventQueue::new().ok()?;
+    /// `Ok(None)` covers the two cases that start no thread: the machine has
+    /// no call descriptor, or the host's event queue is unavailable, as it is
+    /// on a host without `kqueue`. A watch with no descriptor is refused
+    /// rather than started: a wait with no room for a ready event returns at
+    /// once without entering `kevent`, so such a thread would spin a core.
+    ///
+    /// `Err` is a descriptor the host refused to watch. That is a failure
+    /// rather than an empty machine: the calls it carries would never be
+    /// served, so the caller fails the run instead of answering `Ok` with a
+    /// dead watcher.
+    pub(crate) fn new(
+        calls: Vec<(u32, UnixStream)>,
+    ) -> std::result::Result<Option<Self>, hvf_sys::HvError> {
+        if calls.is_empty() {
+            return Ok(None);
+        }
+        let queue = match EventQueue::new() {
+            Ok(queue) => queue,
+            Err(error) if error.is_unsupported() => return Ok(None),
+            Err(error) => return Err(error),
+        };
         Self::with_queue(queue, calls)
     }
 }
 
 impl<Q: ReadyQueue> CallWatch<Q> {
     /// The watch for the call descriptors on `queue`, or `None` when there is
-    /// no call descriptor to watch or one of them cannot be watched.
-    pub(crate) fn with_queue(queue: Q, calls: Vec<(u32, UnixStream)>) -> Option<Self> {
+    /// no call descriptor to watch.
+    ///
+    /// `Err` is a descriptor `queue` refused, which the caller reports
+    /// instead of running a watcher that would never see that descriptor.
+    pub(crate) fn with_queue(
+        queue: Q,
+        calls: Vec<(u32, UnixStream)>,
+    ) -> std::result::Result<Option<Self>, hvf_sys::HvError> {
         if calls.is_empty() {
-            return None;
+            return Ok(None);
         }
         let readers = CallReaders::new(calls);
         for fd in readers.descriptors() {
@@ -291,11 +312,9 @@ impl<Q: ReadyQueue> CallWatch<Q> {
                 fd,
                 filter: Filter::Read,
             };
-            if queue.add(watch).is_err() {
-                return None;
-            }
+            queue.add(watch)?;
         }
-        Some(CallWatch { queue, readers })
+        Ok(Some(CallWatch { queue, readers }))
     }
 
     /// Serves the descriptors the queue reported ready, as
@@ -1269,7 +1288,8 @@ mod tests {
         let queue = ScriptedQueue::scripted(vec![vec![ready]]);
         let waits = queue.waits();
         let mut watch = CallWatch::with_queue(queue, vec![(0, reader)])
-            .expect("a watch over the call descriptor");
+            .expect("the queue takes the descriptor")
+            .expect("the call descriptor to watch");
         let handler = Mutex::new(ExitHandler::new(2));
         let mut target = RecordingWake::default();
 
@@ -1296,7 +1316,8 @@ mod tests {
         let queue = ScriptedQueue::scripted(vec![vec![ready], vec![ready]]);
         let waits = queue.waits();
         let mut watch = CallWatch::with_queue(queue, vec![(0, reader)])
-            .expect("a watch over the call descriptor");
+            .expect("the queue takes the descriptor")
+            .expect("the call descriptor to watch");
         let handler = Mutex::new(ExitHandler::new(2));
         let mut target = RecordingWake::default();
 
@@ -1327,7 +1348,8 @@ mod tests {
         let waits = queue.waits();
         let added = queue.added();
         let mut watch = CallWatch::with_queue(queue, vec![(1, reader)])
-            .expect("a watch over the call descriptor");
+            .expect("the queue takes the descriptor")
+            .expect("the call descriptor to watch");
         let handler = Mutex::new(ExitHandler::new(2));
         let mut target = RecordingWake::default();
 
@@ -1426,7 +1448,8 @@ mod tests {
         let queue = ScriptedQueue::scripted(vec![vec![ready]]);
         let waits = queue.waits();
         let mut watch = CallWatch::with_queue(queue, vec![(0, reader)])
-            .expect("a watch over the call descriptor");
+            .expect("the queue takes the descriptor")
+            .expect("the call descriptor to watch");
         let handler = Mutex::new(ExitHandler::new(1).with_pending(Arc::clone(&pending)));
 
         let woken = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1491,7 +1514,8 @@ mod tests {
         let queue = ScriptedQueue::scripted(vec![vec![ready]]);
         let waits = queue.waits();
         let mut watch = CallWatch::with_queue(queue, vec![(0, reader)])
-            .expect("a watch over the call descriptor");
+            .expect("the queue takes the descriptor")
+            .expect("the call descriptor to watch");
         let handler = Mutex::new(ExitHandler::new(1));
         let mut target = RecordingWake::default();
 
@@ -1529,12 +1553,41 @@ mod tests {
         // the network receiver without a descriptor.
         let queue = ScriptedQueue::default();
         let added = queue.added();
-        assert!(CallWatch::with_queue(queue, Vec::new()).is_none());
+        assert!(matches!(CallWatch::with_queue(queue, Vec::new()), Ok(None)));
         assert_eq!(
             added.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "a refused watch registers no descriptor"
         );
-        assert!(CallWatch::new(Vec::new()).is_none());
+        assert!(matches!(CallWatch::new(Vec::new()), Ok(None)));
+    }
+
+    #[test]
+    fn a_descriptor_the_queue_refuses_is_a_failure_rather_than_an_empty_watch() {
+        // `None` means there is nothing to watch, and the machine starts no
+        // thread for it. A descriptor the host refuses to watch is different:
+        // the calls it carries would never be served, so it must fail the run
+        // instead of booting a machine whose watcher sees nothing.
+        struct RefusingQueue;
+
+        impl ReadyQueue for RefusingQueue {
+            fn add(&self, _watch: Watch) -> std::result::Result<(), HvError> {
+                Err(HvError::Failed {
+                    call: "kevent",
+                    code: 1,
+                })
+            }
+
+            fn wait(
+                &self,
+                _ready: &mut [Ready],
+                _timeout: Option<Duration>,
+            ) -> std::result::Result<usize, HvError> {
+                Ok(0)
+            }
+        }
+
+        let (_, reader, _server) = call_pair(0);
+        assert!(CallWatch::with_queue(RefusingQueue, vec![(0, reader)]).is_err());
     }
 }
