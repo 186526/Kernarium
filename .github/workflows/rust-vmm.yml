@@ -7,8 +7,8 @@
 #
 # The CMake product is not covered here. Its Apple toolchain requires the
 # macOS 27.0 SDK (cmake/toolchains/Apple.cmake:14) and a private dependency
-# prefix built from 33 pinned sources (dependencies/manifest.tsv), neither of
-# which a hosted runner carries. Those stay on the Apple build host, per
+# prefix built from the sources pinned in dependencies/manifest.tsv, neither
+# of which a hosted runner carries. Those stay on the Apple build host, per
 # AGENTS.md "Validation".
 name: rust-vmm
 
