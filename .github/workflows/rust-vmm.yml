@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The Rust VMM workspace is host-independent: it builds and tests on Linux and
+# on Apple hosts alike, and its Apple-target checks need only the Rust target
+# std, not an Apple SDK. That makes it the one part of this repository a
+# hosted runner can verify.
+#
+# The CMake product is not covered here. Its Apple toolchain requires the
+# macOS 27.0 SDK (cmake/toolchains/Apple.cmake:14) and a private dependency
+# prefix built from 33 pinned sources (dependencies/manifest.tsv), neither of
+# which a hosted runner carries. Those stay on the Apple build host, per
+# AGENTS.md "Validation".
+name: rust-vmm
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "darwin/vmm/**"
+      - ".github/workflows/rust-vmm.yml"
+  pull_request:
+    paths:
+      - "darwin/vmm/**"
+      - ".github/workflows/rust-vmm.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-vmm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: build, lint and test on Linux
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: darwin/vmm
+    steps:
+      - uses: actions/checkout@v4
+
+      # The workspace is edition 2024; 1.85.0 is the version every recorded
+      # run in docs used, so the workflow pins it rather than tracking stable.
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.85.0
+          rustc --version
+          cargo --version
+
+      - name: Cache the cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            darwin/vmm/target
+          key: cargo-linux-${{ hashFiles('darwin/vmm/Cargo.lock') }}
+          restore-keys: cargo-linux-
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+  apple-targets:
+    name: type-check the three Apple targets
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: darwin/vmm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          rustup default 1.85.0
+
+      # A cross check needs the target std only. It does not link, so no Apple
+      # SDK is involved; linking is what would need the host.
+      - name: Add the Apple targets
+        run: |
+          rustup target add --toolchain 1.85.0 \
+            aarch64-apple-darwin \
+            aarch64-apple-ios \
+            aarch64-apple-ios-sim
+
+      - name: Cache the cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            darwin/vmm/target
+          key: cargo-apple-targets-${{ hashFiles('darwin/vmm/Cargo.lock') }}
+          restore-keys: cargo-apple-targets-
+
+      - name: Check each Apple target
+        run: |
+          for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do
+            echo "::group::${target}"
+            cargo check -p hvf-sys -p vmm -p vmm-ffi --target "${target}" --locked
+            echo "::endgroup::"
+          done
+
+  unsafe-comments:
+    name: unsafe comments on the Apple targets
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: darwin/vmm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal --component clippy
+          rustup default 1.85.0
+          rustup target add --toolchain 1.85.0 aarch64-apple-darwin
+
+      - name: Cache the cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            darwin/vmm/target
+          key: cargo-unsafe-${{ hashFiles('darwin/vmm/Cargo.lock') }}
+          restore-keys: cargo-unsafe-
+
+      # The Apple slices are the only ones whose unsafe blocks this lint can
+      # see; the Linux build compiles a different subset through the same cfg.
+      - name: Every unsafe block and impl carries a SAFETY comment
+        run: |
+          cargo clippy -p hvf-sys -p vmm --locked \
+            --target aarch64-apple-darwin \
+            -- -D clippy::undocumented_unsafe_blocks
