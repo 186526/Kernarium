@@ -620,40 +620,86 @@ mod tests {
         );
     }
 
+    /// The cost of one park round trip timed with the standard library's
+    /// clock, which this module's [`Instant`] and its tick arithmetic cannot
+    /// skew. It runs the same waits as [`ParkCost::measure_with_sample`],
+    /// subtracts the same timeout and takes the same minimum, so a correct
+    /// measurement reports this value.
+    fn round_trip_on_the_standard_clock(sample: Duration) -> Duration {
+        const SAMPLES: u32 = 16;
+        let condition = Condition::new().expect("the host creates a condition");
+        let mut best = Duration::MAX;
+        for _ in 0..SAMPLES {
+            let start = std::time::Instant::now();
+            let _ = condition
+                .wait(Some(sample), &|| false)
+                .expect("the host waits");
+            best = best.min(start.elapsed().saturating_sub(sample));
+        }
+        best
+    }
+
     #[test]
     fn the_measured_park_cost_is_the_wait_less_the_timeout_it_asked_for() {
-        // What makes the measurement correct is the arithmetic: each sample
-        // subtracts the timeout it asks for, so what remains is the call's own
-        // cost, the mutex and the wake-up after the timeout, and it does not
-        // grow with that timeout. A sample that returned the whole wait
-        // instead would grow by the whole difference, which is what this test
-        // looks for.
+        // The property is arithmetic, not a claim about how fast this host
+        // wakes a condition variable: each sample subtracts the timeout it
+        // asked for, so what remains is the call's own cost. A measurement is
+        // wrong in one of two directions, and the two bounds below split them.
         //
-        // Both measurements run here, on this host, in this process, against
-        // two timeouts 100 times apart, so how fast this host wakes a
-        // condition variable changes both by the same amount and cancels. The
-        // remainder has to grow by half the added timeout to fail, and no
-        // claim about the wake-up's speed enters the comparison: a host that
-        // wakes in a microsecond and one that wakes in a millisecond both
-        // report a remainder that the timeout does not move.
+        // A measurement that returns the whole wait reports the sample as well
+        // as the call, so it is always the larger of the two and the magnitude
+        // bound sees it. A measurement that under-reports, because it never
+        // entered the condition variable or because it read the counter
+        // backwards, reports almost nothing. The magnitude bound sees that too,
+        // but only against a reference timed in the same run, which is itself
+        // sensitive to a busy host. The wall bound is exact: `measure` promises
+        // sixteen waits of `SAMPLE`, so the call cannot physically take less
+        // than sixteen samples however fast the host wakes, and a measurement
+        // that shortened its sample cannot meet it on any host.
+        //
+        // The samples are written out here rather than taken from
+        // `ParkCost::SAMPLE`: a measurement that shortened its own sample
+        // would shorten the reference with it, and the two would agree on the
+        // wrong value.
+        const SAMPLE: Duration = Duration::from_micros(50);
+        const LONG_SAMPLE: Duration = Duration::from_millis(5);
+        const SAMPLES: u32 = 16;
+        // The remainder is a difference of two nearly equal durations, so its
+        // relative noise grows as the host slows. Both wrong measurements miss
+        // by the ratio of a sample to the call's cost, which is over a
+        // thousand, so the bound sits far below what they report and far above
+        // the noise.
+        const TOLERANCE: u32 = 16;
+
         let timebase = Timebase::read().expect("the host has a clock");
-        let short = ParkCost::measure(timebase)
-            .expect("the host waits")
-            .ticks()
-            .get();
-        let long_sample = ParkCost::SAMPLE.saturating_mul(100);
-        let long = ParkCost::measure_with_sample(timebase, long_sample)
-            .expect("the host waits")
-            .ticks()
-            .get();
-        let growth = timebase.to_duration(long.saturating_sub(short));
-        let added = long_sample - ParkCost::SAMPLE;
+        let reported = |cost: ParkCost| timebase.to_duration(cost.ticks().get());
+        let started = std::time::Instant::now();
+        let measured = reported(ParkCost::measure(timebase).expect("the host waits"));
+        let wall = started.elapsed();
+        let promised = SAMPLE * SAMPLES;
         assert!(
-            growth < added / 2,
-            "the measured park cost grew by {growth:?} when the timeout grew by \
-             {added:?}: the measurement reports the whole wait, not what it \
-             costs beyond the timeout it asked for"
+            wall >= promised,
+            "measuring the park cost took {wall:?}, less than the {promised:?} the \
+             {SAMPLES} samples of {SAMPLE:?} it promises account for"
         );
+
+        let long =
+            reported(ParkCost::measure_with_sample(timebase, LONG_SAMPLE).expect("the host waits"));
+        for (sample, cost) in [(SAMPLE, measured), (LONG_SAMPLE, long)] {
+            let reference = round_trip_on_the_standard_clock(sample);
+            assert!(
+                cost * TOLERANCE >= reference,
+                "the measured park cost {cost:?} at a {sample:?} sample is under \
+                 1/{TOLERANCE} of the {reference:?} these waits cost: the \
+                 measurement dropped most of the wait"
+            );
+            assert!(
+                cost <= reference * TOLERANCE,
+                "the measured park cost {cost:?} at a {sample:?} sample is over \
+                 {TOLERANCE} times the {reference:?} these waits cost: the \
+                 measurement reports the timeout it asked for as well as the call"
+            );
+        }
     }
 
     #[test]
