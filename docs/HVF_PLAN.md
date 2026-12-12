@@ -204,9 +204,8 @@ Neither device is on the vhost-user seam. A standard arm64 kernel binds
 virtio-blk and virtio-net, so both are front ends inside the VMM. Both files
 implement and test their queue service — `block.rs` serves a readiness through
 `serve_job` (`:543`) from the worker `start_queue` (`:985`) starts, and
-`net.rs` serves one in `drain_queue` (`:399`) and `transmit_queue` (`:485`)
-over the batch calls `drain` (`:283`) and `transmit_batch` (`:343`) — and both
-are wired to the machine.
+`net.rs` serves one in `drain_queue` (`:399`) and `transmit_queue` (`:485`),
+the latter over `transmit_batch` (`:343`) — and both are wired to the machine.
 `Machine::create` builds a `BlockDevice` from `MachineConfig.block_images`
 (`assembly.rs:44-64`) and a `NetDevice` from `MachineConfig.net`
 (`assembly.rs:108-122`), `Machine::wire_devices` (`assembly.rs:187-216`)
