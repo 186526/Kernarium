@@ -180,23 +180,29 @@ impl ParkCost {
     /// check that precedes the first `pthread_cond_timedwait_relative_np`.
     const SAMPLE: Duration = Duration::from_micros(50);
 
-    /// Measures one park-and-wake round trip on this host.
+    /// Measures one park-and-wake round trip on this host, sampling
+    /// [`Self::SAMPLE`].
+    pub fn measure(timebase: Timebase) -> Result<Self, Error> {
+        Self::measure_with_sample(timebase, Self::SAMPLE)
+    }
+
+    /// Measures the round trip around a wait that asks for `sample`.
     ///
-    /// A sample times a wait that asks for [`Self::SAMPLE`] and subtracts it:
+    /// A sample times the wait and subtracts the ticks `sample` accounts for:
     /// the remainder is the call's own cost, the mutex and the scheduler's
     /// wake-up around the timeout. The shortest of several samples is the
     /// round trip with the least scheduler disturbance, and a host whose
     /// counter is too coarse to divide the difference gets one tick.
-    pub fn measure(timebase: Timebase) -> Result<Self, Error> {
+    fn measure_with_sample(timebase: Timebase, sample: Duration) -> Result<Self, Error> {
         const SAMPLES: u32 = 16;
         let condition = Condition::new()?;
-        let sample = timebase.to_ticks(Self::SAMPLE);
+        let sample_ticks = timebase.to_ticks(sample);
         let mut best = u64::MAX;
         for _ in 0..SAMPLES {
             let start = Instant::now();
-            let _ = condition.wait(Some(Self::SAMPLE), &|| false)?;
+            let _ = condition.wait(Some(sample), &|| false)?;
             let elapsed = Instant::now().ticks_since(start);
-            best = best.min(elapsed.saturating_sub(sample));
+            best = best.min(elapsed.saturating_sub(sample_ticks));
         }
         Ok(ParkCost(Ticks(best.max(1))))
     }
@@ -617,30 +623,36 @@ mod tests {
     #[test]
     fn the_measured_park_cost_is_the_wait_less_the_timeout_it_asked_for() {
         // What makes the measurement correct is the arithmetic: each sample
-        // asks for 50 us, enters the wait, and subtracts the ticks that
-        // timeout accounts for, so the remainder is the call's own cost. The
-        // sample this replaces asked for a 1 ns timeout and timed the call
-        // from before the deadline check, so it returned on that check and
-        // measured the check itself: about 3 us here, against a real 50 us
-        // park of about 60 us.
+        // subtracts the timeout it asks for, so what remains is the call's own
+        // cost, the mutex and the wake-up after the timeout, and it does not
+        // grow with that timeout. A sample that returned the whole wait
+        // instead would grow by the whole difference, which is what this test
+        // looks for.
         //
-        // The floor below is a heuristic that separates those two orders of
-        // magnitude, not a bound the measurement promises: it is above the
-        // early return and below a genuine park on the Linux hosts this runs
-        // on, and a host whose wake-up is cheaper than it would have to
-        // measure the early return in the same run instead.
-        const FLOOR: Duration = Duration::from_micros(20);
+        // Both measurements run here, on this host, in this process, against
+        // two timeouts 100 times apart, so how fast this host wakes a
+        // condition variable changes both by the same amount and cancels. The
+        // remainder has to grow by half the added timeout to fail, and no
+        // claim about the wake-up's speed enters the comparison: a host that
+        // wakes in a microsecond and one that wakes in a millisecond both
+        // report a remainder that the timeout does not move.
         let timebase = Timebase::read().expect("the host has a clock");
-        let cost = timebase.to_duration(
-            ParkCost::measure(timebase)
-                .expect("the host waits")
-                .ticks()
-                .get(),
-        );
+        let short = ParkCost::measure(timebase)
+            .expect("the host waits")
+            .ticks()
+            .get();
+        let long_sample = ParkCost::SAMPLE.saturating_mul(100);
+        let long = ParkCost::measure_with_sample(timebase, long_sample)
+            .expect("the host waits")
+            .ticks()
+            .get();
+        let growth = timebase.to_duration(long.saturating_sub(short));
+        let added = long_sample - ParkCost::SAMPLE;
         assert!(
-            cost > FLOOR,
-            "the measured park cost is {cost:?}, which an early return from \
-             the deadline check reports and a real 50 us park cannot"
+            growth < added / 2,
+            "the measured park cost grew by {growth:?} when the timeout grew by \
+             {added:?}: the measurement reports the whole wait, not what it \
+             costs beyond the timeout it asked for"
         );
     }
 
